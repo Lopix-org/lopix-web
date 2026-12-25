@@ -4,6 +4,9 @@ import std.math
 import std.mem
 import core.model as model
 import core.pages as pages
+import core.text as words
+import data.address as address
+import data.room as room
 import engine.engine as engine
 import engine.events as ev
 import engine.input as input
@@ -22,6 +25,8 @@ import window.join as join
 // How long the page before stays while the new one has no picture yet. This avoids a flash.
 const HOLD_MS = 300
 const FINE_MS = 300
+// A link may be of any length, and only its beginning says where it leads.
+const LINK_BYTES = 400
 const ESCAPE = 0xff1bu32
 
 // ---- Size ----
@@ -84,6 +89,7 @@ fn follow(f: *browser.Frame) {
     }
     f.wait_until = 0
     f.placed = now
+    f.hover.len = 0
     if f.finding { commands.end_find(f) }
     if now != null && now.blank { frame.to_address(f) } else if !f.editing { frame.to_page(f) }
 }
@@ -132,6 +138,19 @@ fn heard(p: *browser.Page, what: ev.Change) {
         }
         _ => {}
     }
+}
+fn over_link(p: *browser.Page, s: []const u8) {
+    let f = p.frame
+    if f == null || f.w == null || f.placed != p { return }
+    var r: room.Room
+    defer room.empty(&r)
+    var n = min_i64(LINK_BYTES,s.len)
+    while n > 0 && n < s.len && (s[n]&0xc0) == 0x80 { n -= 1 }
+    let text = address.show(&r,s[..n]).text
+    if words.same(text,room.all(&f.hover)) { return }
+    f.hover.len = 0
+    room.add(&f.hover,text)
+    kit.refresh(f.w)
 }
 fn pointer_name(p: ev.Pointer) -> *const u8 {
     let names = ["default","none","crosshair","text","ew-resize","ns-resize","nwse-resize","nesw-resize","col-resize","row-resize",
@@ -194,6 +213,9 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
     return true
 }
 fn mouse(p: *browser.Page, w: *kit.Window, e: *const stages.StageEvent, press: ev.Press) {
+    let f = p.frame
+    let aside = e.x < f.page_box.w/2 && e.y > f.page_box.h-e.percent*60/100
+    if aside != f.aside { f.aside = aside; if f.hover.len > 0 { kit.refresh(w) } }
     let m = ev.Mouse { press:press,x:e.x as i32,y:e.y as i32,screen_x:w.drag.rx as i32,screen_y:w.drag.ry as i32,button:e.button as i32,clicks:max_i64(1,e.count) as i32,state:e.state }
     input.mouse(p.seat.e,p.view,&m)
 }

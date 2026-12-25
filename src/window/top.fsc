@@ -39,6 +39,9 @@ import window.suggestions as suggestions
 import lopix.ui.state
 
 const BUTTON = 34
+const SYMBOL = 18
+// 42 of 100, as in the pictures.
+const OFF = 107
 const MARKS = LINK_ROW
 const MANY_MARKS = 200
 
@@ -90,7 +93,7 @@ fn place(f: *browser.Frame, t: *const model.Tab, box: Box) {
     } else { at_rest(f,t,b) }
 }
 //  puts the pictures of the extensions before this one.
-fn extensions(f: *browser.Frame, bar: *Box) { end_button(f,bar,frame.Id.Extensions as i64,"Extensions",icons.Icon.Layers,"Extensions come later") }
+fn extensions(f: *browser.Frame, bar: *Box) { end_button(f,bar,frame.Id.Extensions as i64,"Extensions",icons.Icon.Puzzle,"Extensions come later") }
 fn button(f: *browser.Frame, bar: *Box, id: i64, name: *const u8, icon: icons.Icon, reason: *const u8) {
     let b = kit.cut_start(f.w,bar,BUTTON)
     kit.cut_start(f.w,bar,2)
@@ -103,6 +106,13 @@ fn end_button(f: *browser.Frame, bar: *Box, id: i64, name: *const u8, icon: icon
 }
 fn symbol(w: *kit.Window, k: ControlKey, b: Box, name: *const u8, icon: icons.Icon, reason: *const u8) {
     kit.place_button(w,k,Box { x:b.x,y:b.y+1,w:BUTTON,h:BUTTON },PushButton { name:name,icon:icon as i64,plain:true,symbol:true },reason)
+    // The kit keeps its grey dark enough for words. A symbol in a row of others must look different.
+    if reason != null && w.theme.disabled_ink != w.theme.ink { kit.drawing(w,Box { x:b.x+(BUTTON-SYMBOL)/2,y:b.y+1+(BUTTON-SYMBOL)/2,w:SYMBOL,h:SYMBOL },draw_off,icon as i64 as *void) }
+}
+fn draw_off(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let t = v.theme
+    device_fill(c,snapped(v.box,v.percent),v.percent,t.base)
+    icons.paint_icon(c,v.data as i64,icons.measure_icon(v.box.x,v.box.y,SYMBOL,v.percent),tint(t.base,t.ink,OFF),w.view.rtl)
 }
 
 // ---- The address while nobody types ----
@@ -153,7 +163,9 @@ fn draw_star(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaVi
     var ink = t.sub
     if hot { ink = t.ink }
     if known { ink = t.key }
-    icons.paint_icon(c,icons.Icon.Star as i64,icons.measure_icon(v.box.x+6,v.box.y+6,16,v.percent),indicator_ink(bg,ink),w.view.rtl)
+    var shape = icons.Icon.Star
+    if known { shape = icons.Icon.StarFilled }
+    icons.paint_icon(c,shape as i64,icons.measure_icon(v.box.x+6,v.box.y+6,16,v.percent),indicator_ink(bg,ink),w.view.rtl)
 }
 fn press_star(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
     if e.kind != kit.AreaKind.Up || e.button != 1 { return e.kind == kit.AreaKind.Down }
@@ -374,7 +386,7 @@ fn name_panel(f: *browser.Frame) {
         layouts.mark(w,Box { x:x,y:y,w:inner,h:20 },layouts.Mark { name:"Icon",style:TypeRole.Body,tone:layouts.Tone.Face })
         y += 27
         var row = Box { x:x,y:y,w:inner,h:36 }
-        let names = ["Camera","Home","Files","Leaf","Mail","Music","Heart","Star","Code"]
+        let names = ["Camera","Home","Briefcase","Mountain","Book","Music","Heart","Star","Code"]
         for i, icon in frame.SPACE_ICONS {
             if row.w < 36 { break }
             kit.place_button(w,kit.key(frame.Id.Choice as i64,i+1),kit.cut_start(w,&row,36),PushButton { name:names[i],icon:icon as i64,symbol:true,on:f.icon == icon as i64 },null)

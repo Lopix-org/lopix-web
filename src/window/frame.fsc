@@ -19,19 +19,24 @@ import engine.hub as hub
 import engine.view as view_of
 import lopix.app.drops as drops
 import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.app.panels as panels
 import lopix.app.side as kit_side
 import lopix.app.surface as surface
 import lopix.draw.canvas
 import lopix.draw.icons as icons
 import lopix.theme.index
+import lopix.theme.metrics
 import lopix.theme.roles
 import lopix.ui.commands as strip
 import lopix.ui.edit as edits
 import lopix.ui.fields
 import lopix.ui.layout
 import lopix.ui.paint
+import lopix.ui.splitter
 import lopix.ui.tab_rows
 import window.asks as asks
+import window.badge as badge
 import window.browser as browser
 import window.commands as own_commands
 import window.icons as pictures
@@ -48,7 +53,7 @@ import window.worker as worker
 // Everything in the window has a number. A command of core stands at COMMANDS plus its own.
 enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Mark, Find, FindPanel, FindNext, FindBack, FindEnd,
     Name, NamePanel, NameText, Choice, Separate, Cancel, Done,
-    ZoomMenu, SpaceMenu, ToSpace, Title, TitleMenu, PageMenu, Tabs, Space, NewSpace, Edge, Peek,
+    ZoomMenu, SpaceMenu, ToSpace, Title, TitleMenu, PageMenu, Tabs, Space, NewSpace, Edge, Peek, Split, Link,
     Page, Again, Shut, Text,
     FindAt, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Engine }
 const COMMANDS = 1000
@@ -57,7 +62,7 @@ const HEIGHT = 800
 // Core keeps these numbers of the kit's pictures.
 const HOME_ICON = icons.Icon.Home as i64
 const SITE_ICON = icons.Icon.Browser as i64
-const SPACE_ICONS: [9]icons.Icon = [icons.Icon.Camera,icons.Icon.Home,icons.Icon.Files,icons.Icon.Leaf,icons.Icon.Mail,icons.Icon.Music,icons.Icon.Heart,icons.Icon.Star,icons.Icon.Code]
+const SPACE_ICONS: [9]icons.Icon = [icons.Icon.Camera,icons.Icon.Home,icons.Icon.Briefcase,icons.Icon.Mountain,icons.Icon.Book,icons.Icon.Music,icons.Icon.Heart,icons.Icon.Star,icons.Icon.Code]
 const ABOUT = "Lopix Web 0.1, with the engine of Ladybird"
 const BAR = 36
 // Below this height the page needs the room of the bookmarks more.
@@ -94,10 +99,13 @@ fn view(data: *void, w: *kit.Window) {
     kit.cut_top(w,&room,3)
     let line_top = room
     if f.beside {
-        // The page keeps some room.
-        side.place(f,kit.cut_start(w,&room,min_i64(f.side_width,room.w/2)))
         kit.cut_end(w,&room,8)
         kit.cut_bottom(w,&room,8)
+        // The line between them is the edge of the page, and the side goes on below it.
+        var pane = kit.split(w,Id.Split as i64,&room,"Width of the tabs",SplitLimits { minimum:side.LEAST,maximum:side.MOST,initial:side.WIDTH,content_min:200 },&f.side_width)
+        pane.h += 8
+        if pane.w > 0 { side.place(f,pane) }
+        if f.side_width != f.kept_width { f.kept_width = f.side_width; keep.changed(f.of) }
     }
     kit.end_ground(w)
     content(f,t,room)
@@ -110,6 +118,7 @@ fn view(data: *void, w: *kit.Window) {
             kit_side.end_peek(w)
         }
     }
+    link(f,room)
     top.find_bar(f,room)
     top.name_panel(f)
     asks.place(f)
@@ -125,6 +134,19 @@ fn content(f: *browser.Frame, t: *model.Tab, box: Box) {
     measure(f,b)
     let p = f.placed
     if p != null && !p.blank && p.frame == f && !p.about.crashed { kit.stage(w,Id.Page as i64,b,&p.stage) } else { own.place(f,b) }
+}
+// Where a link leads, at the lower edge of the page and never below the pointer.
+fn link(f: *browser.Frame, page: Box) {
+    let w = f.w
+    if f.hover.len == 0 || f.peek || page.w < 200 || page.h < 100 { return }
+    let text = kit.text(w,room.all(&f.hover))
+    let wide = min_i64(page.w*2/3,layouts.measure(w,text,TypeRole.Auxiliary,4000).w+22)
+    var x = 8
+    if f.aside { x = page.w-8-wide }
+    let b = leading_part(w.view,page,x,page.y+page.h-8-28,wide,28)
+    panels.enter(w,panels.Sheet.Side,Id.Link as i64,b,false)
+    layouts.mark(w,Box { x:b.logical.x+10,y:b.logical.y,w:wide-20,h:28 },layouts.Mark { name:text,style:TypeRole.Auxiliary,ink:layouts.Ink.Sub,tone:layouts.Tone.Face })
+    panels.leave(w)
 }
 // The first view of a page has the right size at once.
 fn measure(f: *browser.Frame, b: Box) {
@@ -161,6 +183,8 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
             if a.id == Id.Name { own_commands.named(f) }
         }
         kit.ActionKind.Escape => {
+            // The kit closes what lies above the page when the pointer is elsewhere. The link stays until the page says so.
+            if a.id == Id.Link { return }
             if a.id == Id.Peek { f.peek = false }
             else if f.finding && kit.focused(w) != Id.Address { own_commands.end_find(f) }
             else if f.editing { back_to_page(f) }
@@ -197,6 +221,7 @@ fn started(f: *browser.Frame) {
         let _ = kit.after(w,Id.Begin as i64,0)
     }
     kit.private_window(w,browser.private(f))
+    badge.put(w)
     let t = browser.tab_of(f)
     if t != null && t.face.address.len == 0 { to_address(f) }
     kit.refresh(w)

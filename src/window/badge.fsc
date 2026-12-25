@@ -1,0 +1,41 @@
+// The picture of the browser for the title bar and the taskbar. The desktop takes the one of the
+// installed program when there is one, so this is for a browser that runs from its folder.
+import std.mem
+import lopix.app.kit as kit
+import lopix.pictures.svg as svg
+import lopix.x11.properties as properties
+
+const PICTURE = @embed_bytes("../../data/org.lopix.Web.svg")
+const CARDINAL = 6u32
+const SIZES: [3]i64 = [24,48,96]
+const ROOM = 2+24*24+2+48*48+2+96*96
+var words: [ROOM]u32
+
+fn put(w: *kit.Window) {
+    if !w.app.native.open { return }
+    if words[0] == 0 && !draw() { return }
+    let d = &w.app.native.display
+    let _ = properties.put32(d,w.native.id,properties.atom(d,"_NET_WM_ICON"[..]),CARDINAL,words[..])
+}
+// Once. The kit has no way to give the reader back, which its helper never needs.
+fn draw() -> bool {
+    var s: svg.Svg
+    if !svg.svg_read(&s,PICTURE) { return false }
+    var at: i64
+    var ok = true
+    for side in SIZES {
+        words[at] = side as u32
+        words[at+1] = side as u32
+        at += 2
+        if ok { ok = svg.svg_draw(&s,side as f64/s.wide,0,0,&words[at],side,side) }
+        // The property has colours that are not multiplied.
+        for i in at..at+side*side {
+            let p = words[i]
+            let a = p>>24
+            if a > 0 && a < 255 { words[i] = (a<<24)|((((p>>16)&255)*255/a)<<16)|((((p>>8)&255)*255/a)<<8)|((p&255)*255/a) }
+        }
+        at += side*side
+    }
+    if !ok { words[0] = 0 }
+    return ok
+}
