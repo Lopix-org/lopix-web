@@ -1,0 +1,89 @@
+// engine/pin.tsv: which engine we use. One name and one value in each line.
+import std.fmt
+import std.mem
+import tools.text
+
+const PIN = "engine/pin.tsv"
+
+fn pinned(name: *const u8) -> []const u8 {
+    var rest = load(PIN[..])
+    while rest.len > 0 {
+        var line = cut(&rest,'\n')
+        if same(cut(&line,'\t'),name[..str_len(name)]) { return line }
+    }
+    complain("$1 has no line '$2'",PIN[..],name[..str_len(name)])
+    return ""[..]
+}
+// The same file with other values.
+fn save_pin(names: []const *const u8, values: []const []const u8) {
+    var rest = load(PIN[..])
+    var o: StrBuf
+    strbuf_init(&o,1024)
+    defer strbuf_free(&o)
+    while rest.len > 0 {
+        let whole = cut(&rest,'\n')
+        var line = whole
+        let name = cut(&line,'\t')
+        var value = line
+        for i, n in names { if same(name,n[..str_len(n)]) { value = values[i] } }
+        if whole.len > 0 && whole[0] == '#' { say1(&o,"$1\n",whole) } else { say2(&o,"$1\t$2\n",name,value) }
+    }
+    if complaints == 0 { save(PIN[..],&o) }
+}
+// These values end up in commands, so only what belongs into them passes.
+fn made_of(text: []const u8, signs: *const u8, least: i64, most: i64) -> bool {
+    if text.len < least || text.len > most { return false }
+    for i in 0..text.len { if find(signs[..str_len(signs)],text[i..i+1],0) < 0 { return false } }
+    return true
+}
+const HEX = "0123456789abcdef"
+const HOST = "https://pacman.ladybird.org/x86_64/"
+
+// The value of a name in one flat object of a JSON file.
+fn member_of(object: []const u8, name: *const u8) -> []const u8 {
+    let key = join("\"$1\"",name[..str_len(name)],""[..])
+    var i = find(object,key,0)
+    if i < 0 { return ""[..] }
+    i += key.len
+    while i < object.len && (object[i] == ' ' || object[i] == ':' || object[i] == '"') { i += 1 }
+    let from = i
+    while i < object.len && find("\",} \n"[..],object[i..i+1],0) < 0 { i += 1 }
+    return object[from..i]
+}
+// A new pin from Ladybird's list of releases and what git ls-remote says about the tag.
+fn new_pin(version: []const u8, releases: []const u8, tags: []const u8) {
+    if !made_of(version,"0123456789.",5,20) { complain("'$1' is no version",version,""[..]); return }
+    let list = load(releases)
+    var rest = load(tags)
+    let begin = join("\"$1$2-",HOST[..],join("ladybird-$1",version,""[..]))
+    let at = find(list,begin,0)
+    if at < 0 { complain("$1 is not in Ladybird's list of releases, which holds the last seven. Write $2 by hand",version,PIN[..]); return }
+    var from = at
+    var to = at
+    while from > 0 && list[from] != '{' { from -= 1 }
+    while to < list.len && list[to] != '}' { to += 1 }
+    let object = list[from..to]
+    let address = member_of(object,"url")
+    let size = member_of(object,"size")
+    let print = member_of(object,"sha256")
+    // An annotated tag has two lines. The last one names the commit.
+    var commit = ""[..]
+    while rest.len > 0 { var line = cut(&rest,'\n'); if line.len > 0 { commit = cut(&line,'\t') } }
+    if !made_of(address,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:/._-",40,200) || !ends(address,"-x86_64.pkg.tar.zst"[..]) { complain("the address '$1' is not what we expect",address,""[..]) }
+    if !made_of(size,"0123456789",1,12) { complain("the size '$1' is no number",size,""[..]) }
+    if !made_of(print,HEX,64,64) { complain("the SHA-256 '$1' is none",print,""[..]) }
+    if !made_of(commit,HEX,40,40) { complain("there is no tag $1 in Ladybird's repository",version,""[..]) }
+    let names = ["version","address","size","sha256","tag","commit","protocol"]
+    let values = [version,address,size,print,version,commit,"-"[..]]
+    save_pin(names[..],values[..])
+}
+// The file ENGINE, which src/engine/hub.fsc compares with src/protocol/stamp.fsc.
+fn mark_engine(print: []const u8, path: []const u8) {
+    let want = pinned("protocol")
+    if !same(print,want) { complain("the message files have the fingerprint $1, but the pin says $2. After an update: make protocol",print,want); return }
+    var o: StrBuf
+    strbuf_init(&o,64)
+    defer strbuf_free(&o)
+    say2(&o,"$1 $2\n",pinned("version"),want)
+    save(path,&o)
+}

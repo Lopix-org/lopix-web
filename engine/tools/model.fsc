@@ -128,7 +128,9 @@ fn hex_value(t: []const u8) -> i64 {
 }
 fn read_file(m: *Model, path: []const u8, ours: bool) {
     let text = load(path)
-    var s = Scan { text:text,path:path,print:&m.print }
+    // The fingerprint tells engines apart. How we read their C++ is not a part of it.
+    var s = Scan { text:text,path:path }
+    if !ours { s.print = &m.print }
     next(&s)
     while s.word.len > 0 && complaints == 0 {
         var d = Declared { ours:ours,kind:-1 }
@@ -237,9 +239,12 @@ fn order(a: []const u8, b: []const u8) -> bool {
     return c < 0 || (c == 0 && a.len < b.len)
 }
 fn read_source(m: *Model, source: []const u8, ours: []const u8) {
+    read_engine(m,source)
+    read_file(m,ours,true)
+}
+fn read_engine(m: *Model, source: []const u8) {
     read_folder(m,join("$1/Libraries",source,""[..]))
     read_folder(m,join("$1/Services/Hub",source,""[..]))
-    read_file(m,ours,true)
     if m.to_hub.len == 0 || m.from_hub.len == 0 { complain("$1 has no messages of the Hub",source,""[..]) }
 }
 fn read_decisions(m: *Model, path: []const u8) {

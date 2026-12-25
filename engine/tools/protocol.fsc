@@ -1,11 +1,10 @@
-// make protocol, types, types-accept
-//   protocol check|accept SOURCE
-//   protocol write SOURCE VERSION OUT
+// The Makefile calls this: make protocol, check, types-accept, engine-pin, engine-report, engine
 import std.collections
 import std.fmt
 import std.mem
 import tools.emit
 import tools.model
+import tools.pin
 import tools.report
 import tools.sources
 import tools.text
@@ -16,7 +15,19 @@ fn work(words: []const []const u8) {
         return
     }
     if words.len == 3 && same(words[0],"compare"[..]) { compare(words[1],words[2]); return }
-    if words.len != 4 || !same(words[0],"write"[..]) { complain("protocol check|accept SOURCE, compare OLD NEW, write SOURCE VERSION OUT",""[..],""[..]); return }
+    if words.len == 4 && same(words[0],"pin"[..]) { new_pin(words[1],words[2],words[3]); return }
+    if words.len == 3 && same(words[0],"mark"[..]) {
+        var e: Model
+        model_new(&e)
+        defer model_free(&e)
+        read_engine(&e,words[1])
+        if complaints == 0 { mark_engine(hex(e.print),words[2]) }
+        return
+    }
+    if words.len != 3 || !same(words[0],"write"[..]) {
+        complain("protocol check|accept SOURCE, compare OLD NEW, write SOURCE OUT, pin VERSION RELEASES TAGS, mark SOURCE FILE",""[..],""[..])
+        return
+    }
     check_types(words[1],"engine/types.tsv"[..],false)
     var m: Model
     model_new(&m)
@@ -36,9 +47,10 @@ fn work(words: []const []const u8) {
         if str_equal(part,"types") { emit_types(&m,&o) }
         if str_equal(part,"to_hub") { emit_to_hub(&m,&o) }
         if str_equal(part,"from_hub") { emit_from_hub(&m,&o) }
-        if str_equal(part,"stamp") { emit_stamp(&m,&o,words[2]) }
-        if complaints == 0 { save(join("$1/$2.fsc",words[3],part[..str_len(part)]),&o) }
+        if str_equal(part,"stamp") { emit_stamp(&m,&o,pinned("version")) }
+        if complaints == 0 { save(join("$1/$2.fsc",words[2],part[..str_len(part)]),&o) }
     }
+    if complaints == 0 { let names = ["protocol"]; let values = [hex(m.print)]; save_pin(names[..],values[..]) }
 }
 fn main(argc: i64, argv: **u8) -> i64 {
     var words: [8][]const u8
