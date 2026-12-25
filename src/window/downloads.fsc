@@ -27,6 +27,7 @@ import window.browser as browser
 import window.commands as own_commands
 import window.frame as frame
 import window.join as join
+import window.keep as keep
 import window.loads as loads
 import window.programs as programs
 
@@ -45,6 +46,7 @@ fn on_download(to: *void, d: *const ev.Download) {
     let b = s.of
     let news = loads.note(&b.loads,s.number,d)
     let l = loads.find(&b.loads,s.number,d.number)
+    if b.loads.changed { keep.changed(b) }
     for f in b.frames[..b.frame_count] { if f.w != null && !f.closed { kit.refresh(f.w) } }
     if l == null || (news != loads.News.Done && news != loads.News.Failed) { return }
     let f = window_for(b,l.private)
@@ -208,6 +210,10 @@ fn press(f: *browser.Frame, a: *const kit.Action) -> bool {
 }
 fn again(f: *browser.Frame, d: *loads.Load) { if d.state == ev.Load.Paused { tell(f,d,calls.Act.Resume) } else { tell(f,d,calls.Act.Retry) } }
 fn tell(f: *browser.Frame, d: *loads.Load, what: calls.Act) {
+    if d.seat == loads.KEPT {
+        if what == calls.Act.Forget { loads.forget(&f.of.loads,d); keep.changed(f.of); kit.refresh(f.w) }
+        return
+    }
     let s = join.seat(f.of,d.seat)
     if s == null || !join.runs(s) { return }
     calls.act(s.e,d.number,what)

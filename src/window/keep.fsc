@@ -14,6 +14,7 @@ import data.store as store
 import lopix.app.kit as kit
 import window.browser as browser
 import window.frame as frame
+import window.loads as loads
 import window.worker as worker
 
 const SAVE_MS = 3000
@@ -60,6 +61,7 @@ fn open(b: *browser.Browser) -> bool {
     k.off = !lock(k,data)
     let _ = settings.open(&b.settings,config)
     let _ = bookmarks.open(&b.bookmarks,data)
+    loads.open(&b.loads,data)
     if !k.off {
         k.start = session.open(&k.keeper,data,&k.room,&k.last)
         worker.start(&b.worker,data,&k.keeper,b.app)
@@ -189,6 +191,7 @@ fn save(b: *browser.Browser) {
     write(b,&bytes)
     if !b.keep.off && !bytes.bad { worker.save(&b.worker,&bytes) }
     room.drop(&bytes)
+    if !b.keep.off && b.loads.changed { let _ = loads.save(&b.loads) }
 }
 fn write(b: *browser.Browser, out: *room.Bytes) {
     var r: room.Room
@@ -261,6 +264,7 @@ fn close(b: *browser.Browser) {
         if good || k.keeper.now.state == store.State.Newer { session.ended(&k.keeper) }
         let _ = bookmarks.save(&b.bookmarks)
         let _ = settings.save(&b.settings)
+        if b.loads.changed { let _ = loads.save(&b.loads) }
     }
     bookmarks.close(&b.bookmarks)
     settings.close(&b.settings)

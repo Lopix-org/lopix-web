@@ -12,6 +12,7 @@ import engine.hub as hub
 import engine.input as input
 import engine.pictures as pictures
 import engine.questions as questions
+import engine.text as text
 import engine.view as view
 import engine.windows as windows
 import link.link as link
@@ -543,6 +544,27 @@ fn ready(s: *const u8, want: *const u8) -> bool {
     return false
 }
 // What is typed.
+// Who asks for the camera must be seen, also when it has no name.
+fn origins() {
+    var room: wire.Room
+    defer wire.room_free(&room)
+    var o: t.Origin
+    o.tuple.scheme.has = true
+    o.tuple.scheme.value = "http"[..]
+    o.tuple.port.has = true
+    o.tuple.port.value = 8080
+    // The engine has the first part in the highest byte: LibURL/Host.cpp. 127.0.0.1 and 192.168.10.205.
+    o.tuple.host.ipv4 = 0x7F000001
+    test_expect(text.same(text.origin(&room,&o),"http://127.0.0.1:8080"[..]),"a number of four parts")
+    o.tuple.host.ipv4 = 0xC0A80ACD
+    test_expect(text.same(text.origin(&room,&o),"http://192.168.10.205:8080"[..]),"its order")
+    let six: [16]u8 = [0x20,1,0x0d,0xb8,0,0,0,0,0,0,0,0,0,0,0,0x1f]
+    o.tuple.host.which = 1
+    o.tuple.host.ipv6 = six[..]
+    test_expect(text.same(text.origin(&room,&o),"http://[2001:db8:0:0:0:0:0:1f]:8080"[..]),"a number of eight parts")
+    o.tuple.host.ipv6 = six[..5]
+    test_expect(text.origin(&room,&o).len == 0,"a broken one")
+}
 fn typing() {
     test_expect(ready("example.com","1 https://example.com"),"a name")
     test_expect(ready(" example.com:8080/a b?c#d ","1 https://example.com:8080/a%20b?c#d"),"a port and a space")
@@ -571,6 +593,7 @@ fn main() -> i64 {
     histories()
     inside()
     tabs()
+    origins()
     typing()
     zeros()
     return test_finish()

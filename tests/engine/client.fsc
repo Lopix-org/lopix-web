@@ -251,6 +251,12 @@ fn serve() -> bool {
     }
 }
 const IGNORE: [4]u64 = [1,0,0,0]
+// A download of 3 MB that takes three seconds, with a name that wants to leave its folder.
+fn slow(to: i64) {
+    send(to,"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"../ridge map.pdf\"\r\nContent-Length: 3000000\r\nConnection: close\r\n\r\n"[..])
+    var part: [10000]u8
+    for i in 0..300 { send(to,part[..]); os_sleep_ms(10) }
+}
 fn send(to: i64, s: []const u8) { let _ = io_write_all(to,s.ptr,s.len) }
 fn reply(to: i64) {
     var q: [8192]u8
@@ -279,6 +285,7 @@ fn reply(to: i64) {
         else { send(to,"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"[..]) }
         return
     }
+    if has(&q[0],"GET /slow ") { slow(to); return }
     var path: [64]u8
     mem_copy_bytes(&path[0],"/pages/",7)
     var at: i64

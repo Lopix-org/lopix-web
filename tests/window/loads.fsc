@@ -3,6 +3,7 @@ import std.mem
 import data.check as check
 import data.room as room
 import engine.events as ev
+import sandbox
 import window.loads as loads
 
 fn says(d: *const loads.Load, want: *const u8, what: *const u8) {
@@ -11,7 +12,37 @@ fn says(d: *const loads.Load, want: *const u8, what: *const u8) {
     loads.line(&b,d)
     check.same(room.all(&b),want,what)
 }
+// The engine tells only of what can go on, so what has ended comes from our file.
+fn kept() {
+    sandbox.only()
+    var l: loads.Loads
+    loads.open(&l,"/tmp/home"[..])
+    var q = ev.Download { number:1,state:ev.Load.Done,address:"https://a.example/x"[..],file:"/tmp/home/a.pdf"[..],done:6800000,time:10 }
+    let _ = loads.note(&l,0,&q)
+    q.number = 2; q.file = "/tmp/home/b.pdf"[..]; q.state = ev.Load.Failed; q.error = "code 404"[..]; q.time = 20
+    let _ = loads.note(&l,0,&q)
+    q.number = 3; q.file = "/tmp/home/private.pdf"[..]; q.private = true; q.time = 30
+    let _ = loads.note(&l,0,&q)
+    q.number = 4; q.file = "/tmp/home/runs.pdf"[..]; q.private = false; q.state = ev.Load.Running
+    let _ = loads.note(&l,0,&q)
+    check.ok(l.changed && loads.save(&l) && !l.changed,"it is saved")
+    loads.drop_seat(&l,0)
+    check.ok(l.count == 2 && l.first.seat == loads.KEPT,"what has ended stays without its engine")
+    q.number = 1; q.time = 40
+    check.ok(loads.note(&l,0,&q) == loads.News.Began && l.count == 3,"the next engine counts from one again")
+    loads.empty(&l)
+    var n: loads.Loads
+    loads.open(&n,"/tmp/home"[..])
+    check.ok(n.count == 2 && !n.changed,"the next start knows two, not the private one")
+    if n.count != 2 { return }
+    says(n.first,"Stopped: the file is not there","the failure")
+    says(n.first.next,"6.8 MB, done","the file")
+    loads.forget(&n,n.first)
+    check.ok(n.changed,"forgetting changes the file, too")
+    loads.empty(&n)
+}
 fn main() -> i64 {
+    kept()
     var l: loads.Loads
     var q = ev.Download { number:1,state:ev.Load.Done,address:"https://a.example/x"[..],file:"/tmp/home/Downloads/old.pdf"[..],done:6800000,total:6800000,time:10 }
     check.ok(loads.note(&l,0,&q) == loads.News.None,"an old one is no news")

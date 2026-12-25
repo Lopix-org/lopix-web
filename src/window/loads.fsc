@@ -1,15 +1,25 @@
 // The downloads that the engines tell of, without a window: their order, how far they are and
-// the words for it. The engine keeps the list on the disk, takes care of the names, and never
-// writes over a file, so nothing of that is done here again.
+// the words for it. The engine takes care of the names and never writes over a file, so nothing
+// of that is done here again. It forgets what has ended when it stops, so that is kept here, in
+// downloads.json and never for private windows. What can go on it brings back itself.
 import std.math
 import std.mem
 import data.filename as filename
+import data.json as json
+import data.letters as letters
 import data.room as room
+import data.store as store
 import engine.events as ev
 import lopix.files.looks as looks
 
 const MOST = 5000
 const PATH = 4096
+// In the file. The oldest go first.
+const KEEP = 1000
+const FORMAT = 1
+const FILE_LIMIT = 16777216
+// The seat of lines whose engine has ended. No engine has this number.
+const KEPT = 0xffffffffffffffffu64
 
 struct Load {
     next: *Load, id: i64, seat: u64, number: u64, state: ev.Load, room: room.Room,
@@ -18,7 +28,8 @@ struct Load {
     // What the disk says about the file, read when it was looked at for the first time.
     look: looks.Look, looked: bool,
 }
-struct Loads { first: *Load, count: i64, last: i64 }
+// Changed: the file is older than the list.
+struct Loads { first: *Load, count: i64, last: i64, file: store.File, changed: bool }
 // What a person should hear of.
 enum News { None, Began, Done, Failed }
 
@@ -34,7 +45,7 @@ fn by_id(l: *const Loads, id: i64) -> *Load {
 }
 fn note(l: *Loads, seat: u64, q: *const ev.Download) -> News {
     var d = find(l,seat,q.number)
-    if q.state == ev.Load.Gone { if d != null { drop(l,d) }; return News.None }
+    if q.state == ev.Load.Gone { if d != null { forget(l,d) }; return News.None }
     // Only a path can be opened or shown.
     if q.file.len < 2 || q.file.len >= PATH || q.file[0] != '/' || room.find_byte(q.file,0) >= 0 { return News.None }
     let fresh = d == null
@@ -47,6 +58,7 @@ fn note(l: *Loads, seat: u64, q: *const ev.Download) -> News {
         put(l,d)
     }
     let was = d.state
+    if ended(q.state) && !q.private && (fresh || was != q.state) { l.changed = true }
     if fresh || was != q.state || !room.same(d.file,q.file) { d.looked = false }
     d.state = q.state; d.done = max_i64(0,q.done); d.total = q.total; d.speed = q.speed
     d.can_resume = q.can_resume; d.can_retry = q.can_retry; d.private = q.private
@@ -82,11 +94,72 @@ fn drop(l: *Loads, d: *Load) {
     room.empty(&d.room)
     heap_free(d as *u8)
 }
-// An engine has ended. What ran is told again by the next one.
+fn forget(l: *Loads, d: *Load) { if !d.private { l.changed = true }; drop(l,d) }
+fn ended(s: ev.Load) -> bool { return s == ev.Load.Done || s == ev.Load.Failed || s == ev.Load.Cancelled }
+// An engine has ended. What can go on is told again by the next one.
 fn drop_seat(l: *Loads, seat: u64) {
     var d = l.first
-    while d != null { let next = d.next; if d.seat == seat { drop(l,d) }; d = next }
+    while d != null {
+        let next = d.next
+        if d.seat == seat {
+            if d.private || !ended(d.state) { drop(l,d) }
+            else { d.seat = KEPT; d.number = (1u64<<32)+d.id as u64; d.can_retry = false; d.can_resume = false }
+        }
+        d = next
+    }
 }
+
+// ---- The file ----
+
+// Into an empty list.
+fn open(l: *Loads, folder: []const u8) {
+    if !store.file(&l.file,folder,"downloads.json"[..],FORMAT,FILE_LIMIT) { return }
+    var r: room.Room
+    defer room.empty(&r)
+    var count: i64
+    var j = json.list(store.read(&l.file,&r),"items"[..],&count)
+    var number: u64
+    while j != null && l.count < KEEP {
+        number += 1
+        var q = ev.Download { number:number,address:json.text(j,"address"[..]),file:json.text(j,"file"[..]),error:json.text(j,"error"[..]),
+            done:json.number(j,"size"[..],0,0,1<<60),total:-1,time:json.number(j,"time"[..],0,0,1<<52),state:ev.Load.Done }
+        if json.flag(j,"stopped"[..],false) { q.state = ev.Load.Cancelled }
+        if q.error.len > 0 { q.state = ev.Load.Failed }
+        let _ = note(l,KEPT,&q)
+        j = j.next
+    }
+    l.changed = false
+}
+@must_use
+fn save(l: *Loads) -> bool {
+    var b: room.Bytes
+    defer room.drop(&b)
+    store.begin(&l.file,&b)
+    json.open(&b,"items"[..],'[')
+    var n: i64
+    var d = l.first
+    while d != null && n < KEEP {
+        // A folder may have a name that is no text. Such a line lasts until the end.
+        if ended(d.state) && !d.private && letters.valid(d.file) {
+            json.open(&b,""[..],'{')
+            json.put_text(&b,"file"[..],d.file)
+            json.put_text(&b,"address"[..],d.address)
+            json.put_number(&b,"size"[..],d.done)
+            json.put_number(&b,"time"[..],d.time)
+            if d.state == ev.Load.Cancelled { json.put_flag(&b,"stopped"[..],true) }
+            if d.state == ev.Load.Failed { json.put_text(&b,"error"[..],told(d)) }
+            json.close(&b,'}')
+            n += 1
+        }
+        d = d.next
+    }
+    json.close(&b,']')
+    if !store.save(&l.file,&b) { return false }
+    l.changed = false
+    return true
+}
+// Never empty, because that says that it has failed.
+fn told(d: *const Load) -> []const u8 { if d.error.len > 0 { return d.error }; return "?"[..] }
 fn empty(l: *Loads) { while l.first != null { drop(l,l.first) } }
 
 // ---- For the eye ----

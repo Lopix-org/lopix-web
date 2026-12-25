@@ -49,9 +49,40 @@ fn join(room: *wire.Room, parts: []const []const u8) -> []const u8 {
     for p in parts { if p.len > 0 { mem_copy_bytes(out+n,p.ptr,p.len); n += p.len } }
     return out[0..n]
 }
+// A name, or a number as people write it: a person must see who asks, also without a name.
+fn host(h: *const t.Host, out: []u8) -> []const u8 {
+    if h.which == 2 { return h.name }
+    var n: i64
+    if h.which == 0 {
+        for i in 0..4 {
+            let v = (h.ipv4>>(24-i*8) as u32&255) as i64
+            if i > 0 { out[n] = '.'; n += 1 }
+            if v > 99 { out[n] = (v/100+48) as u8; n += 1 }
+            if v > 9 { out[n] = (v/10%10+48) as u8; n += 1 }
+            out[n] = (v%10+48) as u8
+            n += 1
+        }
+    } else if h.which == 1 && h.ipv6.len == 16 {
+        out[0] = '['
+        n = 1
+        for i in 0..8 {
+            let v = h.ipv6[2*i] as i64*256+h.ipv6[2*i+1] as i64
+            if i > 0 { out[n] = ':'; n += 1 }
+            var step = 12
+            while step > 0 && v>>step == 0 { step -= 4 }
+            while step >= 0 { out[n] = "0123456789abcdef"[v>>step&15]; n += 1; step -= 4 }
+        }
+        out[n] = ']'
+        n += 1
+    }
+    return out[..n]
+}
 // "https://name:port", or nothing for a page without a site.
 fn origin(room: *wire.Room, o: *const t.Origin) -> []const u8 {
-    if o.which != 0 || !o.tuple.scheme.has || o.tuple.host.which != 2 { return ""[..] }
+    if o.which != 0 || !o.tuple.scheme.has { return ""[..] }
+    var number: [48]u8
+    let name = host(&o.tuple.host,number[..])
+    if name.len == 0 { return ""[..] }
     var digits: [6]u8
     var at: i64 = 6
     if o.tuple.port.has {
@@ -60,7 +91,7 @@ fn origin(room: *wire.Room, o: *const t.Origin) -> []const u8 {
         at -= 1
         digits[at] = ':'
     }
-    let parts = [o.tuple.scheme.value,"://"[..],o.tuple.host.name,digits[at..]]
+    let parts = [o.tuple.scheme.value,"://"[..],name,digits[at..]]
     return tidy(room,join(room,parts[..]),SHORT)
 }
 // "https://name:port" of an address.

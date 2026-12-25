@@ -16,6 +16,7 @@ import engine.questions as questions
 import engine.view as view
 import engine.windows as windows
 import lopix.access.bridge as at
+import lopix.app.input as input
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
 import lopix.app.panel_rows as rows
@@ -33,12 +34,12 @@ import lopix.ui.layout
 import lopix.ui.long_pick
 import lopix.ui.long_rows as long
 import lopix.ui.push_button
+import lopix.x11.windows as win
 import window.browser as browser
 import window.frame as frame
 import window.join as join
 import window.programs as programs
 import window.secret as secret
-import window.site as website
 import window.waiting as waiting
 
 const NO = "This browser does not do that yet."
@@ -112,6 +113,15 @@ fn current(f: *browser.Frame) -> *waiting.Open {
 }
 // One hangs below the address and is about the website there.
 fn below_address(f: *browser.Frame) -> bool { let o = current(f); return o != null && waiting.form(o.ask) == waiting.Form.Below }
+// A click in the window makes the window manager put it above its own question, and the kit does
+// not lift that again. This goes when it does.
+fn on_top(f: *browser.Frame) {
+    let w = f.w
+    let id = w.sheets.items[panels.Sheet.Ask as i64].id
+    // A menu or list that is open belongs above the question.
+    if id == 0 || !below_address(f) || w.panel.id != 0 || panels.on(w,panels.Sheet.Drop) || w.popup.kind != input.PopupKind.None { return }
+    let _ = win.stack(&w.app.native.display,id,0,0)
+}
 // After every round: another tab, another question, or none.
 fn follow(f: *browser.Frame) {
     let w = f.w
@@ -121,7 +131,7 @@ fn follow(f: *browser.Frame) {
     let p = f.placed
     var o: *waiting.Open
     if p != null && browser.page_of(f) == p { o = waiting.front(all,p.seat.number,p.view) }
-    if o != null && s.number == o.number && s.seat == o.seat { return }
+    if o != null && s.number == o.number && s.seat == o.seat { on_top(f); return }
     let old = current(f)
     if old != null { waiting.hide(old) }
     if s.number != 0 {
@@ -568,7 +578,7 @@ fn program(w: *kit.Window, o: *const waiting.Open, p: *const programs.Program) -
     let name = kit.text(w,(&p.name[0] as *const u8)[..str_len(&p.name[0])])
     let kind = kit.text(w,programs.scheme(o.text))
     return Says { title:joined(w,joined(w,"Open this link in ",name),"?"),
-        note:joined(w,joined(w,website.host(w,o.site)," wants to open a “"),joined(w,kind,"” link in another application.")),no:"Cancel",yes:joined(w,"Open ",name) }
+        note:joined(w,joined(w,site_of(w,o)," wants to open a “"),joined(w,kind,"” link in another application.")),no:"Cancel",yes:joined(w,"Open ",name) }
 }
 
 // ---- Not here yet ----
