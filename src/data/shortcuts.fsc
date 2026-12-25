@@ -1,0 +1,260 @@
+// The keys of every command: "Ctrl+Shift+T" as text and as numbers of the keyboard, what the person
+// chose, what cannot be chosen, and who has which keys. Without a window.
+import std.mem
+import core.commands as commands
+import data.json as json
+import data.room as room
+
+// As the kit counts them.
+const SHIFT = 1u32
+const CTRL = 4u32
+const ALT = 8u32
+const TAB = 0xff09u32
+const BACK_TAB = 0xfe20u32
+const BACKSPACE = 0xff08u32
+const ENTER = 0xff0du32
+const ESCAPE = 0xff1bu32
+const F1 = 0xffbeu32
+const F_KEYS = 24
+// The longest one is "Ctrl+Alt+Shift+Backspace".
+const TEXT = 32
+const COUNT = commands.COMMAND_COUNT
+
+// `sym` 0 is no key. A letter is always the small one.
+struct Keys { sym: u32, mods: u32 }
+// Only `chosen` ones differ from the default. A chosen empty text is no keys at all.
+struct Table { chosen: [COUNT]bool, text: [COUNT][TEXT]u8 }
+// More keys for the same command, as other browsers have them. They count while it has its default keys.
+struct Second { act: commands.Do, keys: *const u8 }
+const SECOND = 3
+fn second(i: i64) -> Second {
+    match i {
+        // The same place on the keyboard without Shift.
+        0 => { return Second { act:commands.Do.ZoomIn,keys:"Ctrl+=" } }
+        1 => { return Second { act:commands.Do.Reload,keys:"F5" } }
+        _ => { return Second { act:commands.Do.Address,keys:"F6" } }
+    }
+}
+
+// ---- Text and numbers ----
+
+struct Named { name: *const u8, sym: u32 }
+const NAMES = 16
+fn name_at(i: i64) -> Named {
+    let names = ["Tab","Left","Up","Right","Down","Home","End","PageUp","PageDown","Insert","Delete","Backspace","Space","Enter","Comma","Period"]
+    let syms = [TAB,0xff51u32,0xff52,0xff53,0xff54,0xff50,0xff57,0xff55,0xff56,0xff63,0xffff,BACKSPACE,' ',ENTER,',','.']
+    return Named { name:names[i],sym:syms[i] }
+}
+fn all(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+fn letter(sym: u32) -> bool { return (sym >= 'a' && sym <= 'z') || (sym >= 0xdf && sym <= 0xff && sym != 0xf7) }
+// The large one of a small letter. Two have none on these keyboards.
+fn large(sym: u32) -> u32 { if letter(sym) && sym != 0xdf && sym != 0xff { return sym-32 }; return sym }
+fn small(sym: u32) -> u32 {
+    if (sym >= 'A' && sym <= 'Z') || (sym >= 0xc0 && sym <= 0xde && sym != 0xd7) { return sym+32 }
+    return sym
+}
+// Zero for what is no key of ours. Extensions write theirs in the same way.
+fn read(text: []const u8) -> Keys {
+    var k: Keys
+    var s = text
+    loop {
+        if takes(&s,"Ctrl+") { k.mods |= CTRL } else if takes(&s,"Shift+") { k.mods |= SHIFT } else if takes(&s,"Alt+") { k.mods |= ALT } else { break }
+    }
+    for i in 0..NAMES { let n = name_at(i); if room.same(s,all(n.name)) { k.sym = n.sym } }
+    if s.len == 1 && s[0] > 32 && s[0] < 127 { k.sym = small(s[0] as u32) }
+    // A letter or sign of Western Europe has two bytes.
+    if s.len == 2 && (s[0] == 0xc2 || s[0] == 0xc3) && s[1] >= 0x80 && s[1] < 0xc0 {
+        let sym = (s[0]&3) as u32<<6|(s[1]&0x3f) as u32
+        if sym > 0xa0 { k.sym = small(sym) }
+    }
+    if s.len >= 2 && s[0] == 'F' && s[1] != '0' { let n = room.number(s[1..]); if n >= 1 && n <= F_KEYS { k.sym = F1+(n-1) as u32 } }
+    if k.sym == 0 { return Keys {} }
+    return k
+}
+fn takes(s: *[]const u8, name: *const u8) -> bool {
+    let t = *s
+    let n = all(name)
+    if t.len <= n.len || !room.starts(t,n) { return false }
+    *s = t[n.len..]
+    return true
+}
+// False, and an empty text, for a key without a name here.
+fn write(k: Keys, out: []u8) -> bool {
+    var n: i64
+    out[0] = 0
+    if (k.mods&CTRL) != 0 { put(out,&n,"Ctrl+"[..]) }
+    if (k.mods&ALT) != 0 { put(out,&n,"Alt+"[..]) }
+    if (k.mods&SHIFT) != 0 { put(out,&n,"Shift+"[..]) }
+    let before = n
+    if k.sym > 32 && k.sym < 127 { let c = [large(k.sym) as u8]; put(out,&n,c[..]) }
+    else if k.sym > 0xa0 && k.sym < 0x100 { let u = large(k.sym); let c = [(0xc0|(u>>6)) as u8,(0x80|(u&0x3f)) as u8]; put(out,&n,c[..]) }
+    else if k.sym >= F1 && k.sym < F1+F_KEYS as u32 {
+        let i = (k.sym-F1+1) as i64
+        put(out,&n,"F"[..])
+        if i > 9 { let c = [('0' as i64+i/10) as u8]; put(out,&n,c[..]) }
+        let c = [('0' as i64+i%10) as u8]
+        put(out,&n,c[..])
+    }
+    else { for i in 0..NAMES { let m = name_at(i); if m.sym == k.sym && k.sym != 0 { put(out,&n,all(m.name)) } } }
+    if n == before { out[0] = 0; return false }
+    return true
+}
+fn put(out: []u8, n: *i64, s: []const u8) {
+    if *n+s.len >= TEXT { return }
+    mem_copy_bytes(&out[*n],s.ptr,s.len)
+    *n += s.len
+    out[*n] = 0
+}
+// What the keyboard says as what we write down. Shift is part of a letter, but not of a sign,
+// which needs it on some keyboards only.
+fn heard(sym: u32, mods: u32) -> Keys {
+    var k = Keys { sym:small(sym),mods:mods&(SHIFT|CTRL|ALT) }
+    if sym == BACK_TAB { k.sym = TAB; k.mods |= SHIFT }
+    if k.sym > 32 && k.sym < 0x100 && !letter(k.sym) { k.mods &= ~SHIFT }
+    return k
+}
+fn same(a: Keys, b: Keys) -> bool { return a.sym != 0 && a.sym == b.sym && a.mods == b.mods }
+
+// ---- What cannot be chosen ----
+
+// Why not, or null. The desktop and server also reserve shortcuts.
+fn refused(k: Keys) -> *const u8 {
+    let s = k.sym
+    let m = k.mods
+    let is_f = s >= F1 && s < F1+F_KEYS as u32
+    if s == ESCAPE { return "Escape closes and gives up everywhere, so it stays free." }
+    if s == ENTER { return "Enter opens an address and sends forms, so it stays free." }
+    if (m&(CTRL|ALT)) == 0 && s == TAB { return "Tab goes from one control to the next. Add Ctrl." }
+    if (m&(CTRL|ALT)) == 0 && !is_f { return "This key writes or moves on its own. Add Ctrl or Alt." }
+    let alone = (m&~SHIFT) == ALT
+    if (alone && (s == TAB || s == ' ' || s == '`' || s == '~' || s == F1+1 || s == F1+3)) || (m == 0 && s == F1+3)
+        || ((m&(CTRL|ALT)) == (CTRL|ALT) && is_f && s < F1+12) { return "Lopix itself uses these keys." }
+    if m == SHIFT && (s == F1+5 || s == F1+9) { return "Every window needs these keys to leave a page or open a menu." }
+    if alone && (s == 0xff52 || s == 0xff54) { return "These keys move bookmarks and open lists." }
+    if (m&(CTRL|ALT)) == CTRL {
+        let shift = (m&SHIFT) != 0
+        var text = !shift && (s == 'a' || s == 'c' || s == 'v' || s == 'x' || s == 'y')
+        if s == 'z' || s == 0xff51 || s == 0xff53 || s == 0xff50 || s == 0xff57 || s == BACKSPACE || s == 0xffff || s == 0xff63 { text = true }
+        if !shift && (s == 0xff52 || s == 0xff54) { text = true }
+        if text { return "Text fields need these keys." }
+    }
+    var name: [TEXT]u8
+    if !write(k,name[..]) { return "This key cannot be used here. Letters must be Latin ones." }
+    return null
+}
+// These need a folder or a space from a menu, so a key could never do anything.
+fn can(act: commands.Do) -> bool {
+    match act {
+        commands.Do.ToSpace,commands.Do.ToFolder,commands.Do.FolderToggle,commands.Do.FolderRemove,commands.Do.FolderDissolve,commands.Do.RenameFolder => { return false }
+        _ => { return true }
+    }
+}
+
+// ---- Who has what ----
+
+// The present keys as text, empty for none. Everything that shows or hears keys asks this.
+fn of(t: *const Table, act: commands.Do) -> *const u8 {
+    let i = act as i64
+    if t.chosen[i] { return &t.text[i][0] }
+    let first = commands.command(act).keys
+    if first[0] == 0 { return first }
+    // What a person chose counts more than a default, also one that came with a newer version.
+    for k in 0..COUNT { if t.chosen[k] && str_equal(&t.text[k][0],first) { return "" } }
+    return first
+}
+fn keys_of(t: *const Table, act: commands.Do) -> Keys { return read(all(of(t,act))) }
+fn differs(t: *const Table, act: commands.Do) -> bool { return !str_equal(of(t,act),commands.command(act).keys) }
+// The second keys at `i`, while they count.
+fn more(t: *const Table, i: i64) -> Keys {
+    let s = second(i)
+    let k = read(all(s.keys))
+    if differs(t,s.act) || first_with(t,k) >= 0 { return Keys {} }
+    return k
+}
+fn first_with(t: *const Table, k: Keys) -> i64 {
+    for i in 0..COUNT { if same(keys_of(t,i as commands.Do),k) { return i } }
+    return -1
+}
+// The command with these keys, or -1.
+fn holder(t: *const Table, k: Keys) -> i64 {
+    let i = first_with(t,k)
+    if i >= 0 { return i }
+    for n in 0..SECOND { if same(more(t,n),k) { return second(n).act as i64 } }
+    return -1
+}
+
+// ---- Changing ----
+
+fn remove(t: *Table, act: commands.Do) { choose(t,act,"") }
+fn restore(t: *Table, act: commands.Do) { t.chosen[act as i64] = false }
+// Takes the keys from whoever has them. Ask `refused` before.
+fn give(t: *Table, act: commands.Do, k: Keys) {
+    var text: [TEXT]u8
+    if !write(k,text[..]) { return }
+    let from = first_with(t,k)
+    if from >= 0 && from != act as i64 { remove(t,from as commands.Do) }
+    choose(t,act,&text[0])
+}
+fn choose(t: *Table, act: commands.Do, text: *const u8) {
+    let i = act as i64
+    t.chosen[i] = !str_equal(text,commands.command(act).keys)
+    mem_copy_bytes(&t.text[i][0],text,str_len(text)+1)
+}
+// Undo of "Restore all": what was chosen comes back, unless something newer has these keys.
+fn again(t: *Table, before: *const Table) {
+    for i in 0..COUNT {
+        if !before.chosen[i] || t.chosen[i] { continue }
+        var taken = false
+        for k in 0..COUNT { if t.chosen[k] && before.text[i][0] != 0 && str_equal(&t.text[k][0],&before.text[i][0]) { taken = true } }
+        if !taken { t.chosen[i] = true; t.text[i] = before.text[i] }
+    }
+}
+
+// ---- The file ----
+
+// What this entry says, or false when it is nothing that we can use.
+fn entry(n: *const json.Node, act: *commands.Do, k: *Keys) -> bool {
+    var c: commands.Command
+    if !commands.named(n.name,&c) || !can(c.act) || n.kind != json.Kind.Text { return false }
+    *act = c.act
+    *k = Keys {}
+    if n.text.len == 0 { return true }
+    let r = read(n.text)
+    *k = heard(r.sym,r.mods)
+    return k.sym != 0 && refused(*k) == null
+}
+fn load(t: *Table, object: *const json.Node) {
+    *t = Table {}
+    if object == null || object.kind != json.Kind.Object { return }
+    var n = object.first
+    while n != null {
+        var act: commands.Do
+        var k: Keys
+        if entry(n,&act,&k) {
+            var text: [TEXT]u8
+            let _ = write(k,text[..])
+            // Written twice by hand: the first one has them.
+            for i in 0..COUNT { if i != act as i64 && t.chosen[i] && str_equal(&t.text[i][0],&text[0]) { text[0] = 0 } }
+            choose(t,act,&text[0])
+        }
+        n = n.next
+    }
+}
+// `old` is what the file had: what we do not understand goes back into it.
+fn save(t: *const Table, old: *const json.Node, out: *room.Bytes, name: []const u8) {
+    if old != null && old.kind != json.Kind.Object && !any(t) { json.put_node(out,name,old); return }
+    json.open(out,name,'{')
+    for i in 0..COUNT { if t.chosen[i] { json.put_text(out,all(commands.command(i as commands.Do).name),all(&t.text[i][0])) } }
+    if old != null && old.kind == json.Kind.Object {
+        var n = old.first
+        while n != null {
+            var act: commands.Do
+            var k: Keys
+            var c: commands.Command
+            if !entry(n,&act,&k) && !(commands.named(n.name,&c) && t.chosen[c.act as i64]) { json.put_node(out,n.name,n) }
+            n = n.next
+        }
+    }
+    json.close(out,'}')
+}
+fn any(t: *const Table) -> bool { for c in t.chosen { if c { return true } }; return false }
