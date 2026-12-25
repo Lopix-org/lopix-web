@@ -1,0 +1,63 @@
+// Starting, failing and starting again, with small scripts in the place of the engine.
+import std.io
+import std.mem
+import std.os
+import std.process
+import engine.hub as hub
+import protocol.stamp as stamp
+
+fn write(path: *const u8, text: *const u8, mode: i64) -> bool {
+    let f = os_open(path,OS_O_WRONLY_CREAT_TRUNC,mode)
+    if f < 0 { return false }
+    let end = io_write_all(f,text,str_len(text))
+    os_close(f)
+    return end == 0
+}
+// The next free number tells whether something was left open.
+fn next_file() -> i64 {
+    let f = os_open("/dev/null",OS_O_RDONLY,0)
+    if f >= 0 { os_close(f) }
+    return f
+}
+fn expect(h: *hub.Hub, script: *const u8, want: hub.Begin) -> bool {
+    if !write("libexec/ladybird-hub",script,493) { return false }
+    let s = hub.Setup { engine:".",profile:"/p/a" }
+    let ok = hub.start(h,&s) && !hub.start(h,&s) && hub.begin(h) == want
+    hub.stop(h)
+    if !ok { io_print("not as expected: "); io_println(script) }
+    return ok && h.process == null && h.link.socket == 0
+}
+fn main() -> i64 {
+    var one: hub.Hub
+    var other: hub.Hub
+    @syscall(83,"libexec",448) // mkdir
+    let free = next_file()
+    let nothing = hub.Setup { engine:"/nowhere",profile:"/p/a" }
+    if hub.start(&one,&nothing) { return 1 }
+    hub.stop(&one)
+    if !expect(&one,"#!/bin/sh\nexit 0\n",hub.Begin.InUse) { return 2 }
+    if !expect(&one,"#!/bin/sh\nexit 86\n",hub.Begin.Stuck) { return 3 }
+    if !expect(&one,"#!/bin/sh\nexit 1\n",hub.Begin.Failed) { return 4 }
+    if !expect(&one,"#!/bin/sh\nkill -9 $$\n",hub.Begin.Failed) { return 5 }
+    // The arguments and the environment, as the engine wants them.
+    if !expect(&one,"#!/bin/sh\n[ $# = 3 ] && [ $2 = --ui-pid=$PPID ] && [ $3 = --profile-path=/p/a ] && [ $INHERITED_HANDLES = ipc:socket:0 ] && [ -S /dev/stdin ] && exit 86\n",hub.Begin.Stuck) { return 6 }
+    // Two at once: the end of one does not touch the other.
+    if !write("libexec/ladybird-hub","#!/bin/sh\nread nothing\n",493) { return 7 }
+    let a = hub.Setup { engine:".",profile:"/p/a" }
+    let b = hub.Setup { engine:".",profile:"/p/b" }
+    if !hub.start(&one,&a) || !hub.start(&other,&b) { return 8 }
+    hub.stop(&one)
+    var s: ProcStatus
+    if hub.ended(&other,50,&s) { return 9 }
+    // One that does not end when its socket closes is killed, after five seconds: not tested here.
+    hub.stop(&other)
+    if next_file() != free { io_println("a file was left open"); return 10 }
+    // The version file has to name exactly the engine that our messages were made from.
+    if hub.right_engine(".") || !write("ENGINE",stamp.VERSION,384) || hub.right_engine(".") { return 11 }
+    let f = os_open("ENGINE",OS_O_WRONLY_CREAT_TRUNC,384)
+    if f < 0 { return 12 }
+    let bad = io_write_all(f,stamp.VERSION,str_len(stamp.VERSION)) != 0 || io_write_all(f," ",1) != 0 || io_write_all(f,stamp.FINGERPRINT,str_len(stamp.FINGERPRINT)) != 0 || io_write_all(f,"\n",1) != 0
+    os_close(f)
+    if bad || !hub.right_engine(".") { return 13 }
+    return 0
+}

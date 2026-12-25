@@ -1,6 +1,6 @@
 // The engine's Hub as a running program: start, first answer, a new page, the end.
-import std.env
-import std.fmt
+// Everything about one is in its Hub, so several run side by side, each with its own profile.
+// After stop the same Hub can start again. What it reports to (link.heard, link.to) stays.
 import std.mem
 import std.os
 import std.process
@@ -11,6 +11,8 @@ import protocol.types as t
 import wire.wire as wire
 
 const PATIENCE_MS = 20000
+// A new Hub waits up to 30 seconds for another one that has just started on the same profile.
+const FIRST_PATIENCE_MS = 40000
 // Colours that pages can ask for, as the engine numbers them, and two switches.
 const ROLES = 37
 const THEME_BYTES = 152
@@ -26,15 +28,44 @@ struct Hub {
     link: link.Link, process: *Process, theme: i64,
     pages_processor: bool, scripts: bool,
 }
+// How the first question ended. InUse: another browser has this profile and was asked to
+// open a window, so there is nothing left to do. Stuck: it has the profile and does not answer.
+enum Begin { Ready, InUse, Stuck, Failed }
+const STUCK_STATUS = 86
+// One argument of a program can be 128 KiB, and each byte of the description takes two.
+const INFO_LIMIT = 60000
+const PATH_LIMIT = 4096
+
+// Text for the system, each piece ended by a zero. Too much of it makes it bad.
+struct Words { data: *u8, len: i64, cap: i64, bad: bool }
+fn add(w: *Words, text: *const u8) {
+    let n = str_len(text)
+    if w.data == null || n > w.cap-w.len { w.bad = true; return }
+    mem_copy_bytes(w.data+w.len,text,n)
+    w.len += n
+}
+fn add_byte(w: *Words, b: u8) {
+    if w.data == null || w.len >= w.cap { w.bad = true; return }
+    w.data[w.len] = b
+    w.len += 1
+}
+fn add_number(w: *Words, value: i64) {
+    var digits: [20]u8
+    var n: i64
+    var rest = value
+    while n < 20 { digits[n] = (rest%10+'0' as i64) as u8; n += 1; rest = rest/10; if rest < 1 { break } }
+    for i in 0..n rev { add_byte(w,digits[i]) }
+}
 
 // The engine that these messages belong to? Anything else would be misread.
 fn right_engine(folder: *const u8) -> bool {
-    var path: StrBuf
-    strbuf_init(&path,256)
-    defer strbuf_free(&path)
-    strbuf_push_cstr(&path,folder)
-    strbuf_push_cstr(&path,"/ENGINE")
-    let f = os_open(strbuf_cstr(&path),OS_O_RDONLY,0)
+    var room: [PATH_LIMIT]u8
+    var path = Words { data:&room[0],cap:PATH_LIMIT }
+    add(&path,folder)
+    add(&path,"/ENGINE")
+    add_byte(&path,0)
+    if path.bad { return false }
+    let f = os_open(&room[0],OS_O_RDONLY,0)
     if f < 0 { return false }
     defer os_close(f)
     var text: [128]u8
@@ -48,7 +79,9 @@ fn right_engine(folder: *const u8) -> bool {
     }
     return true
 }
+// False when it cannot run. Call stop then too.
 fn start(h: *Hub, s: *const Setup) -> bool {
+    if h.process != null || h.link.socket > 0 { return false }
     var theirs: i64
     if !link.open(&h.link,&theirs) { return false }
     defer os_close(theirs)
@@ -64,24 +97,37 @@ fn start(h: *Hub, s: *const Setup) -> bool {
     info.prefers_more_contrast = s.more_contrast
     info.presentation_render_node = s.card
     info.presentation_drm_format_modifiers = s.layouts as []u64
-    var words: StrBuf
-    strbuf_init(&words,4096)
-    defer strbuf_free(&words)
-    strbuf_push_cstr(&words,"--ui-info=")
-    if !push_info(&words,&info) { return false }
-    let second = words.len+1
-    strbuf_push_byte(&words,0)
-    strbuf_push_cstr(&words,"--ui-pid=")
-    strbuf_push_i64(&words,@syscall(39))
-    let third = words.len+1
-    strbuf_push_byte(&words,0)
-    strbuf_push_cstr(&words,"--profile-path=")
-    strbuf_push_cstr(&words,s.profile)
-    let fourth = words.len+1
-    strbuf_push_byte(&words,0)
-    strbuf_push_cstr(&words,s.engine)
-    strbuf_push_cstr(&words,"/libexec/ladybird-hub")
-    let base = strbuf_cstr(&words) as *const u8
+    var w: wire.Writer
+    defer wire.writer_free(&w)
+    t.write_UIInfo(&w,&info)
+    let size = w.body.len
+    if w.bad || size < 1 || size > INFO_LIMIT { return false }
+    let cap = size*2+3*PATH_LIMIT
+    let room = wire.grab(cap)
+    if room == null { return false }
+    defer heap_free(room)
+    var words = Words { data:room,cap:cap }
+    add(&words,"--ui-info=")
+    for i in 0..size {
+        let b = w.body.data[i] as i64
+        add_byte(&words,"0123456789abcdef"[b>>4])
+        add_byte(&words,"0123456789abcdef"[b&15])
+    }
+    add_byte(&words,0)
+    let second = words.len
+    add(&words,"--ui-pid=")
+    add_number(&words,@syscall(39))
+    add_byte(&words,0)
+    let third = words.len
+    add(&words,"--profile-path=")
+    add(&words,s.profile)
+    add_byte(&words,0)
+    let fourth = words.len
+    add(&words,s.engine)
+    add(&words,"/libexec/ladybird-hub")
+    add_byte(&words,0)
+    if words.bad { return false }
+    let base = room as *const u8
     let argv = [base+fourth,base,base+second,base+third]
     // The Hub's end of the socket is its standard input, so no other program can inherit it.
     let more = [ProcEnvPair { key:"INHERITED_HANDLES",val:"ipc:socket:0" }]
@@ -91,22 +137,25 @@ fn start(h: *Hub, s: *const Setup) -> bool {
     return h.process != null
 }
 fn none[T]() -> []T { var a: []T; return a }
-fn push_info(o: *StrBuf, info: *const t.UIInfo) -> bool {
-    var w: wire.Writer
-    defer wire.writer_free(&w)
-    t.write_UIInfo(&w,info)
-    if w.bad { return false }
-    for i in 0..w.body.len {
-        let b = w.body.data[i] as i64
-        strbuf_push_byte(o,"0123456789abcdef"[b>>4])
-        strbuf_push_byte(o,"0123456789abcdef"[b&15])
-    }
-    return true
+// The first question. Without an answer the Hub has ended, and its status says why.
+fn begin(h: *Hub) -> Begin {
+    if to_hub.initialize(&h.link.out) && link.ask(&h.link,to_hub.INITIALIZE_ANSWER,read_state,h as *void,FIRST_PATIENCE_MS) { return Begin.Ready }
+    var s: ProcStatus
+    if !ended(h,2000,&s) || !s.exited { return Begin.Failed }
+    if s.exit_code == 0 { return Begin.InUse }
+    if s.exit_code == STUCK_STATUS { return Begin.Stuck }
+    return Begin.Failed
 }
-// The first question. Without an answer the Hub has ended: this profile is open elsewhere.
-fn begin(h: *Hub) -> bool {
-    to_hub.initialize(&h.link.out)
-    return link.ask(&h.link,to_hub.INITIALIZE_ANSWER,read_state,h as *void,PATIENCE_MS)
+// Has the program ended, within this time? Looks again every few milliseconds, only for the
+// first answer and the end: a running Hub that ends closes its socket.
+fn ended(h: *Hub, patience_ms: i64, s: *ProcStatus) -> bool {
+    if h.process == null { return false }
+    let end = os_clock_ns()+patience_ms*1000000
+    loop {
+        if proc_try_wait(h.process,s) != 0 { return true }
+        if os_clock_ns() >= end { return false }
+        os_sleep_ms(5)
+    }
 }
 fn read_state(to: *void, rd: *wire.Reader) -> bool {
     let h = to as *Hub
@@ -150,12 +199,8 @@ fn stop(h: *Hub) {
     link.close(&h.link)
     if h.process != null {
         var s: ProcStatus
-        for i in 0..100 {
-            if proc_try_wait(h.process,&s) > 0 { break }
-            if i == 99 { proc_kill(h.process); let _ = proc_wait(h.process,&s) }
-            os_sleep_ms(50)
-        }
-        proc_close(h.process)
+        if ended(h,5000,&s) { proc_close(h.process) }
+        else { proc_kill(h.process); let _ = proc_wait(h.process,&s) }
     }
     h.process = null
     if h.theme > 0 { os_close(h.theme) }
