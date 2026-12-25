@@ -7,6 +7,7 @@ import std.os
 import std.process
 import std.testing
 import engine.client as client
+import lopix.x11.windows as win
 import sandbox
 import window.desk as desk
 
@@ -129,12 +130,141 @@ fn again() {
     desk.publish("lopix-theme 1 1\nlight=0\nscale=200\n"); os_sleep_ms(900); desk.shot("login-200")
     end(p)
 }
-fn main() -> i64 {
+// ---- What every browser has: make window-essentials ----
+
+const F11 = 0xffc8u64
+fn whole(want: bool, what: *const u8) {
+    for i in 0..300 {
+        var g: win.Geometry
+        if win.geometry(&desk.d,id,&g) == 0 && (g.width as i64 == 1920 && g.height as i64 == 1080) == want { os_sleep_ms(150); check(true,what); return }
+        os_sleep_ms(10)
+    }
+    check(false,what)
+}
+// The dot where a page is green and our buttons are not.
+fn green(px: i64, py: i64, want: bool, what: *const u8) {
+    for i in 0..200 { if (desk.dot(px,py) == 0x00cc00) == want { check(true,what); return }; os_sleep_ms(10) }
+    check(false,what)
+}
+fn full() {
+    desk.key(F11)
+    whole(true,"F11 fills the screen")
+    desk.go(900,600); green(900,30,true,"with nothing but the page"); desk.shot("full")
+    desk.go(900,1); green(900,30,false,"the buttons at the upper edge"); os_sleep_ms(200); desk.shot("full-bar")
+    desk.go(900,600); green(900,30,true,"until the pointer goes")
+    desk.go(1,600); green(100,500,false,"the tabs at the side"); os_sleep_ms(200); desk.shot("full-tabs")
+    desk.go(900,600); green(100,500,true,"until the pointer goes")
+    desk.key(desk.ESCAPE); title("Escape","Escape is the page's"); whole(true,"and ends nothing")
+    // A question needs the address of who asks.
+    desk.click(390,25,1); green(900,30,false,"a question brings the address"); os_sleep_ms(GUARD); desk.shot("full-question")
+    desk.click(FULL_YES,ASK_Y,1); title("permission granted","and can be answered")
+    // The page's own full screen inside it.
+    desk.go(900,600); green(900,30,true,"it goes again")
+    desk.click(280,65,1); title("full","a page fills it by itself"); desk.go(900,1); os_sleep_ms(300)
+    green(900,30,true,"nothing of ours comes above it"); desk.shot("full-own")
+    desk.key(desk.ESCAPE); title("small","Escape ends that"); whole(true,"and the window is as it was before")
+    desk.key(F11); whole(false,"F11 ends it")
+    // From a window, and a message of the page that has to be read.
+    thing(10); title("full","from the window"); whole(true,"on the whole screen")
+    desk.key(desk.ESCAPE); title("small","and back"); whole(false,"to the window")
+    thing(10); title("full","once more"); whole(true,"full again")
+    desk.click(60,25,1); whole(false,"a question ends it"); os_sleep_ms(GUARD); desk.shot("full-ended"); desk.key(desk.ENTER)
+    // The page hears of its size after the message.
+    title("small","and is seen")
+}
+const FULL_YES = 414
+const ASK_Y = 140
+fn fresh() {
+    address("127.0.0.1:8080/fresh"); title("Any","a page")
+    desk.key(0xffc2); os_sleep_ms(500)
+    address(PLAY); title("Play","another one")
+    address("127.0.0.1:8080/fresh"); title("Any","from anywhere")
+    desk.both('r'); title("Fresh","Ctrl+Shift+R asks the website itself")
+    address(PLAY); title("Play","another one")
+    address("127.0.0.1:8080/fresh"); os_sleep_ms(400)
+    desk.with(desk.CTRL,'t'); os_sleep_ms(200); desk.line("127.0.0.1:8080/play.html"); title("Play","a tab")
+}
+fn source() {
+    desk.with(desk.CTRL,'u'); title("Source of http://127.0.0.1:8080/play.html","the source in a tab"); os_sleep_ms(500); desk.shot("source")
+    desk.with(desk.CTRL,'r'); os_sleep_ms(600); title("Source of http://127.0.0.1:8080/play.html","a reload keeps it"); desk.shot("source-again")
+    address(PLAY); title("Play","a website after it")
+    desk.with(desk.ALT,0xff51); title("Source of http://127.0.0.1:8080/play.html","and the way back"); os_sleep_ms(300); desk.shot("source-back")
+    desk.with(desk.CTRL,'w'); title("Play","the page itself")
+}
+// The newest picture in the folder: how large it is.
+fn picture_of(wide: *i64, high: *i64) -> bool {
+    let d = fs_dir_open("/tmp/home/Downloads")
+    if d == null { return false }
+    defer fs_dir_close(d)
+    var e: FsDirEntry
+    var found = false
+    while fs_dir_next(d,&e) {
+        let n = e.name_len
+        if n < 10 || mem_cmp_bytes(&e.name[0],"Play 20",7) != 0 || !str_equal(&e.name[n-4],".png") { continue }
+        var path: [300]u8
+        mem_copy_bytes(&path[0],"/tmp/home/Downloads/",20)
+        mem_copy_bytes(&path[20],&e.name[0],n+1)
+        let f = os_open(&path[0],OS_O_RDONLY,0)
+        var b: [24]u8
+        let got = os_read(f,&b[0],24)
+        os_close(f)
+        if got != 24 || b[1] != 'P' { continue }
+        let h = b[22] as i64*256+b[23] as i64
+        if h > *high { *high = h; *wide = b[18] as i64*256+b[19] as i64 }
+        found = true
+        count_of += 1
+    }
+    return found
+}
+var count_of: i64
+fn photo(name: *const u8, many: i64) {
+    address(name)
+    for i in 0..500 { count_of = 0; var w: i64; var h: i64; picture_of(&w,&h); if count_of >= many { check(w > 1000 && h > 700,"a picture of the page"); return }; os_sleep_ms(10) }
+    check(false,"a picture in the folder")
+}
+fn photos() {
+    photo("picture of the visible part",1); os_sleep_ms(300); desk.shot("picture")
+    os_sleep_ms(1100)
+    photo("page.picture_all",2)
+}
+fn menus() {
+    desk.with(desk.CTRL,'t'); os_sleep_ms(200); desk.line("127.0.0.1:8080/a.html"); title("Local page","a tab")
+    desk.with(desk.CTRL,'w'); title("Play","closed"); os_sleep_ms(200)
+    // A click with Shift on the button.
+    address("127.0.0.1:8080/fresh?2"); title("Any","a page")
+    desk.go(left+126,top+24); desk.hold(desk.SHIFT,1); desk.click(left+126,top+24,1); os_sleep_ms(200); desk.hold(desk.SHIFT,0)
+    title("Fresh","Shift and the button")
+    desk.click(left+1634,top+24,1); os_sleep_ms(300); desk.shot("menu")
+    // Down to Recently closed, which is the fifth.
+    for i in 0..5 { desk.key(0xff54) }
+    desk.key(0xff53); os_sleep_ms(300); desk.shot("menu-closed")
+    desk.key(desk.ENTER); title("Local page","one comes back alone")
+}
+fn essentials(part: *const u8) {
+    let screen = str_equal(part,"--full")
+    let p = start(PLAY)
+    title("Play","the page"); os_sleep_ms(500)
+    if str_equal(part,"--source") { fresh(); source(); end(p); return }
+    if screen { full() } else { photos(); menus() }
+    desk.publish("lopix-theme 1 1\nlight=1\n"); os_sleep_ms(500)
+    if screen { full_light() } else {
+        desk.with(desk.CTRL,'w'); os_sleep_ms(300)
+        address("page.picture"); os_sleep_ms(1200); desk.shot("picture-light")
+        desk.click(left+1634,top+24,1); os_sleep_ms(300); desk.shot("menu-light"); desk.key(desk.ESCAPE)
+    }
+    end(p)
+}
+fn full_light() {
+    desk.key(F11); whole(true,"in light"); desk.go(900,1); os_sleep_ms(400); desk.shot("full-bar-light"); desk.go(1,600); os_sleep_ms(700); desk.go(1,601); os_sleep_ms(300); desk.shot("full-tabs-light")
+    desk.key(F11); whole(false,"and back")
+}
+fn main(argc: i64, argv: **u8) -> i64 {
     sandbox.only()
     let _ = fs_mkdir_p("/tmp/home/.local/share/applications",0x1C0)
     put("/tmp/home/.local/share/applications/test-call.desktop","[Desktop Entry]\nType=Application\nName=Telephone\nExec=/usr/bin/touch /tmp/home/called %u\nMimeType=x-scheme-handler/tel;\n")
     put("/tmp/home/mimeapps.list","[Default Applications]\nx-scheme-handler/tel=test-call.desktop\n[Added Associations]\nx-scheme-handler/tel=test-call.desktop\n")
     if !client.serve() || !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
+    if argc > 1 { essentials(argv[1]); desk.close(); return test_finish() }
     let p = start(PLAY)
     title("Play","the page")
     os_sleep_ms(500)

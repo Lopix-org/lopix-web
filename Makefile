@@ -28,7 +28,7 @@ ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind 
 SUITE = --ro-bind $(abspath $(BUILD)) /suite
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --setenv LOPIX_WEB_ENGINE /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-sound window-notices window-extensions window-popup window-drag window-look look-pages window-pages site-window install install-web install-engine window-installed
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-sound window-notices window-extensions window-popup window-drag window-look look-pages window-pages site-window install install-web install-engine window-installed
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
@@ -213,6 +213,12 @@ window-crash: $(BUILD)/tests/window/crash $(BUILD)/lopix-web
 window-ask: $(BUILD)/tests/window/ask $(BUILD)/lopix-web
 	mkdir -p build/ask
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/ask) /output /usr/bin/timeout -k 3 60 /suite/tests/window/ask
+# Full screen, source, picture of the page, reload and what was closed. Pictures are in build/essentials.
+# Three parts that need nothing of each other: make -j3 window-essentials
+window-essentials: essentials/full essentials/source essentials/tools
+essentials/%: $(BUILD)/tests/window/ask $(BUILD)/lopix-web
+	mkdir -p build/$@
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/$@) /output /usr/bin/timeout -k 3 60 /suite/tests/window/ask --$*
 # A page that plays, and what the desktop hears of it on a private bus. Pictures are in build/sound.
 window-sound: $(BUILD)/tests/window/sound $(BUILD)/lopix-web
 	mkdir -p build/sound

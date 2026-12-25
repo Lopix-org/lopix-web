@@ -328,6 +328,12 @@ fn reply(to: i64) {
         return
     }
     if has(&q[0],"GET /slow ") { slow(to); return }
+    // Says whether the browser wanted it from here and not out of any cache.
+    if has(&q[0],"GET /fresh") {
+        send(to,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: max-age=600\r\nConnection: close\r\n\r\n"[..])
+        if has(&q[0],"no-cache") { send(to,"<title>Fresh</title>"[..]) } else { send(to,"<title>Any</title>"[..]) }
+        return
+    }
     var path: [64]u8
     mem_copy_bytes(&path[0],"/pages/",7)
     // As a proxy it is asked for "http://any.name/page": then it is every website. `from` is behind that "/".

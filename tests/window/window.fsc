@@ -41,6 +41,7 @@ import window.page_new as page_new
 import window.keep as keep
 import window.menus as menus
 import window.side as side
+import window.suggestions as suggestions
 import window.top as top
 import wire.wire as wire
 
@@ -114,9 +115,10 @@ fn on_call(to: *void, number: i32, rd: *wire.Reader) {
     }
     if str_equal(name,"view_commit_text_from_input_method") { let _ = wire.get[u64](rd); word("text "); for c in wire.get_wide(rd) { let one = [c,0u8]; word(&one[0]) }; word("; "); return }
     if str_equal(name,"view_set_system_theme") { themes += 1; return }
-    for want in ["destroy_view","view_load","view_reload"] {
+    for want in ["destroy_view","view_load","view_reload","view_get_source","view_take_and_save_screenshot"] {
         if !str_equal(want,name) { continue }
         word(want); word(" "); num(wire.get[u64](rd))
+        if str_equal(want,"view_reload") && wire.get[u8](rd) == t.BypassCache.Yes as u8 { word(" all") }
         word("; ")
     }
 }
@@ -168,6 +170,7 @@ fn act(kind: kit.ActionKind, id: i64, row: i64) {
     let f = front()
     let a = kit.Action { kind:kind,id:id,row:row,key:kit.key(id,max_i64(1,row)) }
     frame.act(f as *void,f.w,&a)
+    kit.refresh(f.w)
 }
 fn pump() {
     for i in 0..4 { browser.pump(b); link.flush(&fake); while link.receive(&fake) {} }
@@ -621,6 +624,162 @@ fn dragged() {
     told("text words; ","and gets it")
     close()
 }
+// What every browser has: full screen, source, a picture of the page, commands by their name,
+// and what was closed.
+fn essentials() {
+    let w = open()
+    pump()
+    let f = front()
+    frame.go(f,"https://northridge.example/"[..],0)
+    pump()
+    let view_of = browser.page_of(f).view
+    state(1,"https://northridge.example/","The hut",false,false)
+    pump()
+    log_len = 0
+    let first = browser.tab_of(f).node.id
+    // By name, as the menu writes it and as the settings do.
+    for name in ["reload without cache","page.reload_all"] {
+        trial.key(w,'l',CTRL)
+        trial.type_text(w,name[..str_len(name)])
+        pump()
+        test_expect(f.list.chosen == 1 && f.ask.rows[0] <= suggestions.COMMAND,name)
+        act(kit.ActionKind.Pick,frame.Id.Address,1)
+        test_expect(words.same(told_text(),"view_reload 1 all; "[..]),"a command by its name")
+    }
+    // A part of the name offers it, and Enter still searches.
+    trial.key(w,'l',CTRL)
+    trial.type_text(w,"full scr"[..])
+    pump()
+    test_expect(f.ask.rows[0] == suggestions.COMMAND-commands.Do.FullScreen as i64 && f.list.chosen == 2,"a part of a name offers it")
+    picture("web-typing-command")
+    frame.leave_address(f)
+    pump()
+    full(w)
+    // Source
+    own_commands.run(f,commands.Do.Source,0)
+    told("view_get_source 1; ","its source")
+    in_tab(50,1)
+    let x = browser.tab_of(f)
+    same(words.read(&x.face.address),"view-source:https://northridge.example/","an address that says what it is")
+    same(words.read(&x.face.title),"Source of https://northridge.example/","and a title")
+    state(50,"about:srcdoc","about:srcdoc",false,false)
+    pump()
+    same(words.read(&x.face.address),"view-source:https://northridge.example/","the engine's own address is not shown")
+    test_expect(!own_commands.possible(f,commands.Do.Bookmark,0) && !own_commands.possible(f,commands.Do.Source,0),"what makes no sense there is off")
+    let tabs = count()
+    let bad = ev.Opened { from:view_of,address:"view-source:https://bank.example/"[..],front:true }
+    join.on_opened(&b.seats[0] as *void,&bad)
+    browser.settle(b)
+    in_tab(51,1)
+    test_expect(count() == tabs+1 && !join.is_source(browser.tab_of(f)),"no website opens one")
+    let _ = edit.choose(&b.m,f.window,first)
+    browser.settle(b)
+    pump()
+    log_len = 0
+    // Picture
+    mem_copy_bytes(&b.downloads[0],"/tmp",5)
+    let _ = pages.set_title(&b.m,browser.tab_of(f).face.node.id,"Huts/Trails: all"[..])
+    own_commands.run(f,commands.Do.PictureAll,0)
+    told("view_take_and_save_screenshot 1; ","a picture of the page")
+    var q = say("app_ask_user_for_download_path",7)
+    wire.put_text(q,"/tmp/screenshot-2026-12-25-13-05-09.png"[..])
+    let _ = wire.end(&fake.out)
+    pump()
+    test_expect(b.asks.waiting.count == 0 && !b.asks.choosing,"nobody is asked for a place")
+    let path = room.all(&b.capture.path)
+    same(path[..max_i64(1,path.len)-1],"/tmp/Huts-Trails_ all 2026-12-25 13-05-09.png","a name that can be read")
+    wire.begin(&fake.out,from_hub.SIDE,number_of("app_display_download_confirmation_dialog"))
+    wire.put_text(&fake.out,"Screenshot"[..])
+    wire.put_text(&fake.out,"/tmp/x.png"[..])
+    let _ = wire.end(&fake.out)
+    pump()
+    let line = trial.message(w)
+    test_expect(line != null && str_equal(line,"Huts-Trails_ all 2026-12-25 13-05-09.png is saved"),"and a notice")
+    // Another download with such a name is asked for as always.
+    q = say("app_ask_user_for_download_path",8)
+    wire.put_text(q,"/tmp/screenshot-2026-12-25-13-05-09.png"[..])
+    let _ = wire.end(&fake.out)
+    pump()
+    test_expect(b.asks.waiting.count == 1,"only our own picture has its place")
+    // Recently closed
+    let left = count()
+    let other = edit.open_tab(&b.m,edit.Open { window:f.window,address:"https://huts.example/"[..],background:true })
+    let _ = edit.close_tab(&b.m,other)
+    let _ = edit.close_tab(&b.m,edit.open_tab(&b.m,edit.Open { window:f.window,address:"https://weather.example/"[..],background:true }))
+    browser.settle(b)
+    pump()
+    var gone: [8]page_new.Gone
+    test_expect(page_new.closed(b,gone[..],true) >= 2 && gone[1].tab != null && gone[1].tab.node.id == other,"the last ones, newest first")
+    trial.click(w,frame.Id.More,1)
+    picture("web-app-menu-closed")
+    test_expect(trial.choose(w,frame.Id.ClosedMenu as i64,1) && trial.choose(w,frame.Id.Closed as i64,gone[1].step as i64),"one of them")
+    pump()
+    test_expect(count() == left+1 && browser.tab_of(f).node.id == other,"comes back alone")
+    // Windows without a display are not opened by the kit.
+    b.opened = false
+    let second = edit.new_window(&b.m,false)
+    let _ = edit.open_tab(&b.m,edit.Open { window:second,address:"https://huts.example/2"[..] })
+    test_expect(edit.close_window(&b.m,second) && page_new.closed(b,gone[..],true) > 0 && gone[0].window && gone[0].count == 1,"a window is in the list, too")
+    let newest = gone[0].step
+    let hidden = edit.new_window(&b.m,true)
+    let _ = edit.close_tab(&b.m,edit.open_tab(&b.m,edit.Open { window:hidden,address:"https://secret.example/"[..] }))
+    test_expect(page_new.closed(b,gone[..],true) > 0 && gone[0].step == newest,"nothing of a private window is")
+    test_expect(edit.close_window(&b.m,hidden) && page_new.closed(b,gone[..],true) > 0 && gone[0].step == newest,"nor the window itself")
+    browser.settle(b)
+    b.opened = true
+    close()
+}
+fn told_text() -> []const u8 { pump(); let n = log_len; log_len = 0; return (&log[0] as *const u8)[..n] }
+fn in_tab(id: u64, from: u64) {
+    let q = say("app_open_view_in_new_tab",id)
+    wire.put(q,true)
+    wire.put(q,from)
+    wire.put(q,t.IsPrivate.No as u8)
+    wire.put(q,t.ActivateTab.Yes as i32)
+    let _ = wire.end(&fake.out)
+    pump()
+}
+fn full(w: *kit.Window) {
+    let f = front()
+    let p = f.placed
+    own_commands.run(f,commands.Do.FullScreen,0)
+    pump()
+    test_expect(kit.is_full_screen(w) && !f.out && !kit.has(w,frame.Id.More) && !kit.has(w,frame.Id.Tabs),"only the page")
+    test_expect(f.page_view.w == w.area.w && f.page_view.h == w.area.h,"on the whole screen")
+    let up = kit.AreaEvent { kind:kit.AreaKind.Move }
+    frame.at_top(null,w,&up)
+    pump()
+    test_expect(f.out && kit.has(w,frame.Id.More),"the pointer at the upper edge brings the buttons")
+    picture("web-full-bar")
+    act(kit.ActionKind.Press,frame.Id.Edge,0)
+    pump()
+    test_expect(!f.out && kit.has(w,frame.Id.Tabs),"at the side the tabs")
+    picture("web-full-tabs")
+    act(kit.ActionKind.Escape,frame.Id.Peek,1)
+    pump()
+    test_expect(!kit.has(w,frame.Id.Tabs),"until it goes away")
+    trial.key(w,'l',CTRL)
+    pump()
+    test_expect(f.out && f.editing,"who types sees the address")
+    act(kit.ActionKind.Escape,frame.Id.TopPeek,1)
+    pump()
+    test_expect(f.out && f.editing,"also without the pointer")
+    picture("web-full-typing")
+    frame.leave_address(f)
+    // A video inside it, and back to what was before.
+    test_expect(page.begin_full(f,p),"a page asks for itself")
+    pump()
+    test_expect(!f.out && !kit.has(w,frame.Id.TopEdge),"nothing of ours above it")
+    page.end_full(f)
+    pump()
+    test_expect(kit.is_full_screen(w) && kit.has(w,frame.Id.TopEdge),"the window stays full")
+    test_expect(own_commands.reserved(f,0xffc8,0) && !kit.is_full_screen(w),"F11 ends it, whatever the page wants")
+    test_expect(page.begin_full(f,p) && kit.is_full_screen(w),"from a window")
+    page.end_full(f)
+    pump()
+    test_expect(!kit.is_full_screen(w) && kit.has(w,frame.Id.More),"back to the window")
+    log_len = 0
+}
 
 fn main(argc: i64, argv: **u8) -> i64 {
     look_of(argc,argv)
@@ -634,5 +793,6 @@ fn main(argc: i64, argv: **u8) -> i64 {
     lost()
     close()
     dragged()
+    essentials()
     return test_finish()
 }
