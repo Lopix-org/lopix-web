@@ -77,6 +77,8 @@ fn load(page: []const u8) {
     client.add(&a,page)
     client.load(&c,&a.data[0])
 }
+// What the table does not promise is looked for as well, but not as long.
+fn hope(r: *const Row, c: u8, long: i64) -> i64 { if room.find_byte(field(r,Is.Found),c) >= 0 { return long }; return long/3 }
 // The words of the column "do". The last one is repeated until the title of the page is right.
 fn act(r: *const Row, word: []const u8) {
     var rest = word
@@ -104,7 +106,7 @@ fn purpose(r: *const Row) -> bool {
     var last = "page"[..]
     while rest.len > 0 { last = cut(&rest,' '); act(r,last) }
     let want = field(r,Is.Want)
-    let end = os_clock_ns()+9000000000
+    let end = os_clock_ns()+hope(r,'w',9000)*1000000
     loop {
         for i in 0..100 {
             if room.same(c.title.data[..c.title.len],want) { return true }
@@ -116,10 +118,10 @@ fn purpose(r: *const Row) -> bool {
 }
 // A click before the extension has started is lost, so it is repeated.
 fn open_popup(r: *const Row) -> bool {
-    for i in 0..5 {
+    for i in 0..hope(r,'p',6) {
         extensions.click(&c.e,home,field(r,Is.Id))
         if client.until(&c,popup_drawn,1500) { return true }
-        if c.popup != 0 { return client.until(&c,popup_drawn,6000) }
+        if c.popup != 0 { return client.until(&c,popup_drawn,hope(r,'p',6000)) }
     }
     return false
 }

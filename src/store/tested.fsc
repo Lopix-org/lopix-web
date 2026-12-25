@@ -1,5 +1,6 @@
 // The extensions that we tried ourselves with this engine, by the ID of the store. "Works" in
-// the store comes only from here. makes the list longer.
+// the store comes only from here, and only where its purpose was seen: tests/store/shop.fsc
+// compares this with tests/engine/tried.tsv, which `make tried` proves.
 import std.mem
 import data.room as room
 import store.shop as shop
@@ -8,14 +9,51 @@ const ENGINE = "2026.52.0"
 // The Firefox that this engine says it is, for the versions that an extension names.
 const FIREFOX = "162.0"
 
-struct Row { id: *const u8, works: bool }
-fn of(id: []const u8) -> shop.Tested {
-    // Both with `make extension`: Dark Reader 4.9.138 and Behind The Overlay 0.2.1.
-    let rows = [Row { id:"addon@darkreader.org",works:true },Row { id:"jid1-Y3WfE7td45aWDw@jetpack",works:true }]
-    for &r in rows {
-        if !room.same(id,r.id[..str_len(r.id)]) { continue }
-        if r.works { return shop.Tested.Works }
-        return shop.Tested.Fails
-    }
-    return shop.Tested.No
+// `why` stands below the label. With "Works" it would say what does not.
+struct Row { id: *const u8, how: shop.Tested, why: *const u8 }
+const INSTALLS = "It installs and opens. Whether it does its work can only be seen on the real internet, where nobody has tried it yet."
+const COUNT = 36
+// Without `id` when we did not try it.
+fn row(id: []const u8) -> Row {
+    let rows: [COUNT]Row = [
+        Row { id:"jid1-Y3WfE7td45aWDw@jetpack",how:shop.Tested.Works }, // behind_the_overlay 0.2.1
+        Row { id:"{9350bc42-47fb-4598-ae0f-825e3dd9ceba}",how:shop.Tested.Works }, // absolute-enable-right-click 1.3.9resigned1
+        Row { id:"adguardadblocker@adguard.com",how:shop.Tested.Works }, // adguard-adblocker 5.6.4.15
+        Row { id:"addon@darkreader.org",how:shop.Tested.Works }, // darkreader 4.9.138
+        Row { id:"{e4a8a97b-f2ed-450b-b12d-ee082ba24781}",how:shop.Tested.Works }, // greasemonkey 4.14
+        Row { id:"{73a6fe31-595d-460b-a920-fcc0f8843232}",how:shop.Tested.Works }, // noscript 13.6.40
+        Row { id:"jid1-MnnxcxisBPnSXQ@jetpack",how:shop.Tested.Works }, // privacy-badger17 2026.9.15
+        Row { id:"{7a7a4a92-a2a0-41d1-9fd7-1e92480d612d}",how:shop.Tested.Works }, // styl-us 2.4.20
+        Row { id:"firefox@tampermonkey.net",how:shop.Tested.Works }, // tampermonkey 5.5.1
+        Row { id:"tranquility@ushnisha.com",how:shop.Tested.Works }, // tranquility-1 3.0.26
+        Row { id:"uBlock0@raymondhill.net",how:shop.Tested.Works }, // ublock-origin 1.78.2
+        Row { id:"video-bg-play@timdream.org",how:shop.Tested.Works }, // video-background-play-fix 1.8.1
+        Row { id:"{7be2ba16-0f1e-4d93-9ebc-5164397477a9}",how:shop.Tested.Works }, // videospeed 0.6.3.3
+        Row { id:"{d7742d87-e61d-4b78-b8a1-b469842139fa}",how:shop.Tested.Works }, // vimium-ff 2.4.2
+        Row { id:"{aecec67f-0d10-4fa7-b7c7-609a2db280cf}",how:shop.Tested.Works }, // violentmonkey 2.50.0
+        Row { id:"jid1-BoFifL9Vbdl2zQ@jetpack",how:shop.Tested.Fails,why:"The engine does not load the copies of files that it puts in the place of those from the internet." }, // decentraleyes 3.0.3
+        Row { id:"FirefoxColor@mozilla.com",how:shop.Tested.Fails,why:"Extensions cannot change the colours of Lopix Web." }, // firefox-color 2.1.7
+        Row { id:"@testpilot-containers",how:shop.Tested.Fails,why:"The engine has no containers for extensions." }, // multi-account-containers 8.4.1
+        Row { id:"treestyletab@piro.sakura.ne.jp",how:shop.Tested.Fails,why:"It shows its tabs in a sidebar of the browser, and extensions have none in Lopix Web." }, // tree-style-tab 4.5.3
+        Row { id:"{d634138d-c276-4fc8-924b-40a0ea21d284}",how:shop.Tested.No,why:INSTALLS }, // 1password-x-password-manager 8.12.50.20
+        Row { id:"{d10d0bf8-f5b5-c8b4-a8b2-2b9879e08c5d}",how:shop.Tested.No,why:INSTALLS }, // adblock-plus 4.56.1
+        Row { id:"{446900e4-71c2-419f-a6a7-df9c091e268b}",how:shop.Tested.No,why:INSTALLS }, // bitwarden-password-manager 2026.11.2
+        Row { id:"{74145f27-f039-47ce-a470-a662b129930a}",how:shop.Tested.No,why:INSTALLS }, // clearurls 1.28.0
+        Row { id:"CookieAutoDelete@kennydo.com",how:shop.Tested.No,why:INSTALLS }, // cookie-autodelete 3.8.2
+        Row { id:"jid1-ZAdIEUB7XOzOJw@jetpack",how:shop.Tested.No,why:INSTALLS }, // duckduckgo-for-firefox 2026.12.4
+        Row { id:"enhancerforyoutube@maximerf.addons.mozilla.org",how:shop.Tested.No,why:INSTALLS }, // enhancer-for-youtube 2.0.136.1
+        Row { id:"{a9c2ad37-e940-4892-8dce-cd73c6cbbc0c}",how:shop.Tested.No,why:INSTALLS }, // feedbroreader 4.16.3
+        Row { id:"firefox@ghostery.com",how:shop.Tested.No,why:INSTALLS }, // ghostery 10.6.18
+        Row { id:"keepassxc-browser@keepassxc.org",how:shop.Tested.No,why:INSTALLS }, // keepassxc-browser 1.10.5.1
+        Row { id:"78272b6fa58f4a1abaac99321d503a20@proton.me",how:shop.Tested.No,why:INSTALLS }, // proton-pass 1.46.0
+        Row { id:"{ddc62400-f22d-4dd3-8b4a-05837de53c2e}",how:shop.Tested.No,why:INSTALLS }, // read-aloud 1.86.1
+        Row { id:"{762f9885-5a13-4abd-9c77-433dcd38b8fd}",how:shop.Tested.No,why:INSTALLS }, // return-youtube-dislikes 4.1.7
+        Row { id:"{2e5ff8c8-32fe-46d0-9fc8-6b8986621f3c}",how:shop.Tested.No,why:INSTALLS }, // search_by_image 8.5.3
+        Row { id:"sponsorBlocker@ajay.app",how:shop.Tested.No,why:INSTALLS }, // sponsorblock 6.1.7
+        Row { id:"{b9db16a4-6edc-47ec-a1f4-b86292ed211d}",how:shop.Tested.No,why:INSTALLS }, // video-downloadhelper 10.7.27.2
+        Row { id:"myallychou@gmail.com",how:shop.Tested.No,why:INSTALLS }, // youtube-recommended-videos 1.6.9
+    ]
+    for r in rows { if room.same(id,r.id[..str_len(r.id)]) { return r } }
+    return Row { how:shop.Tested.No }
 }
+fn of(id: []const u8) -> shop.Tested { let r = row(id); return r.how }
