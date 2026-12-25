@@ -1,0 +1,144 @@
+// What other programs drop on a window: files and text on a page, addresses on the tabs and on the
+// bar of bookmarks. The kit says what is above the window, input.drag what a page may know of it.
+import std.math
+import std.mem
+import core.edit as edit
+import data.address as address
+import data.bookmarks as bookmarks
+import data.room as room
+import engine.events as ev
+import engine.files as files
+import engine.input as input
+import lopix.app.kit as kit
+import lopix.app.parts as parts
+import lopix.ui.layout
+import window.browser as browser
+import window.frame as frame
+import window.join as join
+import window.keep as keep
+import window.top as top
+
+// Lines of a text that are looked at for an address.
+const LINES = 20
+// The kit does not say when a drag leaves, so we look.
+const LOOK_MS = 200
+
+fn on_page(w: *kit.Window) { let d = kit.Drops { files:true,text:true,over:over }; kit.takes(w,frame.Id.Page as i64,&d) }
+fn on_links(w: *kit.Window, id: frame.Id) { let d = kit.Drops { text:true }; kit.takes(w,id as i64,&d) }
+
+// ---- Above a page ----
+
+// The engine does not tell whether the page wants it, so the pointer says yes for every page.
+fn over(data: *void, w: *kit.Window, a: *const kit.DropAt) -> kit.DropKind {
+    let f = data as *browser.Frame
+    let p = page_of(f)
+    if p == null { return kit.DropKind.None }
+    if !a.files { leave(f); return kit.DropKind.Copy }
+    send(p,w,ev.DragStep.Over,a.x,a.y,(null as *const []const u8)[..0])
+    if !f.dragged { f.dragged = true; let _ = kit.after(w,frame.Id.Drag as i64,LOOK_MS) }
+    return kit.DropKind.Copy
+}
+fn page_of(f: *browser.Frame) -> *browser.Page {
+    let p = f.placed
+    if p == null || p.frame != f || p.blank || p.about.crashed || !join.runs(p.seat) { return null }
+    return p
+}
+// `x` and `y` are units of the window from the corner of the page.
+fn send(p: *browser.Page, w: *kit.Window, step: ev.DragStep, x: i64, y: i64, list: []const []const u8) -> bool {
+    let k = w.view.percent
+    let c = w.native.client
+    var d = ev.Drag { step:step,x:(x*k/100) as i32,y:(y*k/100) as i32,files:list }
+    let part = parts.of(w,kit.key(frame.Id.Page as i64,1))
+    if part != null { d.screen_x = (c.x+part.box.device.x) as i32+d.x; d.screen_y = (c.y+part.box.device.y) as i32+d.y }
+    let ok = input.drag(p.seat.e,p.view,&d)
+    browser.wake(p.seat.of)
+    return ok
+}
+fn look(f: *browser.Frame) {
+    if !f.dragged { return }
+    let g = &f.w.guest
+    if g.held.on && g.spot.at.id == frame.Id.Page { let _ = kit.after(f.w,frame.Id.Drag as i64,LOOK_MS); return }
+    leave(f)
+}
+// Another page may be in front by now, so all of this window hear it.
+fn leave(f: *browser.Frame) {
+    if !f.dragged { return }
+    f.dragged = false
+    var p = f.of.pages
+    while p != null { if p.frame == f && join.runs(p.seat) { send(p,f.w,ev.DragStep.Leave,0,0,(null as *const []const u8)[..0]) }; p = p.next }
+}
+
+// ---- The drop ----
+
+fn dropped(f: *browser.Frame, a: *const kit.Action) {
+    var why = "Only the address of a website can be put here"
+    var ok = false
+    if a.id == frame.Id.Page {
+        let p = page_of(f)
+        if p != null && a.files.len > 0 { ok = give(f,p,a); why = "Only files can be put here, no folders" }
+        // The engine takes no text at a place, only where the caret is.
+        else if p != null && p.about.typing { p.touched = true; input.commit(p.seat.e,p.view,a.text); browser.wake(f.of); ok = true }
+        else { ok = open(f,a.text) }
+    }
+    if a.id == frame.Id.Tabs { ok = open(f,a.text) }
+    if a.id == frame.Id.Links || a.id == frame.Id.Bar { ok = mark(f,a) }
+    if !ok { kit.refuse_drop(f.w); let _ = kit.notice(f.w,frame.Id.Message as i64,why,null) }
+}
+fn give(f: *browser.Frame, p: *browser.Page, a: *const kit.Action) -> bool {
+    var list: [files.MOST][]const u8
+    let n = min_i64(files.MOST,a.files.len)
+    for i in 0..n { list[i] = a.files[i][..str_len(a.files[i])] }
+    f.dragged = false
+    p.touched = true
+    return send(p,f.w,ev.DragStep.Drop,a.x,a.y,list[..n])
+}
+// The next address in these lines, or nothing. Words are not searched for, and nothing from outside
+// leads to a page of ours or of the engine.
+fn next(r: *room.Room, rest: *[]const u8, left: *i64) -> []const u8 {
+    while (*rest).len > 0 && *left > 0 {
+        *left -= 1
+        var n = room.find_byte(*rest,'\n')
+        if n < 0 { n = (*rest).len }
+        let d = address.decide(r,(*rest)[..n],""[..],""[..])
+        *rest = (*rest)[min_i64((*rest).len,n+1)..]
+        let p = address.split(d.address)
+        if d.meaning == address.Meaning.Address && (p.web || address.like(p.scheme,"file"[..])) { return d.address }
+    }
+    return ""[..]
+}
+fn open(f: *browser.Frame, text: []const u8) -> bool {
+    var r: room.Room
+    defer room.empty(&r)
+    var rest = text
+    var left = LINES
+    var any = false
+    loop {
+        let to = next(&r,&rest,&left)
+        if to.len == 0 { break }
+        if !any { frame.stop_editing(f) }
+        if edit.open_tab(&f.of.m,edit.Open { window:f.window,address:to,background:any }) != 0 { any = true }
+    }
+    return any
+}
+// Into the folder below the pointer, or before the bookmark there, else at the end.
+fn mark(f: *browser.Frame, a: *const kit.Action) -> bool {
+    let b = f.of
+    var into = bookmarks.BAR
+    var before: i64
+    var at: *bookmarks.Node
+    // The kit says no row for these buttons, but their key has it.
+    if a.id == frame.Id.Links { at = top.nth(f,a.key.object) }
+    if at != null { if at.folder { into = at.id } else { before = at.id } }
+    var r: room.Room
+    defer room.empty(&r)
+    var rest = a.text
+    var left = LINES
+    var any = false
+    loop {
+        let to = next(&r,&rest,&left)
+        if to.len == 0 { break }
+        if bookmarks.has(&b.bookmarks,to) != null || bookmarks.add(&b.bookmarks,into,before,address.show(&r,to).text,to,browser.now()) != 0 { any = true }
+    }
+    if any { keep.save_marks(b); browser.refresh(b) }
+    return any
+}

@@ -31,6 +31,7 @@ import protocol.types as t
 import sandbox
 import window.browser as browser
 import window.commands as own_commands
+import window.drag as drag
 import window.frame as frame
 import window.trouble as trouble
 import window.icons as pictures
@@ -98,6 +99,20 @@ fn on_call(to: *void, number: i32, rd: *wire.Reader) {
     if more != null && more(name,rd) { return }
     if str_equal(name,"update_settings") { let _ = wire.get[u64](rd); room.add(&update,wire.get_text(rd)); return }
     if str_equal(name,"view_enqueue_key_event") { let _ = wire.get[u64](rd); asked = wire.get[u64](rd); return }
+    // What a page may know of it: 0 begins, 1 moves, 2 ends, 3 drops, with the names of the files.
+    if str_equal(name,"view_enqueue_drag_event") {
+        var d: t.DragEvent
+        let _ = wire.get[u64](rd); let _ = wire.get[u64](rd)
+        t.read_DragEvent(rd,&d)
+        word("drag "); num(d.type_ as u64)
+        for &x in d.files {
+            word(" ["); for c in x.name { let one = [c,0u8]; word(&one[0]) }; word("]")
+            if x.content.which == 0 { word("+"); os_close(x.content.file) }
+        }
+        word("; ")
+        return
+    }
+    if str_equal(name,"view_commit_text_from_input_method") { let _ = wire.get[u64](rd); word("text "); for c in wire.get_wide(rd) { let one = [c,0u8]; word(&one[0]) }; word("; "); return }
     if str_equal(name,"view_set_system_theme") { themes += 1; return }
     for want in ["destroy_view","view_load","view_reload"] {
         if !str_equal(want,name) { continue }
@@ -549,6 +564,64 @@ fn look_of(argc: i64, argv: **u8) {
     }
     test_expect(resolve(Appearance { scale:scale,light:light,reduced_motion:true },&style.theme),"theme")
 }
+// What comes from other programs.
+fn dragged() {
+    let none = (null as **const u8)[..0]
+    let w = open()
+    pump()
+    let f = front()
+    frame.go(f,"https://northridge.example/"[..],0)
+    state(1,"https://northridge.example/","North Ridge",false,false)
+    pump()
+    log_len = 0
+    let tabs = count()
+    let first = browser.tab_of(f).node.id
+    test_expect(trial.drop(w,frame.Id.Tabs as i64,1,none,"https://hut.example/a\r\nnot an address\nhttps://weather.example/"[..],kit.DropKind.Copy) && count() == tabs+2,"addresses on the tabs open one each")
+    pump()
+    same(words.read(&browser.tab_of(f).face.address),"https://hut.example/a","the first is in front")
+    for bad in ["two words","about:settings","javascript:alert(1)","data:text/html,x","about:history",""] {
+        test_expect(!trial.drop(w,frame.Id.Tabs as i64,1,none,bad[..str_len(bad)],kit.DropKind.Copy),bad)
+    }
+    test_expect(count() == tabs+2,"nothing else opens a tab")
+    let bar = bookmarks.get(&b.bookmarks,bookmarks.BAR)
+    test_expect(bar != null,"a bar")
+    if bar == null { return }
+    // Those of the design are still there.
+    while bar.first != null && bookmarks.remove(&b.bookmarks,bar.first.id) {}
+    browser.refresh(b)
+    pump()
+    test_expect(bar.first == null && trial.drop(w,frame.Id.Bar as i64,1,none,"https://hut.example/"[..],kit.DropKind.Copy) && bar.first != null,"an address on the empty bar is a bookmark")
+    let trips = bookmarks.add(&b.bookmarks,bookmarks.BAR,0,"Trips"[..],""[..],1)
+    browser.refresh(b)
+    pump()
+    test_expect(trial.drop(w,frame.Id.Links as i64,1,none,"https://outpost.example/"[..],kit.DropKind.Copy) && bar.first != null,"one on a bookmark")
+    if bar.first != null { same(bar.first.text.address,"https://outpost.example/","comes before it") }
+    test_expect(trial.drop(w,frame.Id.Links as i64,3,none,"https://weather.example/"[..],kit.DropKind.Copy) && bookmarks.get(&b.bookmarks,trips).first != null,"one on a folder goes into it")
+
+    // The page of the first tab, with files above it.
+    act(kit.ActionKind.Press,frame.Id.Tabs,first as i64)
+    pump()
+    log_len = 0
+    test_expect(f.placed != null,"its page")
+    if f.placed == null { return }
+    test_expect(trial.hold(w,w.native.client.w/2,w.native.client.h/2,true,1) == kit.DropKind.Copy,"files may come")
+    test_expect(f.dragged,"and we look whether they leave")
+    drag.look(f)
+    told("drag 0 []; drag 1; drag 1; drag 2; ","above it the page meets one file without a name")
+    let paths = ["/tmp/home/one.txt","/tmp/home","/nowhere"]
+    let one = os_open(paths[0],OS_O_WRONLY_CREAT_TRUNC,384)
+    os_close(one)
+    test_expect(trial.drop(w,frame.Id.Page as i64,1,paths[..],""[..],kit.DropKind.Copy),"the drop")
+    told("drag 0 []; drag 1; drag 2; drag 0 [one.txt]+; drag 1; drag 3; ","only then it hears the names, and only of plain files")
+    test_expect(!trial.drop(w,frame.Id.Page as i64,1,paths[1..2],""[..],kit.DropKind.Copy),"a folder is refused")
+    told("drag 0 []; drag 1; drag 2; ","and the page hears nothing of it")
+    test_expect(!trial.drop(w,frame.Id.Page as i64,1,none,"words"[..],kit.DropKind.Copy),"no field has the caret for a text")
+    f.placed.about.typing = true
+    test_expect(trial.drop(w,frame.Id.Page as i64,1,none,"words"[..],kit.DropKind.Copy),"now one has")
+    told("text words; ","and gets it")
+    close()
+}
+
 fn main(argc: i64, argv: **u8) -> i64 {
     look_of(argc,argv)
     first_start()
@@ -560,5 +633,6 @@ fn main(argc: i64, argv: **u8) -> i64 {
     again()
     lost()
     close()
+    dragged()
     return test_finish()
 }

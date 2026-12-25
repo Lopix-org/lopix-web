@@ -14,6 +14,7 @@ import engine.pictures as pictures
 import engine.view as view
 import engine.windows as reports
 import lopix.app.kit as kit
+import lopix.extras as extras
 import window.asks as asks
 import window.addons as addons
 import window.browser as browser
@@ -25,6 +26,7 @@ import window.icons as icons
 import window.keep as keep
 import window.loads as loads
 import window.menus as menus
+import window.outside as outside
 import window.own_pages as own_pages
 import window.page_settings as page_settings
 import window.page as page
@@ -121,6 +123,7 @@ fn tidy(s: *browser.Seat) {
     drop_pages(s)
     waiting.drop_seat(&b.asks.waiting,s.number)
     loads.drop_seat(&b.loads,s.number)
+    extras.gone(&b.extras,s.number)
     pages.engine_lost(&b.m,s.number)
     trouble.count(s)
     // Nobody could leave the full screen of a page that is gone.
@@ -150,7 +153,7 @@ fn events(s: *browser.Seat) -> ev.Events {
     return ev.Events { to:s as *void,stage:on_stage,page:on_page,icon:on_icon,opened:on_opened,wanted:on_wanted,found:on_found,
         history:on_history,visited:on_visited,buffer:popup.on_buffer,buffer_gone:popup.on_buffer_gone,picture:popup.on_picture,
         unused_key:popup.on_unused_key,buttons:buttons.on_buttons,button_menu:buttons.on_button_menu,shortcuts:buttons.on_shortcuts,popup:popup.on_popup,question:asks.on_question,question_gone:asks.on_question_gone,menu:menus.on_menu,
-        download:downloads.on_download,window:wishes.on_window,copied:on_copied,paste:on_paste,notice:asks.on_notice,message:on_message,program:asks.on_program }
+        download:downloads.on_download,window:wishes.on_window,copied:on_copied,paste:on_paste,notice:asks.on_notice,media:outside.on_media,message:on_message,program:asks.on_program }
 }
 fn on_stage(to: *void, stage: ev.Stage) { let s = to as *browser.Seat; s.stage = stage; if stage == ev.Stage.Ready { page_settings.tell(s.of,s) }; browser.refresh(s.of) }
 
@@ -206,6 +209,7 @@ fn leave_engine(b: *browser.Browser, number: u64) {
     drop_pages(s)
     waiting.drop_seat(&b.asks.waiting,number)
     loads.drop_seat(&b.loads,number)
+    extras.gone(&b.extras,number)
     heap_free(s.e as *u8)
     *s = browser.Seat { of:b }
     browser.watch(b)
@@ -330,7 +334,7 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
             if !about.loading && p.frame != null && p.frame.placed == p && p.frame.finding { commands.look_for(p.frame) }
         }
         ev.Change.Moves => { let _ = pages.set_history(m,p.id,about.back,about.forward) }
-        ev.Change.Sound => { let _ = pages.set_sound(m,p.id,about.sound) }
+        ev.Change.Sound => { if about.sound && !p.private { own.heard = p.tab }; let _ = pages.set_sound(m,p.id,about.sound) }
         ev.Change.Zoom => { let _ = edit.set_zoom(m,p.tab,(about.zoom*100.0+0.5) as i64) }
         ev.Change.Crashed => { if about.crashed { let _ = pages.set_crashed(m,p.id) }; page.heard(p,what) }
         // Only an extension or the engine can want this: the tab shall be seen.

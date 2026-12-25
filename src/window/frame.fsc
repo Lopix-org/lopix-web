@@ -41,11 +41,13 @@ import window.browser as browser
 import window.buttons as buttons
 import window.commands as own_commands
 import window.downloads as downloads
+import window.drag as drag
 import window.install as install
 import window.icons as pictures
 import window.join as join
 import window.keep as keep
 import window.menus as menus
+import window.outside as outside
 import window.own as own
 import window.own_pages as own_pages
 import window.page as page
@@ -62,14 +64,14 @@ import window.trouble as trouble
 import window.worker as worker
 
 // Everything in the window has a number. A command of core stands at COMMANDS plus its own.
-enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Mark, Find, FindPanel, FindNext, FindBack, FindEnd,
+enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Bar, Mark, Find, FindPanel, FindNext, FindBack, FindEnd,
     Name, NamePanel, NameText, Choice, Separate, Cancel, Done,
     ZoomMenu, SpaceMenu, ToSpace, Title, TitleMenu, PageMenu, Tabs, Space, NewSpace, Edge, Peek, Split, Link,
     Page, Again, Shut, Text,
     AskPanel, AskNo, AskYes, AskAlways, AskQuiet, AskName, AskSecret, AskHex, AskColour, AskText, AskScroll, AskSpot, AskList, AskFile, AskTurn, AskClose,
     Site, SitePanel, SiteCamera, SitePlace, SiteMicrophone, SiteNotices, SiteChoice,
     LoadsPanel, LoadsFolder, Load, LoadShow, LoadStop, LoadGo, LoadForget,
-    FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Engine }
+    FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Drag, Outside, Engine }
 const COMMANDS = 1000
 const WIDTH = 1280
 const HEIGHT = 800
@@ -77,7 +79,7 @@ const HEIGHT = 800
 const HOME_ICON = icons.Icon.Home as i64
 const SITE_ICON = icons.Icon.Browser as i64
 const SPACE_ICONS: [9]icons.Icon = [icons.Icon.Camera,icons.Icon.Home,icons.Icon.Briefcase,icons.Icon.Mountain,icons.Icon.Book,icons.Icon.Music,icons.Icon.Heart,icons.Icon.Star,icons.Icon.Code]
-const ABOUT = "Lopix Web 0.1, with the engine of Ladybird"
+const VERSION = "0.1"
 const BAR = 36
 // Below this height the page needs the room of the bookmarks more.
 const LOW = 480
@@ -98,7 +100,7 @@ fn view(data: *void, w: *kit.Window) {
     join.follow_look(f.of)
     if browser.window_of(f) == null { own.place(f,w.area); return }
     let p = f.placed
-    if kit.is_full_screen(w) && p != null && !p.blank && p.frame == f && own_pages.shown(f) == own_pages.Kind.None { measure(f,w.area); kit.stage(w,Id.Page as i64,w.area,&p.stage); return }
+    if kit.is_full_screen(w) && p != null && !p.blank && p.frame == f && own_pages.shown(f) == own_pages.Kind.None { measure(f,w.area); kit.stage(w,Id.Page as i64,w.area,&p.stage); drag.on_page(w); return }
     let t = browser.tab_of(f)
     top.retitle(f,t)
     own_commands.place(w)
@@ -156,7 +158,7 @@ fn content(f: *browser.Frame, t: *model.Tab, box: Box) {
     measure(f,b)
     if own_pages.place(f,b) { return }
     let p = f.placed
-    if p != null && !p.blank && p.frame == f && !p.about.crashed { kit.stage(w,Id.Page as i64,b,&p.stage) } else { own.place(f,b) }
+    if p != null && !p.blank && p.frame == f && !p.about.crashed { kit.stage(w,Id.Page as i64,b,&p.stage); drag.on_page(w) } else { own.place(f,b) }
 }
 // Where a link leads, at the lower edge of the page and never below the pointer.
 fn link(f: *browser.Frame, page: Box) {
@@ -233,10 +235,11 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         }
         kit.ActionKind.Context => { if a.id == Id.Tabs { side.context(f,a.row) } }
         kit.ActionKind.Move => { side.move(f,&a.move) }
+        kit.ActionKind.Drop => { drag.dropped(f,a) }
         kit.ActionKind.Open => { top.open_word(f,a.text) }
         kit.ActionKind.Paste => { if a.id == Id.Clipboard { pasted(b,a.text) }; if a.id == Id.AskSecret { secret.pasted(w,a.id,a.text) } }
         kit.ActionKind.File => { if a.id == Id.AskFile { asks.file_chosen(b,a) } }
-        kit.ActionKind.Ready => { if a.id >= Id.Engine { browser.pump(b); return } }
+        kit.ActionKind.Ready => { if a.id == Id.Outside { outside.round(b) }; if a.id >= Id.Engine { browser.pump(b); return } }
         kit.ActionKind.Timer => { timer(f,a.id); return }
         kit.ActionKind.Message => { if a.id == Id.Found { found(b) }; return }
         kit.ActionKind.Undo => { own_commands.undo(f) }
@@ -276,9 +279,11 @@ fn timer(f: *browser.Frame, id: i64) {
         Id.Begin => { browser.start(b) }
         Id.Pump => { browser.pump(b) }
         Id.Due,Id.Hold => { browser.settle(b) }
+        Id.Outside => { outside.round(b); browser.settle(b) }
         Id.Save => { keep.save(b) }
         Id.AskTurn => { asks.turned_away(f); browser.settle(b) }
         Id.AskClose => { asks.close_late(b); browser.settle(b) }
+        Id.Drag => { drag.look(f) }
         Id.Steady => { worker.steady(&b.worker); keep.again(b) }
         _ => {}
     }

@@ -1,0 +1,49 @@
+// Files dragged into a page of the real engine: what the page learns, and when.
+//   drag ENGINE
+import std.io
+import std.mem
+import std.testing
+import engine.client as client
+import engine.engine as engine
+import engine.events as ev
+import engine.input as input
+import engine.view as view
+import sandbox
+
+const WAIT = 5000
+var c: client.Client
+fn step(what: ev.DragStep, x: i32, y: i32) {
+    let files = ["/nowhere"[..],"/pages"[..],"/tmp/a.txt"[..],"/tmp/ü.txt"[..]]
+    let d = ev.Drag { step:what,x:x,y:y,files:files[..] }
+    input.drag(&c.e,c.view,&d)
+}
+fn title(want: *const u8, what: *const u8) { test_expect(client.wait_title(&c,want,WAIT),what) }
+fn typing(x: *client.Client) -> bool { return x.page.typing }
+fn main(argc: i64, argv: **u8) -> i64 {
+    sandbox.only()
+    if argc < 2 || !client.serve() { return 2 }
+    client.write("/tmp/a.txt","one"); client.write("/tmp/ü.txt","two")
+    if client.begin(&c,argv[1],"/tmp/profile") != ev.Stage.Ready || !client.open_view(&c) { return 1 }
+    defer client.stop(&c)
+    test_expect(client.title_is(&c,"http://127.0.0.1:8080/drop.html","Drop",WAIT),"a page")
+    step(ev.DragStep.Over,450,100)
+    step(ev.DragStep.Over,100,100)
+    title("enter file::undefined/","above the page there is one file, without name and kind")
+    step(ev.DragStep.Leave,0,0)
+    title("enter file::undefined/ leave","and it leaves")
+    step(ev.DragStep.Over,100,100)
+    step(ev.DragStep.Drop,100,100)
+    title("drop a.txt=one,ü.txt=two","a drop brings the plain files with their contents")
+    // The engine tells nobody that this place takes nothing. The field after it shows that the page never heard.
+    step(ev.DragStep.Over,450,100)
+    step(ev.DragStep.Drop,450,100)
+    let m = ev.Mouse { press:ev.Press.Down,x:100,y:420,button:1,clicks:1 }
+    input.mouse(&c.e,c.view,&m)
+    let u = ev.Mouse { press:ev.Press.Up,x:100,y:420,button:1,clicks:1 }
+    input.mouse(&c.e,c.view,&u)
+    test_expect(client.until(&c,typing,WAIT) && str_equal(&c.title.data[0],"drop a.txt=one,ü.txt=two"),"a drop beside it does nothing, and the mouse works again")
+    view.focus(&c.e,c.view,false)
+    input.commit(&c.e,c.view,"text"[..])
+    title("field text","a text goes to the caret, also while another program is in front")
+    return test_finish()
+}

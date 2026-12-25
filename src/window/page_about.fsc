@@ -1,0 +1,54 @@
+// The page about the browser itself: what it is, which engine it has, and whose work is in it.
+// The licence of Lopix Web is not decided yet, so nothing here speaks of it.
+import std.math
+import core.edit as edit
+import engine.hub as hub
+import lopix.access.bridge as at
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.draw.canvas
+import lopix.theme.metrics
+import lopix.ui.layout
+import lopix.ui.push_button
+import window.browser as browser
+import window.frame as frame
+import window.own as own
+import window.page_settings as rows
+
+enum Id { Scroll = 2600, Licences, Engine, Said }
+const WIDE = 740
+const NAME = "Lopix Web"
+// Pages of the engine, which has them inside. No network is needed for the first one.
+const LICENCES = "about:licenses"
+const LADYBIRD = "https://ladybird.org/"
+
+fn enter(f: *browser.Frame) -> i64 { return Id.Licences as i64 }
+fn place(f: *browser.Frame, box: Box) {
+    let w = f.w
+    kit.drawing(w,box,own.draw_ground,null)
+    let wide = min_i64(WIDE,box.w-32)
+    if wide < 120 { return }
+    // The height is known only after the rows were placed, so it is that of the last time.
+    let inside = kit.begin_scroll(w,Id.Scroll as i64,box,NAME,f.about_high,&f.about_offset)
+    var r = leading_part(w.view,inside,(inside.w-wide)/2,inside.y,wide,inside.h).logical
+    let head = Box { x:r.x,y:r.y+26,w:wide,h:32 }
+    kit.drawing(w,head,rows.draw_title,NAME as *void)
+    layouts.speak(w,Id.Said as i64,1,at.NativeRole.Heading,NAME,head)
+    kit.cut_top(w,&r,76)
+    let _ = rows.row(f,&r,2,"Version",frame.VERSION,0)
+    button(f,&r,Id.Engine,"Engine",layouts.join(w,"Ladybird ",hub.version()),"Website")
+    let _ = rows.row(f,&r,4,"Based on Ladybird","Lopix Web is not an official product of Ladybird. Their engine is an early version: do not use it for banking.",0)
+    button(f,&r,Id.Licences,"Licences","Of the engine and everything that comes with it","Show")
+    kit.end_scroll(w)
+    let high = r.y-inside.y+24
+    if high != f.about_high { f.about_high = high; kit.refresh(w) }
+}
+fn button(f: *browser.Frame, r: *Box, id: Id, name: *const u8, note: *const u8, says: *const u8) {
+    let p = PushButton { name:says }
+    kit.button(f.w,id as i64,rows.row(f,r,id as i64,name,note,kit.button_width(f.w,p)),p,null)
+}
+fn act(f: *browser.Frame, a: *const kit.Action) {
+    if a.kind != kit.ActionKind.Press { return }
+    if a.id == Id.Licences { let _ = edit.open_tab(&f.of.m,edit.Open { window:f.window,address:LICENCES[..],beside:true }) }
+    if a.id == Id.Engine { let _ = edit.open_tab(&f.of.m,edit.Open { window:f.window,address:LADYBIRD[..],beside:true }) }
+}

@@ -1,0 +1,120 @@
+// Files and links of another program, dropped on the browser with the real engine. The other
+// program is this one, with the messages of XDND. Pictures go to /output. make window-drag
+import std.io
+import std.mem
+import std.os
+import std.process
+import std.testing
+import engine.client as client
+import lopix.platform.drag_source
+import lopix.x11.core as x
+import lopix.x11.events as ev
+import lopix.x11.properties as prop
+import lopix.x11.xdnd as dnd
+import sandbox
+import window.desk as desk
+
+const PAGE = "127.0.0.1:8080/drop.html"
+var s: DragSource
+var left: i64
+var top: i64
+var id: u32
+var bad: bool
+var ended: bool
+
+fn check(ok: bool, what: *const u8) {
+    if bad { return }
+    test_expect(ok,what)
+    if ok { io_print("ok    "); io_println(what) } else { bad = true; desk.shot("fault") }
+}
+fn title(want: *const u8, what: *const u8) { if !bad { check(desk.titled(id,want),what) } }
+
+// ---- The other program ----
+
+// Answers what the browser asks, for this long or until the drop is over.
+fn serve(ms: i64) {
+    let end = drag_now()+ms
+    ended = false
+    while drag_now() < end && !ended {
+        var e: ev.Event
+        while ev.next(&desk.d,false,&e) > 0 { if drag_source_event(&s,&e) == DragNews.Ended { ended = true } }
+        os_sleep_ms(5)
+    }
+}
+// XDND wants the time of the server, which comes with a change of our own window.
+fn time() -> u32 {
+    prop.put8(&desk.d,s.window,prop.atom(&desk.d,"WM_NAME"[..]),31,"x"[..])
+    var e: ev.Event
+    while ev.next(&desk.d,true,&e) > 0 { if e.kind == 28 && e.window == s.window { return e.time } }
+    return 0
+}
+fn take(uris: *const u8, text: *const u8) {
+    let p = &s.protocol
+    var list: [2]dnd.Entry
+    var n: i64
+    if uris != null { list[n] = dnd.Entry { target:p.uri,data:uris as *u8,len:str_len(uris) }; n += 1 }
+    if text != null { list[n] = dnd.Entry { target:p.utf8,data:text as *u8,len:str_len(text) }; n += 1 }
+    drag_source_give(&s,list[..n],time())
+}
+// Whether the browser would take it here.
+fn over(px: i64, py: i64) -> bool {
+    if bad { return false }
+    let found = drag_source_find(&s,left+px,top+py,0)
+    let _ = drag_source_over(&s,&found,left+px,top+py,DRAG_COPY)
+    serve(150)
+    return drag_source_taken(&s)
+}
+// True when the browser says that it has it.
+fn drop() -> bool {
+    if bad || !drag_source_drop(&s) { return false }
+    serve(3000)
+    return drag_source_outcome(&s) == DRAG_COPY
+}
+
+// ---- What is dragged where ----
+
+fn use() {
+    let args = ["/suite/lopix-web",PAGE]
+    let p = proc_spawn(args[..],null)
+    if p == null { return }
+    id = desk.window(1)
+    check(id != 0 && desk.active(id) && desk.place(id,130,74,1660,918),"a window")
+    desk.origin(id,&left,&top)
+    title("Drop","a page")
+    let mine = x.window(&desk.d,desk.d.screen.root,0,0,1,1,0,ev.PROPERTY,true)
+    check(mine != 0 && drag_source_open(&s,&desk.d,mine),"another program")
+    os_sleep_ms(300)
+
+    take("file:///tmp/one.txt\r\nfile:///tmp/two%20words.txt\r\n","/tmp/one.txt\n/tmp/two words.txt")
+    check(over(400,200),"files above the page")
+    title("enter file::undefined/","the page meets one file without a name"); desk.shot("over")
+    drag_source_leave(&s)
+    title("enter file::undefined/ leave","and hears that they have left")
+    take("file:///tmp/one.txt\r\nfile:///tmp/two%20words.txt\r\n",null)
+    check(over(400,200) && drop(),"the drop")
+    title("drop one.txt=1,two words.txt=2","the files arrive"); desk.shot("files")
+
+    take("https://hut.example/\r\n","https://hut.example/")
+    check(over(130,600),"a link above the tabs"); desk.shot("link-over")
+    take(null,"127.0.0.1:8080/a.html")
+    check(over(130,600) && drop(),"one is dropped")
+    title("Local page","and opens in a tab"); desk.shot("link-tab")
+    take("https://hut.example/\r\n","https://hut.example/")
+    check(over(700,56),"a link above the empty bookmarks"); desk.shot("bookmark-over")
+    check(drop(),"is taken"); os_sleep_ms(300); desk.shot("bookmark")
+    take(null,"just words")
+    check(over(130,600) && !drop(),"words are not"); os_sleep_ms(300); desk.shot("words")
+    drag_source_close(&s)
+    desk.ask_to_close(id)
+    check(desk.ended(p),"it ends")
+    proc_close(p)
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    sandbox.only()
+    if !client.serve() { return 1 }
+    client.write("/tmp/one.txt","1"); client.write("/tmp/two words.txt","2")
+    if !desk.open() { io_eprintln("no desktop"); return 1 }
+    use()
+    desk.close()
+    return test_finish()
+}

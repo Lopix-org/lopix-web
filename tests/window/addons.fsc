@@ -6,6 +6,7 @@ import std.mem
 import std.os
 import std.testing
 import data.room as room
+import lopix.app.input as input
 import lopix.app.kit as kit
 import lopix.app.trial as trial
 import lopix.theme.index
@@ -44,6 +45,11 @@ fn heard(name: *const u8, rd: *wire.Reader) -> bool {
         if !str_equal(v,name) { continue }
         play.word(name); play.word(" "); play.num(wire.get[u64](rd))
         if str_equal(name,"view_confirm_closed") && wire.get_bool(rd) { play.word(" yes") }
+        play.word("; "); return true
+    }
+    if str_equal(name,"view_select_dropdown_closed") {
+        play.word(name); play.word(" "); play.num(wire.get[u64](rd)); let _ = wire.get[u64](rd)
+        if wire.get_bool(rd) { play.word(" "); play.num(wire.get[u32](rd) as u64) } else { play.word(" none") }
         play.word("; "); return true
     }
     if str_equal(name,"extension_popup_dismissed") { play.word("dismissed "); play.num(wire.get[u64](rd)); play.word("; "); return true }
@@ -228,6 +234,48 @@ fn beside() {
     let _ = trial.key(f.w,'w',play.CTRL)
     play.pump(); play.log_len = 0
 }
+// The list of a field in a small page.
+fn list(key: u64) {
+    let w = play.say("view_request_select_dropdown",90)
+    let k = play.scale as i32
+    wire.put(w,key)
+    wire.put(w,20*k/100); wire.put(w,60*k/100); wire.put(w,150*k/100); wire.put(w,24*k/100); wire.put(w,16.0f32)
+    let names = ["Every website","Only this one","Not here","Never"]
+    var some = [t.SelectItemOption { id:23,label:"Never"[..] }]
+    wire.put(w,5u32)
+    for i, n in names[..3] { let s = t.SelectItem { which:0,option:t.SelectItemOption { id:i as u32+20,label:text(n),selected:i == 1,disabled:i == 2 } }; t.write_SelectItem(w,&s) }
+    let line = t.SelectItem { which:2 }
+    t.write_SelectItem(w,&line)
+    let s = t.SelectItem { which:1,group:t.SelectItemOptionGroup { label:"More"[..],items:some[..] } }
+    t.write_SelectItem(w,&s)
+    end(); play.pump()
+    // Our timer, which opens it below the field once that is placed.
+    popup.unfold(play.front())
+    play.pump()
+}
+fn listed() -> bool { return play.front().w.popup.kind == input.PopupKind.Combo }
+fn lists() {
+    let w = play.front().w
+    play.log_len = 0
+    list(5)
+    test_expect(listed() && is_open(addons.Id.PopupPanel),"the list of a field opens above the small page")
+    play.picture("ext-popup-list")
+    let _ = trial.key(w,0xff54,0)
+    play.told("","an arrow only moves, from the chosen row")
+    let _ = trial.key(w,0xff0d,0)
+    play.pump()
+    play.told("view_select_dropdown_closed 90 23; ","Enter takes the row, past those that cannot be chosen")
+    test_expect(!listed() && is_open(addons.Id.PopupPanel) && kit.focused(w) == addons.Id.Popup,"and the keyboard is back in the small page")
+    list(6)
+    let _ = trial.key(w,play.ESCAPE,0)
+    play.pump()
+    play.told("view_select_dropdown_closed 90 none; ","Escape is no choice")
+    test_expect(!listed() && is_open(addons.Id.PopupPanel),"and closes only the list")
+    list(7)
+    play.say("view_close_select_dropdown",90); end(); play.pump()
+    play.told("","the page took it back")
+    test_expect(!listed() && is_open(addons.Id.PopupPanel),"so it goes")
+}
 fn small_page() {
     let f = play.front()
     let w = &play.fake.out
@@ -275,6 +323,7 @@ fn small_page() {
     play.told("view_alert_closed 90; view_confirm_closed 90; view_file_picker_closed 90; ","what a small page asks is answered with no")
     test_expect(trial.message(f.w) != null && str_equal(trial.message(f.w),"Quiet Blocker asked something that cannot be shown here"),"and it says whose it was")
     test_expect(is_open(addons.Id.PopupPanel) && kit.has(f.w,frame.Id.AskYes) == false,"it stays open, and no website seems to ask")
+    lists()
     let _ = trial.key(f.w,play.ESCAPE,0)
     // The kit closes the panel, and our timer sees that a moment later.
     popup.closed(f)

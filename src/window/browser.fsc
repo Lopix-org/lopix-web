@@ -20,6 +20,7 @@ import lopix.app.drops as drops
 import lopix.app.kit as kit
 import lopix.app.stage as stages
 import lopix.app.tab_list
+import lopix.extras as extras
 import lopix.ui.fields
 import window.addons as addons
 import window.asks as asks
@@ -31,6 +32,7 @@ import window.keep as keep
 import window.frame as frame
 import window.loads as loads
 import window.menus as menus
+import window.outside as outside
 import window.own_pages as own_pages
 import window.page as page
 import window.page_bookmarks as page_bookmarks
@@ -57,6 +59,8 @@ struct Seat {
     of: *Browser, used: bool, number: u64, e: *engine.Engine, stage: ev.Stage,
     // How often it ended by itself, when the last time, and that it was soon after the one before.
     ends: i64, ended_at: i64, again: bool,
+    // The last tab that made a sound, no private one.
+    heard: u64,
 }
 // One loaded page: its number in core, its view in the engine, and its place in the window.
 struct Page {
@@ -84,7 +88,7 @@ struct Frame {
     // The page: the one on the screen, which may be the one before for a moment.
     placed: *Page, wait_until: i64,
     // The page of ours that has the place of a website, and the control of it that comes first.
-    own: own_pages.Kind, own_first: i64, history: page_history.State, marks: page_bookmarks.State, loaded: page_downloads.State, blank_tab: u64, new_offset: i64, new_about: i64, set: page_settings.State, set_high: i64,
+    own: own_pages.Kind, own_first: i64, history: page_history.State, marks: page_bookmarks.State, loaded: page_downloads.State, blank_tab: u64, new_offset: i64, new_about: i64, set: page_settings.State, set_high: i64, about_high: i64, about_offset: i64,
     // The page Extensions, how many buttons of extensions there is room for, and where the page lies.
     store: *page_store.Store, buttons: i64, list_offset: i64, page_view: Box,
     page_box: Box, percent: i64, link: room.Bytes,
@@ -94,6 +98,8 @@ struct Frame {
     panel: Panel, panel_about: u64, name: FieldState, icon: i64, separate: bool,
     // The last run crashed, and nobody has closed the message about it.
     back: bool,
+    // Files are above a page of it, or were a moment ago.
+    dragged: bool,
     // The step that the message on the screen can undo.
     undo: u64,
     asks: asks.Shown, extras: menus.Extras,
@@ -118,6 +124,8 @@ struct Browser {
     // Grows when something begins that a key pressed before must not end or change: the page lost
     // the keyboard, or something opened above it. A key that a page gives back late has an old one.
     turn: u64,
+    // What the desktop is told.
+    extras: extras.Extras,
     // The page that waits for the clipboard.
     paste_from: *Seat, paste: u64,
 }
@@ -278,6 +286,7 @@ fn settle(b: *Browser) {
     for f in b.frames[..b.frame_count] { own_pages.follow(f) }
     for f in b.frames[..b.frame_count] { asks.follow(f) }
     asks.next_file(b)
+    outside.round(b)
     wake(b)
 }
 // The engines get what was written for them at the end of this round of the window.
@@ -364,6 +373,7 @@ fn open(b: *Browser) -> bool {
 fn start(b: *Browser) {
     if b.opened { return }
     b.opened = true
+    outside.begin(b)
     // Addresses of the command line have come before this.
     for f in b.frames[..b.frame_count] {
         first_tab(f)
@@ -383,6 +393,7 @@ fn start(b: *Browser) {
 fn leave(b: *Browser) {
     if b.ending { return }
     b.ending = true
+    extras.end(&b.extras)
     addons.leave(b)
     worker.stop(&b.worker)
     if b.read { keep.close(b) }

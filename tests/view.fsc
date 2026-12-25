@@ -378,6 +378,17 @@ fn asking() {
     is(&sent,"view_answer 7 5; ","no")
     is(&told,"ask-gone it; ask-gone; committed 1; ","and the window knows")
     test_expect(!questions.answer(&e,question,&yes),"too late")
+    // The engine's own pages have no website. A website cannot have their address, only one like it.
+    state(7,"about:extensions#x","",false)
+    dialog("view_request_confirm","Remove?")
+    pump()
+    test_expect(holds(&told,"ask 1 about:extensions Remove?; ") && questions.answer(&e,question,&yes),"one of the engine's own pages says which")
+    state(7,"about:extensionsofmine","",false)
+    dialog("view_request_confirm","Remove?")
+    pump()
+    test_expect(holds(&told,"ask 1  Remove?; ") && questions.answer(&e,question,&yes),"and nothing else does")
+    pump()
+    sent.len = 0
     dialog("view_request_alert","three")
     pump()
     told.len = 0
