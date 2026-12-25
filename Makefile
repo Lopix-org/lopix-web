@@ -27,7 +27,7 @@ ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind 
 	--ro-bind $(abspath $(BUILD)) /suite
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-crash window-extensions window-look look-pages window-pages site-window
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension tried two store-try lopix-web run window window-crash window-extensions window-look look-pages window-pages site-window
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
@@ -106,11 +106,26 @@ extension: $(BUILD)/tests/engine/extension $(EXTENSIONS)/.ready
 	$(ISOLATE) $(WITH_ENGINE) --ro-bind $(abspath $(EXTENSIONS)) /extensions \
 		/usr/bin/timeout 120 /suite/tests/engine/extension /opt/ladybird /extensions
 $(EXTENSIONS)/.ready: tests/engine/extensions.tsv
+	$(fetch_extensions)
+$(EXTENSIONS)/.tried: tests/engine/tried.tsv
+	$(fetch_extensions)
+# Each file once, with a pause. The table names the checksum.
+define fetch_extensions
 	mkdir -p $(@D)
-	grep -v '^#' $< | while read -r name version licence sum address; do \
-		curl -fsSL --proto =https --max-filesize 4000000 -A Mozilla/5.0 -o $(@D)/$$name.xpi "$$address" && \
-		echo "$$sum  $(@D)/$$name.xpi" | sha256sum -c - || exit 1; done
+	grep -v '^#' $< | while read -r name version licence sum address rest; do file=$(@D)/$$name.xpi; \
+		echo "$$sum  $$file" | sha256sum -c --status - 2>/dev/null && continue; \
+		curl -fsSL --proto =https --max-filesize 30000000 -A extension-fetch -o $$file "$$address" && \
+		echo "$$sum  $$file" | sha256sum -c --quiet - || exit 1; sleep 3; done
 	touch $@
+endef
+# Thirty of the store's most used extensions, three engines at once, in about a minute. No network. What each
+TABLE ?= tests/engine/tried.tsv
+tried: $(BUILD)/tests/engine/tried $(EXTENSIONS)/.tried
+	rm -rf build/tried
+	mkdir -p build/tried
+	$(ISOLATE) $(WITH_ENGINE) --setenv http_proxy http://127.0.0.1:8080 --ro-bind $(abspath $(EXTENSIONS)) /extensions \
+		--ro-bind $(abspath $(TABLE)) /tried.tsv --bind $(abspath build/tried) /output \
+		/usr/bin/timeout -k 3 170 /suite/tests/engine/tried /opt/ladybird /extensions /tried.tsv /output $(ONLY)
 # The real store by hand: a search, an entry, a download. No test uses it.
 store-try: $(BUILD)/tests/store/try $(BUILD)/fetch/lopix-web-fetch
 	$(ISOLATE) --share-net --ro-bind-try /run/systemd/resolve /run/systemd/resolve /usr/bin/timeout 90 /suite/tests/store/try
