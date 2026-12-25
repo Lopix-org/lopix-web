@@ -81,11 +81,11 @@ fn load(page: []const u8) {
 fn act(r: *const Row, word: []const u8) {
     var rest = word
     let what = cut(&rest,':')
-    if room.same(what,"page"[..]) { c.view = home; load(field(r,Is.Page)) }
+    if room.same(what,"page"[..]) { if c.view != home { client.turn(&c,home) }; load(field(r,Is.Page)) }
     if room.same(what,"visit"[..]) { load(rest) }
     if room.same(what,"wait"[..]) { client.until(&c,client.never,number(rest)) }
     // The page that the extension opened by itself.
-    if room.same(what,"other"[..]) && c.last_opened != 0 { c.view = c.last_opened; view.show(&c.e,c.view,true); view.focus(&c.e,c.view,true) }
+    if room.same(what,"other"[..]) && c.last_opened != 0 { client.turn(&c,c.last_opened) }
     if room.same(what,"click"[..]) { press(c.view,rest) }
     if room.same(what,"button"[..]) { extensions.click(&c.e,home,field(r,Is.Id)) }
     if room.same(what,"popup"[..]) { open_popup(r) }
@@ -182,14 +182,14 @@ fn one(r: *const Row, folder: *const u8, extensions_in: *const u8) -> bool {
         shot("page")
         if good { client.add(&found,"w"[..]) }
     }
-    if c.view != home { c.view = home }
+    if c.view != home { client.turn(&c,home) }
     if button {
         let good = popup_drawn(&c) || open_popup(r)
         fact("popup",good)
         // Many fill themselves in two or three steps.
         if good { client.until(&c,client.never,500); save(&c.popup_picture,"popup"); client.add(&found,"p"[..]) }
     }
-    if c.last_opened != 0 && c.last_opened != home { c.view = c.last_opened; view.show(&c.e,c.view,true); client.until(&c,client.never,500); shot("opened") }
+    if c.last_opened != 0 && c.last_opened != home { client.turn(&c,c.last_opened); client.until(&c,client.never,500); shot("opened") }
     if found.len == 0 { client.add(&found,"-"[..]) }
     io_print("found "); io_print(&found.data[0]); io_print(", the table says "); client.say(field(r,Is.Found)); io_println("")
     return room.same(found.data[..found.len],field(r,Is.Found)) && c.e.h.link.damaged == 0 && engine.fd(&c.e) >= 0

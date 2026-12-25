@@ -19,7 +19,7 @@ struct Memory { number: u64, data: *const u8, size: i64, stride: i64 }
 struct Text { data: [400]u8, len: i64 }
 struct Client {
     e: engine.Engine, view: u64, stage: ev.Stage,
-    page: ev.Page, title: Text, address: Text, loaded: i64, begun: i64, windows: i64, opened: i64, last_opened: u64, may_close: i64, stays: i64,
+    page: ev.Page, title: Text, address: Text, loaded: i64, begun: i64, windows: i64, reports: u64, opened: i64, last_opened: u64, may_close: i64, stays: i64,
     // Pictures of `view`
     memory: [BUFFERS]Memory, shown: ev.Picture, frames: i64, icon: i32, visited: i64,
     found: i64, total: i64, selected: Text, steps: [16]i32, step_count: i64, history: [65536]u8, history_len: i64,
@@ -73,6 +73,7 @@ fn on_opened(to: *void, o: *const ev.Opened) {
         c.last_opened = open_one(c)
         if o.start.len > 0 { view.follow(&c.e,c.last_opened,o.start) } else { view.load(&c.e,c.last_opened,o.address) }
     }
+    tell(c,c.last_opened)
 }
 fn on_wanted(to: *void, list: []const []const u8, window: bool, private: bool) { if window { (to as *Client).windows += 1 } }
 fn on_found(to: *void, v: u64, one: i64, total: i64) { let c = to as *Client; c.found = one; c.total = total }
@@ -89,7 +90,6 @@ fn on_history(to: *void, v: u64, s: []const u8) {
 }
 fn on_buffer(to: *void, v: u64, b: *const ev.Buffer) {
     let c = to as *Client
-    if v != c.view && (v != c.popup || v == 0) { return }
     let size = b.stride as i64*b.height as i64
     let p = @syscall(9,0,size,1,1,b.file,0)
     if p < 0 { return }
@@ -101,7 +101,8 @@ fn forget(m: *Memory) { if m.number != 0 { @syscall(11,m.data,m.size) }; m.numbe
 fn on_buffer_gone(to: *void, v: u64, n: u64) { let c = to as *Client; for &m in c.memory { if m.number == n && c.shown.number != n && c.popup_picture.number != n { forget(m) } } }
 fn on_picture(to: *void, v: u64, p: *const ev.Picture) {
     let c = to as *Client
-    if v != c.view && (v != c.popup || v == 0) { return }
+    // Nobody looks at the others, but without the answer they paint no more.
+    if v != c.view && (v != c.popup || v == 0) { pictures.free(&c.e,v,p.number); return }
     var last = &c.shown
     if v == c.popup { last = &c.popup_picture } else { c.frames += 1 }
     if last.number != 0 && last.number != p.number { pictures.free(&c.e,v,last.number) }
@@ -166,6 +167,24 @@ fn on_popup(to: *void, v: u64, owner: u64, what: ev.Popup, width: i32, height: i
     c.popup_height = height
     view.resize(&c.e,v,width,height,1.0)
 }
+// Tabs of other windows, and what else is asked, are only noted as done.
+fn on_window(to: *void, w: *const ev.WindowWish) {
+    let c = to as *Client
+    line(c,"window",w.extension)
+    if w.wish != ev.Wish.NewWindow { windows.done(&c.e,w.number,""[..],0); return }
+    var v = w.view
+    if v == 0 { v = open_one(c); if w.addresses.len > 0 { view.load(&c.e,v,w.addresses[0]) } }
+    c.last_opened = v
+    windows.done(&c.e,w.number,""[..],tell(c,v))
+}
+// A window with this page. Without a report an extension cannot do anything in a page.
+fn tell(c: *Client, v: u64) -> u64 {
+    let tabs = [v]
+    c.reports += 1
+    let w = windows.Window { key:c.reports,views:tabs[..],focused:true,bounds:ev.Rect { width:WIDTH,height:HEIGHT } }
+    windows.report(&c.e,&w)
+    return c.reports
+}
 fn on_program(to: *void, s: []const u8) { keep(&(to as *Client).program,s) }
 fn on_message(to: *void, title: []const u8, s: []const u8) {
     let c = to as *Client
@@ -180,7 +199,7 @@ fn begin(c: *Client, folder: *const u8, profile: *const u8) -> ev.Stage {
     let on = ev.Events {
         to:c as *void,stage:on_stage,page:on_page,icon:on_icon,opened:on_opened,wanted:on_wanted,found:on_found,selected:on_selected,entries:on_entries,
         history:on_history,buffer:on_buffer,buffer_gone:on_buffer_gone,picture:on_picture,question:on_question,question_gone:on_question_gone,menu:on_menu,
-        download:on_download,unused_key:on_key,copied:on_copied,buttons:on_buttons,popup:on_popup,message:on_message,program:on_program,visited:on_visited,
+        download:on_download,unused_key:on_key,copied:on_copied,buttons:on_buttons,popup:on_popup,window:on_window,message:on_message,program:on_program,visited:on_visited,
     }
     let languages = ["en"[..]]
     let s = hub.Setup { engine:folder,profile:profile,languages:languages[..] }
@@ -202,12 +221,20 @@ fn open_view(c: *Client) -> bool {
     c.frames = 0
     c.view = open_one(c)
     if c.view == 0 { return false }
-    let tabs = [c.view]
-    let w = windows.Window { key:1,views:tabs[..],focused:true,bounds:ev.Rect { width:WIDTH,height:HEIGHT } }
-    windows.report(&c.e,&w)
+    tell(c,c.view)
     view.show(&c.e,c.view,true)
     view.focus(&c.e,c.view,true)
     return true
+}
+// Another page in front, that the engine or an extension has opened.
+fn turn(c: *Client, v: u64) {
+    view.show(&c.e,c.view,false)
+    if c.shown.number != 0 { pictures.free(&c.e,c.view,c.shown.number) }
+    c.shown = ev.Picture { number:0 }
+    c.view = v
+    keep(&c.title,""[..])
+    view.show(&c.e,v,true)
+    view.focus(&c.e,v,true)
 }
 fn load(c: *Client, address: *const u8) {
     keep(&c.title,""[..])

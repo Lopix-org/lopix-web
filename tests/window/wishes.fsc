@@ -16,14 +16,18 @@ import window.frame as frame
 import window.window as play
 import wire.wire as wire
 
-// The windows that the Hub knows from the reports, and the answers.
+// The windows that the Hub knows from the reports, and the answers. One without a view that it
+// has made is none for it.
 var known: [8]u64
 var count: i64
 fn heard(name: *const u8, rd: *wire.Reader) -> bool {
     if str_equal(name,"window_did_report") {
-        let key = wire.get[u64](rd)
-        for k in known[..count] { if k == key { return true } }
-        if count < 8 { known[count] = key; count += 1 }
+        var r: t.WindowReport
+        t.read_WindowReport(rd,&r)
+        for k in known[..count] { if k == r.window_key { return true } }
+        var seen = false
+        for v in r.view_ids { if v.has { seen = true } }
+        if seen && count < 8 { known[count] = r.window_key; count += 1 }
         return true
     }
     if !str_equal(name,"window_request_done") { return false }
