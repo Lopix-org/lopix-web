@@ -1,10 +1,8 @@
-// What stands in the place of the page while there is none: a new tab, a page that ended, and an
-// engine that does not run.  makes own pages of the first,  cares for the other two.
+// What stands in the place of the page while there is none: a new tab, a page that ended, and a
+// page whose engine does not run, see trouble.  makes own pages of the first.
 import std.math
 import std.mem
 import core.model as model
-import engine.events as ev
-import engine.view as view
 import lopix.access.bridge as at
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
@@ -16,7 +14,8 @@ import lopix.theme.metrics
 import lopix.ui.push_button
 import window.browser as browser
 import window.frame as frame
-import window.join as join
+import window.top as top
+import window.trouble as trouble
 
 const WIDE = 330
 const PICTURE = 40
@@ -35,12 +34,8 @@ fn what(f: *browser.Frame, out: *Says) -> bool {
         *out = Says { icon:icons.Icon.Browser,title:"No tab is open here",text:"Open one at the side, or enter an address at the top." }
         return true
     }
-    let s = seat_of(f)
-    if s != null && !join.runs(s) && s.stage != ev.Stage.Starting && s.stage != ev.Stage.Ready && s.stage != ev.Stage.Off {
-        *out = Says { icon:icons.Icon.Warning,bad:true,title:"The web engine has stopped",text:"Your tabs are safe and will load again.",again:"Start it again" }
-        if s.stage == ev.Stage.Failed { out.title = "The web engine does not start"; out.text = "It may not be installed completely. Your tabs are safe." }
-        if s.stage == ev.Stage.Stuck { out.title = "The web engine is stuck"; out.text = "An earlier one still holds its files. Log out and in again, or try again in a moment." }
-        if s.stage == ev.Stage.InUse { out.title = "These tabs are open elsewhere"; out.text = "Another copy of Lopix Web has this profile." }
+    if trouble.down(f) && t.face.address.len > 0 {
+        *out = Says { icon:icons.Icon.Browser,title:kit.text(f.w,top.title_of(t)),text:"This page loads again when the engine is running." }
         return true
     }
     if f.placed != null && f.placed.about.crashed {
@@ -53,11 +48,6 @@ fn what(f: *browser.Frame, out: *Says) -> bool {
         return true
     }
     return false
-}
-fn seat_of(f: *browser.Frame) -> *browser.Seat {
-    let s = browser.space_of(f)
-    if s == null { return null }
-    return join.seat(f.of,s.engine)
 }
 fn place(f: *browser.Frame, box: Box) {
     let w = f.w
@@ -96,10 +86,3 @@ fn place(f: *browser.Frame, box: Box) {
     kit.button(w,frame.Id.Again as i64,row,main,null)
 }
 fn draw_ground(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) { fill(c,v.box,0,v.theme.deep) }
-// The button of either: loads the page again, or starts the engine.
-fn again(f: *browser.Frame) {
-    let s = seat_of(f)
-    if s != null && !join.runs(s) { let _ = join.start(f.of,s.number); return }
-    let p = f.placed
-    if p != null { p.about.crashed = false; join.act(p,view.Act.Reload) }
-}

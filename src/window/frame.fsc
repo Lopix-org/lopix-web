@@ -48,6 +48,7 @@ import window.page as page
 import window.side as side
 import window.suggestions as suggestions
 import window.top as top
+import window.trouble as trouble
 import window.worker as worker
 
 // Everything in the window has a number. A command of core stands at COMMANDS plus its own.
@@ -55,7 +56,7 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Mark, Find, Fin
     Name, NamePanel, NameText, Choice, Separate, Cancel, Done,
     ZoomMenu, SpaceMenu, ToSpace, Title, TitleMenu, PageMenu, Tabs, Space, NewSpace, Edge, Peek, Split, Link,
     Page, Again, Shut, Text,
-    FindAt, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Engine }
+    FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Engine }
 const COMMANDS = 1000
 const WIDTH = 1280
 const HEIGHT = 800
@@ -107,6 +108,7 @@ fn view(data: *void, w: *kit.Window) {
         if pane.w > 0 { side.place(f,pane) }
         if f.side_width != f.kept_width { f.kept_width = f.side_width; keep.changed(f.of) }
     }
+    trouble.place(f,&room)
     kit.end_ground(w)
     content(f,t,room)
     top.loading(f,t,room)
@@ -138,6 +140,7 @@ fn content(f: *browser.Frame, t: *model.Tab, box: Box) {
 // Where a link leads, at the lower edge of the page and never below the pointer.
 fn link(f: *browser.Frame, page: Box) {
     let w = f.w
+    if trouble.gone(f) { f.hover.len = 0 }
     if f.hover.len == 0 || f.peek || page.w < 200 || page.h < 100 { return }
     let text = kit.text(w,room.all(&f.hover))
     let wide = min_i64(page.w*2/3,layouts.measure(w,text,TypeRole.Auxiliary,4000).w+22)
@@ -287,7 +290,8 @@ fn press(f: *browser.Frame, a: *const kit.Action) {
         Id.Cancel => { own_commands.close_name(f) }
         Id.Done => { own_commands.named(f) }
         Id.Shut => { own_commands.run(f,commands.Do.CloseTab,0) }
-        Id.Again => { own.again(f) }
+        Id.Again => { if trouble.down(f) { trouble.start(f) } else { own_commands.run(f,commands.Do.Reload,0) } }
+        Id.Told => { trouble.told(b) }
         _ => {}
     }
 }

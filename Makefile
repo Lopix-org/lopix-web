@@ -27,7 +27,7 @@ ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind 
 	--ro-bind $(abspath $(BUILD)) /suite
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-look site-window
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-crash window-look site-window
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
@@ -141,8 +141,13 @@ $(BUILD)/lopix-web: $(BUILD)/src/main $(BUILD)/fetch/lopix-web-fetch
 	cp $< $@
 # For a person, on the own desktop: make run, or make run OPEN=ladybird.org
 # Everything is kept in ~/.local/share/lopix-web. Tests never do this.
+# With a graphics card in reach the engine paints with it, tests it and gives it to WebGL and
+# video. This was never tried here, so the browser sees none: its /dev has only the basic
+# devices. CARD=yes shows it everything.
+CARD ?= no
+WITHOUT_CARD = bwrap --die-with-parent --bind / / --dev /dev --bind /dev/shm /dev/shm
 run: $(BUILD)/lopix-web $(ENGINE)/ENGINE
-	env DISPLAY='$(DISPLAY)' XAUTHORITY='$(XAUTHORITY)' DBUS_SESSION_BUS_ADDRESS='$(DBUS_SESSION_BUS_ADDRESS)' \
+	$(if $(filter yes,$(CARD)),,$(WITHOUT_CARD)) env DISPLAY='$(DISPLAY)' XAUTHORITY='$(XAUTHORITY)' DBUS_SESSION_BUS_ADDRESS='$(DBUS_SESSION_BUS_ADDRESS)' \
 		LOPIX_WEB_ENGINE='$(ENGINE)' $< $(OPEN)
 # Pictures of the window without a display and without pages, to compare with design/screens.
 window-look: $(BUILD)/tests/window/window
@@ -156,6 +161,10 @@ DESK = --ro-bind $(SERVER) /server --ro-bind $(WM) /wm --perms 1777 --dir /tmp/.
 window: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 	mkdir -p build/window
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/window) /output /usr/bin/timeout -k 3 100 /suite/tests/window/live
+# What happens when a page, the engine and the browser itself are killed. Pictures are in build/crash.
+window-crash: $(BUILD)/tests/window/crash $(BUILD)/lopix-web
+	mkdir -p build/crash
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/crash) /output /usr/bin/timeout -k 3 100 /suite/tests/window/crash
 # A website in the window by hand, with network: make site-window ADDRESS=https://ladybird.org/ NETWORK=--share-net
 site-window: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 	mkdir -p build/window

@@ -11,6 +11,7 @@ import core.edit as edit
 import core.model as model
 import core.pages as pages
 import core.text as words
+import data.room as room
 import data.bookmarks as bookmarks
 import engine.engine as engine
 import engine.events as ev
@@ -29,6 +30,7 @@ import sandbox
 import window.browser as browser
 import window.commands as own_commands
 import window.frame as frame
+import window.trouble as trouble
 import window.icons as pictures
 import window.join as join
 import window.keep as keep
@@ -226,7 +228,7 @@ fn tabs() {
     browser.settle(b)
     told("","after too many changes nothing opens twice")
 }
-fn trouble() {
+fn page_ends() {
     let w = front().w
     let p = front().placed
     p.about.crashed = true
@@ -374,6 +376,47 @@ fn again() {
     told("open 1; view_load 1; ","and only this one loads")
     test_expect(bookmarks.has(&b.bookmarks,"https://hut.example/"[..]) != null,"bookmarks come back")
 }
+// Last, because the played Hub does not come back.
+fn lost() {
+    let w = front().w
+    frame.to_page(front())
+    room.add(&front().hover,"northridge.example"[..])
+    pump()
+    test_expect(kit.focused(w) == frame.Id.Page,"the page has the keyboard")
+    link.close(&fake)
+    pump()
+    test_expect(!front().editing && front().hover.len == 0,"no list of the address and no link above the message")
+    test_expect(trouble.down(front()) && kit.has(w,frame.Id.Again) && b.pages == null,"an engine that ended says so")
+    picture("web-engine-stopped")
+    // Without a program in its folder it cannot start.
+    trial.click(w,frame.Id.Again,1)
+    pump()
+    test_expect(b.seats[0].stage == ev.Stage.Failed && kit.has(w,frame.Id.Again),"and that it does not start")
+    let s = &b.seats[0]
+    s.stage = ev.Stage.Ended
+    trouble.count(s)
+    test_expect(s.again,"twice within a minute")
+    s.ended_at -= 60001
+    trouble.count(s)
+    test_expect(!s.again,"but not later")
+    s.again = true
+    let tabs_before = count()
+    let reason = browser.tab_of(front())
+    trial.click(w,frame.Id.Again,1)
+    test_expect(count() == tabs_before+1 && browser.tab_of(front()).face.address.len == 0,"then an empty tab is in front")
+    test_expect(reason.face.address.len > 0 && reason.face.node.id == 0,"and the page that may be the reason does not load")
+    s.stage = ev.Stage.Ready
+    // As after a crash of the browser itself.
+    b.keep.start.crashed = true
+    b.keep.start.load_pages = true
+    trouble.came_back(b)
+    kit.refresh(w)
+    picture("web-restored")
+    test_expect(kit.has(w,frame.Id.Told),"the start after a crash says so")
+    trial.click(w,frame.Id.Told,1)
+    pump()
+    test_expect(!kit.has(w,frame.Id.Told),"until somebody closes it")
+}
 fn main(argc: i64, argv: **u8) -> i64 {
     sandbox.only()
     scale = 100
@@ -387,9 +430,10 @@ fn main(argc: i64, argv: **u8) -> i64 {
     test_expect(resolve(Appearance { scale:scale,light:light,reduced_motion:true },&style.theme),"theme")
     first_start()
     tabs()
-    trouble()
+    page_ends()
     design()
     again()
+    lost()
     close()
     return test_finish()
 }

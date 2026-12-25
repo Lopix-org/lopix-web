@@ -36,6 +36,7 @@ import window.frame as frame
 import window.icons as pictures
 import window.join as join
 import window.suggestions as suggestions
+import window.trouble as trouble
 import lopix.ui.state
 
 const BUTTON = 34
@@ -142,7 +143,7 @@ fn at_rest(f: *browser.Frame, t: *const model.Tab, b: Box) {
     }
     let a = kit.Area { name:"Address",draw:draw_rest,input:enter,keys:kit.Keys.Some,role:at.NativeRole.Entry,value:value,data:d as *void }
     kit.area(w,frame.Id.Address as i64,b,&a)
-    if t == null || t.face.address.len == 0 { return }
+    if t == null || t.face.address.len == 0 || t.face.crashed || trouble.down(f) { return }
     // Later than the area, so it is above it.
     let known = bookmarks.has(&f.of.bookmarks,words.read(&t.face.address)) != null
     var name = "Add a bookmark (Ctrl+D)"
@@ -202,7 +203,8 @@ fn enter(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
     match e.kind {
         kit.AreaKind.Move => { kit.still(w); return true }
         kit.AreaKind.Down => { if e.button == 1 { frame.to_address(f) }; return true }
-        kit.AreaKind.Focus => { if !f.left { frame.to_address(f) }; return true }
+        kit.AreaKind.Focus => { // Not when the page went away below the keyboard: its message must be seen.
+            if !f.left && !trouble.gone(f) { frame.to_address(f) }; return true }
         _ => { return false }
     }
 }

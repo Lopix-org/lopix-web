@@ -30,6 +30,7 @@ import window.page as page
 import window.side as side
 import window.suggestions as suggestions
 import window.top as top
+import window.trouble as trouble
 import window.worker as worker
 import lopix.draw.canvas
 
@@ -40,8 +41,8 @@ const PATH = 4096
 // One engine. Core counts them by `engine` of a space: 0 is the common one.
 struct Seat {
     of: *Browser, used: bool, number: u64, e: *engine.Engine, stage: ev.Stage,
-    // How often it ended by itself, and when the last time.
-    ends: i64, ended_at: i64,
+    // How often it ended by itself, when the last time, and that it was soon after the one before.
+    ends: i64, ended_at: i64, again: bool,
 }
 // One loaded page: its number in core, its view in the engine, and its place in the window.
 struct Page {
@@ -68,6 +69,8 @@ struct Frame {
     hover: room.Bytes, aside: bool,
     finding: bool, find: FieldState, found: i64, found_of: i64,
     panel: Panel, panel_about: u64, name: FieldState, icon: i64, separate: bool,
+    // The last run crashed, and nobody has closed the message about it.
+    back: bool,
     // The step that the message on the screen can undo.
     undo: u64,
 }
@@ -320,6 +323,7 @@ fn start(b: *Browser) {
     }
     let _ = join.start(b,0)
     match_windows(b)
+    trouble.came_back(b)
     settle(b)
     watch(b)
 }

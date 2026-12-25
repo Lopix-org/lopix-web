@@ -148,7 +148,12 @@ fn outside(f: *browser.Frame, act: commands.Do, target: u64) {
 }
 fn reload(f: *browser.Frame, t: *model.Tab, p: *browser.Page) {
     if p == null || t == null { return }
-    if t.face.loading { join.act(p,view.Act.Stop) } else { join.act(p,view.Act.Reload) }
+    if t.face.loading { join.act(p,view.Act.Stop) } else {
+        let crashed = p.about.crashed
+        join.act(p,view.Act.Reload)
+        // The keyboard had to leave the page when it was gone.
+        if crashed { frame.to_page(f) }
+    }
 }
 fn bookmark(f: *browser.Frame, t: *model.Tab) {
     let b = f.of

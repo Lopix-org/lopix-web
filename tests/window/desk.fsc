@@ -87,6 +87,31 @@ fn drag(px: i64, py: i64, to: i64) {
     XSync(keys,0)
 }
 
+// Kills every process of the sandbox with this name, as a crash would end it. How many there were.
+fn crash(name: *const u8) -> i64 {
+    let n = str_len(name)
+    var count_of: i64
+    for id in 2..4000 {
+        var path: [40]u8
+        var at = 6
+        mem_copy_bytes(&path[0],"/proc/",6)
+        var digits: [8]u8
+        var k: i64
+        var v = id
+        while v > 0 { digits[k] = (48+v%10) as u8; v = v/10; k += 1 }
+        while k > 0 { k -= 1; path[at] = digits[k]; at += 1 }
+        mem_copy_bytes(&path[at],"/comm",6)
+        let fd = @syscall(2,&path[0],0,0)
+        if fd < 0 { continue }
+        var text: [32]u8
+        let got = @syscall(0,fd,&text[0],32)
+        @syscall(3,fd)
+        // The system keeps 15 letters and ends them with a new line.
+        if got == n+1 && mem_cmp_bytes(&text[0],name,n) == 0 { @syscall(62,id,9); count_of += 1 }
+    }
+    return count_of
+}
+
 fn windows(out: []u32) -> i64 {
     var ids: [32]u32
     var n: i64
