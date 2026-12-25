@@ -27,7 +27,7 @@ ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind 
 	--ro-bind $(abspath $(BUILD)) /suite
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-crash window-ask window-extensions window-look look-pages window-pages site-window
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-crash window-ask window-extensions window-popup window-look look-pages window-pages site-window
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
@@ -176,6 +176,10 @@ window-extensions: $(BUILD)/tests/engine/extended $(BUILD)/tests/store/played $(
 	mkdir -p build/extended
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --ro-bind $(abspath $(EXTENSIONS)) /extensions --ro-bind $(abspath tests) /tests \
 		--setenv LOPIX_WEB_FETCH /suite/tests/store/played --bind $(abspath build/extended) /output /usr/bin/timeout -k 3 100 /suite/tests/engine/extended
+# A field with a list in the popup of an extension. Pictures are in build/popup.
+window-popup: $(BUILD)/tests/engine/small $(BUILD)/lopix-web
+	mkdir -p build/popup
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/popup) /output /usr/bin/timeout -k 3 60 /suite/tests/engine/small
 # What happens when a page, the engine and the browser itself are killed. Pictures are in build/crash.
 window-crash: $(BUILD)/tests/window/crash $(BUILD)/lopix-web
 	mkdir -p build/crash
