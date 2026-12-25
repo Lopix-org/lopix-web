@@ -1,0 +1,76 @@
+// What Lopix Web tells the desktop and hears from it. The rest of the browser calls these few
+// functions and does not know which desktop runs, or whether anybody listens.
+import std.math
+import std.mem
+import engine.desktop as desktop
+import engine.events as ev
+import lopix.bus as bus
+import lopix.player as player
+
+const LAUNCHER = "com.canonical.Unity.LauncherEntry"
+const LAUNCHER_PATH = "/com/canonical/unity/launcherentry/lopixweb"
+const PROGRAM = "application://org.lopix.Web.desktop"
+// Between two looks at a bus that owes us something.
+const LOOK = 50
+
+struct Extras {
+    bus: bus.Bus, player: player.Player,
+    // Percent of all downloads, below zero for none. `told`: what the desktop knows on this connection.
+    progress: i64, told: i64,
+    // What a person wants with the desktop's buttons: for the engine with this number, and to see the page.
+    to: *void, act: fn(*void, u64, desktop.Play), raise: fn(*void, u64),
+}
+fn begin(x: *Extras, to: *void, act: fn(*void, u64, desktop.Play), raise: fn(*void, u64)) {
+    x.to = to; x.act = act; x.raise = raise
+    x.progress = -1; x.told = -1
+}
+// The engine with this number tells what it plays.
+fn playing(x: *Extras, seat: u64, p: *const ev.Playing) { player.heard(&x.player,seat,p) }
+fn gone(x: *Extras, seat: u64) { player.gone(&x.player,seat) }
+fn progress(x: *Extras, percent: i64) { x.progress = max_i64(-1,min_i64(100,percent)) }
+
+fn called(m: *void, data: *void, err: *void) -> i32 {
+    let x = data as *Extras
+    var want = player.Want.None
+    if !player.answer(&x.bus,&x.player,m,&want) { return 0 }
+    let s = player.shown(&x.player)
+    if want == player.Want.None || s == null { return 1 }
+    if want == player.Want.Raise { x.raise(x.to,s.seat) } else { x.act(x.to,s.seat,player.play_of(want)) }
+    return 1
+}
+// After every change, and when `fd` can be read. Gives the milliseconds until it wants to be
+// called again without either, or -1.
+fn turn(x: *Extras, now: i64) -> i64 {
+    let b = &x.bus
+    let plays = player.shown(&x.player) != null
+    if b.bus == null {
+        // Nobody knows anything of an older connection.
+        x.told = -1
+        if !plays && x.progress < 0 { return -1 }
+        if !bus.open(b,player.PATH,called,x as *void,now) { return max_i64(1,b.again-now) }
+        x.player.changed = true
+    }
+    if bus.read(b,now) { return 0 }
+    if b.bus == null { return max_i64(1,b.again-now) }
+    bus.want_name(b,player.NAME,plays)
+    if b.owned && x.player.changed && bus.ready(b) { player.tell(b,&x.player) }
+    if x.told != x.progress && bus.ready(b) { launcher(x) }
+    if b.owes != 0 || b.asked != null || !bus.ready(b) { if b.owes == 0 { b.owes = now }; return LOOK }
+    return -1
+}
+fn fd(x: *const Extras) -> i64 { return bus.fd(&x.bus) }
+// The bar on the button of the taskbar, as docks and taskbars of several desktops know it.
+fn launcher(x: *Extras) {
+    var m: *void
+    if bus.sd_bus_message_new_signal(x.bus.bus,&m,LAUNCHER_PATH,LAUNCHER,"Update") < 0 { return }
+    let part = max_i64(0,x.progress) as f64/100.0
+    bus.word(m,PROGRAM)
+    bus.begin(m,'a',"{sv}")
+    bus.begin(m,'e',"sv"); bus.word(m,"progress"); bus.value(m,"d",(&part) as *const void); bus.end(m)
+    bus.begin(m,'e',"sv"); bus.word(m,"progress-visible"); bus.flag(m,x.progress >= 0); bus.end(m)
+    bus.end(m)
+    bus.send(&x.bus,m)
+    x.told = x.progress
+}
+// The desktop sees that we leave the bus. Nothing is waited for.
+fn end(x: *Extras) { bus.close(&x.bus); player.empty(&x.player); x.progress = -1 }

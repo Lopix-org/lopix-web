@@ -1,0 +1,99 @@
+// The picture of a song for the desktop. Players name a file, so the pixels that the engine gave
+// become one in the folder of the session, which ends with it. No address of a website is ever
+// passed on. The PNG is not made smaller: that would hold the window for longer than writing it.
+import std.env
+import std.mem
+import std.os
+import data.room as room
+import engine.events as ev
+import engine.text as text
+
+const PATH = 512
+const SIDE = 512
+// Two names in turn, so that nobody takes the new picture for the old one.
+struct Cover { address: [PATH]u8, sum: u64, turn: bool }
+
+var table: [256]u32
+fn crc(from: u32, s: []const u8) -> u32 {
+    if table[1] == 0 { for i in 0..256 { var c = i as u32; for k in 0..8 { if (c&1) != 0 { c = 0xedb88320^(c>>1) } else { c = c>>1 } }; table[i] = c } }
+    var c = ~from
+    for x in s { c = table[((c^(x as u32))&255) as i64]^(c>>8) }
+    return ~c
+}
+fn number(b: *room.Bytes, v: u32) { for i in 0..4 { room.add_byte(b,(v>>((3-i)*8) as u32) as u8) } }
+fn part(b: *room.Bytes, name: *const u8, s: []const u8) {
+    number(b,s.len as u32)
+    let from = b.len
+    room.add(b,name[..4])
+    room.add(b,s)
+    if !b.bad { number(b,crc(0,room.all(b)[from..])) }
+}
+// Colours have been multiplied with alpha, so without it they lie on black.
+fn png(out: *room.Bytes, i: *const ev.Image) {
+    let w = i.width as i64
+    let h = i.height as i64
+    var rows: room.Bytes
+    defer room.drop(&rows)
+    room.add_byte(&rows,0x78); room.add_byte(&rows,1)
+    var a = 1u32
+    var b = 0u32
+    var line: [1+SIDE*3]u8
+    let n = 1+w*3
+    for y in 0..h {
+        for x in 0..w { let c = i.pixels[y*w+x]; line[1+x*3] = (c>>16) as u8; line[2+x*3] = (c>>8) as u8; line[3+x*3] = c as u8 }
+        // Each row is a stored block of its own.
+        room.add_byte(&rows,(y == h-1) as u8)
+        room.add_byte(&rows,(n&255) as u8); room.add_byte(&rows,(n>>8) as u8); room.add_byte(&rows,(~n&255) as u8); room.add_byte(&rows,(~n>>8&255) as u8)
+        room.add(&rows,line[..n])
+        for c in line[..n] { a += c as u32; b += a }
+        a = a%65521; b = b%65521
+    }
+    number(&rows,b<<16|a)
+    if rows.bad { out.bad = true; return }
+    let mark: [8]u8 = [137,80,78,71,13,10,26,10]
+    room.add(out,mark[..])
+    var head: room.Bytes
+    defer room.drop(&head)
+    number(&head,w as u32); number(&head,h as u32)
+    let kind: [5]u8 = [8,2,0,0,0]
+    room.add(&head,kind[..])
+    part(out,"IHDR",room.all(&head))
+    part(out,"IDAT",room.all(&rows))
+    part(out,"IEND",""[..])
+}
+fn drop(c: *Cover) {
+    if c.address[0] != 0 { let _ = @syscall(87,&c.address[7]) } // unlink, behind "file://"
+    c.address[0] = 0
+    c.sum = 0
+}
+fn put(c: *Cover, slot: i64, i: *const ev.Image) {
+    if i.width < 1 || i.height < 1 || i.width > SIDE || i.height > SIDE || i.pixels == null { drop(c); return }
+    let sum = text.sum(i.width as u64,(i.pixels as *const u8)[..i.width as i64*i.height as i64*4])
+    if c.address[0] != 0 && c.sum == sum { return }
+    drop(c)
+    c.turn = !c.turn
+    var path: [PATH]u8
+    let n = env_get("XDG_RUNTIME_DIR",path[..PATH-64])
+    if n < 2 || path[0] != '/' { return }
+    // An address needs signs for all others. No such folder has them.
+    for x in path[..n] { if !((x|32) >= 'a' && (x|32) <= 'z') && !(x >= '0' && x <= '9') && x != '/' && x != '-' && x != '_' && x != '.' { return } }
+    let end = "/lopix-web-cover-00.png"
+    let more = str_len(end)+1
+    mem_copy_bytes(&path[n],end,more)
+    path[n+more-7] = ('a' as i64+slot) as u8
+    path[n+more-6] = '0'+c.turn as u8
+    var b: room.Bytes
+    defer room.drop(&b)
+    png(&b,i)
+    if b.bad { return }
+    let _ = @syscall(87,&path[0]) // One that a crash has left.
+    let f = os_open(&path[0],0xA00C1,0x180) // write, create, new, no link, close on exec
+    if f < 0 { return }
+    var at: i64
+    while at < b.len { let k = os_write(f,b.data+at,b.len-at); if k <= 0 { break }; at += k }
+    os_close(f)
+    mem_copy_bytes(&c.address[0],"file://",7)
+    mem_copy_bytes(&c.address[7],&path[0],n+more)
+    c.sum = sum
+    if at < b.len { drop(c) }
+}

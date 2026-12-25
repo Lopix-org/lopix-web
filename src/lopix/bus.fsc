@@ -1,0 +1,113 @@
+// The smallest part of a D-Bus connection that offers something itself: a name, an object that
+// answers calls, and signals. The kit only has the other side, asking a service (KIT task proposed).
+// Nothing here waits. A bus that is missing, silent, full or gone costs one connection, which is
+// tried again later and only while somebody has something to say.
+import std.math
+import std.mem
+
+type Handler = fn(*void, *void, *void) -> i32
+struct Error { name: *const u8, message: *const u8, need_free: i32 }
+extern "libsystemd.so.0" fn sd_bus_open_user(bus: **void) -> i32
+extern "libsystemd.so.0" fn sd_bus_close_unref(bus: *void) -> *void
+extern "libsystemd.so.0" fn sd_bus_slot_unref(slot: *void) -> *void
+extern "libsystemd.so.0" fn sd_bus_is_ready(bus: *void) -> i32
+extern "libsystemd.so.0" fn sd_bus_process(bus: *void, out: **void) -> i32
+extern "libsystemd.so.0" fn sd_bus_get_fd(bus: *void) -> i32
+extern "libsystemd.so.0" fn sd_bus_get_events(bus: *void) -> i32
+extern "libsystemd.so.0" fn sd_bus_add_object(bus: *void, slot: **void, path: *const u8, called: Handler, data: *void) -> i32
+extern "libsystemd.so.0" fn sd_bus_request_name_async(bus: *void, slot: **void, name: *const u8, flags: u64, done: Handler, data: *void) -> i32
+extern "libsystemd.so.0" fn sd_bus_release_name_async(bus: *void, slot: **void, name: *const u8, done: Handler, data: *void) -> i32
+extern "libsystemd.so.0" fn sd_bus_send(bus: *void, m: *void, cookie: *u64) -> i32
+extern "libsystemd.so.0" fn sd_bus_message_unref(m: *void) -> *void
+extern "libsystemd.so.0" fn sd_bus_message_new_signal(bus: *void, m: **void, path: *const u8, interface: *const u8, member: *const u8) -> i32
+extern "libsystemd.so.0" fn sd_bus_message_new_method_return(call: *void, m: **void) -> i32
+extern "libsystemd.so.0" fn sd_bus_reply_method_error(call: *void, e: *const Error) -> i32
+extern "libsystemd.so.0" fn sd_bus_message_get_error(m: *void) -> *const Error
+extern "libsystemd.so.0" fn sd_bus_message_is_method_call(m: *void, interface: *const u8, member: *const u8) -> i32
+extern "libsystemd.so.0" fn sd_bus_message_read_basic(m: *void, code: u8, value: *void) -> i32
+extern "libsystemd.so.0" fn sd_bus_message_append_basic(m: *void, code: u8, value: *const void) -> i32
+extern "libsystemd.so.0" fn sd_bus_message_open_container(m: *void, code: u8, contents: *const u8) -> i32
+extern "libsystemd.so.0" fn sd_bus_message_close_container(m: *void) -> i32
+
+// How long the bus may leave us without an answer or not take what we send, in milliseconds.
+const PATIENCE = 5000
+const FIRST_WAIT = 1000
+const LONGEST_WAIT = 60000
+// Others may call as often as they like, the window comes first.
+const STEPS = 64
+
+struct Bus {
+    bus: *void, asked: *void,
+    // `owned`: the name is ours. `wanted`: it was asked for on this connection.
+    owned: bool, wanted: bool,
+    // Since when the bus owes us something, else 0. When to try again, and how long after the next fault.
+    owes: i64, again: i64, wait: i64,
+}
+
+fn close(b: *Bus) {
+    if b.asked != null { sd_bus_slot_unref(b.asked) }
+    if b.bus != null { sd_bus_close_unref(b.bus) }
+    b.bus = null; b.asked = null; b.owned = false; b.wanted = false; b.owes = 0
+}
+fn lost(b: *Bus, now: i64) {
+    close(b)
+    b.wait = min_i64(LONGEST_WAIT,max_i64(FIRST_WAIT,b.wait*2))
+    b.again = now+b.wait
+}
+// False: not now, `again` says when.
+fn open(b: *Bus, path: *const u8, called: Handler, data: *void, now: i64) -> bool {
+    if b.bus != null { return true }
+    if now < b.again { return false }
+    if sd_bus_open_user(&b.bus) < 0 || sd_bus_add_object(b.bus,null,path,called,data) < 0 { lost(b,now); return false }
+    return true
+}
+fn fd(b: *const Bus) -> i64 { if b.bus == null { return -1 }; return sd_bus_get_fd(b.bus) as i64 }
+fn full(b: *const Bus) -> bool { return b.bus != null && (sd_bus_get_events(b.bus)&4) != 0 }
+// Only then something may be sent. While the bus does not take it, the newest state waits here
+// and not a row of old ones.
+fn ready(b: *const Bus) -> bool { return b.bus != null && sd_bus_is_ready(b.bus) > 0 && !full(b) }
+// Reads what came. True: there is more.
+fn read(b: *Bus, now: i64) -> bool {
+    var more = b.bus != null
+    for i in 0..STEPS {
+        if !more { break }
+        let rc = sd_bus_process(b.bus,null)
+        if rc < 0 { lost(b,now); return false }
+        more = rc > 0
+    }
+    if b.bus == null { return false }
+    if sd_bus_is_ready(b.bus) > 0 && !full(b) && (!b.wanted || b.asked == null) { b.owes = 0; b.wait = 0 }
+    else if b.owes == 0 { b.owes = now }
+    else if now-b.owes > PATIENCE { lost(b,now); return false }
+    return more
+}
+
+fn named(m: *void, data: *void, err: *void) -> i32 {
+    let b = data as *Bus
+    b.asked = sd_bus_slot_unref(b.asked)
+    var said: u32
+    // Another program may have it. Then nobody hears of us until the next connection.
+    b.owned = sd_bus_message_get_error(m) == null && sd_bus_message_read_basic(m,'u',&said) > 0 && (said == 1 || said == 4)
+    return 1
+}
+fn ignored(m: *void, data: *void, err: *void) -> i32 { return 1 }
+fn want_name(b: *Bus, name: *const u8, on: bool) {
+    if on == b.wanted || !ready(b) { return }
+    b.wanted = on
+    if on { let _ = sd_bus_request_name_async(b.bus,&b.asked,name,0,named,b as *void); return }
+    // Without its slot a late answer to the question is not heard.
+    if b.asked != null { b.asked = sd_bus_slot_unref(b.asked) }
+    b.owned = false
+    let _ = sd_bus_release_name_async(b.bus,null,name,ignored,null)
+}
+
+// ---- Messages ----
+
+fn put(m: *void, code: u8, value: *const void) { let _ = sd_bus_message_append_basic(m,code,value) }
+fn word(m: *void, s: *const u8) { put(m,'s',s as *const void) }
+fn begin(m: *void, code: u8, contents: *const u8) { let _ = sd_bus_message_open_container(m,code,contents) }
+fn end(m: *void) { let _ = sd_bus_message_close_container(m) }
+// One value with its kind, as every property is sent.
+fn value(m: *void, kind: *const u8, v: *const void) { begin(m,'v',kind); put(m,kind[0],v); end(m) }
+fn flag(m: *void, on: bool) { var v = 0i32; if on { v = 1 }; value(m,"b",(&v) as *const void) }
+fn send(b: *Bus, m: *void) { let _ = sd_bus_send(b.bus,m,null); sd_bus_message_unref(m) }

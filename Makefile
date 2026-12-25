@@ -24,10 +24,11 @@ ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind 
 	--ro-bind /lib /lib --ro-bind /lib64 /lib64 --symlink usr/bin /bin --dev /dev --proc /proc --ro-bind /sys /sys --tmpfs /tmp \
 	--dir /tmp/home --dir /tmp/run --setenv HOME /tmp/home --setenv XDG_CONFIG_HOME /tmp/home --setenv XDG_CACHE_HOME /tmp/home \
 	--setenv XDG_RUNTIME_DIR /tmp/run --setenv PATH /usr/bin --setenv LANG C.UTF-8 --setenv LOPIX_ISOLATED 1 $(TRACE) \
-	--ro-bind $(abspath $(BUILD)) /suite
-WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --ro-bind $(abspath tests/pages) /pages
+	$(SUITE)
+SUITE = --ro-bind $(abspath $(BUILD)) /suite
+WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --setenv LOPIX_WEB_ENGINE /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension two store-try lopix-web run window window-crash window-ask window-extensions window-popup window-drag window-look look-pages window-pages site-window
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension two store-try lopix-web run window window-crash window-ask window-sound window-extensions window-popup window-drag window-look look-pages window-pages site-window install install-web install-engine window-installed
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
@@ -71,6 +72,9 @@ $(PACKAGE) $(PACKAGE).sig:
 	mkdir -p $(@D)
 	$(FETCH) $(dir $(call pin,address))$(@F) -o $@.part
 	mv $@.part $@
+# The folder must come before the member: tar takes -C in order.
+unpack = tar --zstd -xf $(PACKAGE) -C $1 --strip-components=2 --no-same-owner --exclude=opt/ladybird/bin --exclude=opt/ladybird/Qt6 \
+	--exclude='opt/ladybird/lib/libQt6*' --exclude=opt/ladybird/share/doc/ladybird/qt opt/ladybird
 # Fetches what is missing, checks everything, and unpacks it without Ladybird's window and Qt.
 # The key in engine/ladybird.asc must be the one that the pin names. No keyring is touched.
 engine: $(ENGINE)/ENGINE
@@ -85,8 +89,7 @@ $(ENGINE)/ENGINE: | build/tools/protocol $(PACKAGE) $(PACKAGE).sig $(ENGINE_SOUR
 	grep -q '^\[GNUPG:\] VALIDSIG .* $(call pin,key)$$' $(VERIFY)/status || { echo '$(PACKAGE): signed with another key'; exit 1; }
 	test "$$(git -C $(ENGINE_SOURCE) rev-parse HEAD)" = '$(call pin,commit)' || { echo '$(ENGINE_SOURCE): another commit'; exit 1; }
 	git --no-optional-locks -C $(ENGINE_SOURCE) diff --quiet HEAD || { echo '$(ENGINE_SOURCE): changed files'; exit 1; }
-	tar --zstd -xf $(PACKAGE) -C $(VERIFY)/engine --strip-components=2 --exclude=opt/ladybird/bin \
-		--exclude=opt/ladybird/Qt6 --exclude='opt/ladybird/lib/libQt6*' --exclude=opt/ladybird/share/doc/ladybird/qt opt/ladybird
+	$(call unpack,$(VERIFY)/engine)
 	if test -d $(ENGINE); then diff -r --no-dereference $(VERIFY)/engine $(ENGINE); else mv $(VERIFY)/engine $(ENGINE); fi
 	build/tools/protocol mark $(ENGINE_SOURCE) $@
 	rm -rf $(VERIFY)
@@ -167,7 +170,7 @@ look-pages/%: $(BUILD)/tests/window/pages
 # The browser as a person uses it, on an isolated software server with a window manager:
 SERVER ?= $(SIBLINGS)lopix-server/build/lopix-server
 WM ?= $(SIBLINGS)lopix-desktop/build/lopix-wm
-DESK = --ro-bind $(SERVER) /server --ro-bind $(WM) /wm --perms 1777 --dir /tmp/.X11-unix --setenv LOPIX_WEB_ENGINE /opt/ladybird
+DESK = --ro-bind $(SERVER) /server --ro-bind $(WM) /wm --perms 1777 --dir /tmp/.X11-unix
 # RENDER=/dev/dri/renderD128 gives the engine a real graphics card, but never a screen. Only the
 # lead does that: board .
 WITH_CARD = $(if $(RENDER),--dev-bind $(RENDER) $(RENDER))
@@ -195,6 +198,10 @@ window-crash: $(BUILD)/tests/window/crash $(BUILD)/lopix-web
 window-ask: $(BUILD)/tests/window/ask $(BUILD)/lopix-web
 	mkdir -p build/ask
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/ask) /output /usr/bin/timeout -k 3 60 /suite/tests/window/ask
+# A page that plays, and what the desktop hears of it on a private bus. Pictures are in build/sound.
+window-sound: $(BUILD)/tests/window/sound $(BUILD)/lopix-web
+	mkdir -p build/sound
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/sound) /output /usr/bin/timeout -k 3 60 /suite/tests/window/sound
 # Only our own pages and a website that wants to open them: make window-pages
 window-pages: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 	mkdir -p build/window
@@ -204,5 +211,40 @@ site-window: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 	mkdir -p build/window
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/window) /output --ro-bind-try /run/systemd/resolve /run/systemd/resolve \
 		/usr/bin/timeout -k 3 60 /suite/tests/window/live $(ADDRESS)
+
+# ---- Installing: make install, or make install DESTDIR=/tmp/tree PREFIX=/usr for a package ----
+# Two parts, because the engine is large and rarely another one. Needs brotli for the licences.
+PREFIX ?= /usr/local
+SHARE := $(DESTDIR)$(PREFIX)/share
+# src/main.fsc looks for the engine here, whatever PREFIX is.
+ENGINE_HOME := $(DESTDIR)/opt/lopix-web/engine
+install: install-web install-engine
+install-web: $(BUILD)/lopix-web
+	install -Dm755 $(BUILD)/lopix-web $(DESTDIR)$(PREFIX)/bin/lopix-web
+	install -Dm755 $(BUILD)/lopix-web-fetch $(DESTDIR)$(PREFIX)/bin/lopix-web-fetch
+	install -Dm644 data/org.lopix.Web.desktop $(SHARE)/applications/org.lopix.Web.desktop
+	install -Dm644 data/org.lopix.Web.svg $(SHARE)/icons/hicolor/scalable/apps/org.lopix.Web.svg
+# Fresh from the package, whose signature was checked when ENGINE was made, and checked again against the pin.
+# The old engine goes only when the new one is complete.
+install-engine: $(ENGINE)/ENGINE
+	echo '$(call pin,sha256)  $(PACKAGE)' | sha256sum --check --quiet
+	rm -rf $(ENGINE_HOME).new
+	umask 022 && mkdir -p $(ENGINE_HOME).new && $(call unpack,$(ENGINE_HOME).new)
+	install -m644 $(ENGINE)/ENGINE $(ENGINE_HOME).new/ENGINE
+	test -z "$$(find $(ENGINE_HOME).new -iname '*qt*')"
+	mkdir -p $(SHARE)/licenses/lopix-web
+	brotli -dc $(ENGINE_HOME).new/share/Lagom/ladybird/LICENSES.txt.br >$(SHARE)/licenses/lopix-web/engine.txt
+	chmod 644 $(SHARE)/licenses/lopix-web/engine.txt
+	rm -rf $(ENGINE_HOME)
+	mv $(ENGINE_HOME).new $(ENGINE_HOME)
+# Installs below build/ and starts that, with nothing of the checkout in sight. Pictures are in build/installed.
+TREE := $(abspath build/tree)
+window-installed: $(BUILD)/tests/window/installed $(BUILD)/lopix-web
+	rm -rf $(TREE)
+	mkdir -p build/installed
+	$(MAKE) --no-print-directory install DESTDIR=$(TREE) PREFIX=/app
+	$(ISOLATE) $(DESK) --ro-bind $(TREE)/app /app --ro-bind $(TREE)/opt /opt --ro-bind $(abspath tests/pages) /pages \
+		--bind $(abspath build/installed) /output /usr/bin/timeout -k 3 60 /installed
+window-installed: SUITE = --ro-bind $(abspath $(BUILD))/tests/window/installed /installed
 clean:
 	rm -rf $(BUILD) build/tools build/out

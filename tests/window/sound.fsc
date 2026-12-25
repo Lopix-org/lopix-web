@@ -1,0 +1,106 @@
+// A page that plays, with the real engine, as the desktop hears it on a private bus: name,
+// pause, next, the way to the tab, private windows, and a download. make window-sound
+import std.env
+import std.io
+import std.os
+import std.process
+import std.testing
+import engine.client as client
+import lopix.listen as listen
+import sandbox
+import window.desk as desk
+
+const PLAYER = "org.mpris.MediaPlayer2.Player"
+const SOUND = "http://127.0.0.1:8080/sound.html"
+const PAGE_X = 269
+const PAGE_Y = 78
+var l: listen.Listener
+var id: u32
+var left: i64
+var top: i64
+
+fn check(ok: bool, what: *const u8) {
+    test_expect(ok,what)
+    // Everything after a fault would only wait.
+    if !ok { listen.show(&l); desk.shot("fault"); desk.close(); os_exit(test_finish()) }
+}
+fn title(want: *const u8, what: *const u8) { check(desk.titled(id,want),what) }
+fn hears(what: *const u8) -> bool {
+    for i in 0..600 { listen.read(&l); if listen.has(&l,what) { return true }; os_sleep_ms(10) }
+    return false
+}
+fn press(name: *const u8) { listen.clear(&l); listen.call(&l,PLAYER,name,null,null) }
+fn state(what: *const u8) -> bool {
+    listen.clear(&l)
+    listen.call(&l,"org.freedesktop.DBus.Properties","GetAll",PLAYER,null)
+    return hears("answer: ") && listen.has(&l,what)
+}
+fn address(s: *const u8) { desk.with(desk.CTRL,'l'); os_sleep_ms(150); desk.line(s) }
+fn origin() { check(desk.place(id,130,74,1660,918),"its place"); os_sleep_ms(100); desk.origin(id,&left,&top) }
+
+fn main() -> i64 {
+    sandbox.only()
+    let _ = env_set("DBUS_SESSION_BUS_ADDRESS",listen.ADDRESS)
+    let daemon = listen.start_bus()
+    if daemon == null || !listen.open(&l) || !client.serve() || !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
+    let args = ["/suite/lopix-web",SOUND]
+    let p = proc_spawn(args[..],null)
+    if p == null { return 1 }
+    id = desk.window(1)
+    check(id != 0 && desk.active(id),"a window")
+    origin()
+    title("Sound page","the page")
+    desk.click(left+PAGE_X+100,top+PAGE_Y+50,1)
+    title("playing","it plays")
+    check(hears("PlaybackStatus Playing Metadata") || state("PlaybackStatus Playing"),"the desktop hears it")
+    check(state("xesam:title Upper path xesam:artist North Ridge"),"title and artist")
+    for i in 0..100 { if state("artUrl file:///tmp/run/lopix-web-cover-") { break }; os_sleep_ms(20) }
+    check(listen.has(&l,"artUrl file:///tmp/run/lopix-web-cover-"),"its picture as a file")
+    listen.show(&l)
+    os_sleep_ms(300); desk.shot("playing")
+    press("PlayPause")
+    title("paused","pause from the desktop")
+    check(hears("PlaybackStatus Paused"),"and it hears that")
+    press("Play")
+    title("playing","play")
+    press("Next")
+    title("next","next")
+    check(hears("Lower path"),"the next title")
+    // Behind another tab.
+    desk.with(desk.CTRL,'t'); os_sleep_ms(200); desk.line("127.0.0.1:8080/a.html")
+    title("Local page","another tab")
+    listen.clear(&l); listen.call(&l,"org.mpris.MediaPlayer2","Raise",null,null)
+    title("next","the tab that plays comes to the front")
+    // How far a download is.
+    listen.clear(&l)
+    address("127.0.0.1:8080/slow")
+    check(hears("progress 50% progress-visible 1"),"a download on the taskbar")
+    check(hears("progress-visible 0"),"until it is there")
+    listen.show(&l)
+    // The same page in a private window begins later, so it would be the one to show.
+    let first = id
+    desk.both('p')
+    id = desk.window(2)
+    check(id != 0 && desk.active(id),"a private window")
+    origin()
+    os_sleep_ms(200); address("127.0.0.1:8080/sound.html")
+    // The title of such a window says nothing of its page, so the colour does. There is no bar of bookmarks.
+    for i in 0..500 { if desk.dot(left+PAGE_X+600,top+PAGE_Y+300) == 0x224466 { break }; os_sleep_ms(10) }
+    listen.clear(&l)
+    desk.click(left+PAGE_X+100,top+PAGE_Y+20,1)
+    check(hears("NameOwnerChanged"),"it plays there, and the player goes away")
+    os_sleep_ms(500); listen.read(&l)
+    check(!listen.has(&l,"path") && !listen.has(&l,"Ladybird") && !listen.has(&l,"cover"),"nothing of the private window is told")
+    listen.show(&l)
+    desk.shot("private")
+    listen.clear(&l)
+    desk.ask_to_close(id)
+    id = desk.window(1)
+    check(id == first && hears("Lower path"),"the other one is there again")
+    desk.ask_to_close(id)
+    check(desk.ended(p),"it ends")
+    proc_close(p)
+    desk.close()
+    proc_kill(daemon); proc_close(daemon)
+    return test_finish()
+}

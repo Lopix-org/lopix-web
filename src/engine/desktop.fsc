@@ -92,12 +92,20 @@ fn paste(to: *void, key: u64, item: bool, selection: bool) {
 }
 fn on_paste(to: *void, rd: *wire.Reader, m: *const from_hub.AppReadClipboardText) { paste(to,m.request_id,false,m.type_ == t.ClipboardType.Selection) }
 fn on_paste_item(to: *void, rd: *wire.Reader, m: *const from_hub.AppReadClipboardItem) { paste(to,m.request_id,true,false) }
+// The engine does not say that a private window plays. It only takes away what is known of the
+// song and puts its own name there. A page with that title and nothing more is taken for one, too.
+const PRIVATE = "Ladybird"
 fn on_media(to: *void, rd: *wire.Reader, m: *const from_hub.MediaSessionUpdate) {
     let e = to as *engine.Engine
     if e.on.media == null { return }
     var p = ev.Playing { any:m.state.has }
     if m.state.has {
         let s = &m.state.value
+        if text.same(s.title,PRIVATE[..]) && s.artist.len == 0 && s.album.len == 0 && !(s.artwork.has && s.artwork.value.has) {
+            p.private = true
+            e.on.media(e.on.to,&p)
+            return
+        }
         p.title = text.tidy(rd.room,s.title,text.SHORT)
         p.artist = text.tidy(rd.room,s.artist,text.SHORT)
         p.album = text.tidy(rd.room,s.album,text.SHORT)
