@@ -1,0 +1,141 @@
+// Values out and in again, and damaged ones. The bytes stand right before memory that cannot be
+// read, so that one byte too far ends the test.
+import std.mem
+import std.os
+import std.testing
+import protocol.types as t
+import wire.wire as wire
+
+const PAGE = 4096
+var edge: *u8
+
+// Reads a value of these bytes and says whether they were exactly one.
+struct Try { wr: wire.Writer, room: wire.Room, rd: wire.Reader, files: [4]i64 }
+fn begin(c: *Try) { c.wr.body.len = 0; c.wr.count = 0; c.wr.bad = false }
+fn at_edge(c: *Try, bytes: []const u8, files: i64) -> *wire.Reader {
+    let p = edge+(PAGE-bytes.len)
+    if bytes.len > 0 { mem_copy_bytes(p,bytes.ptr,bytes.len) }
+    wire.room_empty(&c.room)
+    c.rd = wire.Reader { data:p[0..bytes.len],files:c.files[..files],room:&c.room }
+    return &c.rd
+}
+fn whole(rd: *const wire.Reader) -> bool { return !rd.bad && rd.at == rd.data.len && rd.file_at == rd.files.len }
+fn same(a: []const u8, b: []const u8) -> bool { return a.len == b.len && mem_cmp_bytes(a.ptr,b.ptr,a.len) == 0 }
+fn close_written(c: *Try) { for i in 0..c.wr.count { os_close(c.wr.files[i] as i64) }; c.wr.count = 0 }
+
+// `write` puts the value there. It must come back equal, and every damaged form must end cleanly.
+fn check[T](c: *Try, value: *const T, write: fn(*wire.Writer, *const T), read: fn(*wire.Reader, *T), name: *const u8) {
+    begin(c)
+    write(&c.wr,value)
+    let files = c.wr.count
+    let size = c.wr.body.len
+    test_expect(!c.wr.bad && size > 0 && size <= PAGE,name)
+    if size > PAGE { return }
+    var bytes: [PAGE]u8
+    mem_copy_bytes(&bytes[0],c.wr.body.data,size)
+    close_written(c)
+    var back: T
+    read(at_edge(c,bytes[..size],files),&back)
+    test_expect(whole(&c.rd),name)
+    begin(c)
+    write(&c.wr,&back)
+    test_expect(same(c.wr.body.data[0..c.wr.body.len],bytes[..size]) && c.wr.count == files,name)
+    close_written(c)
+    var cut_noticed = true
+    for n in 0..size {
+        var v: T
+        read(at_edge(c,bytes[..n],files),&v)
+        if !c.rd.bad { cut_noticed = false }
+    }
+    test_expect(cut_noticed,"a value that was cut off is bad")
+    if files > 0 {
+        var v: T
+        read(at_edge(c,bytes[..size],files-1),&v)
+        test_expect(c.rd.bad,"a missing file is noticed")
+    }
+    // Every byte once as large as possible and once turned over: sizes, counts, choices.
+    for i in 0..size {
+        for flip in [255u8,128u8,1u8] {
+            var v: T
+            bytes[i] ^= flip
+            read(at_edge(c,bytes[..size],files),&v)
+            bytes[i] ^= flip
+        }
+    }
+}
+fn wide(c: *Try, text: []const u8, narrow: bool, name: *const u8) {
+    begin(c)
+    wire.put_wide(&c.wr,text)
+    test_expect((c.wr.body.data[0] == 1) == narrow,name)
+    let got = wire.get_wide(at_edge(c,c.wr.body.data[0..c.wr.body.len],0))
+    test_expect(whole(&c.rd) && same(got,text),name)
+}
+// What comes back of bytes that the engine might send.
+fn wide_from(c: *Try, bytes: []const u8, want: []const u8, name: *const u8) {
+    let got = wire.get_wide(at_edge(c,bytes,0))
+    test_expect(whole(&c.rd) && same(got,want),name)
+}
+fn origin(name: []const u8) -> t.Origin {
+    return t.Origin { which:0,tuple:t.Tuple { scheme:wire.some("https"[..]),host:t.Host { which:2,name:name },port:wire.some(8443u16) } }
+}
+fn main() -> i64 {
+    var c: Try
+    edge = os_mmap(PAGE*2)
+    test_expect(edge != null && os_mprotect_none(edge+PAGE,PAGE) == 0,"memory with an edge")
+    for &f in c.files { *f = @syscall(319,"file",1) }
+
+    // Optional in optional, variant in variant.
+    var url = t.URL { text:"https://lopix.example/ä"[..] }
+    check[t.URL](&c,&url,t.write_URL,t.read_URL,"an address")
+    url.blob = wire.some(t.BlobURLEntry { token:wire.some("abc"[..]),origin:origin("lopix.example"[..]) })
+    check[t.URL](&c,&url,t.write_URL,t.read_URL,"an address with an origin")
+    url.blob.value.origin = t.Origin { which:1,opaque:t.OpaqueData { nonce:"0123456789abcdef"[..],type_:t.OpaqueDataType.File } }
+    check[t.URL](&c,&url,t.write_URL,t.read_URL,"an address with a secret origin")
+    // Lists with a count of four bytes, text of two forms, files in a variant.
+    let ways = [t.FileFilterEntry { which:0,type_:t.FileType.Image },t.FileFilterEntry { which:1,mime:t.MimeType { value:"image/png"[..] } },t.FileFilterEntry { which:2,extension:t.Extension { value:"жук"[..] } }]
+    let filter = t.FileFilter { filters:ways[..] as []t.FileFilterEntry }
+    check[t.FileFilter](&c,&filter,t.write_FileFilter,t.read_FileFilter,"a list of variants")
+    var chosen = t.SelectedFile { name:"bild.png"[..],content:t.FileOrContents { which:0,file:c.files[0] },last_modified:wire.some(-5) }
+    check[t.SelectedFile](&c,&chosen,t.write_SelectedFile,t.read_SelectedFile,"a chosen file")
+    chosen.content = t.FileOrContents { which:1,contents:"inside"[..] }
+    check[t.SelectedFile](&c,&chosen,t.write_SelectedFile,t.read_SelectedFile,"a chosen file by content")
+    // Lists with a count of eight bytes, one of them of files.
+    let planes = [t.LinuxDmaBufPlane { pitch:4096 },t.LinuxDmaBufPlane { object_index:1,offset:64,pitch:2048 }]
+    let picture = t.SharedImage { which:1,dma_buf:t.LinuxDmaBufHandle { size:t.IntSize { width:64,height:-1 },modifier:1u64<<56,planes:planes[..] as []t.LinuxDmaBufPlane,objects:c.files[..2] } }
+    check[t.SharedImage](&c,&picture,t.write_SharedImage,t.read_SharedImage,"a picture of the graphics card")
+    let mouse = t.MouseEvent { type_:t.MouseEventType.MouseDown,position:t.DevicePixelPoint { x:-3,y:7 },wheel_delta_y:-1.5 }
+    check[t.MouseEvent](&c,&mouse,t.write_MouseEvent,t.read_MouseEvent,"numbers with a sign and a fraction")
+
+    wide(&c,""[..],true,"no text")
+    wide(&c,"plain"[..],true,"plain text")
+    wide(&c,"grün"[..],true,"text in one byte for each letter")
+    wide(&c,"жук 🐞"[..],false,"text in two bytes for each letter, and one letter of four")
+    // As the engine writes them: narrow, two, "a" and 0xE4. Then halves of a letter alone.
+    let narrow = [1u8,2,0,0,0,97,0xE4]
+    wide_from(&c,narrow[..],"aä"[..],"bytes of the engine")
+    let high = [0u8,2,0,0,0,0x3D,0xD8,97,0]
+    wide_from(&c,high[..],"\xEF\xBF\xBDa"[..],"the first half of a letter alone")
+    let low = [0u8,1,0,0,0,0x1E,0xDC]
+    wide_from(&c,low[..],"\xEF\xBF\xBD"[..],"the second half of a letter alone")
+    // Our own text may be damaged too.
+    begin(&c)
+    wire.put_wide(&c.wr,"a\xC3"[..])
+    let mended = wire.get_wide(at_edge(&c,c.wr.body.data[0..c.wr.body.len],0))
+    test_expect(whole(&c.rd) && same(mended,"a\xEF\xBF\xBD"[..]),"a letter that was cut off")
+
+    // Counts that no message can hold, in both sizes.
+    let many = [255u8,255,255,255]
+    let list = wire.get_many[i64](at_edge(&c,many[..],0),0xFFFFFFFFFFFFFFFFu64)
+    test_expect(c.rd.bad && list.len == 0,"a count of eight bytes that is too large")
+    let _ = wire.get_text(at_edge(&c,many[..],0))
+    test_expect(c.rd.bad,"a length that is too large")
+    let two = [2u8]
+    let _ = wire.get_bool(at_edge(&c,two[..],0))
+    test_expect(c.rd.bad,"a truth value of 2")
+
+    wire.room_free(&c.room)
+    wire.writer_free(&c.wr)
+    for f in c.files { os_close(f) }
+    os_munmap(edge,PAGE*2)
+    return test_finish()
+}

@@ -1,0 +1,308 @@
+// The connection against an engine played by this test: whole messages, damaged ones, and
+// after each of them no file may stay open.
+import std.mem
+import std.os
+import std.testing
+import link.link as link
+import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
+import protocol.types as t
+import wire.wire as wire
+
+// Recorded from the engine 2026.52.0. The number of the message is renewed below.
+const TITLE: [39]u8 = [188,33,120,101,141,0,0,0,1,0,0,0,0,0,0,0,1,10,0,0,0,76,111,99,97,108,32,112,97,103,101,0,0,0,0,0,0,0,0]
+const TITLE_SIZE = 31
+const STORES: [84]u8 = [188,33,120,101,114,0,0,0,1,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,1,0,0,0,2,0,0,0,
+    0,1,232,4,0,0,188,3,0,0,2,0,0,0,0,0,0,0, 0,1,232,4,0,0,188,3,0,0,2,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0]
+const STORES_SIZE = 76
+const LARGE = 200000
+
+struct Seen { titles: i64, last: i64, plain: bool, stores: i64, width: i32, kept: i64, inner: u64 }
+var seen: Seen
+// Ours is under test. Its other end is the engine: a Link too, which sends and reads like one.
+var ours: link.Link
+var engine: link.Link
+var memory: i64
+
+fn on_title(to: *void, rd: *wire.Reader, v: *const from_hub.ViewTitleChange) {
+    seen.titles += 1
+    seen.last = v.title.len
+    seen.plain = same(v.title,"Local page"[..])
+}
+fn on_stores(to: *void, rd: *wire.Reader, v: *const from_hub.ViewInstallBackingStores) {
+    seen.stores = v.backing_stores.len
+    if seen.stores != 2 { return }
+    seen.width = v.backing_stores[1].bitmap.value.size.width
+    seen.kept = wire.keep_file(rd,v.backing_stores[1].bitmap.value.file)
+}
+fn same(a: []const u8, b: []const u8) -> bool { return a.len == b.len && mem_cmp_bytes(a.ptr,b.ptr,a.len) == 0 }
+fn number_of(name: *const u8) -> i32 {
+    for i in 1..1000 { if str_same(from_hub.name_of(i as i32),name) { return i as i32 } }
+    test_expect(false,name)
+    return 0
+}
+fn str_same(a: *const u8, b: *const u8) -> bool {
+    var i: i64
+    while a[i] == b[i] { if a[i] == 0 { return true }; i += 1 }
+    return false
+}
+fn open_files() -> i64 {
+    var n: i64
+    for i in 0..1024 { if @syscall(72,i,1) >= 0 { n += 1 } }
+    return n
+}
+fn start() {
+    seen = Seen { kept:-1 }
+    ours = link.Link { len:0 }
+    engine = link.Link { len:0 }
+    var theirs: i64
+    test_expect(link.open(&ours,&theirs) && link.open(&engine,&engine.pid),"a pair of sockets")
+    // The second pair only gives the engine its buffer.
+    os_close(engine.pid); os_close(engine.socket)
+    engine.pid = 0
+    engine.socket = theirs
+    @syscall(72,theirs,4,0x800)
+    ours.heard.view_title_change = on_title
+    ours.heard.view_install_backing_stores = on_stores
+}
+fn stop() { link.close(&ours); link.close(&engine) }
+fn hear() { while link.receive(&ours) {} }
+
+// Bytes as they are, with files on the first one.
+fn send(bytes: []const u8, files: i64) {
+    var vector = link.Vector { data:bytes.ptr as *u8,len:bytes.len }
+    var control: [528]u8
+    var p = link.Packet { vector:&vector,count:1 }
+    if files > 0 {
+        let head = [(16+files*4) as u32,0u32,1u32,1u32]
+        mem_copy_bytes(&control[0],(&head[0]) as *const u8,16)
+        for i in 0..files { let f = memory as i32; mem_copy_bytes(&control[16+i*4],(&f) as *const u8,4) }
+        p.control = &control[0]
+        p.control_len = (16+files*4+7) & ~7
+    }
+    test_expect(@syscall(46,engine.socket,&p,0x4000) == bytes.len,"the engine sends")
+}
+fn frame(kind: u32, size: u32, says: u32, body: []const u8, files: i64) {
+    var bytes: [512]u8
+    let head = [kind,size,says]
+    mem_copy_bytes(&bytes[0],(&head[0]) as *const u8,12)
+    if body.len > 0 { mem_copy_bytes(&bytes[12],body.ptr,body.len) }
+    send(bytes[..12+body.len],files)
+}
+fn renewed(bytes: []const u8, name: *const u8, out: *u8) {
+    mem_copy_bytes(out,bytes.ptr,bytes.len)
+    let n = number_of(name)
+    mem_copy_bytes(out+4,(&n) as *const u8,4)
+}
+fn title() {
+    var b: [39]u8
+    renewed(TITLE[..],"view_title_change",&b[0])
+    frame(0,TITLE_SIZE as u32,0,b[..TITLE_SIZE],0)
+}
+// Afterwards the connection is over, says why, and holds nothing.
+fn ends(name: *const u8, before: i64) {
+    hear()
+    test_expect(ours.broken != null,name)
+    stop()
+    test_eq_i64(open_files(),before,name)
+}
+fn damaged_frames() {
+    let kinds = [3u32,1,0,0,2,2,2,2,0,0]
+    let sizes = [31u32,8,4,65537,100,70000,0xFFFFFFFF,70000,31,0xFFFFFFFF]
+    let says = [0u32,0,0,0,1,0,1,3,0xFFFFFFFF,0]
+    let files = [0,1,0,0,1,1,1,1,1,2]
+    let names = ["an unknown kind","files alone with a size","a size below the smallest","too large for the socket","shared, but small",
+        "shared without a file","a size of four gigabytes","files that did not come","a count of four billion files","a size of four gigabytes without shared memory"]
+    for i, name in names {
+        let before = open_files()
+        start()
+        title()
+        frame(kinds[i],sizes[i],says[i],TITLE[..TITLE_SIZE],files[i])
+        ends(name,before)
+        test_eq_i64(seen.titles,1,"the message before a damaged frame arrives")
+    }
+    // Shared memory that is smaller than it says: `memory` is empty.
+    let before = open_files()
+    start()
+    frame(2,70000,1,""[..],1)
+    ends("shared memory that is too short",before)
+    start()
+    var other = TITLE
+    other[0] = 1
+    frame(0,TITLE_SIZE as u32,0,other[..TITLE_SIZE],0)
+    ends("a message of somebody else",before)
+}
+// The frame is right, what is in it is not: only this message is lost.
+fn damaged_messages() {
+    let before = open_files()
+    start()
+    var b: [39]u8
+    renewed(TITLE[..],"view_title_change",&b[0])
+    for n in 8..TITLE_SIZE { frame(0,n as u32,0,b[..n],0) }
+    frame(0,(TITLE_SIZE+1) as u32,0,b[..TITLE_SIZE+1],0)
+    var s: [84]u8
+    renewed(STORES[..],"view_install_backing_stores",&s[0])
+    frame(0,STORES_SIZE as u32,1,s[..STORES_SIZE],1)
+    s[24] = 255; s[27] = 255
+    frame(0,STORES_SIZE as u32,2,s[..STORES_SIZE],2)
+    let unknown = 9999i32
+    mem_copy_bytes(&b[4],(&unknown) as *const u8,4)
+    frame(0,TITLE_SIZE as u32,3,b[..TITLE_SIZE],3)
+    title()
+    hear()
+    test_expect(ours.broken == null,"a damaged message does not end the connection")
+    test_eq_i64(ours.damaged,TITLE_SIZE-8+4,"every damaged message is counted")
+    test_expect(seen.titles == 1 && seen.plain && seen.stores == 0,"the message after them arrives")
+    link.close(&engine)
+    ends("the engine ends",before)
+}
+fn whole_messages() {
+    let before = open_files()
+    start()
+    // In pieces of one byte.
+    var b: [39]u8
+    renewed(TITLE[..],"view_title_change",&b[0])
+    let head = [0u32,TITLE_SIZE as u32,0]
+    for i in 0..12 { let p = (&head[0]) as *const u8; send(p[i..i+1],0); hear() }
+    for i in 0..TITLE_SIZE { test_eq_i64(seen.titles,0,"not before it is whole"); send(b[i..i+1],0); hear() }
+    test_expect(seen.titles == 1 && seen.plain,"a message in pieces")
+    // Files: one is kept, one is closed for us.
+    var s: [84]u8
+    renewed(STORES[..],"view_install_backing_stores",&s[0])
+    let with = open_files()
+    frame(0,STORES_SIZE as u32,2,s[..STORES_SIZE],2)
+    hear()
+    test_expect(seen.stores == 2 && seen.width == 1256 && seen.kept >= 0,"pictures with files")
+    test_eq_i64(open_files(),with+1,"only the kept file stays open")
+    os_close(seen.kept)
+    // Files that go ahead in a frame of their own, for a message that we ignore.
+    frame(1,0,128,""[..],128)
+    let skipped = number_of("view_page_dumps")
+    mem_copy_bytes(&b[4],(&skipped) as *const u8,4)
+    frame(0,TITLE_SIZE as u32,130,b[..TITLE_SIZE],2)
+    hear()
+    test_expect(ours.broken == null && ours.damaged == 0,"many files")
+    test_eq_i64(open_files(),with,"files of an ignored message are closed")
+    // Above 64 KiB, from the engine.
+    let w = &engine.out
+    wire.begin(w,from_hub.SIDE,number_of("view_title_change"))
+    wire.put(w,1u64)
+    wire.put_bool(w,true)
+    wire.put(w,LARGE as u32)
+    for i in 0..LARGE { wire.put(w,120u8) }
+    test_expect(wire.end(w) && link.flush(&engine),"the engine sends a large message")
+    hear()
+    test_expect(ours.broken == null && seen.last == LARGE,"a large message from the engine")
+    stop()
+    test_eq_i64(open_files(),before,"whole messages leave no file")
+}
+
+struct Html { count: i64, good: i64 }
+var html: Html
+fn read_html(to: *void, rd: *wire.Reader) -> bool {
+    let h = to as *Html
+    let view = wire.get[u64](rd)
+    let text = wire.get_text(rd)
+    // They are numbered from 1 and filled with their number.
+    var good = view == (h.count+1) as u64 && !rd.bad && rd.at == rd.data.len && text.len > 0
+    for c in text { if c != view as u8 { good = false } }
+    h.count += 1
+    if good { h.good += 1 }
+    // The next one is for this question too.
+    engine.asked[0].done = false
+    return true
+}
+struct Picked { files: i64, open: i64 }
+fn read_picked(to: *void, rd: *wire.Reader) -> bool {
+    let p = to as *Picked
+    let _ = wire.get[u64](rd)
+    let list = wire.get_many[t.SelectedFile](rd,wire.get[u32](rd) as u64)
+    for &f in list { t.read_SelectedFile(rd,f); if @syscall(72,f.content.file,1) >= 0 { p.open += 1 } }
+    p.files = rd.files.len
+    return !rd.bad && rd.at == rd.data.len
+}
+// What the engine gets of us.
+fn sending() {
+    let before = open_files()
+    start()
+    // More than the socket holds, small and above 64 KiB in turns.
+    let text = heap_alloc(LARGE)
+    defer heap_free(text)
+    if text == null { return }
+    for i in 1..41 {
+        mem_set_bytes(text,i as u8,LARGE)
+        var size = 60000
+        if i%8 == 0 { size = LARGE }
+        test_expect(to_hub.view_load_html(&ours.out,i as u64,text[0..size]),"a message is made")
+    }
+    test_expect(!link.flush(&ours) && ours.broken == null,"a full socket is no fault")
+    engine.asked[0] = link.Question { number:to_number("view_load_html"),read:read_html,to:(&html) as *void }
+    engine.asking = 1
+    for i in 0..1000 { link.flush(&ours); link.receive(&engine); if html.count == 40 { break } }
+    engine.asking = 0
+    test_expect(html.count == 40 && html.good == 40,"all messages arrive in order")
+    test_expect(link.flush(&ours),"nothing waits any more")
+    // As many files as one message can hold, and one more.
+    var chosen: [128]t.SelectedFile
+    for &f in chosen { *f = t.SelectedFile { name:"a"[..],content:t.FileOrContents { which:0,file:memory } } }
+    let with = open_files()
+    test_expect(!to_hub.view_file_picker_closed(&ours.out,1,chosen[..]),"too many files are refused")
+    test_eq_i64(open_files(),with,"refused files are closed")
+    test_expect(to_hub.view_file_picker_closed(&ours.out,1,chosen[..127]) && link.flush(&ours),"many files are sent")
+    test_eq_i64(open_files()-with,0,"sent files are closed")
+    var p: Picked
+    test_expect(link.ask(&engine,to_number("view_file_picker_closed"),read_picked,(&p) as *void,1000),"the engine reads them")
+    test_expect(p.files == 127 && p.open == 127,"every file arrives")
+    // Files that wait when the engine is gone.
+    let _ = to_hub.view_file_picker_closed(&ours.out,1,chosen[..5])
+    link.close(&engine)
+    test_expect(link.flush(&ours) && ours.broken != null,"sending to an engine that is gone")
+    stop()
+    test_eq_i64(open_files(),before,"sending leaves no file")
+}
+fn to_number(name: *const u8) -> i32 {
+    for i in 1..1000 { if str_same(to_hub.name_of(i as i32),name) { return i as i32 } }
+    test_expect(false,name)
+    return 0
+}
+
+// A question inside another: the engine answers in the order in which they were asked.
+fn read_id(to: *void, rd: *wire.Reader) -> bool {
+    *(to as *u64) = wire.get[u64](rd)
+    return !rd.bad
+}
+fn ask_more(to: *void, rd: *wire.Reader, v: *const from_hub.ViewTitleChange) {
+    test_expect(link.ask(&ours,to_hub.CREATE_VIEW_ANSWER,read_id,(&seen.inner) as *void,1000),"the inner question is answered")
+}
+fn answer(id: u64) {
+    var b: [16]u8
+    let side = to_hub.SIDE
+    let number = to_hub.CREATE_VIEW_ANSWER
+    mem_copy_bytes(&b[0],(&side) as *const u8,4)
+    mem_copy_bytes(&b[4],(&number) as *const u8,4)
+    mem_copy_bytes(&b[8],(&id) as *const u8,8)
+    frame(0,16,0,b[..],0)
+}
+fn asking() {
+    let before = open_files()
+    start()
+    ours.heard.view_title_change = ask_more
+    title()
+    answer(7)
+    answer(8)
+    var outer: u64
+    test_expect(link.ask(&ours,to_hub.CREATE_VIEW_ANSWER,read_id,(&outer) as *void,1000),"the outer question is answered")
+    test_expect(outer == 7 && seen.inner == 8,"each question gets its own answer")
+    test_expect(!link.ask(&ours,to_hub.CREATE_VIEW_ANSWER,read_id,(&outer) as *void,20),"no answer")
+    ends("an engine that does not answer",before)
+}
+fn main() -> i64 {
+    memory = @syscall(319,"empty",1)
+    whole_messages()
+    damaged_messages()
+    damaged_frames()
+    sending()
+    asking()
+    os_close(memory)
+    return test_finish()
+}

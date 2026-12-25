@@ -2,6 +2,7 @@
 import std.collections
 import std.fmt
 import std.mem
+import tools.emit
 import tools.model
 import tools.sources
 import tools.text
@@ -23,6 +24,56 @@ fn kind_text(m: *Model, o: *StrBuf, kind: i64) {
     add(o,k.name)
     if k.form != Form.Name { say0(o,"<"); kind_text(m,o,k.inner); say0(o,">") }
 }
+// Parts that only one of the two has. A sign stands before each, and what it follows in the new one.
+fn differences(o: *StrBuf, old: []const u8, new_: []const u8, sign: u8) {
+    var found = false
+    for side in 0..2 {
+        var rest = old
+        var other = new_
+        if side == 1 { rest = new_; other = old }
+        var last = "the beginning"[..]
+        while rest.len > 0 {
+            let part = trim(cut(&rest,sign))
+            if part.len == 0 || starts(part,"//"[..]) { continue }
+            var there = false
+            var look = other
+            while look.len > 0 && !there { there = same(trim(cut(&look,sign)),part) }
+            if !there {
+                found = true
+                if side == 0 { say1(o,"    -  $1\n",part) }
+                else if sign == ',' { say2(o,"    +  $1   (after: $2)\n",part,last) }
+                else { say1(o,"    +  $1\n",part) }
+            }
+            last = part
+        }
+    }
+    if !found { say0(o,"    the same parts in another order\n") }
+}
+fn mark_of(m: *Model, cpp: []const u8) -> []const u8 {
+    let at = declared(m,cpp)
+    if cpp[0] == '(' || (at >= 0 && m.declared.data[at].used) { return "USED"[..] }
+    return "unused"[..]
+}
+// The C++ that types.ipc was copied from.
+fn compare_types(m: *Model, o: *StrBuf, old: []const u8, new_: []const u8) -> i64 {
+    var changes: i64
+    var rest = load("engine/types.tsv"[..])
+    while rest.len > 0 {
+        let line = cut(&rest,'\n')
+        if line.len == 0 || line[0] == '#' { continue }
+        let y = read_row(line,new_)
+        if same(y.file,"in"[..]) { continue }
+        if y.text.ptr != null && same(sum(y.text),y.sum) { continue }
+        changes += 1
+        let mark = mark_of(m,y.name)
+        if y.text.ptr == null { say4(o,"C++ gone       $1 ($2) $3: $4\n",y.name,mark,y.file,y.begin); continue }
+        say3(o,"C++ changed    $1 ($2) $3\n",y.name,mark,y.file)
+        let x = read_row(line,old)
+        if x.text.ptr == null { say0(o,"    not in the old source: types.tsv belongs to another version\n") }
+        else { differences(o,x.text,y.text,'\n') }
+    }
+    return changes
+}
 fn compare(old: []const u8, new_: []const u8) {
     var a: Model
     var b: Model
@@ -32,6 +83,8 @@ fn compare(old: []const u8, new_: []const u8) {
     read_source(&b,new_,"engine/types.ipc"[..])
     if complaints > 0 { return }
     read_decisions(&a,"engine/messages.tsv"[..])
+    need_all(&a)
+    if complaints > 0 { complain("engine/ does not belong to the old source $1: compare with the version that it was made for",old,""[..]); return }
     var o: StrBuf
     strbuf_init(&o,65536)
     defer strbuf_free(&o)
@@ -41,16 +94,17 @@ fn compare(old: []const u8, new_: []const u8) {
     for d in vec_slice(&a.declared) {
         if d.ours { continue }
         let at = declared(&b,d.cpp)
-        if at < 0 { say1(&o,"type gone      $1\n",d.cpp); changes += 1; continue }
+        if at < 0 { say2(&o,"type gone      $1 ($2)\n",d.cpp,mark_of(&a,d.cpp)); changes += 1; continue }
         let e = b.declared.data[at]
         let x = shape(&a,d.first,d.count)
         let y = shape(&b,e.first,e.count)
-        if !same(x,y) || !same(d.base,e.base) { say3(&o,"type changed   $1\n    old  $2\n    new  $3\n",d.cpp,x,y); changes += 1 }
+        if !same(x,y) || !same(d.base,e.base) { say2(&o,"type changed   $1 ($2)\n",d.cpp,mark_of(&a,d.cpp)); differences(&o,x,y,','); changes += 1 }
     }
     say1(&o,"$1 changes in the message files\n",number(changes))
+    let types = compare_types(&a,&o,old,new_)
+    say1(&o,"$1 changes in the C++ of engine/types.tsv\n",number(types))
+    say0(&o,"Only USED and 'new, decide' need work: docs/02-engine.md, Doing an update\n")
     show(&o)
-    // The C++ that types.ipc was copied from.
-    check_types(new_,"engine/types.tsv"[..],false)
 }
 fn messages(a: *Model, b: *Model, o: *StrBuf, x: *Vec[Message], y: *Vec[Message], side: []const u8) -> i64 {
     var changes: i64
@@ -59,9 +113,9 @@ fn messages(a: *Model, b: *Model, o: *StrBuf, x: *Vec[Message], y: *Vec[Message]
         var mark = "unused"[..]
         if g.use_ == Use.Use { mark = "USED"[..] } else if g.use_ == Use.Refuse { mark = "REFUSED"[..] }
         if h == null { say3(o,"gone           $1 $2 ($3)\n",side,g.name,mark); changes += 1; continue }
-        let p = join("$1 => $2",shape(a,g.first,g.count),shape(a,g.answer_first,g.answer_count))
-        let q = join("$1 => $2",shape(b,h.first,h.count),shape(b,h.answer_first,h.answer_count))
-        if !same(p,q) || g.answers != h.answers { say4(o,"changed        $1 ($2)\n    old  $3\n    new  $4\n",join("$1 $2",side,g.name),mark,p,q); changes += 1 }
+        let p = join("$1,=>,$2",shape(a,g.first,g.count),shape(a,g.answer_first,g.answer_count))
+        let q = join("$1,=>,$2",shape(b,h.first,h.count),shape(b,h.answer_first,h.answer_count))
+        if !same(p,q) || g.answers != h.answers { say3(o,"changed        $1 $2 ($3)\n",side,g.name,mark); differences(o,p,q,','); changes += 1 }
     }
     for h in vec_slice(y) {
         if message(x,h.name) == null { say3(o,"new, decide    $1 $2 ($3)\n",side,h.name,shape(b,h.first,h.count)); changes += 1 }

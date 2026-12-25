@@ -40,6 +40,22 @@ fn sum(t: []const u8) -> []const u8 {
     }
     return hex(h)
 }
+// One line of types.tsv, and the C++ that it means in one source. `text` is null when that is gone.
+struct Row { name: []const u8, file: []const u8, begin: []const u8, sum: []const u8, text: []const u8 }
+fn read_row(line: []const u8, source: []const u8) -> Row {
+    var rest = line
+    var r = Row { name:cut(&rest,'\t') }
+    r.file = cut(&rest,'\t')
+    r.begin = cut(&rest,'\t')
+    r.sum = rest
+    let text = try_load(join("$1/$2",source,r.file))
+    if text.ptr != null { r.text = block(text,r.begin,ends(r.file,".py"[..])) }
+    return r
+}
+fn has_row(name: []const u8) -> bool {
+    let text = load("engine/types.tsv"[..])
+    return find(text,join("\n$1\t",name,""[..]),0) >= 0
+}
 // With `accept` the new checksums are written. Otherwise each difference is a complaint.
 fn check_types(source: []const u8, path: []const u8, accept: bool) {
     var rest = load(path)
@@ -49,17 +65,22 @@ fn check_types(source: []const u8, path: []const u8, accept: bool) {
     while rest.len > 0 {
         let whole = cut(&rest,'\n')
         if whole.len == 0 || whole[0] == '#' { if whole.len > 0 { say1(&o,"$1\n",whole) }; continue }
-        var line = whole
-        let name = cut(&line,'\t')
-        let file = cut(&line,'\t')
-        let begin = cut(&line,'\t')
-        let text = load(join("$1/$2",source,file))
-        if text.ptr == null { continue }
-        let b = block(text,begin,ends(file,".py"[..]))
-        if b.ptr == null { complain("$1: '$2' is gone, or there more than once",file,begin); continue }
-        let now = sum(b)
-        if !accept && !same(now,line) { complain("$1 has changed in $2: compare types.ipc, then make types-accept",name,file) }
-        say4(&o,"$1\t$2\t$3\t$4\n",name,file,begin,now)
+        let r = read_row(whole,source)
+        if same(r.file,"in"[..]) {
+            if !has_row(r.begin) { complain("$1 is said to be in $2, which has no row in types.tsv",r.name,r.begin) }
+            say1(&o,"$1\n",whole)
+            continue
+        }
+        if r.text.ptr == null {
+            complain("$1: '$2' is gone, or there more than once. Find where the engine writes this type now, then correct or remove the row in types.tsv",r.file,r.begin)
+            continue
+        }
+        let now = sum(r.text)
+        if !same(now,r.sum) {
+            if accept { var n: StrBuf; strbuf_init(&n,128); say2(&n,"accepted $1 in $2\n",r.name,r.file); show(&n); strbuf_free(&n) }
+            else { complain("$1 has changed in $2: correct types.ipc (make engine-report shows the lines), then make types-accept",r.name,r.file) }
+        }
+        say4(&o,"$1\t$2\t$3\t$4\n",r.name,r.file,r.begin,now)
     }
     if accept && complaints == 0 { save(path,&o) }
 }
