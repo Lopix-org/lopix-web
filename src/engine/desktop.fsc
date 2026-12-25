@@ -67,6 +67,7 @@ fn hear(h: *from_hub.Heard) {
     h.notification_close = on_notice_gone
     h.extension_notice = on_message
     h.app_display_error_dialog = on_error
+    h.app_display_download_confirmation_dialog = on_saved
 }
 fn on_copy(to: *void, rd: *wire.Reader, m: *const from_hub.AppSetClipboardText) {
     let e = to as *engine.Engine
@@ -146,3 +147,8 @@ fn message(to: *void, rd: *wire.Reader, title: []const u8, s: []const u8) {
 }
 fn on_message(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionNotice) { message(to,rd,m.title,m.text) }
 fn on_error(to: *void, rd: *wire.Reader, m: *const from_hub.AppDisplayErrorDialog) { message(to,rd,""[..],m.message) }
+// Only a picture of a page is told this way.
+fn on_saved(to: *void, rd: *wire.Reader, m: *const from_hub.AppDisplayDownloadConfirmationDialog) {
+    let e = to as *engine.Engine
+    if e.on.saved != null { e.on.saved(e.on.to,m.path) }
+}
