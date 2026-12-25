@@ -1,0 +1,159 @@
+// Recorded answers of the store (25 December 2026, shortened), and damaged ones.
+import std.mem
+import std.os
+import data.check as check
+import data.room as room
+import store.ledger as ledger
+import store.line as line
+import store.shop as shop
+
+const LIMIT = 65536
+var cards: [4]shop.Card
+var details: shop.Details
+var shelf: shop.Shelf
+var rows: ledger.Ledger
+var body: [LIMIT]u8
+var changed: [LIMIT]u8
+
+fn load(name: *const u8) -> []const u8 {
+    let f = os_open(name,0,0)
+    if f < 0 { check.ok(false,name); return ""[..] }
+    let n = os_read(f,&body[0],LIMIT)
+    os_close(f)
+    return body[..n]
+}
+// The recorded answer with one text replaced everywhere.
+fn with(from: *const u8, to: *const u8) -> []const u8 {
+    let answer = load("/tests/store/answers/details.json")
+    let old = from[..str_len(from)]
+    let fresh = to[..str_len(to)]
+    var n: i64
+    var i: i64
+    var times: i64
+    while i < answer.len {
+        if room.starts(answer[i..],old) {
+            for c in fresh { changed[n] = c; n += 1 }
+            i += old.len
+            times += 1
+            continue
+        }
+        changed[n] = answer[i]
+        n += 1
+        i += 1
+    }
+    check.ok(times > 0,from)
+    return changed[..n]
+}
+fn missing(from: *const u8, to: *const u8) { check.ok(!shop.read_details(&details,with(from,to),"de"[..]),from) }
+fn page(address: *const u8, want: *const u8) { check.same(shop.on_page(address[..str_len(address)]),want,address) }
+
+fn main() -> i64 {
+    let c = &details.card
+    let whole = load("/tests/store/answers/details.json")
+    check.ok(shop.read_details(&details,whole,"de"[..]),"details are read")
+    check.same(line.show(&c.id),"addon@darkreader.org","ID")
+    check.same(line.show(&c.name),"Dark Reader","name")
+    check.same(line.show(&c.author),"Dark Reader Ltd","author")
+    check.same(line.show(&c.version),"4.9.138","version")
+    check.same(line.show(&c.updated),"2026-12-22","day")
+    check.same(line.show(&c.least),"78.0","least Firefox")
+    check.same(line.show(&c.licence),"MIT-Lizenz","licence")
+    check.same(line.show(&c.file),"https://addons.mozilla.org/firefox/downloads/file/5448875/darkreader-4.9.138.xpi","file")
+    check.ok(c.size == 918436 && c.sum[0] == 0xA0 && c.sum[31] == 0x94,"size and checksum")
+    check.ok(c.rating == 448 && c.ratings == 7016 && c.users == 1371783 && c.recommended && c.fits,"numbers")
+    check.ok(room.starts(line.show(&c.summary),"Dunkles Design"[..]),"summary in the user's language")
+    check.ok(room.ends(line.show(&c.icon),"855413-128.png?modified=3f34e276"[..]),"the largest icon")
+    check.ok(details.picture_count == 2 && details.pictures[0].width == 2400 && details.pictures[0].height == 1500 && details.pictures[1].small.len > 0,"pictures")
+    check.ok(details.permission_count == 6 && details.permissions_all == 6 && c.unknown == 1,"permissions, one of them unknown to the engine")
+    let about = line.show(&details.about)
+    check.ok(room.find(about,"<a"[..]) < 0 && room.find(about,"quelloffen https://github.com/darkreader/darkreader\n\nBeachten"[..]) > 0,"the description without its tags")
+
+    // Languages.
+    let list = load("/tests/store/answers/search.json")
+    var found: shop.Found
+    check.ok(shop.read_list(cards[..],list,"de"[..],&found) && found.count == 3 && found.total == 10679 && found.skipped == 0 && found.more,"a search")
+    check.same(line.show(&cards[1].id),"jid1-QoFqdK4qzUfGWQ@jetpack","order of the store")
+    check.same(line.show(&cards[1].name),"Dark Background and Light Text","no name in German: the author's")
+    check.ok(shop.read_list(cards[..],list,"xx"[..],&found) && found.count == 3 && cards[0].name.len > 0,"an unknown language")
+    check.ok(shop.read_list(cards[..2],list,"de"[..],&found) && found.count == 2 && found.skipped == 1,"more than there is room for")
+    let empty = "{\"count\":0,\"next\":null,\"results\":[]}"[..]
+    check.ok(shop.read_list(cards[..],empty,"de"[..],&found) && found.count == 0 && !found.more,"nothing found is an answer too")
+
+    // What we need, and what we do not.
+    missing("\"guid\"","\"x\"")
+    missing("addon@darkreader.org","a b")
+    missing("\"current_version\"","\"x\"")
+    missing("\"version\":\"4.9.138\"","\"version\":4")
+    missing("\"hash\":\"sha256:a0","\"hash\":\"sha256:")
+    missing("\"size\":918436","\"size\":-1")
+    missing("https://addons.mozilla.org/firefox/downloads/","https://addons.mozilla.org.example/firefox/downloads/")
+    missing("https://addons.mozilla.org/firefox/downloads/","http://addons.mozilla.org/firefox/downloads/")
+    missing("\"compatibility\"","\"x\"")
+    missing("\"type\"","\"x\"")
+    check.ok(shop.read_details(&details,with("\"ratings\"","\"x\""),"de"[..]) && c.rating == 0,"without a rating")
+    check.ok(shop.read_details(&details,with("\"license\"","\"x\""),"de"[..]) && c.licence.len == 0,"without a licence")
+    check.ok(shop.read_details(&details,with("https://addons.mozilla.org/user-media","https://pictures.example"),"de"[..]) && details.picture_count == 0 && c.icon.len == 0,"pictures of another place are left out")
+    check.ok(shop.read_details(&details,with("\"firefox\":{","\"other\":{"),"de"[..]) && !c.fits,"not for Firefox on a computer")
+    check.ok(shop.read_details(&details,with("\"type\":\"extension\"","\"type\":\"statictheme\""),"de"[..]) && !c.fits,"no extension")
+    check.ok(shop.read_details(&details,with("\"is_disabled\":false","\"is_disabled\":true"),"de"[..]) && !c.fits,"taken away")
+    check.ok(shop.read_details(&details,with("\"name\":{\"de\":\"Dark Reader\"}","\"name\":{\"de\":\"A\\u202e\\n B\"}"),"de"[..]),"a name that turns the text around")
+    check.same(line.show(&c.name),"A B","its hidden letters are gone")
+    let again = load("/tests/store/answers/details.json")
+    for n in 0..again.len { if n%7 == 0 && shop.read_details(&details,again[..n],"de"[..]) { check.ok(false,"half an answer") } }
+
+    // Labels.
+    check.ok(shop.read_details(&details,again,"de"[..]),"details again")
+    check.ok(shop.label(c,shop.Tested.No,"162.0"[..]) == shop.Label.MayNotWork,"an unknown permission")
+    check.ok(shop.label(c,shop.Tested.Works,"162.0"[..]) == shop.Label.Works && shop.label(c,shop.Tested.Fails,"162.0"[..]) == shop.Label.DoesNotWork,"our own test decides")
+    c.unknown = 0
+    check.ok(shop.label(c,shop.Tested.No,"162.0"[..]) == shop.Label.NotTested && shop.label(c,shop.Tested.No,"77.0"[..]) == shop.Label.MayNotWork,"a newer Firefox")
+    line.set(&c.most,"161.*"[..])
+    check.ok(shop.label(c,shop.Tested.No,"162.0"[..]) == shop.Label.NotTested,"Mozilla ignores the largest version")
+    c.strict = true
+    check.ok(shop.label(c,shop.Tested.No,"162.0"[..]) == shop.Label.MayNotWork && shop.label(c,shop.Tested.No,"161.5"[..]) == shop.Label.NotTested,"unless it is strict")
+
+    // Addresses.
+    var a: shop.Address
+    check.ok(shop.search(&a," a&b=ü "[..],2,"de"[..]),"an address for a search")
+    check.same(line.show(&a),"https://addons.mozilla.org/api/v5/addons/search/?app=firefox&type=extension&page_size=25&page=2&lang=de&q=a%26b%3D%C3%BC","search")
+    check.ok(!shop.search(&a,"  "[..],1,"de"[..]),"no words, no search")
+    check.ok(shop.details(&a,"{9ed7d361}"[..],"d/e"[..]),"an address for details")
+    check.same(line.show(&a),"https://addons.mozilla.org/api/v5/addons/addon/%7B9ed7d361%7D/?app=firefox&lang=en-US","details")
+    check.ok(!shop.details(&a,".."[..],"de"[..]),"no way up")
+    check.ok(!shop.many(&a,&rows,"de"[..]),"no rows, no request")
+    for id in ["a@b"[..],"c@d"[..],"e@f"[..]] { let r = ledger.put(&rows,id); if r != null { r.asked = id[0] != 'c' } }
+    check.ok(shop.many(&a,&rows,"de"[..]) && room.ends(line.show(&a),"&page_size=50&lang=de&guid=a%40b,e%40f"[..]),"many at once")
+    page("https://addons.mozilla.org/de/firefox/addon/darkreader/?utm=1","darkreader")
+    page("https://addons.mozilla.org/firefox/addon/ublock-origin/reviews/","ublock-origin")
+    page("https://addons.mozilla.org/addon/x","x")
+    page("https://addons.mozilla.org/en-US/android/addon/x/","")
+    page("https://addons.mozilla.org/en-US/firefox/","")
+    page("https://addons.mozilla.org.example/en-US/firefox/addon/x/","")
+
+    // Kept answers.
+    shop.keep(&shelf,"one"[..],"1"[..],360,1000)
+    shop.keep(&shelf,"none"[..],"1"[..],0,1000)
+    check.same(shop.kept(&shelf,"one"[..],360999),"1","kept")
+    check.ok(shop.kept(&shelf,"one"[..],361000).len == 0 && shop.kept(&shelf,"one"[..],999).len == 0 && shop.kept(&shelf,"none"[..],1000).len == 0,"not longer than allowed")
+    for i in 0..40 { let name = [i as u8+1]; shop.keep(&shelf,name[..],body[..],360,2000+i) }
+    let last = [40u8]
+    let first = [1u8]
+    check.ok(shelf.bytes == shop.KEPT*LIMIT && shop.kept(&shelf,last[..],2050).len == LIMIT && shop.kept(&shelf,first[..],2050).len == 0,"the oldest goes first")
+    shop.clear(&shelf)
+    check.ok(shelf.bytes == 0,"nothing kept")
+
+    // Typing.
+    var s: shop.Search
+    check.ok(shop.typed(&s,"d"[..],1000) == 0 && !shop.due(&s,1299),"typing goes on")
+    shop.typed(&s,"da"[..],1200)
+    check.ok(!shop.due(&s,1499) && shop.due(&s,1500) && !shop.due(&s,1600),"one search after a pause")
+    shop.sent(&s,7)
+    check.ok(shop.typed(&s,"da "[..],1700) == 0,"a space changes nothing")
+    check.ok(shop.typed(&s,"dar"[..],1800) == 7 && !shop.mine(&s,7),"the old request is cancelled, its answer dropped")
+    check.ok(shop.due(&s,2100),"the next search")
+    shop.sent(&s,8)
+    check.ok(!shop.mine(&s,7) && shop.mine(&s,8) && !shop.mine(&s,8),"only the newest answer counts, once")
+    shop.typed(&s,""[..],3000)
+    check.ok(!shop.due(&s,9000),"no text, no search")
+    return check.end()
+}

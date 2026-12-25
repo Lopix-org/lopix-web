@@ -1,0 +1,68 @@
+// extensions.json out and in again, damaged, and the order of versions.
+import data.check as check
+import data.room as room
+import data.store as store
+import store.ledger as ledger
+import store.line as line
+
+const NAME = "extensions.json"
+var l: ledger.Ledger
+var other: ledger.Ledger
+
+fn order(older: *const u8, newer: *const u8) {
+    var a: i64
+    var b: i64
+    while older[a] != 0 { a += 1 }
+    while newer[b] != 0 { b += 1 }
+    check.ok(ledger.newer(newer[..b],older[..a]) && !ledger.newer(older[..a],newer[..b]) && !ledger.newer(newer[..b],newer[..b]),newer)
+}
+fn main() -> i64 {
+    check.ok(store.folder(check.HOME[..]),"a folder")
+    ledger.open(&l,check.HOME[..])
+    check.ok(l.file.state == store.State.Missing && l.count == 0,"nothing yet")
+    let a = ledger.put(&l,"a@b.example"[..])
+    let b = ledger.put(&l,"{9ed7d361-ccd9-4cad-9846-977da2651fb5}"[..])
+    let c = ledger.put(&l,"c@d"[..])
+    check.ok(a != null && b != null && c != null && ledger.put(&l,"a@b.example"[..]) == a && l.count == 3 && l.changed,"rows")
+    if a == null || b == null || c == null { return 1 }
+    check.ok(ledger.put(&l,"../x"[..]) == null && ledger.put(&l,"a,b@c"[..]) == null && ledger.put(&l,""[..]) == null,"only real IDs")
+    line.set(&a.name,"Näme \"1\""[..]); line.set(&a.version,"1.2"[..]); a.sum[0] = 0xAB; a.sum[31] = 1
+    a.from_store = true; a.manual = true; a.installed = 5; a.updated = 6; a.checked = 7; line.set(&a.wants,"2.0"[..])
+    line.set(&b.version,"3"[..]); b.gone = true
+    line.set(&c.version,"4"[..])
+    check.ok(ledger.save(&l) && !l.changed,"saved")
+    ledger.open(&other,check.HOME[..])
+    let d = ledger.find(&other,"a@b.example"[..])
+    check.ok(other.count == 3 && d != null,"read again")
+    if d == null { return 1 }
+    check.same(line.show(&d.name),"Näme \"1\"","name")
+    check.same(line.show(&d.version),"1.2","version")
+    check.same(line.show(&d.wants),"2.0","the version that waits")
+    check.ok(d.sum[0] == 0xAB && d.sum[31] == 1 && d.from_store && d.manual && !d.gone && d.installed == 5 && d.updated == 6 && d.checked == 7,"the rest")
+    check.ok(other.rows[1].gone && !other.rows[1].from_store && !other.rows[1].manual,"another row")
+    check.ok(ledger.drop(&other,"a@b.example"[..]) && !ledger.drop(&other,"a@b.example"[..]) && other.count == 2,"a row goes")
+    check.same(line.show(&other.rows[1].id),"c@d","the others stay in order")
+
+    // Rows that say nothing are left out, twice the same counts once.
+    let sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"[..]
+    var t: room.Bytes
+    room.add(&t,"{\"format\":1,\"later\":{},\"extensions\":[{\"id\":\"a@b\",\"version\":\"1\",\"sha256\":\""[..])
+    room.add(&t,sum); room.add(&t,"\"},{\"id\":\"a@b\",\"version\":\"2\",\"sha256\":\""[..])
+    room.add(&t,sum); room.add(&t,"\"},{\"id\":\"c@d\",\"version\":\"1\"},{\"id\":\"e@f\",\"sha256\":\""[..])
+    room.add(&t,sum); room.add(&t,"\"},7,{\"id\":\"g/h\"}]}"[..])
+    check.write(NAME[..],room.all(&t))
+    room.drop(&t)
+    ledger.open(&l,check.HOME[..])
+    check.ok(l.count == 1 && l.file.state == store.State.Good && !l.changed,"one good row of six")
+    check.write(NAME[..],"{\"format\":1,\"exten"[..])
+    ledger.open(&l,check.HOME[..])
+    check.ok(l.count == 0 && l.file.state == store.State.Damaged && ledger.save(&l),"a damaged file is put aside")
+    check.write(NAME[..],"{\"format\":2}"[..])
+    ledger.open(&l,check.HOME[..])
+    check.ok(l.file.state == store.State.Newer && !ledger.save(&l),"a newer file is left alone")
+
+    order("1.0","1.1"); order("1.9","1.10"); order("1","1.0.1"); order("4.9.99","4.9.138"); order("1.0a","1.0")
+    order("1.0a1","1.0a2"); order("1.0a","1.0b"); order("2025.12.31","2026.1.1"); order("9","99999999999999999999999")
+    check.ok(!ledger.newer("1.0"[..],"1"[..]) && !ledger.newer("1"[..],"1.0"[..]) && !ledger.newer("1.01"[..],"1.1"[..]),"the same in another form")
+    return check.end()
+}
