@@ -39,7 +39,7 @@ const SPACE = 0x20u32
 // Each answer with its view or number, and what was said.
 fn answers(name: *const u8, rd: *wire.Reader) {
     for want in ["view_alert_closed","view_confirm_closed","view_prompt_closed","view_answer","view_answer_permission_request","view_authentication_closed",
-        "view_select_dropdown_closed","view_color_picker_update","view_file_picker_closed","answer_download_path","view_click_extension_menu_item","view_download_url","cancel_download","retry_download","remove_inactive_download","view_request_close_preflight","destroy_view"] {
+        "view_select_dropdown_closed","view_color_picker_update","view_file_picker_closed","answer_download_path","view_click_extension_menu_item","view_download_url","view_find_in_page","view_find_in_page_next_match","view_find_in_page_previous_match","view_find_in_page_end","cancel_download","retry_download","remove_inactive_download","view_request_close_preflight","destroy_view"] {
         if !str_equal(want,name) { continue }
         played.word(name)
         played.word(" ")
@@ -385,6 +385,26 @@ fn downloading() {
     test_expect(b.loads.count == 4,"nothing is lost")
     played.log_len = 0
 }
+fn finding() {
+    let f = played.front()
+    trial.key(w(),'f',played.CTRL)
+    trial.type_text(w(),"path"[..])
+    played.pump()
+    played.log_len = 0
+    let _ = trial.submit(w(),true)
+    played.told("view_find_in_page_previous_match 1; ","Shift+Enter goes back")
+    played.state(1,PAGE,"Harbour Chat",true,false)
+    played.pump()
+    played.log_len = 0
+    played.state(1,PAGE,"Harbour Chat",false,false)
+    played.told("view_find_in_page 1; ","a page that has loaded is searched again")
+    own_commands.run(f,commands.Do.NewTab,0)
+    played.pump()
+    played.told("open 3; view_find_in_page_end 1; ","another tab ends it, and the old page loses its marks")
+    own_commands.run(f,commands.Do.CloseTab,0)
+    played.pump()
+    played.log_len = 0
+}
 fn has_row(id: frame.Id, row: i64) -> bool { return trial.click(w(),id as i64,row) }
 fn main(argc: i64, argv: **u8) -> i64 {
     played.look_of(argc,argv)
@@ -405,6 +425,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     files()
     page_menus()
     downloading()
+    finding()
     closing()
     played.state(1,PAGE,"Harbour Chat",false,false)
     searching()

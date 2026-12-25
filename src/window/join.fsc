@@ -16,6 +16,7 @@ import engine.windows as reports
 import lopix.app.kit as kit
 import window.asks as asks
 import window.browser as browser
+import window.commands as commands
 import window.downloads as downloads
 import window.frame as frame
 import window.icons as icons
@@ -286,7 +287,11 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
             let _ = pages.set_address(m,p.id,s)
         }
         ev.Change.Title => { if p.arrived { let _ = pages.set_title(m,p.id,s) } }
-        ev.Change.Loading => { if !p.blank { let _ = pages.set_loading(m,p.id,about.loading,about.progress as i64) } }
+        ev.Change.Loading => {
+            if !p.blank { let _ = pages.set_loading(m,p.id,about.loading,about.progress as i64) }
+            // Another page is there now, and nothing is marked in it yet.
+            if !about.loading && p.frame != null && p.frame.placed == p && p.frame.finding { commands.look_for(p.frame) }
+        }
         ev.Change.Moves => { let _ = pages.set_history(m,p.id,about.back,about.forward) }
         ev.Change.Sound => { let _ = pages.set_sound(m,p.id,about.sound) }
         ev.Change.Zoom => { let _ = edit.set_zoom(m,p.tab,(about.zoom*100.0+0.5) as i64) }
