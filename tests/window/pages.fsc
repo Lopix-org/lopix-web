@@ -7,6 +7,7 @@ import std.testing
 import core.commands as commands
 import core.edit as edit
 import core.model as model
+import core.pages as pages
 import core.text as words
 import data.bookmarks as bookmarks
 import data.history as history
@@ -25,7 +26,9 @@ import window.lines as lines
 import window.own_pages as own_pages
 import window.page_bookmarks as page_bookmarks
 import window.page_history as page_history
+import window.page_new as page_new
 import window.window as play
+import window.worker as worker
 
 const SITE = "https://northridge.example/"
 var room: [96]u8
@@ -348,6 +351,84 @@ fn bookmarks_page() {
     test_expect(bookmarks.has(&play.b.bookmarks,"https://huts.example/"[..]) != null,"bookmarks stay")
     play.close()
 }
+fn wait_often(count: i64) -> bool {
+    for i in 0..200 {
+        play.pump()
+        frame.found(play.b)
+        if !play.b.fresh.asked && page_new.often(play.b).len == count { play.pump(); return true }
+        os_sleep_ms(1)
+    }
+    return false
+}
+fn new_tab_page() {
+    let w = play.open()
+    let b = play.b
+    play.pump()
+    // As in design/screens/web-new-tab.png: how often says the order.
+    let h = &b.worker.history
+    let _ = history.forget_all(h)
+    let now = browser.now()
+    let sites = ["https://huts.example/","https://weather.example/ridge","https://ficshscript.example/manual","https://board.example/trail-map/128",
+        "https://recipes.example/","https://paper.example/","https://outpost.example/","https://tiles.example/14"]
+    let names = ["Lookout hut bookings","Weather for the ridge","Functions – FicshScript manual","Tile cache is slow after sleep",
+        "Camp stove recipes","Morning paper","Boots and packs","Map tiles, zoom 14"]
+    for i, s in sites { for k in 0..20-i*2 { visit(h,s,names[i],now-k*1000) } }
+    visit(h,"https://huts.example/map","A second page there",now)
+    icons_of_design()
+    icon("https://tiles.example/14",0x3f8f8a)
+    // Two tabs that are closed again.
+    let gone = ["https://calendar.tidewater.example/","https://northridge.example/huts/forest"]
+    let titles = ["Calendar","Forest hut"]
+    icon("https://calendar.tidewater.example/",0xc04a36)
+    browser.begin(b)
+    for i, a in gone {
+        let t = edit.open_tab(&b.m,edit.Open { window:front().window,address:a[..str_len(a)],background:true })
+        let _ = pages.set_title(&b.m,model.tab(&b.m,t).face.node.id,titles[i][..str_len(titles[i])])
+        let _ = edit.close_tab(&b.m,t)
+    }
+    browser.settle(b)
+    trial.key(w,'t',play.CTRL)
+    test_expect(wait_often(8),"eight websites, each once")
+    test_expect(front().editing && kit.focused(w) == frame.Id.Address,"the address has the keyboard")
+    play.same(page_new.often(b)[0].address,"https://huts.example/","the most used one first")
+    kit.close_notice(w)
+    play.picture("web-new-tab")
+    // The arrows go from one to the next, and the menu forgets a page.
+    kit.focus(w,page_new.Id.Card as i64)
+    play.pump()
+    trial.key(w,0xff53,0)
+    play.pump()
+    test_expect(kit.focused(w) == page_new.Id.Card+1,"an arrow goes on")
+    trial.key(w,0xff67,0)
+    play.picture("web-new-tab-menu")
+    trial.key(w,play.ESCAPE,0)
+    front().new_about = 7
+    page_new.entry(front(),page_new.Entry.Forget)
+    test_expect(wait_often(7),"a page is gone from the history and from here")
+    // What was closed comes back, not only the last one.
+    let tabs = play.count()
+    var some: [4]page_new.Gone
+    test_expect(page_new.closed(b,some[..]) == 2,"two closed tabs")
+    trial.click(w,page_new.Id.Closed+1,1)
+    play.pump()
+    play.same(words.read(&browser.tab_of(front()).face.address),gone[0],"the older one is back and shown")
+    test_expect(play.count() == tabs+1 && page_new.closed(b,some[..]) == 1,"the other one waits")
+    trial.key(w,'t',play.CTRL)
+    play.pump()
+    play.log_len = 0
+    trial.click(w,page_new.Id.Card+1,1)
+    play.pump()
+    test_expect(play.log_len > 0 && !front().editing,"a press opens the website")
+    // Nothing of this in a private window.
+    let own = browser.window_of(front())
+    own.private = true
+    test_expect(!page_new.blank(front()),"a private window shows no past")
+    own.private = false
+    // The next test counts its own visits.
+    worker.forget(&b.worker,worker.Gone.Time,""[..],0,1<<62)
+    test_expect(wait_often(0),"no website is left")
+    play.close()
+}
 fn message() -> []const u8 { let s = trial.message(front().w); if s == null { return ""[..] }; return s[..str_len(s)] }
 fn main(argc: i64, argv: **u8) -> i64 {
     sandbox.only()
@@ -360,6 +441,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     }
     test_expect(resolve(Appearance { scale:play.scale,light:light,reduced_motion:true },&play.style.theme),"theme")
     if play.out == null { frame_of_pages() }
+    new_tab_page()
     history_page()
     bookmarks_page()
     if play.out == null { long_history() }

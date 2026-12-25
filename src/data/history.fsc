@@ -407,6 +407,25 @@ fn by_key(h: *History, key: []const u8, home: bool, r: *room.Room, out: []Hit) -
     forgive(h)
     return n
 }
+// The best page of each website, best first, for the new tab.
+fn often(h: *History, r: *room.Room, out: []Hit) -> i64 {
+    if h.data.db == null { return 0 }
+    var q = sqlite.ask(&h.data,"SELECT address,title,key,last,icon,rank,host FROM pages ORDER BY rank DESC LIMIT 400")
+    let hosts = room.many[[]const u8](r,out.len)
+    var n: i64
+    while n < hosts.len && sqlite.row(&q) {
+        let host = sqlite.bytes(&q,6)
+        var there = false
+        for x in hosts[..n] { if room.same(x,host) { there = true; break } }
+        if there { continue }
+        hosts[n] = room.copy(r,host)
+        out[n] = hit(&q,r)
+        n += 1
+    }
+    sqlite.done(&q)
+    forgive(h)
+    return n
+}
 // Pages with all words in address or title, best first. Stops when `newest` is not `number`
 // any more: then the user has typed on.
 fn by_words(h: *History, text: []const u8, r: *room.Room, out: []Hit, newest: *const i64, number: i64) -> i64 {

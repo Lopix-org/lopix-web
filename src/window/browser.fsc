@@ -30,6 +30,7 @@ import window.own_pages as own_pages
 import window.page as page
 import window.page_bookmarks as page_bookmarks
 import window.page_history as page_history
+import window.page_new as page_new
 import window.side as side
 import window.suggestions as suggestions
 import window.top as top
@@ -71,7 +72,7 @@ struct Frame {
     // The page: the one on the screen, which may be the one before for a moment.
     placed: *Page, wait_until: i64,
     // The page of ours that has the place of a website, and the control of it that comes first.
-    own: own_pages.Kind, own_first: i64, history: page_history.State, marks: page_bookmarks.State,
+    own: own_pages.Kind, own_first: i64, history: page_history.State, marks: page_bookmarks.State, blank_tab: u64, new_offset: i64, new_about: i64,
     page_box: Box, percent: i64, link: room.Bytes,
     // The address of the link below the pointer, and that the pointer is where it would stand.
     hover: room.Bytes, aside: bool,
@@ -90,7 +91,7 @@ struct Browser {
     // Folders, each ending in zero.
     data: [PATH]u8, config: [PATH]u8, engine: [PATH]u8, home: [PATH]u8,
     settings: settings.Settings, bookmarks: bookmarks.Bookmarks, icons: pictures.Icons, worker: worker.Worker,
-    keep: keep.Keep, asks: asks.Asks, mark: own_pages.Mark, history_asked: i64,
+    keep: keep.Keep, asks: asks.Asks, mark: own_pages.Mark, history_asked: i64, fresh: page_new.State,
     // `opened`: the first window is on the screen. `armed`: the timer for the engines runs.
     // `read`: the files are open. A start that another copy took over never gets there.
     read: bool, opened: bool, armed: bool, ending: bool,
@@ -330,7 +331,9 @@ fn start(b: *Browser) {
     // Addresses of the command line have come before this.
     for f in b.frames[..b.frame_count] {
         first_tab(f)
-        if window_of(f) != null && tab_of(f) != null && tab_of(f).face.address.len == 0 { frame.to_address(f) }
+        if window_of(f) == null || tab_of(f) == null || tab_of(f).face.address.len > 0 { continue }
+        page_new.begin(f)
+        if !page_new.welcome(f) { frame.to_address(f) }
     }
     let _ = join.start(b,0)
     match_windows(b)
@@ -351,6 +354,7 @@ fn stop(b: *Browser) {
     if b.read {
         join.stop(b)
         keep.unlock(b)
+        page_new.close(b)
         pictures.close(&b.icons)
         saved.stop(&b.m)
     }

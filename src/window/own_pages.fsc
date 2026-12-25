@@ -21,6 +21,7 @@ import window.join as join
 import window.page_bookmarks as page_bookmarks
 import window.page_downloads as page_downloads
 import window.page_history as page_history
+import window.page_new as page_new
 import window.page_settings as page_settings
 import window.page_store as page_store
 
@@ -47,6 +48,8 @@ struct Own {
 // Filled at the start, by `open`.
 var table: [KINDS]Own
 fn fill() {
+    // Not a page, only the numbers of an empty tab.
+    table[Kind.None as i64] = Own { act:page_new.act }
     table[Kind.History as i64] = Own { ready:true,find:page_history.Id.Search as i64,leave:page_history.leave,address:"about:history",title:"History",icon:icons.Icon.Clock,command:commands.Do.History,
         enter:page_history.enter,place:page_history.place,act:page_history.act }
     table[Kind.Bookmarks as i64] = Own { ready:true,find:page_bookmarks.Id.Search as i64,leave:page_bookmarks.leave,address:"about:bookmarks",title:"Bookmarks",icon:icons.Icon.Star,command:commands.Do.Bookmarks,
@@ -195,6 +198,7 @@ fn shown(f: *browser.Frame) -> Kind { return of_tab(browser.tab_of(f)) }
 // After every round. A tab may go from a website to one of our pages and back.
 fn follow(f: *browser.Frame) {
     if f.w == null { return }
+    page_new.follow(f)
     let kind = shown(f)
     if kind == f.own { return }
     f.own = kind

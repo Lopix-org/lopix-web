@@ -48,6 +48,7 @@ import window.own_pages as own_pages
 import window.page as page
 import window.page_bookmarks as page_bookmarks
 import window.page_history as page_history
+import window.page_new as page_new
 import window.side as side
 import window.suggestions as suggestions
 import window.top as top
@@ -231,7 +232,8 @@ fn started(f: *browser.Frame) {
     kit.private_window(w,browser.private(f))
     badge.put(w)
     let t = browser.tab_of(f)
-    if t != null && t.face.address.len == 0 { to_address(f) }
+    page_new.begin(f)
+    if t != null && t.face.address.len == 0 && !page_new.welcome(f) { to_address(f) }
     kit.refresh(w)
 }
 fn stopped(f: *browser.Frame) {
@@ -256,8 +258,9 @@ fn found(b: *browser.Browser) {
         let j = worker.take(&b.worker)
         if j == null { break }
         if j.what == worker.What.List { page_history.came(b,j); continue }
+        if j.what == worker.What.Often { page_new.came(b,j); continue }
         if j.what == worker.What.ReadFile || j.what == worker.What.WriteFile { page_bookmarks.came(b,j); worker.free_job(j); continue }
-        if j.what == worker.What.Forget { page_history.changed(b) }
+        if j.what == worker.What.Forget { page_history.changed(b); page_new.ask(b) }
         else if j.what == worker.What.Look { suggestions.came(b,j) }
         else { pictures.note(&b.icons,room.all(&j.text),pictures.unpack(&b.icons,room.all(&j.more))) }
         worker.free_job(j)
