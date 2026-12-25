@@ -78,7 +78,8 @@ struct Browser {
     settings: settings.Settings, bookmarks: bookmarks.Bookmarks, icons: pictures.Icons, worker: worker.Worker,
     keep: keep.Keep, asks: asks.Asks,
     // `opened`: the first window is on the screen. `armed`: the timer for the engines runs.
-    opened: bool, armed: bool, ending: bool,
+    // `read`: the files are open. A start that another copy took over never gets there.
+    read: bool, opened: bool, armed: bool, ending: bool,
     // Tabs or windows are others now, which the extensions have to hear.
     report: bool, asked: i64,
     // The page that waits for the clipboard.
@@ -291,7 +292,8 @@ fn report(b: *Browser) {
 
 // Folders, settings and the session of the last time. Draws nothing and starts no engine.
 fn open(b: *Browser) -> bool {
-    if !keep.open(b) { return false }
+    if !keep.open(b) { b.keep.off = true; return false }
+    b.read = true
     b.join_at = b.m.change_count
     b.frame_at = b.m.change_count
     return true
@@ -300,7 +302,14 @@ fn open(b: *Browser) -> bool {
 fn start(b: *Browser) {
     if b.opened { return }
     b.opened = true
-    join.start(b,0)
+    // Addresses of the command line have come before this.
+    for f in b.frames[..b.frame_count] {
+        if window_of(f) != null && tab_of(f) == null && space_of(f).open.count+space_of(f).pinned.count == 0 {
+            let _ = edit.open_tab(&b.m,edit.Open { window:f.window,address:""[..] })
+            frame.to_address(f)
+        }
+    }
+    let _ = join.start(b,0)
     match_windows(b)
     settle(b)
     watch(b)
@@ -310,15 +319,17 @@ fn leave(b: *Browser) {
     if b.ending { return }
     b.ending = true
     worker.stop(&b.worker)
-    keep.close(b)
+    if b.read { keep.close(b) }
 }
 // After the windows, because an engine may need a moment to save.
 fn stop(b: *Browser) {
     leave(b)
-    join.stop(b)
-    keep.unlock(b)
-    pictures.close(&b.icons)
-    saved.stop(&b.m)
+    if b.read {
+        join.stop(b)
+        keep.unlock(b)
+        pictures.close(&b.icons)
+        saved.stop(&b.m)
+    }
     while b.frame_count > 0 { drop_frame(b,b.frames[0]) }
 }
 // The last window closes. Everything stays in the session, nothing is closed in core.

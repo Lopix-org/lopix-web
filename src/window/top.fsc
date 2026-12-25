@@ -127,10 +127,28 @@ fn at_rest(f: *browser.Frame, t: *const model.Tab, b: Box) {
     if t == null || t.face.address.len == 0 { return }
     // Later than the area, so it is above it.
     let known = bookmarks.has(&f.of.bookmarks,words.read(&t.face.address)) != null
-    var name = "Add a bookmark"
+    var name = "Add a bookmark (Ctrl+D)"
     if known { name = "Remove the bookmark" }
-    kit.place_button(w,kit.key(frame.Id.Star as i64,1),leading_part(w.view,b,b.w-4-28,b.y+3,28,28).logical,
-        PushButton { name:name,icon:icons.Icon.Star as i64,plain:true,symbol:true,quiet:!known,on:known },null)
+    let star = kit.Area { name:name,draw:draw_star,input:press_star,role:at.NativeRole.Command,data:known as i64 as *void }
+    kit.area(w,frame.Id.Star as i64,leading_part(w.view,b,b.w-3-28,b.y+3,28,28).logical,&star)
+}
+// The buttons of the kit stand on the ground of the window, and this one is in a field. The
+// keyboard has Ctrl+D for it.
+fn draw_star(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let t = v.theme
+    let known = v.data as i64 != 0
+    let hot = same_key(w.state.hover,kit.key(frame.Id.Star as i64,1))
+    var bg = t.deep
+    if hot { bg = wash(t,t.deep,Wash.Hover); edge_fill(c,v.box,v.percent,t.radius,0,bg,bg) }
+    var ink = t.sub
+    if hot { ink = t.ink }
+    if known { ink = t.key }
+    icons.paint_icon(c,icons.Icon.Star as i64,icons.measure_icon(v.box.x+6,v.box.y+6,16,v.percent),indicator_ink(bg,ink),w.view.rtl)
+}
+fn press_star(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
+    if e.kind != kit.AreaKind.Up || e.button != 1 { return e.kind == kit.AreaKind.Down }
+    if e.x >= 0 && e.y >= 0 && e.x < 28 && e.y < 28 { own_commands.run(w.data as *browser.Frame,commands.Do.Bookmark,0) }
+    return true
 }
 fn draw_rest(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
     let d = v.data as *const Rest

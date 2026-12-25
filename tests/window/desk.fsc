@@ -1,0 +1,160 @@
+// A private desktop for the check of the window: server, window manager, keys, pointer and
+// pictures. Only in the sandbox of `make window`.
+import std.env
+import std.fs
+import std.io
+import std.mem
+import std.os
+import std.process
+import lopix.x11.core as x
+import lopix.x11.events as ev
+import lopix.x11.properties as prop
+import lopix.x11.windows as win
+
+extern "libX11.so.6" fn XOpenDisplay(name: *const u8) -> *void
+extern "libX11.so.6" fn XSync(d: *void, discard: i32) -> i32
+extern "libX11.so.6" fn XKeysymToKeycode(d: *void, sym: u64) -> u8
+extern "libX11.so.6" fn XTranslateCoordinates(d: *void, from: u64, to: u64, x: i32, y: i32, left: *i32, top: *i32, child: *u64) -> i32
+extern "libXtst.so.6" fn XTestFakeKeyEvent(d: *void, code: u32, pressed: i32, delay: u64) -> i32
+extern "libXtst.so.6" fn XTestFakeButtonEvent(d: *void, button: u32, pressed: i32, delay: u64) -> i32
+extern "libXtst.so.6" fn XTestFakeMotionEvent(d: *void, screen: i32, x: i32, y: i32, delay: u64) -> i32
+
+const SHIFT = 0xffe1u64
+const CTRL = 0xffe3u64
+const ALT = 0xffe9u64
+const ENTER = 0xff0du64
+const ESCAPE = 0xff1bu64
+const CLASS = "org.lopix.Web"
+var d: x.Display
+var keys: *void
+var started: [4]*Process
+var count: i64
+
+fn helper(args: []const *const u8) -> bool {
+    let p = proc_spawn(args,null)
+    if p == null { return false }
+    started[count] = p
+    count += 1
+    return true
+}
+fn open() -> bool {
+    if !env_has("LOPIX_ISOLATED") || env_has("DISPLAY") { return false }
+    let server = ["/server",":77","--headless","--software","--width","1920","--height","1080","--no-reset","--auth-out","/tmp/home/auth"]
+    if !helper(server[..]) { return false }
+    let _ = env_set("DISPLAY",":77")
+    let _ = env_set("XAUTHORITY","/tmp/home/auth")
+    for i in 0..500 { if fs_exists("/tmp/home/auth") && x.connect(null,&d) { break }; os_sleep_ms(10) }
+    if d.conn == null { return false }
+    keys = XOpenDisplay(null)
+    let manager = ["/wm"]
+    if keys == null || !helper(manager[..]) { return false }
+    var check: [1]u32
+    for i in 0..1000 {
+        if prop.get32(&d,d.screen.root,prop.atom(&d,"_NET_SUPPORTING_WM_CHECK"[..]),33,check[..]) == 1 { return true }
+        os_sleep_ms(10)
+    }
+    return false
+}
+fn close() { while count > 0 { count -= 1; proc_kill(started[count]); proc_close(started[count]) } }
+
+fn hold(sym: u64, down: i32) { XTestFakeKeyEvent(keys,XKeysymToKeycode(keys,sym) as u32,down,0) }
+fn press(mods: []const u64, sym: u64) {
+    for m in mods { hold(m,1) }
+    hold(sym,1); hold(sym,0)
+    for m in mods { hold(m,0) }
+    XSync(keys,0)
+}
+fn key(sym: u64) { press((null as *const u64)[..0],sym) }
+fn with(mod: u64, sym: u64) { let mods = [mod]; press(mods[..],sym) }
+fn both(sym: u64) { let mods = [CTRL,SHIFT]; press(mods[..],sym) }
+// With the American layout of the server.
+fn write(s: *const u8) {
+    for c in s[..str_len(s)] { if (c >= 'A' && c <= 'Z') || c == ':' || c == '_' || c == '?' { with(SHIFT,c as u64) } else { key(c as u64) } }
+}
+fn line(s: *const u8) { write(s); key(ENTER) }
+fn go(px: i64, py: i64) { XTestFakeMotionEvent(keys,-1,px as i32,py as i32,0); XSync(keys,0) }
+fn click(px: i64, py: i64, n: u32) {
+    go(px,py)
+    XTestFakeButtonEvent(keys,n,1,0); XTestFakeButtonEvent(keys,n,0,0)
+    XSync(keys,0)
+}
+
+fn windows(out: []u32) -> i64 {
+    var ids: [32]u32
+    var n: i64
+    let all = prop.get32(&d,d.screen.root,prop.atom(&d,"_NET_CLIENT_LIST"[..]),33,ids[..])
+    let k = str_len(CLASS)+1
+    for j in 0..all {
+        var bytes: [200]u8
+        if n < out.len && prop.get8(&d,ids[j],67,31,bytes[..]) == 2*k && str_equal(&bytes[0],CLASS) { out[n] = ids[j]; n += 1 }
+    }
+    return n
+}
+// Waits until there are so many windows, and gives the newest.
+fn window(many: i64) -> u32 {
+    for i in 0..1000 {
+        var ids: [8]u32
+        if windows(ids[..]) == many { if many == 0 { return 0 }; return ids[many-1] }
+        os_sleep_ms(10)
+    }
+    return 0
+}
+fn titled(id: u32, name: *const u8) -> bool {
+    var bytes: [300]u8
+    let n = str_len(name)
+    for i in 0..800 {
+        let m = prop.get8(&d,id,prop.atom(&d,"_NET_WM_NAME"[..]),prop.atom(&d,"UTF8_STRING"[..]),bytes[..299])
+        if m == n+str_len(" – Lopix Web") && mem_cmp_bytes(&bytes[0],name,n) == 0 { return true }
+        os_sleep_ms(10)
+    }
+    io_eprint("  title: "); io_eprintln(&bytes[0])
+    return false
+}
+fn active(id: u32) -> bool {
+    for i in 0..500 {
+        var now: [1]u32
+        if prop.get32(&d,d.screen.root,prop.atom(&d,"_NET_ACTIVE_WINDOW"[..]),33,now[..]) == 1 && now[0] == id { return true }
+        os_sleep_ms(10)
+    }
+    return false
+}
+fn origin(id: u32, px: *i64, py: *i64) {
+    var left: i32
+    var top: i32
+    var child: u64
+    XTranslateCoordinates(keys,id as u64,d.screen.root as u64,0,0,&left,&top,&child)
+    *px = left as i64
+    *py = top as i64
+}
+fn place(id: u32, px: i64, py: i64, w: i64, h: i64) -> bool {
+    win.configure(&d,id,15,win.Changes { x:px as i16,y:py as i16,width:w as u16,height:h as u16 })
+    for i in 0..300 {
+        var g: win.Geometry
+        if win.geometry(&d,id,&g) == 0 && g.width as i64 == w && g.height as i64 == h { return true }
+        os_sleep_ms(10)
+    }
+    return false
+}
+fn ask_to_close(id: u32) {
+    let m = ev.Message { window:id,atom:prop.atom(&d,"WM_PROTOCOLS"[..]),data:[prop.atom(&d,"WM_DELETE_WINDOW"[..]),0,0,0,0] }
+    ev.send_message(&d,id,0,&m)
+}
+fn ended(p: *Process) -> bool {
+    var status: ProcStatus
+    for i in 0..1000 {
+        if proc_try_wait(p,&status) != 0 { return status.exited && status.exit_code == 0 }
+        os_sleep_ms(10)
+    }
+    return false
+}
+// As the session of Lopix tells its look.
+fn publish(text: *const u8) { prop.put8(&d,d.screen.root,prop.atom(&d,"_LOPIX_APP_THEME"[..]),prop.atom(&d,"UTF8_STRING"[..]),text[..str_len(text)]) }
+fn shot(name: *const u8) {
+    var path: [300]u8
+    let out = "/output/"
+    let n = str_len(name)
+    mem_copy_bytes(&path[0],out,8); mem_copy_bytes(&path[8],name,n); mem_copy_bytes(&path[8+n],".png",5)
+    let args = ["/usr/bin/magick","import","-window","root",&path[0]]
+    let p = proc_spawn(args[..],null)
+    if p != null { let _ = proc_wait(p,null) }
+}

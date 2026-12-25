@@ -1,0 +1,128 @@
+// The browser as a person uses it: the real engine, a real window manager, an isolated server.
+// Titles say what happened. Pictures go to /output. make window
+import std.io
+import std.os
+import std.process
+import std.testing
+import window.desk as desk
+
+const WINDOW = "file:///pages/window.html"
+// Where the page begins in the window, at 100 percent with the tabs at the side.
+const PAGE_X = 269
+const PAGE_Y = 78
+var id: u32
+var left: i64
+var top: i64
+var bad: bool
+
+// The first fault ends it, because everything after it would only wait.
+fn check(ok: bool, what: *const u8) -> bool {
+    if bad { return false }
+    test_expect(ok,what)
+    if !ok { bad = true; desk.shot("fault") }
+    return ok
+}
+fn title(want: *const u8, what: *const u8) -> bool { if bad { return false }; return check(desk.titled(id,want),what) }
+fn start(args: []const *const u8) -> *Process {
+    let p = proc_spawn(args,null)
+    if p != null { id = desk.window(1) }
+    if !check(p != null && id != 0 && desk.active(id),"a window with the keyboard") { return p }
+    check(desk.place(id,130,74,1660,918),"its place")
+    os_sleep_ms(100)
+    desk.origin(id,&left,&top)
+    return p
+}
+fn on_page(x: i64, y: i64, button: u32) { desk.click(left+PAGE_X+x,top+PAGE_Y+y,button) }
+
+fn pages() {
+    let args = ["/suite/lopix-web",WINDOW]
+    let p = start(args[..])
+    if p == null { return }
+    title("Window test","a page of the command line")
+    os_sleep_ms(600); desk.shot("web")
+    on_page(60,360,1)
+    title("Second page","a link")
+    desk.with(desk.ALT,0xff51)
+    title("Window test","back")
+    on_page(100,420,1); os_sleep_ms(100); desk.write("hello")
+    title("typed hello","typing into the page")
+    for i in 0..3 { on_page(700,300,5) }
+    title("scrolled","the wheel")
+    os_sleep_ms(500); desk.shot("scrolled")
+    desk.with(desk.CTRL,'l'); os_sleep_ms(100); desk.shot("address")
+    desk.line("/pages/a.html")
+    title("Local page","an address")
+    // Tabs.
+    desk.with(desk.CTRL,'t'); os_sleep_ms(200); desk.shot("new-tab")
+    desk.write("/pages/window-2"); os_sleep_ms(200); desk.shot("typing")
+    desk.line(".html")
+    title("Second page","an address in a new tab")
+    desk.with(desk.CTRL,0xff09)
+    title("Local page","the next tab")
+    desk.with(desk.CTRL,'w')
+    title("Second page","closing it shows the other")
+    os_sleep_ms(200); desk.shot("closed")
+    desk.both('t')
+    title("Local page","it is back")
+    on_page(150,120,1)
+    title("Clicked","and still works")
+    // Another window with a tab of its own.
+    let first = id
+    desk.with(desk.CTRL,'n')
+    id = desk.window(2)
+    check(id != 0 && desk.active(id),"a second window")
+    desk.line("/pages/window.html")
+    title("Window test","a page there")
+    desk.ask_to_close(id)
+    id = desk.window(1)
+    check(id == first && desk.active(id),"only that one closed")
+    // Another start hands over its words.
+    let more = ["/suite/lopix-web","/pages/window.html"]
+    let q = proc_spawn(more[..],null)
+    if q == null { return }
+    check(desk.ended(q),"a second start ends")
+    proc_close(q)
+    title("Window test","and its page is in the first one")
+    looks()
+    desk.ask_to_close(id)
+    check(desk.window(0) == 0 && desk.ended(p),"it ends")
+    proc_close(p)
+}
+fn looks() {
+    if bad { return }
+    desk.both('p')
+    let first = id
+    id = desk.window(2)
+    os_sleep_ms(500); desk.shot("private")
+    desk.ask_to_close(id)
+    id = desk.window(1)
+    check(id == first && desk.active(id),"the private window closed")
+    desk.publish("lopix-theme 1 1\nlight=1\n"); os_sleep_ms(500); desk.shot("web-light")
+    desk.publish("lopix-theme 1 1\nlight=1\nscale=200\n"); os_sleep_ms(900); desk.shot("web-200-light")
+    desk.publish("lopix-theme 1 1\nlight=0\nscale=200\n"); os_sleep_ms(500); desk.shot("web-200")
+    desk.publish("lopix-theme 1 1\nlight=0\n"); os_sleep_ms(500)
+    desk.with(desk.CTRL,'b'); os_sleep_ms(400); desk.shot("page-only")
+    desk.with(desk.CTRL,'b'); os_sleep_ms(100)
+}
+fn again() {
+    if bad { return }
+    let args = ["/suite/lopix-web"]
+    let p = start(args[..])
+    if p == null { return }
+    title("Window test","the same tab after the next start")
+    os_sleep_ms(600); desk.shot("again")
+    desk.with(desk.CTRL,0xff09)
+    title("Local page","the others load when they are chosen")
+    desk.with(desk.ALT,0xff51)
+    title("Window test","and still know their history")
+    desk.ask_to_close(id)
+    check(desk.ended(p),"it ends again")
+    proc_close(p)
+}
+fn main() -> i64 {
+    if !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
+    pages()
+    again()
+    desk.close()
+    return test_finish()
+}

@@ -15,6 +15,8 @@ pin = $(shell sed -n 's/^$(1)\t//p' engine/pin.tsv)
 ENGINE_VERSION := $(call pin,version)
 # Engines and their sources are large. Every worktree uses those of the main checkout.
 ENGINES ?= $(dir $(shell git rev-parse --path-format=absolute --git-common-dir))build/engine
+# The other programs of Lopix beside the main checkout.
+SIBLINGS := $(abspath $(dir $(shell git rev-parse --path-format=absolute --git-common-dir))..)/
 ENGINE := $(ENGINES)/$(ENGINE_VERSION)
 ENGINE_SOURCE := $(ENGINES)/source-$(ENGINE_VERSION)
 unexport DISPLAY XAUTHORITY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
@@ -147,5 +149,12 @@ window-look: $(BUILD)/tests/window/window
 	rm -rf build/look
 	for way in '100 dark' '100 light' '200 dark'; do set -- $$way; mkdir -p build/look/$$1-$$2; \
 		$(ISOLATE) --bind $(abspath build/look) /look /suite/tests/window/window /look/$$1-$$2 $$1 $$2 || exit 1; done
+# The browser as a person uses it, on an isolated software server with a window manager:
+SERVER ?= $(SIBLINGS)lopix-server/build/lopix-server
+WM ?= $(SIBLINGS)lopix-desktop/build/lopix-wm
+DESK = --ro-bind $(SERVER) /server --ro-bind $(WM) /wm --perms 1777 --dir /tmp/.X11-unix --setenv LOPIX_WEB_ENGINE /opt/ladybird
+window: $(BUILD)/tests/window/live $(BUILD)/lopix-web
+	mkdir -p build/window
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/window) /output /usr/bin/timeout -k 3 100 /suite/tests/window/live
 clean:
 	rm -rf $(BUILD) build/tools build/out
