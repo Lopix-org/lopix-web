@@ -209,13 +209,13 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
             // A page that ended says nothing back, so its keys belong to the window.
             if p.about.crashed { return false }
             p.touched = true
-            let k = ev.Key { up:e.kind == stages.StageKind.KeyUp,repeat:e.repeat,keysym:e.sym,plain:frame.plain(e.sym),code:e.code as i64,state:e.state,text:e.text }
+            let k = ev.Key { up:e.kind == stages.StageKind.KeyUp,repeat:e.repeat,keysym:e.sym,plain:frame.plain(e.sym),code:e.code as i64,state:e.state,text:e.text,turn:b.turn }
             input.key(g,p.view,&k)
         }
         stages.StageKind.Compose => { input.compose(g,p.view,e.text) }
         stages.StageKind.Commit => { input.commit(g,p.view,e.text) }
         stages.StageKind.FocusIn => { frame.stop_editing(f); view.focus(g,p.view,true); b.report = true; kit.refresh(w) }
-        stages.StageKind.FocusOut => { view.focus(g,p.view,false); b.report = true }
+        stages.StageKind.FocusOut => { b.turn += 1; view.focus(g,p.view,false); b.report = true }
         _ => {}
     }
     browser.wake(b)
@@ -242,8 +242,9 @@ fn first(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
     }
     return commands.reserved(f,e.sym,e.mods)
 }
+// The answer of a page comes later, and the person may be somewhere else by then.
 fn on_unused_key(to: *void, number: u64, k: *const ev.Key) {
     let p = join.of_view(to as *browser.Seat,number)
-    if p == null || p.frame == null || p.frame.w == null || browser.page_of(p.frame) != p { return }
+    if p == null || p.frame == null || p.frame.w == null || browser.page_of(p.frame) != p || k.turn != p.frame.of.turn { return }
     if !k.up { let _ = kit.unused_key(p.frame.w,k.keysym,k.state&(input.SHIFT|input.CONTROL|input.ALT)) }
 }

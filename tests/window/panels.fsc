@@ -25,6 +25,7 @@ import window.frame as frame
 import window.loads as loads
 import window.join as join
 import window.menus as menus
+import window.page as page
 import window.secret as secret
 import window.site as site
 import window.waiting as waiting
@@ -40,6 +41,7 @@ const SPACE = 0x20u32
 
 // Each answer with its view or number, and what was said.
 fn answers(name: *const u8, rd: *wire.Reader) -> bool {
+    if str_equal(name,"view_enqueue_key_event") { return false }
     for want in ["view_alert_closed","view_confirm_closed","view_prompt_closed","view_answer","view_answer_permission_request","view_authentication_closed",
         "view_select_dropdown_closed","view_color_picker_update","view_file_picker_closed","answer_download_path","view_click_extension_menu_item","view_download_url","view_find_in_page","view_find_in_page_next_match","view_find_in_page_previous_match","view_find_in_page_end","view_set_site_permission","cancel_download","retry_download","remove_inactive_download","view_request_close_preflight","destroy_view"] {
         if !str_equal(want,name) { continue }
@@ -189,6 +191,57 @@ fn messages() {
     played.pump()
     played.told("view_alert_closed 1; view_alert_closed 1; view_alert_closed 1; view_alert_closed 1; view_alert_closed 1; view_alert_closed 1; ","then nothing more is shown")
     test_expect(!kit.panel_open(w(),frame.Id.AskPanel as i64),"and the window is free")
+}
+// The page gives keys back that were pressed before `turn` grew. They come in the round in
+// which something opens, before the kit has moved the keyboard.
+fn late(turn_then: u64) {
+    let p = played.front().placed
+    let keys = [ev.Key { keysym:'f',plain:'f',state:played.CTRL,turn:turn_then },ev.Key { keysym:played.ESCAPE,turn:turn_then }]
+    for &k in keys { page.on_unused_key(p.seat as *void,p.view,k) }
+    test_expect(!played.front().finding,"a late Ctrl+F opens nothing over it")
+    played.pump()
+    // Also when it is on the screen.
+    page.on_unused_key(p.seat as *void,p.view,&keys[1])
+    played.pump()
+    turn()
+}
+fn in_page() -> u64 { frame.to_page(played.front()); played.pump(); return played.b.turn }
+fn asked(a: ev.Ask, number: u64) {
+    let p = played.front().placed
+    let q = ev.Question { number:number,view:p.view,ask:a,site:"https://chat.harbour.example"[..],text:"Delete it?"[..] }
+    asks.on_question(p.seat as *void,&q)
+    asks.follow(played.front())
+}
+fn late_escape() {
+    let f = played.front()
+    // The page was told to be quiet before.
+    waiting.forgive(&played.b.asks.waiting,0,f.placed.view)
+    var before = in_page()
+    asked(ev.Ask.Confirm,9001)
+    late(before)
+    test_expect(kit.panel_open(w(),frame.Id.AskPanel as i64) && asks.current(f) != null && asks.current(f).number == 9001,"a late Escape does not close a message")
+    asks.on_question_gone(f.placed.seat as *void,9001)
+    played.pump()
+    before = in_page()
+    asked(ev.Ask.Notifications,9002)
+    late(before)
+    test_expect(kit.has(w(),frame.Id.AskYes),"nor a question below the address")
+    asks.on_question_gone(f.placed.seat as *void,9002)
+    played.pump()
+    before = in_page()
+    downloads.open(f)
+    late(before)
+    test_expect(kit.panel_open(w(),frame.Id.LoadsPanel as i64),"nor the downloads")
+    kit.close_panel(w())
+    played.pump()
+    before = in_page()
+    let m = ev.Menu { view:f.placed.view }
+    menus.on_menu(f.placed.seat as *void,&m)
+    late(before)
+    test_expect(has_item(menus.Do.Inspect),"nor a menu")
+    trial.key(w(),ESCAPE,0)
+    played.pump()
+    played.log_len = 0
 }
 // The timer that `view` has set.
 fn turn() {
@@ -530,6 +583,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     permissions()
     logins()
     messages()
+    late_escape()
     hidden()
     lists()
     colours()

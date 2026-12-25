@@ -55,7 +55,7 @@ struct Engine {
 // before it. Colours: hub.ROLES numbers 0xAARRGGBB for the engine's own pages and form fields.
 fn start(e: *Engine, s: *const hub.Setup, colours: *const u32, on: *const ev.Events) -> bool {
     if e.stage != ev.Stage.Off { return false }
-    if !hub.set_theme(&e.h,colours) || !hub.start(&e.h,s) { hub.stop(&e.h); return false }
+    if !hub.set_theme(&e.h,colours,s.dark) || !hub.start(&e.h,s) { hub.stop(&e.h); return false }
     begin(e,s,on)
     return true
 }
@@ -87,6 +87,21 @@ fn begin(e: *Engine, s: *const hub.Setup, on: *const ev.Events) {
     // Before anything else: it would look for new versions of Ladybird at its second start.
     change(e,"{\"backgroundNetworking\":{\"features\":{\"updateChecks\":false}}}"[..])
     to_hub.ui_did_start(&e.h.link.out)
+}
+// The desktop looks different now: the same words as at the start. Open pages follow and lose
+// nothing. First what is asked of the desktop, because the views take the rest from there.
+fn restyle(e: *Engine, s: *const hub.Setup, colours: *const u32) {
+    if fd(e) < 0 || !hub.set_theme(&e.h,colours,s.dark) { return }
+    e.dark = s.dark
+    let info = hub.info_of(s)
+    let theme = hub.theme_of(&e.h)
+    to_hub.ui_info_changed(&e.h.link.out,&info)
+    for v in e.views[..e.used] {
+        if v == null || v.gone { continue }
+        to_hub.view_set_page_background_color_to_system_canvas(out(e,v),v.id,e.dark)
+        to_hub.view_set_system_theme(out(e,v),v.id,&theme)
+        to_hub.view_update_interface_color_scheme(out(e,v),v.id)
+    }
 }
 // From inside an event it happens at the end of the round.
 fn stop(e: *Engine) {

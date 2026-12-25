@@ -17,12 +17,14 @@ import engine.engine as engine
 import engine.events as ev
 import engine.hub as hub
 import link.link as link
+import lopix.app.input as keyboard
 import lopix.app.kit as kit
 import lopix.app.trial as trial
 import lopix.draw.canvas
 import lopix.draw.icons as icons
 import lopix.theme.index
 import lopix.ui.paint
+import lopix.ui.state as input
 import protocol.from_hub as from_hub
 import protocol.to_hub as to_hub
 import protocol.types as t
@@ -33,6 +35,7 @@ import window.frame as frame
 import window.trouble as trouble
 import window.icons as pictures
 import window.join as join
+import window.page as page
 import window.page_new as page_new
 import window.keep as keep
 import window.menus as menus
@@ -56,6 +59,10 @@ var log_len: i64
 var more: fn(*const u8, *wire.Reader) -> bool
 // The settings that the engine was told.
 var update: room.Bytes
+// The last key that a page was asked about.
+var asked: u64
+// How often a view got new colours.
+var themes: i64
 
 fn word(s: *const u8) { let n = str_len(s); if log_len+n < 4000 { mem_copy_bytes(&log[log_len],s,n); log_len += n } }
 fn num(v: u64) { var d: [20]u8; let n = frame.digits(&d[0],v as i64); d[n] = 0; word(&d[0]) }
@@ -90,6 +97,8 @@ fn on_call(to: *void, number: i32, rd: *wire.Reader) {
     let name = to_hub.name_of(number)
     if more != null && more(name,rd) { return }
     if str_equal(name,"update_settings") { let _ = wire.get[u64](rd); room.add(&update,wire.get_text(rd)); return }
+    if str_equal(name,"view_enqueue_key_event") { let _ = wire.get[u64](rd); asked = wire.get[u64](rd); return }
+    if str_equal(name,"view_set_system_theme") { themes += 1; return }
     for want in ["destroy_view","view_load","view_reload"] {
         if !str_equal(want,name) { continue }
         word(want); word(" "); num(wire.get[u64](rd))
@@ -111,6 +120,29 @@ fn state(id: u64, where: *const u8, title: *const u8, loading: bool, back: bool)
         is_loading:loading,zoom_level:1.0,can_navigate_back:back,page_background_color:0xfffbf9f4 }
     t.write_ViewState(say("view_state_changed",id),&s)
     let _ = wire.end(&fake.out)
+}
+// The page did not use this key.
+fn unused(id: u64, key: u64) {
+    let k = t.KeyEvent {}
+    let w = say("view_finish_handling_key_event",id)
+    wire.put(w,key)
+    t.write_KeyEvent(w,&k)
+    let _ = wire.end(&fake.out)
+    pump()
+}
+// Presses a key in the page and gives the number that the engine got.
+fn ask_page(sym: u32, mods: u32) -> u64 {
+    let w = front().w
+    frame.to_page(front())
+    pump()
+    test_expect(kit.focused(w) == frame.Id.Page,"the page has the keyboard")
+    asked = 0
+    // With the state that a display gives, which trial.key leaves out.
+    let e = keyboard.Event { kind:input.InputKind.KeyDown,sym:sym,mods:mods,state:mods }
+    keyboard.event(w,&e)
+    pump()
+    test_expect(asked != 0,"the page is asked first")
+    return asked
 }
 fn act_with(kind: kit.ActionKind, id: i64, value: i64) {
     let f = front()
@@ -139,10 +171,9 @@ fn seat() {
     os_close(other); os_close(fake.socket)
     fake.socket = theirs
     @syscall(72,theirs,4,0x800)
-    var how = hub.Setup { dark:false }
-    var colours: [hub.ROLES]u32
-    frame.colours(&style.theme,&how,colours[..])
-    test_expect(hub.set_theme(&s.e.h,&colours[0]),"the colours")
+    var spoken: join.Spoken
+    let how = join.setup(b,&spoken,null)
+    test_expect(hub.set_theme(&s.e.h,&b.look.colours[0],b.look.dark),"the colours")
     let on = join.events(s)
     engine.begin(s.e,&how,&on)
 }
@@ -272,6 +303,64 @@ fn page_ends() {
     pump()
     test_expect(!front().finding,"Escape ends finding")
 }
+// The page answers when the person is somewhere else already.
+fn late_keys() {
+    let w = front().w
+    let f = front()
+    unused(1,ask_page('f',CTRL))
+    test_expect(f.finding && kit.focused(w) == frame.Id.Find,"a key that the page did not use works")
+    trial.key(w,ESCAPE,0)
+    pump()
+    for sym in [ESCAPE,'f'] {
+        var mods = 0u32
+        if sym != ESCAPE { mods = CTRL }
+        let key = ask_page(sym,mods)
+        trial.key(w,'l',CTRL)
+        trial.type_text(w,"weather"[..])
+        unused(1,key)
+        test_expect(f.editing && !f.finding && kit.focused(w) == frame.Id.Address,"a late key leaves the address open")
+        same(frame.field_text(&f.address),"weather","with what was typed")
+        frame.leave_address(f)
+        pump()
+        // Back in the page it is still a key from before.
+        let old = ask_page(sym,mods)
+        trial.key(w,'l',CTRL)
+        frame.leave_address(f)
+        pump()
+        unused(1,old)
+        test_expect(!f.finding && kit.focused(w) == frame.Id.Page,"nor does it act after the way back")
+    }
+    // An answer in the same round, before the kit has moved the keyboard.
+    frame.to_page(f)
+    pump()
+    let before = b.turn
+    frame.to_address(f)
+    let k = ev.Key { keysym:ESCAPE,turn:before }
+    page.on_unused_key(&b.seats[0] as *void,f.placed.view,&k)
+    pump()
+    test_expect(f.editing,"the address counts at once")
+    frame.leave_address(f)
+    pump()
+    log_len = 0
+}
+// Light and dark while pages are open.
+fn looks() {
+    var other = style
+    test_expect(resolve(Appearance { scale:scale,light:b.look.dark,reduced_motion:true },&other.theme),"the other look")
+    let was = b.look.dark
+    themes = 0
+    wear(&other)
+    let first = themes
+    test_expect(b.look.dark != was && first > 0,"open pages hear of another look")
+    kit.refresh(front().w)
+    pump()
+    pump()
+    test_expect(themes == first,"and only once")
+    wear(&style)
+    test_expect(b.look.dark == was && themes == 2*first,"and of the way back")
+}
+// The picture after the change writes to the engine, the next round sends it.
+fn wear(s: *const kit.Style) { kit.set_theme(&app,s); pump(); pump() }
 fn dots(rgb: u32) -> u64 {
     var d: [1024]u32
     for &x in d { *x = 0xff000000|rgb }
@@ -465,6 +554,8 @@ fn main(argc: i64, argv: **u8) -> i64 {
     first_start()
     tabs()
     page_ends()
+    late_keys()
+    looks()
     design()
     again()
     lost()

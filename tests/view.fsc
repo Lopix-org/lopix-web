@@ -160,7 +160,7 @@ fn start() {
     let on = ev.Events { stage:on_stage,page:on_page,opened:on_opened,entries:on_entries,history:on_history,buffer:on_buffer,buffer_gone:on_gone,picture:on_picture,unused_key:on_key,unused_wheel:on_wheel,question:on_question,question_gone:on_question_gone }
     let s = hub.Setup { dark:false }
     var colours: [hub.ROLES]u32
-    test_expect(hub.set_theme(&e.h,&colours[0]),"the colours")
+    test_expect(hub.set_theme(&e.h,&colours[0],false),"the colours")
     engine.begin(&e,&s,&on)
     let i = t.InitialState { scripting_enabled:true }
     t.write_InitialState(reply(to_hub.INITIALIZE_ANSWER),&i)
@@ -210,6 +210,28 @@ fn early() {
     is(&told,"entries 1 1 3 https://b.example/; ","an answer finds its view")
     stop()
     test_expect(files() == before,"no file stays open")
+}
+// Another look of the desktop reaches open views, one that is still being made, and later ones.
+fn looks() {
+    let before = files()
+    one()
+    let late = open()
+    var colours: [hub.ROLES]u32
+    let s = hub.Setup { dark:true }
+    pump()
+    sent.len = 0
+    engine.restyle(&e,&s,&colours[0])
+    pump()
+    is(&sent,"ui_info_changed 281474976710656 0; view_set_page_background_color_to_system_canvas 7; view_set_system_theme 7 38913; view_update_interface_color_scheme 7; ","the desktop first, then the views")
+    sent.len = 0
+    created(8)
+    pump()
+    test_expect(late != 0 && holds(&sent,"view_set_system_theme 8 38913; view_update_interface_color_scheme 8; "),"a view that was on its way")
+    test_expect(e.dark,"and all that open later")
+    stop()
+    test_expect(files() == before,"no file stays open")
+    engine.restyle(&e,&s,&colours[0])
+    test_expect(files() == before,"nothing without an engine")
 }
 // Closed before it was there, and answers without a question.
 fn closed() {
@@ -583,6 +605,7 @@ fn typing() {
 }
 fn main() -> i64 {
     early()
+    looks()
     closed()
     states()
     ownership()
