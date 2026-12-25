@@ -1,0 +1,229 @@
+// The connection to the engine's Hub: starting it, whole messages out and in.
+// Never waits, except in `ask`.
+import std.env
+import std.io
+import std.math
+import std.mem
+import std.os
+import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
+import wire.wire as wire
+
+const BUFFER = 262144
+const FILES = 512
+// Work for one round of the window, so that a busy page cannot hold it up.
+const ROUND = 256
+
+struct Link {
+    socket: i64, pid: i64, out: wire.Writer,
+    into: *u8, len: i64, files: [FILES]i64, count: i64,
+    heard: from_hub.Heard, to: *void,
+    // Why the connection ended, for the log. Null while it is there.
+    broken: *const u8,
+    // The answer that `ask` waits for goes here.
+    wanted: i32, answer: fn(*void, *wire.Reader) -> bool, answer_to: *void, answered: bool,
+    trace: bool, unheard: i64, damaged: i64,
+}
+struct Vector { data: *u8, len: i64 }
+struct Packet { address: *u8, address_len: u32, vector: *Vector, count: i64, control: *u8, control_len: i64, flags: u32 }
+struct Poll { fd: i32, events: i16, back: i16 }
+
+// Our end of a new pair. The other one is for the Hub.
+fn open(l: *Link, theirs: *i64) -> bool {
+    var pair: [2]i32
+    if @syscall(53,1,0x80001,0,&pair[0]) < 0 { return false } // AF_UNIX, STREAM and CLOEXEC
+    l.socket = pair[0] as i64
+    *theirs = pair[1] as i64
+    @syscall(72,l.socket,4,0x800) // O_NONBLOCK on our side only
+    l.into = wire.grab(BUFFER)
+    l.trace = env_has("LOPIX_WEB_TRACE")
+    l.broken = null
+    return l.into != null
+}
+fn close(l: *Link) {
+    if l.socket > 0 { os_close(l.socket) }
+    l.socket = 0
+    for i in 0..l.count { os_close(l.files[i]) }
+    l.count = 0
+    l.len = 0
+    if l.into != null { heap_free(l.into) }
+    l.into = null
+    wire.writer_free(&l.out)
+}
+fn fail(l: *Link, why: *const u8) { if l.broken == null { l.broken = why } }
+
+// ---- Out ----
+// True when nothing waits any more. Otherwise try again when the socket has room.
+fn flush(l: *Link) -> bool {
+    let w = &l.out
+    while w.first < w.len && l.broken == null {
+        let f = w.frames+w.first
+        var vector = Vector { data:f.data+f.sent,len:f.len-f.sent }
+        var control: [64]u8
+        var p = Packet { vector:&vector,count:1 }
+        if f.count > 0 {
+            let size = 16+f.count*4
+            let head = [size as u32,0u32,1u32,1u32] // SOL_SOCKET, SCM_RIGHTS
+            mem_copy_bytes(&control[0],(&head[0]) as *const u8,16)
+            for i in 0..f.count { let v = f.files[i] as i32; mem_copy_bytes(&control[16+i*4],(&v) as *const u8,4) }
+            p.control = &control[0]
+            p.control_len = (size+7) & ~7
+        }
+        let n = @syscall(46,l.socket,&p,0x4040) // DONTWAIT, NOSIGNAL
+        if n == -4 { continue }
+        if n == -11 { return false }
+        if n < 0 { fail(l,"the engine does not listen any more"); return true }
+        // They went with the first byte.
+        for i in 0..f.count { os_close(f.files[i]) }
+        f.count = 0
+        f.sent += n
+        if f.sent == f.len { heap_free(f.data); w.first += 1 }
+    }
+    return true
+}
+
+// ---- In ----
+fn fill(l: *Link) -> i64 {
+    var vector = Vector { data:l.into+l.len,len:BUFFER-l.len }
+    var control: [1040]u8
+    var p = Packet { vector:&vector,count:1,control:&control[0],control_len:1040 }
+    let n = @syscall(47,l.socket,&p,0x40000040) // DONTWAIT, CMSG_CLOEXEC
+    if n <= 0 { return n }
+    var at: i64
+    while at+16 <= p.control_len {
+        var head: [4]u32
+        mem_copy_bytes((&head[0]) as *u8,&control[at],16)
+        let size = head[0] as i64
+        if size < 16 || size > p.control_len-at { break }
+        if head[2] == 1 && head[3] == 1 {
+            for i in 0..(size-16)/4 {
+                var fd: i32
+                mem_copy_bytes((&fd) as *u8,&control[at+16+i*4],4)
+                if l.count < FILES { l.files[l.count] = fd as i64; l.count += 1 }
+                else { os_close(fd as i64); fail(l,"the engine sent too many files") }
+            }
+        }
+        at += (size+7) & ~7
+    }
+    if (p.flags&8) != 0 { fail(l,"files of the engine were lost") }
+    l.len += n
+    return n
+}
+fn drop_front(l: *Link, bytes: i64) {
+    l.len -= bytes
+    if l.len > 0 { mem_move_bytes(l.into,l.into+bytes,l.len) }
+}
+// One message from the buffer. False when there is no whole one.
+fn one(l: *Link) -> bool {
+    if l.len < wire.HEAD || l.broken != null { return false }
+    var head: [3]u32
+    mem_copy_bytes((&head[0]) as *u8,l.into,wire.HEAD)
+    let kind = head[0]&255
+    let size = head[1] as i64
+    let files = head[2] as i64
+    // Files alone belong to the message after them, which counts them.
+    if kind == 1 && size == 0 { drop_front(l,wire.HEAD); return true }
+    let shared = kind == 2
+    if kind > 2 || kind == 1 || size < 8 || size > wire.MESSAGE_LIMIT || files > wire.FILE_LIMIT || shared != (size > wire.INLINE_LIMIT) || (shared && files == 0) {
+        fail(l,"the engine sent a damaged frame")
+        return false
+    }
+    var inside = size
+    if shared { inside = 0 }
+    if l.len < wire.HEAD+inside { return false }
+    if l.count < files { fail(l,"files of a message are missing"); return false }
+    // The message gets its own copy. A function that asks the engine something comes back here.
+    var room: wire.Room
+    defer wire.room_free(&room)
+    var mine: [wire.FILE_LIMIT]i64
+    for i in 0..files { mine[i] = l.files[i] }
+    for i in files..l.count { l.files[i-files] = l.files[i] }
+    l.count -= files
+    let data = wire.room_take(&room,size)
+    var whole = data != null
+    var own = files
+    if whole && shared { own -= 1; whole = read_shared(mine[own],data,size) }
+    if whole && !shared { mem_copy_bytes(data,l.into+wire.HEAD,size) }
+    drop_front(l,wire.HEAD+inside)
+    if whole { hand_over(l,data[0..size],mine[..own],&room) }
+    else { fail(l,"a message could not be read") }
+    for i in 0..files { if mine[i] >= 0 { os_close(mine[i]) } }
+    return true
+}
+fn read_shared(file: i64, to: *u8, size: i64) -> bool {
+    var at: i64
+    while at < size {
+        let n = @syscall(17,file,to+at,size-at,at)
+        if n == -4 { continue }
+        if n <= 0 { return false }
+        at += n
+    }
+    return true
+}
+fn hand_over(l: *Link, data: []const u8, files: []i64, room: *wire.Room) {
+    var rd = wire.Reader { data:data,files:files,room:room }
+    let side = wire.get[u32](&rd)
+    let number = wire.get[i32](&rd)
+    if side == to_hub.SIDE {
+        if l.trace { note("answer",to_hub.name_of(number),data.len) }
+        if number == l.wanted && l.answer != null {
+            l.wanted = 0
+            l.answered = l.answer(l.answer_to,&rd)
+            if !l.answered { fail(l,"an answer of the engine is not what we expect") }
+        }
+        return
+    }
+    if side != from_hub.SIDE { fail(l,"a message of somebody else"); return }
+    if l.trace { note("from",from_hub.name_of(number),data.len) }
+    let end = from_hub.deliver(&rd,&l.out,number,&l.heard,l.to)
+    if end == from_hub.Outcome.Damaged || end == from_hub.Outcome.Unknown {
+        l.damaged += 1
+        note("NOT UNDERSTOOD",from_hub.name_of(number),data.len)
+    }
+    if end == from_hub.Outcome.Unheard {
+        l.unheard += 1
+        if l.trace { note("nobody heard",from_hub.name_of(number),data.len) }
+    }
+}
+fn note(what: *const u8, name: *const u8, size: i64) {
+    io_eprint("engine: "); io_eprint(what); io_eprint(" "); io_eprint(name)
+    if size > 4096 { io_eprint(" (large)") }
+    io_eprintln("")
+}
+// Everything that is there, but at most one round. True when more waits: come back at once.
+fn receive(l: *Link) -> bool {
+    for i in 0..ROUND {
+        if one(l) { continue }
+        if l.broken != null { return false }
+        let n = fill(l)
+        if n == -4 { continue }
+        if n == -11 { return false }
+        if n <= 0 { fail(l,"the engine has ended"); return false }
+    }
+    return true
+}
+
+// ---- Asking ----
+// Sends what waits and hands over messages until the answer is there. Only for the start
+// and for a new view.
+fn ask(l: *Link, number: i32, read: fn(*void, *wire.Reader) -> bool, to: *void, patience_ms: i64) -> bool {
+    l.wanted = number
+    l.answer = read
+    l.answer_to = to
+    l.answered = false
+    let end = os_clock_ns()+patience_ms*1000000
+    while l.wanted == number && l.broken == null {
+        let sent = flush(l)
+        if receive(l) || l.wanted != number { continue }
+        let left = (end-os_clock_ns())/1000000
+        if left <= 0 { l.wanted = 0; fail(l,"the engine does not answer"); break }
+        wait(l,sent,left)
+    }
+    l.answer = null
+    return l.answered
+}
+fn wait(l: *Link, sent: bool, ms: i64) {
+    var p = Poll { fd:l.socket as i32,events:1 }
+    if !sent { p.events = 5 }
+    @syscall(7,&p,1,ms)
+}

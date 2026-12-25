@@ -1,0 +1,171 @@
+// Proof for : opens an address with the real engine, clicks, types, and saves pictures.
+//   site ENGINE PROFILE ADDRESS OUT [click X Y | type TEXT | enter | wait MS | shot NAME]...
+import std.fmt
+import std.io
+import std.mem
+import std.os
+import engine.hub as hub
+import link.link as link
+import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
+import protocol.types as t
+import wire.wire as wire
+
+const WIDTH = 1000
+const HEIGHT = 700
+struct Store { id: i32, file: i64, width: i64, height: i64, dma: bool }
+struct Seen {
+    view: u64, stores: [32]Store, count: i64, shown: i32, frames: i64, stride: i64,
+    loaded: i64, title: [200]u8, title_len: i64, input: u64, width: i64, height: i64,
+}
+var seen: Seen
+var h: hub.Hub
+
+fn on_stores(to: *void, rd: *wire.Reader, v: *const from_hub.ViewInstallBackingStores) {
+    clear_stores()
+    // The first picture is in front from the start: the engine wants it back with the next one.
+    seen.shown = -1
+    if v.bitmap_ids.len > 0 { seen.shown = v.bitmap_ids[0] }
+    add(rd,v.bitmap_ids,v.backing_stores)
+}
+fn on_more(to: *void, rd: *wire.Reader, v: *const from_hub.ViewAddBackingStores) { add(rd,v.bitmap_ids,v.backing_stores) }
+fn clear_stores() { for i in 0..seen.count { os_close(seen.stores[i].file) }; seen.count = 0 }
+fn add(rd: *wire.Reader, ids: []const i32, images: []const t.SharedImage) {
+    for i, &m in images {
+        if seen.count == 32 || i >= ids.len { return }
+        var s = Store { id:ids[i] }
+        if m.which == 0 && m.bitmap.has {
+            let b = &m.bitmap.value
+            s.file = wire.keep_file(rd,b.file); s.width = b.size.width as i64; s.height = b.size.height as i64
+        }
+        else if m.which == 1 && m.dma_buf.objects.len > 0 {
+            s.dma = true
+            s.file = wire.keep_file(rd,m.dma_buf.objects[0]); s.width = m.dma_buf.size.width as i64; s.height = m.dma_buf.size.height as i64
+        }
+        seen.stores[seen.count] = s
+        seen.count += 1
+    }
+}
+fn on_present(to: *void, rd: *wire.Reader, v: *const from_hub.ViewPresentBackingStore) {
+    if seen.shown >= 0 && seen.shown != v.bitmap_id { to_hub.release_backing_store(&h.link.out,v.page_id,seen.shown) }
+    seen.shown = v.bitmap_id
+    seen.width = v.size.width as i64
+    seen.height = v.size.height as i64
+    seen.frames += 1
+}
+fn on_finish(to: *void, rd: *wire.Reader, v: *const from_hub.ViewLoadFinish) { seen.loaded += 1; io_print("loaded "); say(v.url.text) }
+fn on_title(to: *void, rd: *wire.Reader, v: *const from_hub.ViewTitleChange) { io_print("title "); say(v.title) }
+fn on_crash(to: *void, rd: *wire.Reader, v: *const from_hub.ViewWebContentCrashed) { io_println("PAGE CRASHED") }
+fn on_url(to: *void, rd: *wire.Reader, v: *const from_hub.ViewUrlChange) { io_print("address "); say(v.url.text) }
+fn say(s: []const u8) { let _ = io_write_all(1,s.ptr,s.len); io_println("") }
+
+fn run(ms: i64) {
+    let end = os_clock_ns()+ms*1000000
+    let l = &h.link
+    while l.broken == null {
+        let sent = link.flush(l)
+        if link.receive(l) { continue }
+        let left = (end-os_clock_ns())/1000000
+        if left <= 0 { break }
+        link.wait(l,sent,left)
+    }
+    if l.broken != null { io_print("BROKEN "); io_println(l.broken) }
+}
+fn mouse(kind: t.MouseEventType, x: i32, y: i32, buttons: t.MouseButton) {
+    var e = t.MouseEvent { type_:kind,position:t.DevicePixelPoint { x:x,y:y },screen_position:t.DevicePixelPoint { x:x,y:y },buttons:buttons,click_count:1 }
+    if kind != t.MouseEventType.MouseMove { e.button = t.MouseButton.Primary }
+    seen.input += 1
+    to_hub.view_enqueue_mouse_event(&h.link.out,seen.view,seen.input,&e)
+}
+fn key(code: t.KeyCode, letter: u32) {
+    var e = t.KeyEvent { type_:t.KeyEventType.KeyDown,key:code,code_point:letter,should_insert_text:true,physical_key:code,unmodified_key:code }
+    seen.input += 1
+    to_hub.view_enqueue_key_event(&h.link.out,seen.view,seen.input,&e)
+    e.type_ = t.KeyEventType.KeyUp
+    e.should_insert_text = false
+    seen.input += 1
+    to_hub.view_enqueue_key_event(&h.link.out,seen.view,seen.input,&e)
+}
+fn shot(out: *const u8, name: *const u8) {
+    for i in 0..seen.count {
+        let s = seen.stores[i]
+        if s.id != seen.shown || s.dma { continue }
+        let size = s.width*s.height*4
+        let p = @syscall(9,0,size,1,1,s.file,0)
+        if p < 0 { io_println("no picture"); return }
+        var path: StrBuf
+        strbuf_init(&path,256)
+        strbuf_push_cstr(&path,out); strbuf_push_byte(&path,'/'); strbuf_push_cstr(&path,name); strbuf_push_cstr(&path,".bgrx")
+        let f = os_open(strbuf_cstr(&path),OS_O_WRONLY_CREAT_TRUNC,420)
+        for y in 0..seen.height { let _ = io_write_all(f,(p as *const u8)+y*s.width*4,seen.width*4) }
+        os_close(f)
+        strbuf_free(&path)
+        @syscall(11,p,size)
+        io_print("picture "); io_print(name); io_print(" "); io_print_i64(seen.width); io_print("x"); io_print_i64(seen.height); io_print(" after frames "); io_print_i64(seen.frames); io_println("")
+        return
+    }
+    io_println("no picture yet")
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    if argc < 5 { return 2 }
+    seen.shown = -1
+    let languages = ["en"[..]]
+    let s = hub.Setup { engine:argv[1],profile:argv[2],languages:languages[..] }
+    h.link.heard.view_install_backing_stores = on_stores
+    h.link.heard.view_add_backing_stores = on_more
+    h.link.heard.view_present_backing_store = on_present
+    h.link.heard.view_load_finish = on_finish
+    h.link.heard.view_title_change = on_title
+    h.link.heard.view_url_change = on_url
+    h.link.heard.view_web_content_crashed = on_crash
+    let from = os_clock_ns()
+    if !hub.start(&h,&s) { io_println("engine does not start"); hub.stop(&h); return 1 }
+    defer { hub.stop(&h); clear_stores() }
+    if !hub.begin(&h) { io_println("no first answer"); if h.link.broken != null { io_println(h.link.broken) }; return 1 }
+    io_print("engine answers after ms "); io_print_i64((os_clock_ns()-from)/1000000); io_println("")
+    var colors: [hub.ROLES]u32
+    for &c in colors { *c = 0xff303030 }
+    if !hub.set_theme(&h,&colors) { return 1 }
+    seen.view = hub.new_view(&h,1.0,60.0,false,false)
+    if seen.view == 0 { io_println("no view"); return 1 }
+    let o = &h.link.out
+    to_hub.ui_did_start(o)
+    let size = t.DevicePixelSize { width:WIDTH,height:HEIGHT }
+    to_hub.view_set_viewport(o,seen.view,&size,1.0)
+    to_hub.view_set_system_visibility_state(o,seen.view,t.VisibilityState.Visible)
+    to_hub.view_set_presents_from_cpu_memory(o,seen.view,true)
+    to_hub.view_set_has_system_focus(o,seen.view,true)
+    to_hub.view_set_current_tab_of_window(o,seen.view,true)
+    let address = wire.some(t.URL { text:argv[3][..str_len(argv[3])] })
+    to_hub.view_load(o,seen.view,&address,t.NavigationHistoryBehavior.Auto)
+    var i: i64 = 5
+    while i < argc && h.link.broken == null {
+        let what = argv[i]
+        i += 1
+        if str_equal(what,"enter") { key(t.KeyCode.Key_Return,'\n'); continue }
+        if i >= argc { break }
+        var n: i64
+        if str_equal(what,"wait") { if fmt_parse_i64(argv[i],&n) { run(n) } }
+        if str_equal(what,"shot") { shot(argv[4],argv[i]) }
+        if str_equal(what,"type") {
+            for c in argv[i][..str_len(argv[i])] {
+                var code = c as i64
+                if c >= 'a' && c <= 'z' { code -= 32 }
+                key(code as u8 as t.KeyCode,c as u32)
+            }
+        }
+        if str_equal(what,"click") && i+1 < argc {
+            var y: i64
+            if fmt_parse_i64(argv[i],&n) && fmt_parse_i64(argv[i+1],&y) {
+                mouse(t.MouseEventType.MouseMove,n as i32,y as i32,t.MouseButton.None)
+                mouse(t.MouseEventType.MouseDown,n as i32,y as i32,t.MouseButton.Primary)
+                mouse(t.MouseEventType.MouseUp,n as i32,y as i32,t.MouseButton.None)
+            }
+            i += 1
+        }
+        i += 1
+    }
+    io_print("not understood "); io_print_i64(h.link.damaged); io_print(", not heard "); io_print_i64(h.link.unheard); io_println("")
+    if h.link.broken != null || h.link.damaged > 0 { return 1 }
+    return 0
+}

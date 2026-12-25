@@ -1,0 +1,61 @@
+# Lopix Web. Quick tests: make -f quick.mk quick. The engine by hand: make site ADDRESS=...
+include dependencies.lock
+FICSH_ROOT ?= $(HOME)/Desktop/FicshScript
+FICSHC ?= $(if $(wildcard $(FICSH_ROOT)/build/ficshc),$(FICSH_ROOT)/build/ficshc,ficshc)
+LOPIX_LIBS_REPO ?= ../lopix-libs
+MEMORY ?= fast
+BUILD := build/$(MEMORY)
+LIBS := build/lopix-libs-$(LOPIX_LIBS_REV)
+AUDIT := --mem-warnings-as-errors --mem-strict-static -Wmem-unchecked-alloc
+FLAGS ?= -O2 --memory=$(MEMORY)
+COMPILE = $(FICSHC) -I src -I tests -I engine -I $(LIBS)/src -I $(FICSH_ROOT) $(FLAGS)
+SOURCES = $(shell find src -name '*.fsc')
+ENGINE_VERSION := 2026.52.0
+# Engines and their sources are large. Every worktree uses those of the main checkout.
+ENGINES ?= $(dir $(shell git rev-parse --path-format=absolute --git-common-dir))build/engine
+ENGINE := $(ENGINES)/$(ENGINE_VERSION)
+ENGINE_SOURCE := $(ENGINES)/source-$(ENGINE_VERSION)
+unexport DISPLAY XAUTHORITY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
+ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind /usr /usr --ro-bind /etc /etc \
+	--ro-bind /lib /lib --ro-bind /lib64 /lib64 --symlink usr/bin /bin --dev /dev --proc /proc --ro-bind /sys /sys --tmpfs /tmp \
+	--dir /tmp/home --dir /tmp/run --setenv HOME /tmp/home --setenv XDG_CONFIG_HOME /tmp/home --setenv XDG_CACHE_HOME /tmp/home \
+	--setenv XDG_RUNTIME_DIR /tmp/run --setenv PATH /usr/bin --setenv LANG C.UTF-8 --setenv LOPIX_ISOLATED 1 \
+	--ro-bind $(abspath $(BUILD)) /suite
+WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --ro-bind $(abspath tests/pages) /pages
+
+.PHONY: all protocol check clean site
+all: $(BUILD)/tests/engine/site
+# The generated files are part of the repository: an engine update shows what changed.
+protocol: build/tools/protocol
+	$< write $(ENGINE_SOURCE) $(ENGINE_VERSION) src/protocol
+check: build/tools/protocol
+	$< check $(ENGINE_SOURCE)
+build/tools/protocol: $(wildcard engine/tools/*.fsc)
+	mkdir -p $(@D)
+	$(FICSHC) -O2 --mem-warnings-as-errors -I engine -I $(FICSH_ROOT) engine/tools/protocol.fsc -o $@
+# A page in the real engine, sandboxed: make site ADDRESS=https://... DO="wait 5000 shot page" NETWORK=--share-net
+ADDRESS ?= file:///pages/a.html
+DO ?= wait 2000 click 200 220 type hello wait 500 shot page
+site: $(BUILD)/tests/engine/site
+	mkdir -p build/out
+	$(ISOLATE) $(WITH_ENGINE) --bind $(abspath build/out) /out --ro-bind-try /run/systemd/resolve /run/systemd/resolve \
+		/usr/bin/timeout 90 /suite/tests/engine/site /opt/ladybird /tmp/profile $(ADDRESS) /out $(DO)
+
+# The libraries of the commit in dependencies.lock, never of a working copy.
+$(LIBS)/.ready: dependencies.lock
+	mkdir -p $(LIBS)
+	git -C $(LOPIX_LIBS_REPO) archive --format=tar --output=$(abspath $(LIBS)).tar $(LOPIX_LIBS_REV) src
+	tar -xf $(LIBS).tar -C $(LIBS)
+	rm $(LIBS).tar
+	touch $@
+# Programs for tests with the engine do without the strictest check of the standard library.
+$(BUILD)/tests/engine/%: tests/engine/%.fsc $(SOURCES) $(LIBS)/.ready Makefile
+	mkdir -p $(@D)
+	$(COMPILE) --mem-warnings-as-errors $< -o $@.tmp
+	mv $@.tmp $@
+$(BUILD)/%: %.fsc $(SOURCES) $(LIBS)/.ready Makefile
+	mkdir -p $(@D)
+	$(COMPILE) $(AUDIT) $< -o $@.tmp
+	mv $@.tmp $@
+clean:
+	rm -rf $(BUILD) build/tools build/out

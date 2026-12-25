@@ -1,0 +1,65 @@
+// types.tsv: has the C++ changed that types.ipc was copied from?
+import std.fmt
+import std.mem
+import tools.text
+
+// The block that begins on the only line with this beginning, or nothing.
+fn block(text: []const u8, begin: []const u8, python: bool) -> []const u8 {
+    var none: []const u8
+    var from: i64 = -1
+    var at: i64
+    while at < text.len {
+        var i = at
+        while i < text.len && text[i] == ' ' { i += 1 }
+        if starts(text[i..],begin) { if from >= 0 { return none }; from = i }
+        while at < text.len && text[at] != '\n' { at += 1 }
+        at += 1
+    }
+    if from < 0 { return none }
+    var i = from
+    if python { while i+2 < text.len && !(text[i] == '\n' && text[i+1] == '\n' && text[i+2] == '\n') { i += 1 }; return text[from..i] }
+    if text[from] == '#' { while i < text.len && (text[i] != '\n' || text[i-1] == '\\') { i += 1 }; return text[from..i] }
+    var depth: i64
+    while i < text.len {
+        if starts(text[i..],"//"[..]) { while i < text.len && text[i] != '\n' { i += 1 }; continue }
+        if text[i] == '{' { depth += 1 }
+        if text[i] == '}' { depth -= 1; if depth == 0 { return text[from..i+1] } }
+        if text[i] == ';' && depth == 0 { return text[from..i+1] }
+        i += 1
+    }
+    return none
+}
+// Comments and spaces do not count.
+fn sum(t: []const u8) -> []const u8 {
+    var h: u64 = 0xcbf29ce484222325
+    var i: i64
+    while i < t.len {
+        if starts(t[i..],"//"[..]) { while i < t.len && t[i] != '\n' { i += 1 }; continue }
+        if t[i] != ' ' && t[i] != '\n' && t[i] != '\t' { h = (h^(t[i] as u64))*0x100000001b3 }
+        i += 1
+    }
+    return hex(h)
+}
+// With `accept` the new checksums are written. Otherwise each difference is a complaint.
+fn check_types(source: []const u8, path: []const u8, accept: bool) {
+    var rest = load(path)
+    var o: StrBuf
+    strbuf_init(&o,32768)
+    defer strbuf_free(&o)
+    while rest.len > 0 {
+        let whole = cut(&rest,'\n')
+        if whole.len == 0 || whole[0] == '#' { if whole.len > 0 { say1(&o,"$1\n",whole) }; continue }
+        var line = whole
+        let name = cut(&line,'\t')
+        let file = cut(&line,'\t')
+        let begin = cut(&line,'\t')
+        let text = load(join("$1/$2",source,file))
+        if text.ptr == null { continue }
+        let b = block(text,begin,ends(file,".py"[..]))
+        if b.ptr == null { complain("$1: '$2' is gone, or there more than once",file,begin); continue }
+        let now = sum(b)
+        if !accept && !same(now,line) { complain("$1 has changed in $2: compare types.ipc, then make types-accept",name,file) }
+        say4(&o,"$1\t$2\t$3\t$4\n",name,file,begin,now)
+    }
+    if accept && complaints == 0 { save(path,&o) }
+}

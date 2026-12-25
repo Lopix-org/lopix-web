@@ -1,0 +1,2079 @@
+// Made by engine/tools from the messages of the engine. Do not edit: make protocol
+// What the engine tells us. Texts, lists and files last until the function returns.
+import protocol.to_hub as to_hub
+import protocol.types as t
+import wire.wire as wire
+
+const SIDE = 1702371772u32
+// Unheard: no function was given for it. Damaged: it is not what we think it is.
+enum Outcome { Done, Ignored, Refused, Unheard, Unknown, Damaged }
+struct RequestFinished { request_id: u64, had_network_error: bool, response_code: wire.Optional[u32], response_headers: []t.Header, body: []const u8, }
+struct AppOpenNewTab { urls: []t.URL, }
+struct AppOpenNewWindow { urls: []t.URL, is_private: t.IsPrivate, }
+struct ViewSelectedText { view_id: u64, request_id: u64, text: wire.Optional[[]const u8], }
+struct ViewClosePreflightFinished { view_id: u64, request_id: u64, may_close: bool, }
+struct ExtensionShortcutsChanged { shortcuts: [][]const u8, private_shortcuts: [][]const u8, }
+struct ExtensionActionsChanged { actions: []t.ExtensionAction, has_loaded_extensions: bool, }
+struct ExtensionSidebarOpen { view_id: u64, window_key: u64, extension_id: []const u8, }
+struct ExtensionSidebarVisibility { view_id: u64, visible: bool, }
+struct ExtensionSidebarClose { view_id: u64, }
+struct ExtensionPopupOpen { view_id: u64, owner_view_id: u64, extension_id: []const u8, size: t.IntSize, }
+struct ExtensionPopupResize { view_id: u64, size: t.IntSize, }
+struct ExtensionPopupShow { view_id: u64, }
+struct ExtensionPopupClose { view_id: u64, }
+struct ExtensionInstallPrompt { prompt: t.ExtensionInstallPrompt, }
+struct ExtensionPermissionPrompt { prompt: t.ExtensionPermissionPrompt, }
+struct ExtensionPermissionPromptClose { request_id: u64, }
+struct ExtensionNotice { title: []const u8, text: []const u8, }
+struct ChooseExtensionToInstall { nothing: u8, }
+struct NotificationShow { id: u64, page_id: u64, replaces: wire.Optional[u64], data_: t.NotificationData, attribution: []const u8, icon: wire.Optional[wire.Optional[t.Pixels]], }
+struct NotificationClose { id: u64, }
+struct MediaSessionUpdate { state: wire.Optional[t.MediaSessionState], }
+struct GeolocationRequestPosition { id: u64, }
+struct GeolocationStartWatching { id: u64, }
+struct AppFocusViewFromNotification { view_id: u64, }
+struct AppOpenUrlInNewTabFromNotification { url: t.URL, view_id: wire.Optional[u64], is_private: t.IsPrivate, }
+struct ExternalUrlResolveHandler { request_id: u64, url: t.URL, }
+struct ExternalUrlLaunch { handler_id: u64, request_id: u64, url: t.URL, }
+struct DownloadAdded { download: t.DownloadState, }
+struct DownloadUpdated { download: t.DownloadState, }
+struct DownloadRemoved { id: u64, is_private: t.IsPrivate, }
+struct AppOpenUrlInNewTab { url: t.URL, activate_tab: t.ActivateTab, source_view_id: wire.Optional[u64], is_private: t.IsPrivate, }
+struct AppOpenUrlInNewWindow { url: t.URL, is_private: t.IsPrivate, }
+struct AppOpenNavigationInNewTab { navigation: t.PreparedNavigationDescriptor, activate_tab: t.ActivateTab, source_view_id: wire.Optional[u64], is_private: t.IsPrivate, }
+struct AppOpenNavigationInNewWindow { navigation: t.PreparedNavigationDescriptor, is_private: t.IsPrivate, }
+struct AppSetClipboardText { text: []const u8, type_: t.ClipboardType, }
+struct AppInsertClipboardItem { item: t.SystemClipboardItem, }
+struct AppUpdateTabsDisplay { nothing: u8, }
+struct AppDidClearHistorySince { since: i64, }
+struct AppQuitForSignal { nothing: u8, }
+struct AppOpenUrlsInNewTabs { urls: []t.URL, }
+struct AppOpenViewInNewTab { view_id: u64, source_view_id: wire.Optional[u64], is_private: t.IsPrivate, activate_tab: t.ActivateTab, }
+struct WindowRequest { request: t.WindowRequest, }
+struct ExtensionHistorySearch { search: t.ExtensionHistorySearch, }
+struct ExtensionBookmarksRead { request_id: u64, }
+struct ExtensionSessionsRequest { request_id: u64, restore: bool, closed_tab_id: wire.Optional[u64], }
+struct AppDisplayErrorDialog { message: []const u8, }
+struct AppDisplayDownloadConfirmationDialog { download_name: []const u8, path: []const u8, }
+struct AppReadClipboardText { request_id: u64, type_: t.ClipboardType, }
+struct AppReadClipboardItem { request_id: u64, }
+struct AppAskUserForDownloadPath { request_id: u64, file: []const u8, }
+struct SettingsChanged { settings_json: []const u8, last_applied_change_id: u64, }
+struct PrivateHostSettingsForgotten { nothing: u8, }
+struct WebUiOpened { web_ui_id: u64, host: []const u8, is_private: t.IsPrivate, }
+struct WebUiMessage { web_ui_id: u64, name: []const u8, data_: []const u8, }
+struct WebUiClosed { web_ui_id: u64, }
+struct ViewRequestContextMenu { view_id: u64, request: t.ContextMenuRequest, }
+struct ViewSessionHistoryChanged { view_id: u64, history: t.SessionHistorySnapshot, url: t.URL, }
+struct ViewVisitedPage { view_id: u64, url: t.URL, title: wire.Optional[[]const u8], transition: t.HistoryVisitTransition, }
+struct ViewVisitedPageTitleChange { view_id: u64, url: t.URL, title: []const u8, }
+struct ViewDidMakeLinkToHighlight { view_id: u64, url: wire.Optional[t.URL], }
+struct ViewFaviconChange { view_id: u64, favicon: wire.Optional[wire.Optional[t.Pixels]], icon_url: wire.Optional[t.URL], redirect_sources: []t.URL, }
+struct ViewRequestBeforeUnload { view_id: u64, answer_id: u64, source: []const u8, }
+struct ViewRequestExternalUrlConfirmation { view_id: u64, answer_id: u64, url: t.URL, initiator_origin: t.Origin, application_name: []const u8, }
+struct ViewRequestPermission { view_id: u64, answer_id: u64, request: t.PermissionPromptRequest, }
+struct ViewRequestPasskeyChoice { view_id: u64, answer_id: u64, kind: t.PasskeyChoiceKind, rp_id: []const u8, options: [][]const u8, }
+struct ViewRequestSecurityKeyPrompt { view_id: u64, answer_id: u64, kind: t.SecurityKeyPromptKind, rp_id: []const u8, qr_code: []const u8, }
+struct ViewRequestPin { view_id: u64, answer_id: u64, reason: t.PinPromptReason, rp_id: []const u8, }
+struct ViewRequestDatePicker { view_id: u64, input_type: []const u8, value: []const u8, minimum: []const u8, maximum: []const u8, }
+struct ViewOpenNewView { view_id: u64, new_view_id: u64, new_view_state: t.ViewState, activate_tab: t.ActivateTab, hints: t.WebViewHints, }
+struct ViewUpdateZoom { view_id: u64, }
+struct ViewNavigationLoadStart { view_id: u64, url: t.URL, }
+struct ViewNavigationLoadFinish { view_id: u64, url: t.URL, }
+struct ViewInstallBackingStores { view_id: u64, page_id: u64, bitmap_ids: []i32, backing_stores: []t.SharedImage, }
+struct ViewAddBackingStores { view_id: u64, bitmap_ids: []i32, backing_stores: []t.SharedImage, }
+struct ViewRetireBackingStores { view_id: u64, bitmap_ids: []i32, }
+struct ViewPresentBackingStore { view_id: u64, page_id: u64, bitmap_id: i32, size: t.IntSize, device_pixel_ratio: f64, }
+struct ViewAcceptPresentedBackingStore { view_id: u64, bitmap_id: i32, damage_rect: t.IntRect, }
+struct ViewKeepFrontBackingStoreAsBackup { view_id: u64, }
+struct ViewClearBackupBackingStore { view_id: u64, }
+struct ViewClearBackingStores { view_id: u64, }
+struct ViewFinishHandlingKeyEvent { view_id: u64, input_id: u64, event: t.KeyEvent, }
+struct ViewFinishHandlingMouseEvent { view_id: u64, input_id: u64, event: t.MouseEvent, result: t.EventResult, }
+struct ViewFinishHandlingDragEvent { view_id: u64, input_id: u64, event: t.DragEvent, }
+struct ViewReleaseInput { view_id: u64, input_id: u64, }
+struct ViewStateChanged { view_id: u64, state: t.ViewState, }
+struct ViewSingleWordHostResolved { view_id: u64, lookup_id: u64, url: t.URL, }
+struct ViewLoadStart { view_id: u64, }
+struct ViewLoadFinish { view_id: u64, url: t.URL, }
+struct ViewActivateTab { view_id: u64, }
+struct ViewActivateTabAndWindow { view_id: u64, }
+struct ViewClose { view_id: u64, }
+struct ViewDiscard { view_id: u64, }
+struct ViewLinkHover { view_id: u64, url: t.URL, }
+struct ViewLinkUnhover { view_id: u64, }
+struct ViewTitleChange { view_id: u64, title: []const u8, }
+struct ViewUrlChange { view_id: u64, url: t.URL, }
+struct ViewLoadingStateChange { view_id: u64, is_loading: bool, }
+struct ViewTopLevelNavigationCommit { view_id: u64, commits_load: bool, }
+struct ViewBrowserHistoryTraversalComplete { view_id: u64, }
+struct ViewCursorChange { view_id: u64, cursor: t.Cursor, }
+struct ViewInputMethodStateChange { view_id: u64, }
+struct ViewEnterTooltipArea { view_id: u64, tooltip: []const u8, }
+struct ViewLeaveTooltipArea { view_id: u64, }
+struct ViewContentBlockingChange { view_id: u64, snapshot: t.ContentBlockingSnapshot, }
+struct ViewRequestAlert { view_id: u64, message: []const u8, }
+struct ViewRequestConfirm { view_id: u64, message: []const u8, }
+struct ViewRequestPrompt { view_id: u64, message: []const u8, default_value: []const u8, }
+struct ViewRequestSetPromptText { view_id: u64, message: []const u8, }
+struct ViewRequestAuthentication { view_id: u64, request_id: u64, url: t.URL, navigates_top_level_traversable: bool, }
+struct ViewCancelAuthenticationRequest { view_id: u64, request_id: u64, }
+struct ViewPageCoverChange { view_id: u64, is_covered: bool, }
+struct ViewBeforeBrowserInitiatedNavigation { view_id: u64, }
+struct ViewRequestAcceptDialog { view_id: u64, }
+struct ViewRequestDismissDialog { view_id: u64, }
+struct ViewRequestScreenshot { view_id: u64, }
+struct ViewRestoreWindow { view_id: u64, }
+struct ViewRepositionWindow { view_id: u64, position: t.IntPoint, }
+struct ViewResizeWindow { view_id: u64, size: t.IntSize, }
+struct ViewMaximizeWindow { view_id: u64, }
+struct ViewMinimizeWindow { view_id: u64, }
+struct ViewFullscreenWindow { view_id: u64, }
+struct ViewExitFullscreenWindow { view_id: u64, }
+struct ViewPointerLockChange { view_id: u64, locked: bool, host: []const u8, }
+struct ViewRequestColorPicker { view_id: u64, current_color: u32, }
+struct ViewCancelPermissionPrompt { view_id: u64, request: t.PermissionPromptRequest, }
+struct ViewRequestPasteConfirmation { view_id: u64, answer_id: u64, }
+struct ViewCancelPasteConfirmation { view_id: u64, }
+struct ViewTabIndicatorChange { view_id: u64, indicator: t.TabIndicator, visible: bool, }
+struct ViewRequestFilePicker { view_id: u64, accepted_file_types: t.FileFilter, allow_multiple_files: t.AllowMultipleFiles, }
+struct ViewShowValidationMessage { view_id: u64, position: t.IntPoint, message: []const u8, }
+struct ViewCloseSelectDropdown { view_id: u64, }
+struct ViewRequestSelectDropdown { view_id: u64, request_id: u64, select_rect: t.IntRect, item_font_size: f32, items: []t.SelectItem, }
+struct ViewFindInPage { view_id: u64, current_match_index: u64, total_match_count: wire.Optional[u64], }
+struct ViewPageBackgroundColorChange { view_id: u64, color: u32, }
+struct ViewScreenWakeLockStateChanged { view_id: u64, state: t.ScreenWakeLockState, }
+struct ViewWebContentCrashed { view_id: u64, reason: t.WebContentCrashReason, }
+struct ViewCrashOverlayStateChange { view_id: u64, active: bool, }
+
+// One function for each message that we use. wire.keep_file keeps a file of the message.
+struct Heard {
+    request_finished: fn(*void, *wire.Reader, *const RequestFinished),
+    app_open_new_tab: fn(*void, *wire.Reader, *const AppOpenNewTab),
+    app_open_new_window: fn(*void, *wire.Reader, *const AppOpenNewWindow),
+    view_selected_text: fn(*void, *wire.Reader, *const ViewSelectedText),
+    view_close_preflight_finished: fn(*void, *wire.Reader, *const ViewClosePreflightFinished),
+    extension_shortcuts_changed: fn(*void, *wire.Reader, *const ExtensionShortcutsChanged),
+    extension_actions_changed: fn(*void, *wire.Reader, *const ExtensionActionsChanged),
+    extension_sidebar_open: fn(*void, *wire.Reader, *const ExtensionSidebarOpen),
+    extension_sidebar_visibility: fn(*void, *wire.Reader, *const ExtensionSidebarVisibility),
+    extension_sidebar_close: fn(*void, *wire.Reader, *const ExtensionSidebarClose),
+    extension_popup_open: fn(*void, *wire.Reader, *const ExtensionPopupOpen),
+    extension_popup_resize: fn(*void, *wire.Reader, *const ExtensionPopupResize),
+    extension_popup_show: fn(*void, *wire.Reader, *const ExtensionPopupShow),
+    extension_popup_close: fn(*void, *wire.Reader, *const ExtensionPopupClose),
+    extension_install_prompt: fn(*void, *wire.Reader, *const ExtensionInstallPrompt),
+    extension_permission_prompt: fn(*void, *wire.Reader, *const ExtensionPermissionPrompt),
+    extension_permission_prompt_close: fn(*void, *wire.Reader, *const ExtensionPermissionPromptClose),
+    extension_notice: fn(*void, *wire.Reader, *const ExtensionNotice),
+    choose_extension_to_install: fn(*void, *wire.Reader, *const ChooseExtensionToInstall),
+    notification_show: fn(*void, *wire.Reader, *const NotificationShow),
+    notification_close: fn(*void, *wire.Reader, *const NotificationClose),
+    media_session_update: fn(*void, *wire.Reader, *const MediaSessionUpdate),
+    app_focus_view_from_notification: fn(*void, *wire.Reader, *const AppFocusViewFromNotification),
+    app_open_url_in_new_tab_from_notification: fn(*void, *wire.Reader, *const AppOpenUrlInNewTabFromNotification),
+    download_added: fn(*void, *wire.Reader, *const DownloadAdded),
+    download_updated: fn(*void, *wire.Reader, *const DownloadUpdated),
+    download_removed: fn(*void, *wire.Reader, *const DownloadRemoved),
+    app_open_url_in_new_tab: fn(*void, *wire.Reader, *const AppOpenUrlInNewTab),
+    app_open_url_in_new_window: fn(*void, *wire.Reader, *const AppOpenUrlInNewWindow),
+    app_open_navigation_in_new_tab: fn(*void, *wire.Reader, *const AppOpenNavigationInNewTab),
+    app_open_navigation_in_new_window: fn(*void, *wire.Reader, *const AppOpenNavigationInNewWindow),
+    app_set_clipboard_text: fn(*void, *wire.Reader, *const AppSetClipboardText),
+    app_insert_clipboard_item: fn(*void, *wire.Reader, *const AppInsertClipboardItem),
+    app_update_tabs_display: fn(*void, *wire.Reader, *const AppUpdateTabsDisplay),
+    app_did_clear_history_since: fn(*void, *wire.Reader, *const AppDidClearHistorySince),
+    app_quit_for_signal: fn(*void, *wire.Reader, *const AppQuitForSignal),
+    app_open_urls_in_new_tabs: fn(*void, *wire.Reader, *const AppOpenUrlsInNewTabs),
+    app_open_view_in_new_tab: fn(*void, *wire.Reader, *const AppOpenViewInNewTab),
+    window_request: fn(*void, *wire.Reader, *const WindowRequest),
+    extension_sessions_request: fn(*void, *wire.Reader, *const ExtensionSessionsRequest),
+    app_display_error_dialog: fn(*void, *wire.Reader, *const AppDisplayErrorDialog),
+    app_display_download_confirmation_dialog: fn(*void, *wire.Reader, *const AppDisplayDownloadConfirmationDialog),
+    app_read_clipboard_text: fn(*void, *wire.Reader, *const AppReadClipboardText),
+    app_read_clipboard_item: fn(*void, *wire.Reader, *const AppReadClipboardItem),
+    app_ask_user_for_download_path: fn(*void, *wire.Reader, *const AppAskUserForDownloadPath),
+    settings_changed: fn(*void, *wire.Reader, *const SettingsChanged),
+    private_host_settings_forgotten: fn(*void, *wire.Reader, *const PrivateHostSettingsForgotten),
+    web_ui_opened: fn(*void, *wire.Reader, *const WebUiOpened),
+    web_ui_message: fn(*void, *wire.Reader, *const WebUiMessage),
+    web_ui_closed: fn(*void, *wire.Reader, *const WebUiClosed),
+    view_request_context_menu: fn(*void, *wire.Reader, *const ViewRequestContextMenu),
+    view_session_history_changed: fn(*void, *wire.Reader, *const ViewSessionHistoryChanged),
+    view_visited_page: fn(*void, *wire.Reader, *const ViewVisitedPage),
+    view_visited_page_title_change: fn(*void, *wire.Reader, *const ViewVisitedPageTitleChange),
+    view_did_make_link_to_highlight: fn(*void, *wire.Reader, *const ViewDidMakeLinkToHighlight),
+    view_favicon_change: fn(*void, *wire.Reader, *const ViewFaviconChange),
+    view_request_before_unload: fn(*void, *wire.Reader, *const ViewRequestBeforeUnload),
+    view_request_external_url_confirmation: fn(*void, *wire.Reader, *const ViewRequestExternalUrlConfirmation),
+    view_request_permission: fn(*void, *wire.Reader, *const ViewRequestPermission),
+    view_open_new_view: fn(*void, *wire.Reader, *const ViewOpenNewView),
+    view_update_zoom: fn(*void, *wire.Reader, *const ViewUpdateZoom),
+    view_navigation_load_start: fn(*void, *wire.Reader, *const ViewNavigationLoadStart),
+    view_navigation_load_finish: fn(*void, *wire.Reader, *const ViewNavigationLoadFinish),
+    view_install_backing_stores: fn(*void, *wire.Reader, *const ViewInstallBackingStores),
+    view_add_backing_stores: fn(*void, *wire.Reader, *const ViewAddBackingStores),
+    view_retire_backing_stores: fn(*void, *wire.Reader, *const ViewRetireBackingStores),
+    view_present_backing_store: fn(*void, *wire.Reader, *const ViewPresentBackingStore),
+    view_accept_presented_backing_store: fn(*void, *wire.Reader, *const ViewAcceptPresentedBackingStore),
+    view_keep_front_backing_store_as_backup: fn(*void, *wire.Reader, *const ViewKeepFrontBackingStoreAsBackup),
+    view_clear_backup_backing_store: fn(*void, *wire.Reader, *const ViewClearBackupBackingStore),
+    view_clear_backing_stores: fn(*void, *wire.Reader, *const ViewClearBackingStores),
+    view_finish_handling_key_event: fn(*void, *wire.Reader, *const ViewFinishHandlingKeyEvent),
+    view_finish_handling_mouse_event: fn(*void, *wire.Reader, *const ViewFinishHandlingMouseEvent),
+    view_finish_handling_drag_event: fn(*void, *wire.Reader, *const ViewFinishHandlingDragEvent),
+    view_release_input: fn(*void, *wire.Reader, *const ViewReleaseInput),
+    view_state_changed: fn(*void, *wire.Reader, *const ViewStateChanged),
+    view_single_word_host_resolved: fn(*void, *wire.Reader, *const ViewSingleWordHostResolved),
+    view_load_start: fn(*void, *wire.Reader, *const ViewLoadStart),
+    view_load_finish: fn(*void, *wire.Reader, *const ViewLoadFinish),
+    view_activate_tab: fn(*void, *wire.Reader, *const ViewActivateTab),
+    view_activate_tab_and_window: fn(*void, *wire.Reader, *const ViewActivateTabAndWindow),
+    view_close: fn(*void, *wire.Reader, *const ViewClose),
+    view_discard: fn(*void, *wire.Reader, *const ViewDiscard),
+    view_link_hover: fn(*void, *wire.Reader, *const ViewLinkHover),
+    view_link_unhover: fn(*void, *wire.Reader, *const ViewLinkUnhover),
+    view_title_change: fn(*void, *wire.Reader, *const ViewTitleChange),
+    view_url_change: fn(*void, *wire.Reader, *const ViewUrlChange),
+    view_loading_state_change: fn(*void, *wire.Reader, *const ViewLoadingStateChange),
+    view_top_level_navigation_commit: fn(*void, *wire.Reader, *const ViewTopLevelNavigationCommit),
+    view_browser_history_traversal_complete: fn(*void, *wire.Reader, *const ViewBrowserHistoryTraversalComplete),
+    view_cursor_change: fn(*void, *wire.Reader, *const ViewCursorChange),
+    view_input_method_state_change: fn(*void, *wire.Reader, *const ViewInputMethodStateChange),
+    view_enter_tooltip_area: fn(*void, *wire.Reader, *const ViewEnterTooltipArea),
+    view_leave_tooltip_area: fn(*void, *wire.Reader, *const ViewLeaveTooltipArea),
+    view_content_blocking_change: fn(*void, *wire.Reader, *const ViewContentBlockingChange),
+    view_request_alert: fn(*void, *wire.Reader, *const ViewRequestAlert),
+    view_request_confirm: fn(*void, *wire.Reader, *const ViewRequestConfirm),
+    view_request_prompt: fn(*void, *wire.Reader, *const ViewRequestPrompt),
+    view_request_set_prompt_text: fn(*void, *wire.Reader, *const ViewRequestSetPromptText),
+    view_request_authentication: fn(*void, *wire.Reader, *const ViewRequestAuthentication),
+    view_cancel_authentication_request: fn(*void, *wire.Reader, *const ViewCancelAuthenticationRequest),
+    view_page_cover_change: fn(*void, *wire.Reader, *const ViewPageCoverChange),
+    view_before_browser_initiated_navigation: fn(*void, *wire.Reader, *const ViewBeforeBrowserInitiatedNavigation),
+    view_request_accept_dialog: fn(*void, *wire.Reader, *const ViewRequestAcceptDialog),
+    view_request_dismiss_dialog: fn(*void, *wire.Reader, *const ViewRequestDismissDialog),
+    view_request_screenshot: fn(*void, *wire.Reader, *const ViewRequestScreenshot),
+    view_restore_window: fn(*void, *wire.Reader, *const ViewRestoreWindow),
+    view_reposition_window: fn(*void, *wire.Reader, *const ViewRepositionWindow),
+    view_resize_window: fn(*void, *wire.Reader, *const ViewResizeWindow),
+    view_maximize_window: fn(*void, *wire.Reader, *const ViewMaximizeWindow),
+    view_minimize_window: fn(*void, *wire.Reader, *const ViewMinimizeWindow),
+    view_fullscreen_window: fn(*void, *wire.Reader, *const ViewFullscreenWindow),
+    view_exit_fullscreen_window: fn(*void, *wire.Reader, *const ViewExitFullscreenWindow),
+    view_pointer_lock_change: fn(*void, *wire.Reader, *const ViewPointerLockChange),
+    view_cancel_permission_prompt: fn(*void, *wire.Reader, *const ViewCancelPermissionPrompt),
+    view_request_paste_confirmation: fn(*void, *wire.Reader, *const ViewRequestPasteConfirmation),
+    view_cancel_paste_confirmation: fn(*void, *wire.Reader, *const ViewCancelPasteConfirmation),
+    view_tab_indicator_change: fn(*void, *wire.Reader, *const ViewTabIndicatorChange),
+    view_request_file_picker: fn(*void, *wire.Reader, *const ViewRequestFilePicker),
+    view_show_validation_message: fn(*void, *wire.Reader, *const ViewShowValidationMessage),
+    view_close_select_dropdown: fn(*void, *wire.Reader, *const ViewCloseSelectDropdown),
+    view_request_select_dropdown: fn(*void, *wire.Reader, *const ViewRequestSelectDropdown),
+    view_find_in_page: fn(*void, *wire.Reader, *const ViewFindInPage),
+    view_page_background_color_change: fn(*void, *wire.Reader, *const ViewPageBackgroundColorChange),
+    view_screen_wake_lock_state_changed: fn(*void, *wire.Reader, *const ViewScreenWakeLockStateChanged),
+    view_web_content_crashed: fn(*void, *wire.Reader, *const ViewWebContentCrashed),
+    view_crash_overlay_state_change: fn(*void, *wire.Reader, *const ViewCrashOverlayStateChange),
+}
+fn deliver(rd: *wire.Reader, wr: *wire.Writer, number: i32, heard: *const Heard, to: *void) -> Outcome {
+    match number {
+    2 => { return on_request_finished(rd,wr,heard,to) }
+    3 => { return on_app_open_new_tab(rd,wr,heard,to) }
+    4 => { return on_app_open_new_window(rd,wr,heard,to) }
+    5 => { return on_view_selected_text(rd,wr,heard,to) }
+    6 => { return on_view_close_preflight_finished(rd,wr,heard,to) }
+    13 => { return on_extension_shortcuts_changed(rd,wr,heard,to) }
+    14 => { return on_extension_actions_changed(rd,wr,heard,to) }
+    15 => { return on_extension_sidebar_open(rd,wr,heard,to) }
+    16 => { return on_extension_sidebar_visibility(rd,wr,heard,to) }
+    17 => { return on_extension_sidebar_close(rd,wr,heard,to) }
+    18 => { return on_extension_popup_open(rd,wr,heard,to) }
+    19 => { return on_extension_popup_resize(rd,wr,heard,to) }
+    20 => { return on_extension_popup_show(rd,wr,heard,to) }
+    21 => { return on_extension_popup_close(rd,wr,heard,to) }
+    22 => { return on_extension_install_prompt(rd,wr,heard,to) }
+    23 => { return on_extension_permission_prompt(rd,wr,heard,to) }
+    24 => { return on_extension_permission_prompt_close(rd,wr,heard,to) }
+    25 => { return on_extension_notice(rd,wr,heard,to) }
+    26 => { return on_choose_extension_to_install(rd,wr,heard,to) }
+    27 => { return on_notification_show(rd,wr,heard,to) }
+    28 => { return on_notification_close(rd,wr,heard,to) }
+    29 => { return on_media_session_update(rd,wr,heard,to) }
+    31 => { return on_geolocation_request_position(rd,wr,heard,to) }
+    33 => { return on_geolocation_start_watching(rd,wr,heard,to) }
+    55 => { return on_app_focus_view_from_notification(rd,wr,heard,to) }
+    56 => { return on_app_open_url_in_new_tab_from_notification(rd,wr,heard,to) }
+    57 => { return on_external_url_resolve_handler(rd,wr,heard,to) }
+    58 => { return on_external_url_launch(rd,wr,heard,to) }
+    60 => { return on_download_added(rd,wr,heard,to) }
+    61 => { return on_download_updated(rd,wr,heard,to) }
+    62 => { return on_download_removed(rd,wr,heard,to) }
+    63 => { return on_app_open_url_in_new_tab(rd,wr,heard,to) }
+    64 => { return on_app_open_url_in_new_window(rd,wr,heard,to) }
+    65 => { return on_app_open_navigation_in_new_tab(rd,wr,heard,to) }
+    66 => { return on_app_open_navigation_in_new_window(rd,wr,heard,to) }
+    67 => { return on_app_set_clipboard_text(rd,wr,heard,to) }
+    68 => { return on_app_insert_clipboard_item(rd,wr,heard,to) }
+    69 => { return on_app_update_tabs_display(rd,wr,heard,to) }
+    70 => { return on_app_did_clear_history_since(rd,wr,heard,to) }
+    71 => { return on_app_quit_for_signal(rd,wr,heard,to) }
+    75 => { return on_app_open_urls_in_new_tabs(rd,wr,heard,to) }
+    76 => { return on_app_open_view_in_new_tab(rd,wr,heard,to) }
+    77 => { return on_window_request(rd,wr,heard,to) }
+    78 => { return on_extension_history_search(rd,wr,heard,to) }
+    79 => { return on_extension_bookmarks_read(rd,wr,heard,to) }
+    80 => { return on_extension_sessions_request(rd,wr,heard,to) }
+    81 => { return on_app_display_error_dialog(rd,wr,heard,to) }
+    84 => { return on_app_display_download_confirmation_dialog(rd,wr,heard,to) }
+    85 => { return on_app_read_clipboard_text(rd,wr,heard,to) }
+    86 => { return on_app_read_clipboard_item(rd,wr,heard,to) }
+    87 => { return on_app_ask_user_for_download_path(rd,wr,heard,to) }
+    88 => { return on_settings_changed(rd,wr,heard,to) }
+    89 => { return on_private_host_settings_forgotten(rd,wr,heard,to) }
+    90 => { return on_web_ui_opened(rd,wr,heard,to) }
+    91 => { return on_web_ui_message(rd,wr,heard,to) }
+    92 => { return on_web_ui_closed(rd,wr,heard,to) }
+    93 => { return on_view_request_context_menu(rd,wr,heard,to) }
+    94 => { return on_view_session_history_changed(rd,wr,heard,to) }
+    95 => { return on_view_visited_page(rd,wr,heard,to) }
+    96 => { return on_view_visited_page_title_change(rd,wr,heard,to) }
+    97 => { return on_view_did_make_link_to_highlight(rd,wr,heard,to) }
+    98 => { return on_view_favicon_change(rd,wr,heard,to) }
+    99 => { return on_view_request_before_unload(rd,wr,heard,to) }
+    100 => { return on_view_request_external_url_confirmation(rd,wr,heard,to) }
+    101 => { return on_view_request_permission(rd,wr,heard,to) }
+    102 => { return on_view_request_passkey_choice(rd,wr,heard,to) }
+    103 => { return on_view_request_security_key_prompt(rd,wr,heard,to) }
+    106 => { return on_view_request_pin(rd,wr,heard,to) }
+    108 => { return on_view_request_date_picker(rd,wr,heard,to) }
+    110 => { return on_view_open_new_view(rd,wr,heard,to) }
+    111 => { return on_view_update_zoom(rd,wr,heard,to) }
+    112 => { return on_view_navigation_load_start(rd,wr,heard,to) }
+    113 => { return on_view_navigation_load_finish(rd,wr,heard,to) }
+    114 => { return on_view_install_backing_stores(rd,wr,heard,to) }
+    115 => { return on_view_add_backing_stores(rd,wr,heard,to) }
+    116 => { return on_view_retire_backing_stores(rd,wr,heard,to) }
+    117 => { return on_view_present_backing_store(rd,wr,heard,to) }
+    118 => { return on_view_accept_presented_backing_store(rd,wr,heard,to) }
+    119 => { return on_view_keep_front_backing_store_as_backup(rd,wr,heard,to) }
+    120 => { return on_view_clear_backup_backing_store(rd,wr,heard,to) }
+    121 => { return on_view_clear_backing_stores(rd,wr,heard,to) }
+    127 => { return on_view_finish_handling_key_event(rd,wr,heard,to) }
+    128 => { return on_view_finish_handling_mouse_event(rd,wr,heard,to) }
+    129 => { return on_view_finish_handling_drag_event(rd,wr,heard,to) }
+    130 => { return on_view_release_input(rd,wr,heard,to) }
+    131 => { return on_view_state_changed(rd,wr,heard,to) }
+    132 => { return on_view_single_word_host_resolved(rd,wr,heard,to) }
+    133 => { return on_view_load_start(rd,wr,heard,to) }
+    134 => { return on_view_load_finish(rd,wr,heard,to) }
+    135 => { return on_view_activate_tab(rd,wr,heard,to) }
+    136 => { return on_view_activate_tab_and_window(rd,wr,heard,to) }
+    137 => { return on_view_close(rd,wr,heard,to) }
+    138 => { return on_view_discard(rd,wr,heard,to) }
+    139 => { return on_view_link_hover(rd,wr,heard,to) }
+    140 => { return on_view_link_unhover(rd,wr,heard,to) }
+    141 => { return on_view_title_change(rd,wr,heard,to) }
+    142 => { return on_view_url_change(rd,wr,heard,to) }
+    143 => { return on_view_loading_state_change(rd,wr,heard,to) }
+    144 => { return on_view_top_level_navigation_commit(rd,wr,heard,to) }
+    145 => { return on_view_browser_history_traversal_complete(rd,wr,heard,to) }
+    146 => { return on_view_cursor_change(rd,wr,heard,to) }
+    147 => { return on_view_input_method_state_change(rd,wr,heard,to) }
+    148 => { return on_view_enter_tooltip_area(rd,wr,heard,to) }
+    149 => { return on_view_leave_tooltip_area(rd,wr,heard,to) }
+    150 => { return on_view_content_blocking_change(rd,wr,heard,to) }
+    151 => { return on_view_request_alert(rd,wr,heard,to) }
+    152 => { return on_view_request_confirm(rd,wr,heard,to) }
+    153 => { return on_view_request_prompt(rd,wr,heard,to) }
+    154 => { return on_view_request_set_prompt_text(rd,wr,heard,to) }
+    155 => { return on_view_request_authentication(rd,wr,heard,to) }
+    156 => { return on_view_cancel_authentication_request(rd,wr,heard,to) }
+    157 => { return on_view_page_cover_change(rd,wr,heard,to) }
+    158 => { return on_view_before_browser_initiated_navigation(rd,wr,heard,to) }
+    159 => { return on_view_request_accept_dialog(rd,wr,heard,to) }
+    160 => { return on_view_request_dismiss_dialog(rd,wr,heard,to) }
+    162 => { return on_view_request_screenshot(rd,wr,heard,to) }
+    166 => { return on_view_restore_window(rd,wr,heard,to) }
+    167 => { return on_view_reposition_window(rd,wr,heard,to) }
+    168 => { return on_view_resize_window(rd,wr,heard,to) }
+    169 => { return on_view_maximize_window(rd,wr,heard,to) }
+    170 => { return on_view_minimize_window(rd,wr,heard,to) }
+    171 => { return on_view_fullscreen_window(rd,wr,heard,to) }
+    172 => { return on_view_exit_fullscreen_window(rd,wr,heard,to) }
+    173 => { return on_view_pointer_lock_change(rd,wr,heard,to) }
+    174 => { return on_view_request_color_picker(rd,wr,heard,to) }
+    175 => { return on_view_cancel_permission_prompt(rd,wr,heard,to) }
+    176 => { return on_view_request_paste_confirmation(rd,wr,heard,to) }
+    177 => { return on_view_cancel_paste_confirmation(rd,wr,heard,to) }
+    178 => { return on_view_tab_indicator_change(rd,wr,heard,to) }
+    179 => { return on_view_request_file_picker(rd,wr,heard,to) }
+    180 => { return on_view_show_validation_message(rd,wr,heard,to) }
+    181 => { return on_view_close_select_dropdown(rd,wr,heard,to) }
+    182 => { return on_view_request_select_dropdown(rd,wr,heard,to) }
+    184 => { return on_view_find_in_page(rd,wr,heard,to) }
+    185 => { return on_view_page_background_color_change(rd,wr,heard,to) }
+    186 => { return on_view_screen_wake_lock_state_changed(rd,wr,heard,to) }
+    187 => { return on_view_web_content_crashed(rd,wr,heard,to) }
+    188 => { return on_view_crash_overlay_state_change(rd,wr,heard,to) }
+    1 => { return Outcome.Ignored } // crash_reports_changed
+    7 => { return Outcome.Ignored } // view_page_dumps
+    8 => { return Outcome.Ignored } // platform_features_description
+    9 => { return Outcome.Ignored } // pip_open
+    10 => { return Outcome.Ignored } // pip_hide
+    11 => { return Outcome.Ignored } // pip_set_video_size
+    12 => { return Outcome.Ignored } // pip_close
+    30 => { return Outcome.Ignored } // geolocation_start
+    32 => { return Outcome.Ignored } // geolocation_cancel_position_request
+    34 => { return Outcome.Ignored } // geolocation_stop_watching
+    35 => { return Outcome.Ignored } // translator_detect_language
+    36 => { return Outcome.Ignored } // translator_target_languages
+    37 => { return Outcome.Ignored } // translator_create_session
+    38 => { return Outcome.Ignored } // translator_choose_session_model_again
+    39 => { return Outcome.Ignored } // translator_close_session
+    40 => { return Outcome.Ignored } // translator_translate
+    41 => { return Outcome.Ignored } // translator_open_language_download_settings
+    42 => { return Outcome.Ignored } // capture_request_authorization
+    43 => { return Outcome.Ignored } // default_browser_make_default
+    44 => { return Outcome.Ignored } // gamepad_start
+    45 => { return Outcome.Ignored } // gamepad_set_polling
+    46 => { return Outcome.Ignored } // gamepad_rumble
+    47 => { return Outcome.Ignored } // gamepad_rumble_triggers
+    48 => { return Outcome.Ignored } // spell_checker_close_document
+    49 => { return Outcome.Ignored } // spell_checker_check
+    50 => { return Outcome.Ignored } // spell_checker_guesses
+    51 => { return Outcome.Ignored } // spell_checker_ignore
+    52 => { return Outcome.Ignored } // spell_checker_learn
+    53 => { return Outcome.Ignored } // spell_checker_suggest
+    54 => { return Outcome.Ignored } // spell_checker_find_text_replacement
+    59 => { return Outcome.Ignored } // external_url_release_handler
+    72 => { return Outcome.Ignored } // app_did_enable_devtools
+    73 => { return Outcome.Ignored } // app_did_disable_devtools
+    74 => { return Outcome.Ignored } // app_gpu_painting_changed
+    82 => { return Outcome.Ignored } // app_display_openssl_mismatch
+    83 => { return Outcome.Ignored } // app_display_update_check_result
+    104 => { return Outcome.Ignored } // view_update_phone_prompt
+    105 => { return Outcome.Ignored } // view_dismiss_passkey_prompt
+    107 => { return Outcome.Ignored } // view_show_passkey_message
+    109 => { return Outcome.Ignored } // view_request_dictionary_lookup
+    122 => { return Outcome.Ignored } // page_host_set_remote_layer
+    123 => { return Outcome.Ignored } // page_host_did_hold_synchronized_resize_frame
+    124 => { return Outcome.Ignored } // page_host_did_commit_synchronized_resize
+    125 => { return Outcome.Ignored } // view_did_present_frame_in_remote_layer
+    126 => { return Outcome.Ignored } // view_did_take_frame_snapshot
+    161 => { return Outcome.Ignored } // view_request_website_issue_report
+    163 => { return Outcome.Ignored } // view_accessibility_tree_received
+    164 => { return Outcome.Ignored } // view_accessibility_tree_changed
+    165 => { return Outcome.Ignored } // view_accessibility_focus_changed
+    183 => { return Outcome.Ignored } // view_picture_in_picture_control_activated
+    189 => { return Outcome.Ignored } // view_crash_report_saved
+    190 => { return Outcome.Ignored } // view_performance_stats
+    191 => { return Outcome.Ignored } // view_compositor_layers_change
+    _ => { return Outcome.Unknown }
+    }
+}
+fn on_request_finished(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: RequestFinished
+    v.request_id = wire.get[u64](rd)
+    v.had_network_error = wire.get_bool(rd)
+    v.response_code.has = wire.get_bool(rd)
+    if v.response_code.has {
+        v.response_code.value = wire.get[u32](rd)
+    }
+    let list1 = wire.get_many[t.Header](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        t.read_Header(rd,&(*e1))
+    }
+    v.response_headers = list1
+    v.body = wire.get_text(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.request_finished == null { return Outcome.Unheard }
+    heard.request_finished(to,rd,&v)
+    return Outcome.Done
+}
+fn on_app_open_new_tab(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: AppOpenNewTab
+    let list1 = wire.get_many[t.URL](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        t.read_URL(rd,&(*e1))
+    }
+    v.urls = list1
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.app_open_new_tab == null { return Outcome.Unheard }
+    heard.app_open_new_tab(to,rd,&v)
+    return Outcome.Done
+}
+fn on_app_open_new_window(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: AppOpenNewWindow
+    let list1 = wire.get_many[t.URL](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        t.read_URL(rd,&(*e1))
+    }
+    v.urls = list1
+    v.is_private = wire.get[u8](rd) as t.IsPrivate
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.app_open_new_window == null { return Outcome.Unheard }
+    heard.app_open_new_window(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_selected_text(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewSelectedText
+    v.view_id = wire.get[u64](rd)
+    v.request_id = wire.get[u64](rd)
+    v.text.has = wire.get_bool(rd)
+    if v.text.has {
+        v.text.value = wire.get_text(rd)
+    }
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_selected_text == null { return Outcome.Unheard }
+    heard.view_selected_text(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_close_preflight_finished(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewClosePreflightFinished
+    v.view_id = wire.get[u64](rd)
+    v.request_id = wire.get[u64](rd)
+    v.may_close = wire.get_bool(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_close_preflight_finished == null { return Outcome.Unheard }
+    heard.view_close_preflight_finished(to,rd,&v)
+    return Outcome.Done
+}
+fn on_extension_shortcuts_changed(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ExtensionShortcutsChanged
+    let list1 = wire.get_many[[]const u8](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        (*e1) = wire.get_text(rd)
+    }
+    v.shortcuts = list1
+    let list1 = wire.get_many[[]const u8](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        (*e1) = wire.get_text(rd)
+    }
+    v.private_shortcuts = list1
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.extension_shortcuts_changed == null { return Outcome.Unheard }
+    heard.extension_shortcuts_changed(to,rd,&v)
+    return Outcome.Done
+}
+fn on_extension_actions_changed(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ExtensionActionsChanged
+    let list1 = wire.get_many[t.ExtensionAction](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        t.read_ExtensionAction(rd,&(*e1))
+    }
+    v.actions = list1
+    v.has_loaded_extensions = wire.get_bool(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.extension_actions_changed == null { return Outcome.Unheard }
+    heard.extension_actions_changed(to,rd,&v)
+    return Outcome.Done
+}
+fn on_extension_sidebar_open(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ExtensionSidebarOpen
+    v.view_id = wire.get[u64](rd)
+    v.window_key = wire.get[u64](rd)
+    v.extension_id = wire.get_text(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.extension_sidebar_open == null { return Outcome.Unheard }
+    heard.extension_sidebar_open(to,rd,&v)
+    return Outcome.Done
+}
+fn on_extension_sidebar_visibility(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ExtensionSidebarVisibility
+    v.view_id = wire.get[u64](rd)
+    v.visible = wire.get_bool(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.extension_sidebar_visibility == null { return Outcome.Unheard }
+    heard.extension_sidebar_visibility(to,rd,&v)
+    return Outcome.Done
+}
+fn on_extension_sidebar_close(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ExtensionSidebarClose
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.extension_sidebar_close == null { return Outcome.Unheard }
+    heard.extension_sidebar_close(to,rd,&v)
+    return Outcome.Done
+}
+fn on_extension_popup_open(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ExtensionPopupOpen
+    v.view_id = wire.get[u64](rd)
+    v.owner_view_id = wire.get[u64](rd)
+    v.extension_id = wire.get_text(rd)
+    t.read_IntSize(rd,&v.size)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.extension_popup_open == null { return Outcome.Unheard }
+    heard.extension_popup_open(to,rd,&v)
+    return Outcome.Done
+}
+fn on_extension_popup_resize(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ExtensionPopupResize
+    v.view_id = wire.get[u64](rd)
+    t.read_IntSize(rd,&v.size)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.extension_popup_resize == null { return Outcome.Unheard }
+    heard.extension_popup_resize(to,rd,&v)
+    return Outcome.Done
+}
+fn on_extension_popup_show(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ExtensionPopupShow
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.extension_popup_show == null { return Outcome.Unheard }
+    heard.extension_popup_show(to,rd,&v)
+    return Outcome.Done
+}
+fn on_extension_popup_close(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ExtensionPopupClose
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.extension_popup_close == null { return Outcome.Unheard }
+    heard.extension_popup_close(to,rd,&v)
+    return Outcome.Done
+}
+fn on_extension_install_prompt(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ExtensionInstallPrompt
+    t.read_ExtensionInstallPrompt(rd,&v.prompt)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.extension_install_prompt == null { return Outcome.Unheard }
+    heard.extension_install_prompt(to,rd,&v)
+    return Outcome.Done
+}
+fn on_extension_permission_prompt(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ExtensionPermissionPrompt
+    t.read_ExtensionPermissionPrompt(rd,&v.prompt)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.extension_permission_prompt == null { return Outcome.Unheard }
+    heard.extension_permission_prompt(to,rd,&v)
+    return Outcome.Done
+}
+fn on_extension_permission_prompt_close(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ExtensionPermissionPromptClose
+    v.request_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.extension_permission_prompt_close == null { return Outcome.Unheard }
+    heard.extension_permission_prompt_close(to,rd,&v)
+    return Outcome.Done
+}
+fn on_extension_notice(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ExtensionNotice
+    v.title = wire.get_text(rd)
+    v.text = wire.get_text(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.extension_notice == null { return Outcome.Unheard }
+    heard.extension_notice(to,rd,&v)
+    return Outcome.Done
+}
+fn on_choose_extension_to_install(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ChooseExtensionToInstall
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.choose_extension_to_install == null { return Outcome.Unheard }
+    heard.choose_extension_to_install(to,rd,&v)
+    return Outcome.Done
+}
+fn on_notification_show(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: NotificationShow
+    v.id = wire.get[u64](rd)
+    v.page_id = wire.get[u64](rd)
+    v.replaces.has = wire.get_bool(rd)
+    if v.replaces.has {
+        v.replaces.value = wire.get[u64](rd)
+    }
+    t.read_NotificationData(rd,&v.data_)
+    v.attribution = wire.get_text(rd)
+    v.icon.has = wire.get_bool(rd)
+    if v.icon.has {
+        v.icon.value.has = wire.get_bool(rd)
+        if v.icon.value.has {
+            t.read_Pixels(rd,&v.icon.value.value)
+        }
+    }
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.notification_show == null { return Outcome.Unheard }
+    heard.notification_show(to,rd,&v)
+    return Outcome.Done
+}
+fn on_notification_close(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: NotificationClose
+    v.id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.notification_close == null { return Outcome.Unheard }
+    heard.notification_close(to,rd,&v)
+    return Outcome.Done
+}
+fn on_media_session_update(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: MediaSessionUpdate
+    v.state.has = wire.get_bool(rd)
+    if v.state.has {
+        t.read_MediaSessionState(rd,&v.state.value)
+    }
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.media_session_update == null { return Outcome.Unheard }
+    heard.media_session_update(to,rd,&v)
+    return Outcome.Done
+}
+fn on_geolocation_request_position(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: GeolocationRequestPosition
+    v.id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    var a_id: u64
+    a_id = v.id
+    var a_error: t.GeolocationError
+    a_error.type_ = t.GeolocationErrorType.PositionUnavailable
+    to_hub.geolocation_error(wr,a_id,&a_error)
+    return Outcome.Refused
+}
+fn on_geolocation_start_watching(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: GeolocationStartWatching
+    v.id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    var a_id: u64
+    a_id = v.id
+    var a_error: t.GeolocationError
+    a_error.type_ = t.GeolocationErrorType.PositionUnavailable
+    to_hub.geolocation_error(wr,a_id,&a_error)
+    return Outcome.Refused
+}
+fn on_app_focus_view_from_notification(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: AppFocusViewFromNotification
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.app_focus_view_from_notification == null { return Outcome.Unheard }
+    heard.app_focus_view_from_notification(to,rd,&v)
+    return Outcome.Done
+}
+fn on_app_open_url_in_new_tab_from_notification(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: AppOpenUrlInNewTabFromNotification
+    t.read_URL(rd,&v.url)
+    v.view_id.has = wire.get_bool(rd)
+    if v.view_id.has {
+        v.view_id.value = wire.get[u64](rd)
+    }
+    v.is_private = wire.get[u8](rd) as t.IsPrivate
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.app_open_url_in_new_tab_from_notification == null { return Outcome.Unheard }
+    heard.app_open_url_in_new_tab_from_notification(to,rd,&v)
+    return Outcome.Done
+}
+fn on_external_url_resolve_handler(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ExternalUrlResolveHandler
+    v.request_id = wire.get[u64](rd)
+    t.read_URL(rd,&v.url)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    var a_request_id: u64
+    a_request_id = v.request_id
+    var a_handler_id: wire.Optional[u64]
+    var a_application_name: []const u8
+    var a_is_ladybird: bool
+    a_is_ladybird = false
+    to_hub.external_url_handler_resolved(wr,a_request_id,a_handler_id,a_application_name,a_is_ladybird)
+    return Outcome.Refused
+}
+fn on_external_url_launch(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ExternalUrlLaunch
+    v.handler_id = wire.get[u64](rd)
+    v.request_id = wire.get[u64](rd)
+    t.read_URL(rd,&v.url)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    var a_request_id: u64
+    a_request_id = v.request_id
+    var a_launched: bool
+    a_launched = false
+    to_hub.external_url_launched(wr,a_request_id,a_launched)
+    return Outcome.Refused
+}
+fn on_download_added(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: DownloadAdded
+    t.read_DownloadState(rd,&v.download)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.download_added == null { return Outcome.Unheard }
+    heard.download_added(to,rd,&v)
+    return Outcome.Done
+}
+fn on_download_updated(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: DownloadUpdated
+    t.read_DownloadState(rd,&v.download)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.download_updated == null { return Outcome.Unheard }
+    heard.download_updated(to,rd,&v)
+    return Outcome.Done
+}
+fn on_download_removed(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: DownloadRemoved
+    v.id = wire.get[u64](rd)
+    v.is_private = wire.get[u8](rd) as t.IsPrivate
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.download_removed == null { return Outcome.Unheard }
+    heard.download_removed(to,rd,&v)
+    return Outcome.Done
+}
+fn on_app_open_url_in_new_tab(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: AppOpenUrlInNewTab
+    t.read_URL(rd,&v.url)
+    v.activate_tab = wire.get[i32](rd) as t.ActivateTab
+    v.source_view_id.has = wire.get_bool(rd)
+    if v.source_view_id.has {
+        v.source_view_id.value = wire.get[u64](rd)
+    }
+    v.is_private = wire.get[u8](rd) as t.IsPrivate
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.app_open_url_in_new_tab == null { return Outcome.Unheard }
+    heard.app_open_url_in_new_tab(to,rd,&v)
+    return Outcome.Done
+}
+fn on_app_open_url_in_new_window(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: AppOpenUrlInNewWindow
+    t.read_URL(rd,&v.url)
+    v.is_private = wire.get[u8](rd) as t.IsPrivate
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.app_open_url_in_new_window == null { return Outcome.Unheard }
+    heard.app_open_url_in_new_window(to,rd,&v)
+    return Outcome.Done
+}
+fn on_app_open_navigation_in_new_tab(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: AppOpenNavigationInNewTab
+    t.read_PreparedNavigationDescriptor(rd,&v.navigation)
+    v.activate_tab = wire.get[i32](rd) as t.ActivateTab
+    v.source_view_id.has = wire.get_bool(rd)
+    if v.source_view_id.has {
+        v.source_view_id.value = wire.get[u64](rd)
+    }
+    v.is_private = wire.get[u8](rd) as t.IsPrivate
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.app_open_navigation_in_new_tab == null { return Outcome.Unheard }
+    heard.app_open_navigation_in_new_tab(to,rd,&v)
+    return Outcome.Done
+}
+fn on_app_open_navigation_in_new_window(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: AppOpenNavigationInNewWindow
+    t.read_PreparedNavigationDescriptor(rd,&v.navigation)
+    v.is_private = wire.get[u8](rd) as t.IsPrivate
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.app_open_navigation_in_new_window == null { return Outcome.Unheard }
+    heard.app_open_navigation_in_new_window(to,rd,&v)
+    return Outcome.Done
+}
+fn on_app_set_clipboard_text(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: AppSetClipboardText
+    v.text = wire.get_text(rd)
+    v.type_ = wire.get[u8](rd) as t.ClipboardType
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.app_set_clipboard_text == null { return Outcome.Unheard }
+    heard.app_set_clipboard_text(to,rd,&v)
+    return Outcome.Done
+}
+fn on_app_insert_clipboard_item(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: AppInsertClipboardItem
+    t.read_SystemClipboardItem(rd,&v.item)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.app_insert_clipboard_item == null { return Outcome.Unheard }
+    heard.app_insert_clipboard_item(to,rd,&v)
+    return Outcome.Done
+}
+fn on_app_update_tabs_display(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: AppUpdateTabsDisplay
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.app_update_tabs_display == null { return Outcome.Unheard }
+    heard.app_update_tabs_display(to,rd,&v)
+    return Outcome.Done
+}
+fn on_app_did_clear_history_since(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: AppDidClearHistorySince
+    v.since = wire.get[i64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.app_did_clear_history_since == null { return Outcome.Unheard }
+    heard.app_did_clear_history_since(to,rd,&v)
+    return Outcome.Done
+}
+fn on_app_quit_for_signal(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: AppQuitForSignal
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.app_quit_for_signal == null { return Outcome.Unheard }
+    heard.app_quit_for_signal(to,rd,&v)
+    return Outcome.Done
+}
+fn on_app_open_urls_in_new_tabs(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: AppOpenUrlsInNewTabs
+    let list1 = wire.get_many[t.URL](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        t.read_URL(rd,&(*e1))
+    }
+    v.urls = list1
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.app_open_urls_in_new_tabs == null { return Outcome.Unheard }
+    heard.app_open_urls_in_new_tabs(to,rd,&v)
+    return Outcome.Done
+}
+fn on_app_open_view_in_new_tab(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: AppOpenViewInNewTab
+    v.view_id = wire.get[u64](rd)
+    v.source_view_id.has = wire.get_bool(rd)
+    if v.source_view_id.has {
+        v.source_view_id.value = wire.get[u64](rd)
+    }
+    v.is_private = wire.get[u8](rd) as t.IsPrivate
+    v.activate_tab = wire.get[i32](rd) as t.ActivateTab
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.app_open_view_in_new_tab == null { return Outcome.Unheard }
+    heard.app_open_view_in_new_tab(to,rd,&v)
+    return Outcome.Done
+}
+fn on_window_request(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: WindowRequest
+    t.read_WindowRequest(rd,&v.request)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.window_request == null { return Outcome.Unheard }
+    heard.window_request(to,rd,&v)
+    return Outcome.Done
+}
+fn on_extension_history_search(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ExtensionHistorySearch
+    t.read_ExtensionHistorySearch(rd,&v.search)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    var a_search_id: u64
+    a_search_id = v.search.id
+    var a_pages: []t.ExtensionHistoryPage
+    to_hub.extension_history_search_done(wr,a_search_id,a_pages)
+    return Outcome.Refused
+}
+fn on_extension_bookmarks_read(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ExtensionBookmarksRead
+    v.request_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    var a_request_id: u64
+    a_request_id = v.request_id
+    var a_items_json: []const u8
+    a_items_json = "[]"[..]
+    to_hub.extension_bookmarks_read(wr,a_request_id,a_items_json)
+    return Outcome.Refused
+}
+fn on_extension_sessions_request(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ExtensionSessionsRequest
+    v.request_id = wire.get[u64](rd)
+    v.restore = wire.get_bool(rd)
+    v.closed_tab_id.has = wire.get_bool(rd)
+    if v.closed_tab_id.has {
+        v.closed_tab_id.value = wire.get[u64](rd)
+    }
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.extension_sessions_request == null { return Outcome.Unheard }
+    heard.extension_sessions_request(to,rd,&v)
+    return Outcome.Done
+}
+fn on_app_display_error_dialog(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: AppDisplayErrorDialog
+    v.message = wire.get_text(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.app_display_error_dialog == null { return Outcome.Unheard }
+    heard.app_display_error_dialog(to,rd,&v)
+    return Outcome.Done
+}
+fn on_app_display_download_confirmation_dialog(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: AppDisplayDownloadConfirmationDialog
+    v.download_name = wire.get_text(rd)
+    v.path = wire.get_text(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.app_display_download_confirmation_dialog == null { return Outcome.Unheard }
+    heard.app_display_download_confirmation_dialog(to,rd,&v)
+    return Outcome.Done
+}
+fn on_app_read_clipboard_text(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: AppReadClipboardText
+    v.request_id = wire.get[u64](rd)
+    v.type_ = wire.get[u8](rd) as t.ClipboardType
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.app_read_clipboard_text == null { return Outcome.Unheard }
+    heard.app_read_clipboard_text(to,rd,&v)
+    return Outcome.Done
+}
+fn on_app_read_clipboard_item(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: AppReadClipboardItem
+    v.request_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.app_read_clipboard_item == null { return Outcome.Unheard }
+    heard.app_read_clipboard_item(to,rd,&v)
+    return Outcome.Done
+}
+fn on_app_ask_user_for_download_path(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: AppAskUserForDownloadPath
+    v.request_id = wire.get[u64](rd)
+    v.file = wire.get_text(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.app_ask_user_for_download_path == null { return Outcome.Unheard }
+    heard.app_ask_user_for_download_path(to,rd,&v)
+    return Outcome.Done
+}
+fn on_settings_changed(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: SettingsChanged
+    v.settings_json = wire.get_text(rd)
+    v.last_applied_change_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.settings_changed == null { return Outcome.Unheard }
+    heard.settings_changed(to,rd,&v)
+    return Outcome.Done
+}
+fn on_private_host_settings_forgotten(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: PrivateHostSettingsForgotten
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.private_host_settings_forgotten == null { return Outcome.Unheard }
+    heard.private_host_settings_forgotten(to,rd,&v)
+    return Outcome.Done
+}
+fn on_web_ui_opened(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: WebUiOpened
+    v.web_ui_id = wire.get[u64](rd)
+    v.host = wire.get_text(rd)
+    v.is_private = wire.get[u8](rd) as t.IsPrivate
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.web_ui_opened == null { return Outcome.Unheard }
+    heard.web_ui_opened(to,rd,&v)
+    return Outcome.Done
+}
+fn on_web_ui_message(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: WebUiMessage
+    v.web_ui_id = wire.get[u64](rd)
+    v.name = wire.get_text(rd)
+    v.data_ = wire.get_text(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.web_ui_message == null { return Outcome.Unheard }
+    heard.web_ui_message(to,rd,&v)
+    return Outcome.Done
+}
+fn on_web_ui_closed(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: WebUiClosed
+    v.web_ui_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.web_ui_closed == null { return Outcome.Unheard }
+    heard.web_ui_closed(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_request_context_menu(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRequestContextMenu
+    v.view_id = wire.get[u64](rd)
+    t.read_ContextMenuRequest(rd,&v.request)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_request_context_menu == null { return Outcome.Unheard }
+    heard.view_request_context_menu(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_session_history_changed(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewSessionHistoryChanged
+    v.view_id = wire.get[u64](rd)
+    t.read_SessionHistorySnapshot(rd,&v.history)
+    t.read_URL(rd,&v.url)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_session_history_changed == null { return Outcome.Unheard }
+    heard.view_session_history_changed(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_visited_page(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewVisitedPage
+    v.view_id = wire.get[u64](rd)
+    t.read_URL(rd,&v.url)
+    v.title.has = wire.get_bool(rd)
+    if v.title.has {
+        v.title.value = wire.get_text(rd)
+    }
+    v.transition = wire.get[u8](rd) as t.HistoryVisitTransition
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_visited_page == null { return Outcome.Unheard }
+    heard.view_visited_page(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_visited_page_title_change(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewVisitedPageTitleChange
+    v.view_id = wire.get[u64](rd)
+    t.read_URL(rd,&v.url)
+    v.title = wire.get_text(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_visited_page_title_change == null { return Outcome.Unheard }
+    heard.view_visited_page_title_change(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_did_make_link_to_highlight(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewDidMakeLinkToHighlight
+    v.view_id = wire.get[u64](rd)
+    v.url.has = wire.get_bool(rd)
+    if v.url.has {
+        t.read_URL(rd,&v.url.value)
+    }
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_did_make_link_to_highlight == null { return Outcome.Unheard }
+    heard.view_did_make_link_to_highlight(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_favicon_change(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewFaviconChange
+    v.view_id = wire.get[u64](rd)
+    v.favicon.has = wire.get_bool(rd)
+    if v.favicon.has {
+        v.favicon.value.has = wire.get_bool(rd)
+        if v.favicon.value.has {
+            t.read_Pixels(rd,&v.favicon.value.value)
+        }
+    }
+    v.icon_url.has = wire.get_bool(rd)
+    if v.icon_url.has {
+        t.read_URL(rd,&v.icon_url.value)
+    }
+    let list1 = wire.get_many[t.URL](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        t.read_URL(rd,&(*e1))
+    }
+    v.redirect_sources = list1
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_favicon_change == null { return Outcome.Unheard }
+    heard.view_favicon_change(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_request_before_unload(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRequestBeforeUnload
+    v.view_id = wire.get[u64](rd)
+    v.answer_id = wire.get[u64](rd)
+    v.source = wire.get_text(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_request_before_unload == null { return Outcome.Unheard }
+    heard.view_request_before_unload(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_request_external_url_confirmation(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRequestExternalUrlConfirmation
+    v.view_id = wire.get[u64](rd)
+    v.answer_id = wire.get[u64](rd)
+    t.read_URL(rd,&v.url)
+    t.read_Origin(rd,&v.initiator_origin)
+    v.application_name = wire.get_text(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_request_external_url_confirmation == null { return Outcome.Unheard }
+    heard.view_request_external_url_confirmation(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_request_permission(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRequestPermission
+    v.view_id = wire.get[u64](rd)
+    v.answer_id = wire.get[u64](rd)
+    t.read_PermissionPromptRequest(rd,&v.request)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_request_permission == null { return Outcome.Unheard }
+    heard.view_request_permission(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_request_passkey_choice(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRequestPasskeyChoice
+    v.view_id = wire.get[u64](rd)
+    v.answer_id = wire.get[u64](rd)
+    v.kind = wire.get[u8](rd) as t.PasskeyChoiceKind
+    v.rp_id = wire.get_text(rd)
+    let list1 = wire.get_many[[]const u8](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        (*e1) = wire.get_wide(rd)
+    }
+    v.options = list1
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    var a_view_id: u64
+    a_view_id = v.view_id
+    var a_answer_id: u64
+    a_answer_id = v.answer_id
+    var a_index: wire.Optional[u32]
+    to_hub.view_answer_passkey_choice(wr,a_view_id,a_answer_id,a_index)
+    return Outcome.Refused
+}
+fn on_view_request_security_key_prompt(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRequestSecurityKeyPrompt
+    v.view_id = wire.get[u64](rd)
+    v.answer_id = wire.get[u64](rd)
+    v.kind = wire.get[u8](rd) as t.SecurityKeyPromptKind
+    v.rp_id = wire.get_text(rd)
+    v.qr_code = wire.get_text(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    var a_view_id: u64
+    a_view_id = v.view_id
+    var a_answer_id: u64
+    a_answer_id = v.answer_id
+    var a_answer: bool
+    a_answer = false
+    to_hub.view_answer(wr,a_view_id,a_answer_id,a_answer)
+    return Outcome.Refused
+}
+fn on_view_request_pin(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRequestPin
+    v.view_id = wire.get[u64](rd)
+    v.answer_id = wire.get[u64](rd)
+    v.reason = wire.get[u8](rd) as t.PinPromptReason
+    v.rp_id = wire.get_text(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    var a_view_id: u64
+    a_view_id = v.view_id
+    var a_answer_id: u64
+    a_answer_id = v.answer_id
+    var a_pin: wire.Optional[[]const u8]
+    to_hub.view_answer_pin(wr,a_view_id,a_answer_id,a_pin)
+    return Outcome.Refused
+}
+fn on_view_request_date_picker(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRequestDatePicker
+    v.view_id = wire.get[u64](rd)
+    v.input_type = wire.get_wide(rd)
+    v.value = wire.get_wide(rd)
+    v.minimum = wire.get_wide(rd)
+    v.maximum = wire.get_wide(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    var a_view_id: u64
+    a_view_id = v.view_id
+    var a_picked_value: wire.Optional[[]const u8]
+    to_hub.view_date_picker_closed(wr,a_view_id,a_picked_value)
+    return Outcome.Refused
+}
+fn on_view_open_new_view(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewOpenNewView
+    v.view_id = wire.get[u64](rd)
+    v.new_view_id = wire.get[u64](rd)
+    t.read_ViewState(rd,&v.new_view_state)
+    v.activate_tab = wire.get[i32](rd) as t.ActivateTab
+    t.read_WebViewHints(rd,&v.hints)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_open_new_view == null { return Outcome.Unheard }
+    heard.view_open_new_view(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_update_zoom(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewUpdateZoom
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_update_zoom == null { return Outcome.Unheard }
+    heard.view_update_zoom(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_navigation_load_start(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewNavigationLoadStart
+    v.view_id = wire.get[u64](rd)
+    t.read_URL(rd,&v.url)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_navigation_load_start == null { return Outcome.Unheard }
+    heard.view_navigation_load_start(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_navigation_load_finish(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewNavigationLoadFinish
+    v.view_id = wire.get[u64](rd)
+    t.read_URL(rd,&v.url)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_navigation_load_finish == null { return Outcome.Unheard }
+    heard.view_navigation_load_finish(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_install_backing_stores(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewInstallBackingStores
+    v.view_id = wire.get[u64](rd)
+    v.page_id = wire.get[u64](rd)
+    let list1 = wire.get_many[i32](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        (*e1) = wire.get[i32](rd)
+    }
+    v.bitmap_ids = list1
+    let list1 = wire.get_many[t.SharedImage](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        t.read_SharedImage(rd,&(*e1))
+    }
+    v.backing_stores = list1
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_install_backing_stores == null { return Outcome.Unheard }
+    heard.view_install_backing_stores(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_add_backing_stores(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewAddBackingStores
+    v.view_id = wire.get[u64](rd)
+    let list1 = wire.get_many[i32](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        (*e1) = wire.get[i32](rd)
+    }
+    v.bitmap_ids = list1
+    let list1 = wire.get_many[t.SharedImage](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        t.read_SharedImage(rd,&(*e1))
+    }
+    v.backing_stores = list1
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_add_backing_stores == null { return Outcome.Unheard }
+    heard.view_add_backing_stores(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_retire_backing_stores(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRetireBackingStores
+    v.view_id = wire.get[u64](rd)
+    let list1 = wire.get_many[i32](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        (*e1) = wire.get[i32](rd)
+    }
+    v.bitmap_ids = list1
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_retire_backing_stores == null { return Outcome.Unheard }
+    heard.view_retire_backing_stores(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_present_backing_store(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewPresentBackingStore
+    v.view_id = wire.get[u64](rd)
+    v.page_id = wire.get[u64](rd)
+    v.bitmap_id = wire.get[i32](rd)
+    t.read_IntSize(rd,&v.size)
+    v.device_pixel_ratio = wire.get[f64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_present_backing_store == null { return Outcome.Unheard }
+    heard.view_present_backing_store(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_accept_presented_backing_store(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewAcceptPresentedBackingStore
+    v.view_id = wire.get[u64](rd)
+    v.bitmap_id = wire.get[i32](rd)
+    t.read_IntRect(rd,&v.damage_rect)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_accept_presented_backing_store == null { return Outcome.Unheard }
+    heard.view_accept_presented_backing_store(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_keep_front_backing_store_as_backup(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewKeepFrontBackingStoreAsBackup
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_keep_front_backing_store_as_backup == null { return Outcome.Unheard }
+    heard.view_keep_front_backing_store_as_backup(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_clear_backup_backing_store(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewClearBackupBackingStore
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_clear_backup_backing_store == null { return Outcome.Unheard }
+    heard.view_clear_backup_backing_store(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_clear_backing_stores(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewClearBackingStores
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_clear_backing_stores == null { return Outcome.Unheard }
+    heard.view_clear_backing_stores(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_finish_handling_key_event(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewFinishHandlingKeyEvent
+    v.view_id = wire.get[u64](rd)
+    v.input_id = wire.get[u64](rd)
+    t.read_KeyEvent(rd,&v.event)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_finish_handling_key_event == null { return Outcome.Unheard }
+    heard.view_finish_handling_key_event(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_finish_handling_mouse_event(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewFinishHandlingMouseEvent
+    v.view_id = wire.get[u64](rd)
+    v.input_id = wire.get[u64](rd)
+    t.read_MouseEvent(rd,&v.event)
+    v.result = wire.get[i32](rd) as t.EventResult
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_finish_handling_mouse_event == null { return Outcome.Unheard }
+    heard.view_finish_handling_mouse_event(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_finish_handling_drag_event(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewFinishHandlingDragEvent
+    v.view_id = wire.get[u64](rd)
+    v.input_id = wire.get[u64](rd)
+    t.read_DragEvent(rd,&v.event)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_finish_handling_drag_event == null { return Outcome.Unheard }
+    heard.view_finish_handling_drag_event(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_release_input(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewReleaseInput
+    v.view_id = wire.get[u64](rd)
+    v.input_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_release_input == null { return Outcome.Unheard }
+    heard.view_release_input(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_state_changed(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewStateChanged
+    v.view_id = wire.get[u64](rd)
+    t.read_ViewState(rd,&v.state)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_state_changed == null { return Outcome.Unheard }
+    heard.view_state_changed(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_single_word_host_resolved(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewSingleWordHostResolved
+    v.view_id = wire.get[u64](rd)
+    v.lookup_id = wire.get[u64](rd)
+    t.read_URL(rd,&v.url)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_single_word_host_resolved == null { return Outcome.Unheard }
+    heard.view_single_word_host_resolved(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_load_start(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewLoadStart
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_load_start == null { return Outcome.Unheard }
+    heard.view_load_start(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_load_finish(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewLoadFinish
+    v.view_id = wire.get[u64](rd)
+    t.read_URL(rd,&v.url)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_load_finish == null { return Outcome.Unheard }
+    heard.view_load_finish(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_activate_tab(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewActivateTab
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_activate_tab == null { return Outcome.Unheard }
+    heard.view_activate_tab(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_activate_tab_and_window(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewActivateTabAndWindow
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_activate_tab_and_window == null { return Outcome.Unheard }
+    heard.view_activate_tab_and_window(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_close(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewClose
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_close == null { return Outcome.Unheard }
+    heard.view_close(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_discard(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewDiscard
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_discard == null { return Outcome.Unheard }
+    heard.view_discard(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_link_hover(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewLinkHover
+    v.view_id = wire.get[u64](rd)
+    t.read_URL(rd,&v.url)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_link_hover == null { return Outcome.Unheard }
+    heard.view_link_hover(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_link_unhover(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewLinkUnhover
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_link_unhover == null { return Outcome.Unheard }
+    heard.view_link_unhover(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_title_change(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewTitleChange
+    v.view_id = wire.get[u64](rd)
+    v.title = wire.get_wide(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_title_change == null { return Outcome.Unheard }
+    heard.view_title_change(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_url_change(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewUrlChange
+    v.view_id = wire.get[u64](rd)
+    t.read_URL(rd,&v.url)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_url_change == null { return Outcome.Unheard }
+    heard.view_url_change(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_loading_state_change(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewLoadingStateChange
+    v.view_id = wire.get[u64](rd)
+    v.is_loading = wire.get_bool(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_loading_state_change == null { return Outcome.Unheard }
+    heard.view_loading_state_change(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_top_level_navigation_commit(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewTopLevelNavigationCommit
+    v.view_id = wire.get[u64](rd)
+    v.commits_load = wire.get_bool(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_top_level_navigation_commit == null { return Outcome.Unheard }
+    heard.view_top_level_navigation_commit(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_browser_history_traversal_complete(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewBrowserHistoryTraversalComplete
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_browser_history_traversal_complete == null { return Outcome.Unheard }
+    heard.view_browser_history_traversal_complete(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_cursor_change(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewCursorChange
+    v.view_id = wire.get[u64](rd)
+    t.read_Cursor(rd,&v.cursor)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_cursor_change == null { return Outcome.Unheard }
+    heard.view_cursor_change(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_input_method_state_change(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewInputMethodStateChange
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_input_method_state_change == null { return Outcome.Unheard }
+    heard.view_input_method_state_change(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_enter_tooltip_area(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewEnterTooltipArea
+    v.view_id = wire.get[u64](rd)
+    v.tooltip = wire.get_text(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_enter_tooltip_area == null { return Outcome.Unheard }
+    heard.view_enter_tooltip_area(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_leave_tooltip_area(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewLeaveTooltipArea
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_leave_tooltip_area == null { return Outcome.Unheard }
+    heard.view_leave_tooltip_area(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_content_blocking_change(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewContentBlockingChange
+    v.view_id = wire.get[u64](rd)
+    t.read_ContentBlockingSnapshot(rd,&v.snapshot)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_content_blocking_change == null { return Outcome.Unheard }
+    heard.view_content_blocking_change(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_request_alert(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRequestAlert
+    v.view_id = wire.get[u64](rd)
+    v.message = wire.get_wide(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_request_alert == null { return Outcome.Unheard }
+    heard.view_request_alert(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_request_confirm(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRequestConfirm
+    v.view_id = wire.get[u64](rd)
+    v.message = wire.get_wide(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_request_confirm == null { return Outcome.Unheard }
+    heard.view_request_confirm(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_request_prompt(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRequestPrompt
+    v.view_id = wire.get[u64](rd)
+    v.message = wire.get_wide(rd)
+    v.default_value = wire.get_wide(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_request_prompt == null { return Outcome.Unheard }
+    heard.view_request_prompt(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_request_set_prompt_text(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRequestSetPromptText
+    v.view_id = wire.get[u64](rd)
+    v.message = wire.get_wide(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_request_set_prompt_text == null { return Outcome.Unheard }
+    heard.view_request_set_prompt_text(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_request_authentication(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRequestAuthentication
+    v.view_id = wire.get[u64](rd)
+    v.request_id = wire.get[u64](rd)
+    t.read_URL(rd,&v.url)
+    v.navigates_top_level_traversable = wire.get_bool(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_request_authentication == null { return Outcome.Unheard }
+    heard.view_request_authentication(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_cancel_authentication_request(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewCancelAuthenticationRequest
+    v.view_id = wire.get[u64](rd)
+    v.request_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_cancel_authentication_request == null { return Outcome.Unheard }
+    heard.view_cancel_authentication_request(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_page_cover_change(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewPageCoverChange
+    v.view_id = wire.get[u64](rd)
+    v.is_covered = wire.get_bool(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_page_cover_change == null { return Outcome.Unheard }
+    heard.view_page_cover_change(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_before_browser_initiated_navigation(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewBeforeBrowserInitiatedNavigation
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_before_browser_initiated_navigation == null { return Outcome.Unheard }
+    heard.view_before_browser_initiated_navigation(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_request_accept_dialog(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRequestAcceptDialog
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_request_accept_dialog == null { return Outcome.Unheard }
+    heard.view_request_accept_dialog(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_request_dismiss_dialog(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRequestDismissDialog
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_request_dismiss_dialog == null { return Outcome.Unheard }
+    heard.view_request_dismiss_dialog(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_request_screenshot(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRequestScreenshot
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_request_screenshot == null { return Outcome.Unheard }
+    heard.view_request_screenshot(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_restore_window(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRestoreWindow
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_restore_window == null { return Outcome.Unheard }
+    heard.view_restore_window(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_reposition_window(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRepositionWindow
+    v.view_id = wire.get[u64](rd)
+    t.read_IntPoint(rd,&v.position)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_reposition_window == null { return Outcome.Unheard }
+    heard.view_reposition_window(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_resize_window(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewResizeWindow
+    v.view_id = wire.get[u64](rd)
+    t.read_IntSize(rd,&v.size)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_resize_window == null { return Outcome.Unheard }
+    heard.view_resize_window(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_maximize_window(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewMaximizeWindow
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_maximize_window == null { return Outcome.Unheard }
+    heard.view_maximize_window(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_minimize_window(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewMinimizeWindow
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_minimize_window == null { return Outcome.Unheard }
+    heard.view_minimize_window(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_fullscreen_window(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewFullscreenWindow
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_fullscreen_window == null { return Outcome.Unheard }
+    heard.view_fullscreen_window(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_exit_fullscreen_window(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewExitFullscreenWindow
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_exit_fullscreen_window == null { return Outcome.Unheard }
+    heard.view_exit_fullscreen_window(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_pointer_lock_change(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewPointerLockChange
+    v.view_id = wire.get[u64](rd)
+    v.locked = wire.get_bool(rd)
+    v.host = wire.get_text(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_pointer_lock_change == null { return Outcome.Unheard }
+    heard.view_pointer_lock_change(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_request_color_picker(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRequestColorPicker
+    v.view_id = wire.get[u64](rd)
+    v.current_color = wire.get[u32](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    var a_view_id: u64
+    a_view_id = v.view_id
+    var a_picked_color: wire.Optional[u32]
+    var a_state: t.ColorPickerUpdateState
+    a_state = t.ColorPickerUpdateState.Closed
+    to_hub.view_color_picker_update(wr,a_view_id,a_picked_color,a_state)
+    return Outcome.Refused
+}
+fn on_view_cancel_permission_prompt(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewCancelPermissionPrompt
+    v.view_id = wire.get[u64](rd)
+    t.read_PermissionPromptRequest(rd,&v.request)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_cancel_permission_prompt == null { return Outcome.Unheard }
+    heard.view_cancel_permission_prompt(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_request_paste_confirmation(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRequestPasteConfirmation
+    v.view_id = wire.get[u64](rd)
+    v.answer_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_request_paste_confirmation == null { return Outcome.Unheard }
+    heard.view_request_paste_confirmation(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_cancel_paste_confirmation(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewCancelPasteConfirmation
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_cancel_paste_confirmation == null { return Outcome.Unheard }
+    heard.view_cancel_paste_confirmation(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_tab_indicator_change(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewTabIndicatorChange
+    v.view_id = wire.get[u64](rd)
+    v.indicator = wire.get[u8](rd) as t.TabIndicator
+    v.visible = wire.get_bool(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_tab_indicator_change == null { return Outcome.Unheard }
+    heard.view_tab_indicator_change(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_request_file_picker(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRequestFilePicker
+    v.view_id = wire.get[u64](rd)
+    t.read_FileFilter(rd,&v.accepted_file_types)
+    v.allow_multiple_files = wire.get[i32](rd) as t.AllowMultipleFiles
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_request_file_picker == null { return Outcome.Unheard }
+    heard.view_request_file_picker(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_show_validation_message(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewShowValidationMessage
+    v.view_id = wire.get[u64](rd)
+    t.read_IntPoint(rd,&v.position)
+    v.message = wire.get_wide(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_show_validation_message == null { return Outcome.Unheard }
+    heard.view_show_validation_message(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_close_select_dropdown(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewCloseSelectDropdown
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_close_select_dropdown == null { return Outcome.Unheard }
+    heard.view_close_select_dropdown(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_request_select_dropdown(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewRequestSelectDropdown
+    v.view_id = wire.get[u64](rd)
+    v.request_id = wire.get[u64](rd)
+    t.read_IntRect(rd,&v.select_rect)
+    v.item_font_size = wire.get[f32](rd)
+    let list1 = wire.get_many[t.SelectItem](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        t.read_SelectItem(rd,&(*e1))
+    }
+    v.items = list1
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_request_select_dropdown == null { return Outcome.Unheard }
+    heard.view_request_select_dropdown(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_find_in_page(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewFindInPage
+    v.view_id = wire.get[u64](rd)
+    v.current_match_index = wire.get[u64](rd)
+    v.total_match_count.has = wire.get_bool(rd)
+    if v.total_match_count.has {
+        v.total_match_count.value = wire.get[u64](rd)
+    }
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_find_in_page == null { return Outcome.Unheard }
+    heard.view_find_in_page(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_page_background_color_change(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewPageBackgroundColorChange
+    v.view_id = wire.get[u64](rd)
+    v.color = wire.get[u32](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_page_background_color_change == null { return Outcome.Unheard }
+    heard.view_page_background_color_change(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_screen_wake_lock_state_changed(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewScreenWakeLockStateChanged
+    v.view_id = wire.get[u64](rd)
+    v.state = wire.get[i32](rd) as t.ScreenWakeLockState
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_screen_wake_lock_state_changed == null { return Outcome.Unheard }
+    heard.view_screen_wake_lock_state_changed(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_web_content_crashed(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewWebContentCrashed
+    v.view_id = wire.get[u64](rd)
+    v.reason = wire.get[i32](rd) as t.WebContentCrashReason
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_web_content_crashed == null { return Outcome.Unheard }
+    heard.view_web_content_crashed(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_crash_overlay_state_change(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewCrashOverlayStateChange
+    v.view_id = wire.get[u64](rd)
+    v.active = wire.get_bool(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_crash_overlay_state_change == null { return Outcome.Unheard }
+    heard.view_crash_overlay_state_change(to,rd,&v)
+    return Outcome.Done
+}
+
+// For logs. They never hold what a message says.
+fn name_of(number: i32) -> *const u8 {
+    match number {
+    1 => { return "crash_reports_changed" }
+    2 => { return "request_finished" }
+    3 => { return "app_open_new_tab" }
+    4 => { return "app_open_new_window" }
+    5 => { return "view_selected_text" }
+    6 => { return "view_close_preflight_finished" }
+    7 => { return "view_page_dumps" }
+    8 => { return "platform_features_description" }
+    9 => { return "pip_open" }
+    10 => { return "pip_hide" }
+    11 => { return "pip_set_video_size" }
+    12 => { return "pip_close" }
+    13 => { return "extension_shortcuts_changed" }
+    14 => { return "extension_actions_changed" }
+    15 => { return "extension_sidebar_open" }
+    16 => { return "extension_sidebar_visibility" }
+    17 => { return "extension_sidebar_close" }
+    18 => { return "extension_popup_open" }
+    19 => { return "extension_popup_resize" }
+    20 => { return "extension_popup_show" }
+    21 => { return "extension_popup_close" }
+    22 => { return "extension_install_prompt" }
+    23 => { return "extension_permission_prompt" }
+    24 => { return "extension_permission_prompt_close" }
+    25 => { return "extension_notice" }
+    26 => { return "choose_extension_to_install" }
+    27 => { return "notification_show" }
+    28 => { return "notification_close" }
+    29 => { return "media_session_update" }
+    30 => { return "geolocation_start" }
+    31 => { return "geolocation_request_position" }
+    32 => { return "geolocation_cancel_position_request" }
+    33 => { return "geolocation_start_watching" }
+    34 => { return "geolocation_stop_watching" }
+    35 => { return "translator_detect_language" }
+    36 => { return "translator_target_languages" }
+    37 => { return "translator_create_session" }
+    38 => { return "translator_choose_session_model_again" }
+    39 => { return "translator_close_session" }
+    40 => { return "translator_translate" }
+    41 => { return "translator_open_language_download_settings" }
+    42 => { return "capture_request_authorization" }
+    43 => { return "default_browser_make_default" }
+    44 => { return "gamepad_start" }
+    45 => { return "gamepad_set_polling" }
+    46 => { return "gamepad_rumble" }
+    47 => { return "gamepad_rumble_triggers" }
+    48 => { return "spell_checker_close_document" }
+    49 => { return "spell_checker_check" }
+    50 => { return "spell_checker_guesses" }
+    51 => { return "spell_checker_ignore" }
+    52 => { return "spell_checker_learn" }
+    53 => { return "spell_checker_suggest" }
+    54 => { return "spell_checker_find_text_replacement" }
+    55 => { return "app_focus_view_from_notification" }
+    56 => { return "app_open_url_in_new_tab_from_notification" }
+    57 => { return "external_url_resolve_handler" }
+    58 => { return "external_url_launch" }
+    59 => { return "external_url_release_handler" }
+    60 => { return "download_added" }
+    61 => { return "download_updated" }
+    62 => { return "download_removed" }
+    63 => { return "app_open_url_in_new_tab" }
+    64 => { return "app_open_url_in_new_window" }
+    65 => { return "app_open_navigation_in_new_tab" }
+    66 => { return "app_open_navigation_in_new_window" }
+    67 => { return "app_set_clipboard_text" }
+    68 => { return "app_insert_clipboard_item" }
+    69 => { return "app_update_tabs_display" }
+    70 => { return "app_did_clear_history_since" }
+    71 => { return "app_quit_for_signal" }
+    72 => { return "app_did_enable_devtools" }
+    73 => { return "app_did_disable_devtools" }
+    74 => { return "app_gpu_painting_changed" }
+    75 => { return "app_open_urls_in_new_tabs" }
+    76 => { return "app_open_view_in_new_tab" }
+    77 => { return "window_request" }
+    78 => { return "extension_history_search" }
+    79 => { return "extension_bookmarks_read" }
+    80 => { return "extension_sessions_request" }
+    81 => { return "app_display_error_dialog" }
+    82 => { return "app_display_openssl_mismatch" }
+    83 => { return "app_display_update_check_result" }
+    84 => { return "app_display_download_confirmation_dialog" }
+    85 => { return "app_read_clipboard_text" }
+    86 => { return "app_read_clipboard_item" }
+    87 => { return "app_ask_user_for_download_path" }
+    88 => { return "settings_changed" }
+    89 => { return "private_host_settings_forgotten" }
+    90 => { return "web_ui_opened" }
+    91 => { return "web_ui_message" }
+    92 => { return "web_ui_closed" }
+    93 => { return "view_request_context_menu" }
+    94 => { return "view_session_history_changed" }
+    95 => { return "view_visited_page" }
+    96 => { return "view_visited_page_title_change" }
+    97 => { return "view_did_make_link_to_highlight" }
+    98 => { return "view_favicon_change" }
+    99 => { return "view_request_before_unload" }
+    100 => { return "view_request_external_url_confirmation" }
+    101 => { return "view_request_permission" }
+    102 => { return "view_request_passkey_choice" }
+    103 => { return "view_request_security_key_prompt" }
+    104 => { return "view_update_phone_prompt" }
+    105 => { return "view_dismiss_passkey_prompt" }
+    106 => { return "view_request_pin" }
+    107 => { return "view_show_passkey_message" }
+    108 => { return "view_request_date_picker" }
+    109 => { return "view_request_dictionary_lookup" }
+    110 => { return "view_open_new_view" }
+    111 => { return "view_update_zoom" }
+    112 => { return "view_navigation_load_start" }
+    113 => { return "view_navigation_load_finish" }
+    114 => { return "view_install_backing_stores" }
+    115 => { return "view_add_backing_stores" }
+    116 => { return "view_retire_backing_stores" }
+    117 => { return "view_present_backing_store" }
+    118 => { return "view_accept_presented_backing_store" }
+    119 => { return "view_keep_front_backing_store_as_backup" }
+    120 => { return "view_clear_backup_backing_store" }
+    121 => { return "view_clear_backing_stores" }
+    122 => { return "page_host_set_remote_layer" }
+    123 => { return "page_host_did_hold_synchronized_resize_frame" }
+    124 => { return "page_host_did_commit_synchronized_resize" }
+    125 => { return "view_did_present_frame_in_remote_layer" }
+    126 => { return "view_did_take_frame_snapshot" }
+    127 => { return "view_finish_handling_key_event" }
+    128 => { return "view_finish_handling_mouse_event" }
+    129 => { return "view_finish_handling_drag_event" }
+    130 => { return "view_release_input" }
+    131 => { return "view_state_changed" }
+    132 => { return "view_single_word_host_resolved" }
+    133 => { return "view_load_start" }
+    134 => { return "view_load_finish" }
+    135 => { return "view_activate_tab" }
+    136 => { return "view_activate_tab_and_window" }
+    137 => { return "view_close" }
+    138 => { return "view_discard" }
+    139 => { return "view_link_hover" }
+    140 => { return "view_link_unhover" }
+    141 => { return "view_title_change" }
+    142 => { return "view_url_change" }
+    143 => { return "view_loading_state_change" }
+    144 => { return "view_top_level_navigation_commit" }
+    145 => { return "view_browser_history_traversal_complete" }
+    146 => { return "view_cursor_change" }
+    147 => { return "view_input_method_state_change" }
+    148 => { return "view_enter_tooltip_area" }
+    149 => { return "view_leave_tooltip_area" }
+    150 => { return "view_content_blocking_change" }
+    151 => { return "view_request_alert" }
+    152 => { return "view_request_confirm" }
+    153 => { return "view_request_prompt" }
+    154 => { return "view_request_set_prompt_text" }
+    155 => { return "view_request_authentication" }
+    156 => { return "view_cancel_authentication_request" }
+    157 => { return "view_page_cover_change" }
+    158 => { return "view_before_browser_initiated_navigation" }
+    159 => { return "view_request_accept_dialog" }
+    160 => { return "view_request_dismiss_dialog" }
+    161 => { return "view_request_website_issue_report" }
+    162 => { return "view_request_screenshot" }
+    163 => { return "view_accessibility_tree_received" }
+    164 => { return "view_accessibility_tree_changed" }
+    165 => { return "view_accessibility_focus_changed" }
+    166 => { return "view_restore_window" }
+    167 => { return "view_reposition_window" }
+    168 => { return "view_resize_window" }
+    169 => { return "view_maximize_window" }
+    170 => { return "view_minimize_window" }
+    171 => { return "view_fullscreen_window" }
+    172 => { return "view_exit_fullscreen_window" }
+    173 => { return "view_pointer_lock_change" }
+    174 => { return "view_request_color_picker" }
+    175 => { return "view_cancel_permission_prompt" }
+    176 => { return "view_request_paste_confirmation" }
+    177 => { return "view_cancel_paste_confirmation" }
+    178 => { return "view_tab_indicator_change" }
+    179 => { return "view_request_file_picker" }
+    180 => { return "view_show_validation_message" }
+    181 => { return "view_close_select_dropdown" }
+    182 => { return "view_request_select_dropdown" }
+    183 => { return "view_picture_in_picture_control_activated" }
+    184 => { return "view_find_in_page" }
+    185 => { return "view_page_background_color_change" }
+    186 => { return "view_screen_wake_lock_state_changed" }
+    187 => { return "view_web_content_crashed" }
+    188 => { return "view_crash_overlay_state_change" }
+    189 => { return "view_crash_report_saved" }
+    190 => { return "view_performance_stats" }
+    191 => { return "view_compositor_layers_change" }
+    _ => { return "unknown" }
+    }
+}

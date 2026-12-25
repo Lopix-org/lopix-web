@@ -1,0 +1,266 @@
+// Ladybird's .ipc files and our types.ipc, read into declarations and messages.
+import std.collections
+import std.fmt
+import std.fs
+import std.mem
+import tools.text
+
+enum Shape { Struct, Variant, Enum, Alias }
+// List has a count of four bytes, Long one of eight.
+enum Form { Name, Maybe, List, Long }
+struct Kind { form: Form, name: []const u8, inner: i64 }
+struct Field { name: []const u8, kind: i64, value: i64 }
+struct Declared { shape: Shape, cpp: []const u8, name: []const u8, first: i64, count: i64, kind: i64, base: []const u8, keep: bool, used: bool, ours: bool }
+enum Use { Unknown, Use, Ignore, Refuse }
+struct Message { name: []const u8, first: i64, count: i64, answer_first: i64, answer_count: i64, answers: bool, number: i64, use_: Use, note: []const u8 }
+struct Model { kinds: Vec[Kind], fields: Vec[Field], declared: Vec[Declared], to_hub: Vec[Message], from_hub: Vec[Message], print: u64 }
+struct Scan { text: []const u8, at: i64, path: []const u8, word: []const u8, print: *u64 }
+
+fn model_new(m: *Model) {
+    vec_init(&m.kinds,1024); vec_init(&m.fields,2048); vec_init(&m.declared,256)
+    vec_init(&m.to_hub,256); vec_init(&m.from_hub,256)
+    m.print = 0xcbf29ce484222325
+}
+fn model_free(m: *Model) {
+    vec_free(&m.kinds); vec_free(&m.fields); vec_free(&m.declared); vec_free(&m.to_hub); vec_free(&m.from_hub)
+}
+fn is_word(c: u8) -> bool { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+// Next word or sign. Comments, includes and [attributes] do not matter to us.
+fn next(s: *Scan) {
+    let t = s.text
+    loop {
+        while s.at < t.len && (t[s.at] == ' ' || t[s.at] == '\n' || t[s.at] == '\t' || t[s.at] == '\r') { s.at += 1 }
+        if s.at >= t.len { s.word = t[t.len..]; return }
+        if t[s.at] == '#' || starts(t[s.at..],"//"[..]) { while s.at < t.len && t[s.at] != '\n' { s.at += 1 }; continue }
+        if t[s.at] == '[' { while s.at < t.len && t[s.at] != ']' { s.at += 1 }; if s.at < t.len { s.at += 1 }; continue }
+        break
+    }
+    let from = s.at
+    if is_word(t[from]) {
+        loop {
+            while s.at < t.len && is_word(t[s.at]) { s.at += 1 }
+            if s.at+2 < t.len && t[s.at] == ':' && t[s.at+1] == ':' && is_word(t[s.at+2]) { s.at += 2 } else { break }
+        }
+    }
+    else if starts(t[from..],"=>"[..]) || starts(t[from..],"=|"[..]) { s.at += 2 }
+    else { s.at += 1 }
+    s.word = t[from..s.at]
+    if s.print != null {
+        for c in s.word { *s.print = (*s.print^(c as u64))*0x100000001b3 }
+        *s.print = (*s.print^32)*0x100000001b3
+    }
+}
+fn is(s: *const Scan, word: *const u8) -> bool { return same(s.word,word[..str_len(word)]) }
+fn expect(s: *Scan, word: *const u8) {
+    if !is(s,word) {
+        complain("$1: not understood near '$2'",s.path,s.word)
+        s.at = s.text.len
+    }
+    next(s)
+}
+fn read_kind(m: *Model, s: *Scan) -> i64 {
+    var k = Kind { form:Form.Name,name:s.word,inner:-1 }
+    if is(s,"Optional") { k.form = Form.Maybe }
+    if is(s,"Vector") { k.form = Form.List }
+    if is(s,"LongVector") { k.form = Form.Long }
+    next(s)
+    if k.form != Form.Name {
+        expect(s,"<")
+        k.inner = read_kind(m,s)
+        // Vector<T, N> has room for N. That is not on the wire.
+        if is(s,",") { next(s); next(s) }
+        expect(s,">")
+    }
+    // Others, such as HashMap, are unknown types. That matters only when we need one.
+    else if is(s,"<") {
+        loop {
+            next(s)
+            read_kind(m,s)
+            if !is(s,",") { break }
+        }
+        expect(s,">")
+    }
+    vec_push(&m.kinds,k)
+    return m.kinds.len-1
+}
+// Members up to the closing sign.
+fn read_fields(m: *Model, s: *Scan, close: *const u8, between: *const u8) -> i64 {
+    var count: i64
+    while !is(s,close) && s.word.len > 0 {
+        let kind = read_kind(m,s)
+        vec_push(&m.fields,Field { name:s.word,kind:kind })
+        count += 1
+        next(s)
+        if is(s,between) { next(s) } else if !is(s,close) { expect(s,between) }
+    }
+    next(s)
+    return count
+}
+fn read_enum(m: *Model, s: *Scan) -> i64 {
+    var count: i64
+    var value: i64
+    while !is(s,"}") && s.word.len > 0 {
+        let name = s.word
+        next(s)
+        if is(s,"=") {
+            next(s)
+            let n = join("$1",s.word,""[..])
+            if starts(n,"0x"[..]) { value = hex_value(n[2..]) }
+            else if !fmt_parse_i64(n.ptr,&value) { complain("$1: value of $2 not understood",s.path,name) }
+            next(s)
+        }
+        vec_push(&m.fields,Field { name:name,kind:-1,value:value })
+        value += 1
+        count += 1
+        if is(s,",") { next(s) }
+    }
+    next(s)
+    return count
+}
+fn hex_value(t: []const u8) -> i64 {
+    var n: i64
+    for c in t {
+        var d = c as i64-'0'
+        if c >= 'a' { d = c as i64-'a'+10 } else if c >= 'A' { d = c as i64-'A'+10 }
+        n = n*16+d
+    }
+    return n
+}
+fn read_file(m: *Model, path: []const u8, ours: bool) {
+    let text = load(path)
+    var s = Scan { text:text,path:path,print:&m.print }
+    next(&s)
+    while s.word.len > 0 && complaints == 0 {
+        var d = Declared { ours:ours,kind:-1 }
+        let what = s.word
+        next(&s)
+        d.cpp = s.word
+        next(&s)
+        if same(what,"endpoint"[..]) {
+            // An endpoint may name the argument that its messages are sorted by.
+            while !is(&s,"{") && s.word.len > 0 { next(&s) }
+            next(&s)
+            if same(d.cpp,"HubServer"[..]) { read_messages(m,&s,&m.to_hub) }
+            else if same(d.cpp,"HubClient"[..]) { read_messages(m,&s,&m.from_hub) }
+            else { while !is(&s,"}") && s.word.len > 0 { next(&s) }; next(&s) }
+            continue
+        }
+        if same(what,"keep"[..]) {
+            expect(&s,";")
+            let at = declared(m,d.cpp)
+            if at >= 0 { m.declared.data[at].keep = true } else { complain("keep: there is no $1",d.cpp,""[..]) }
+            continue
+        }
+        d.first = m.fields.len
+        if same(what,"alias"[..]) {
+            d.shape = Shape.Alias
+            expect(&s,"=")
+            d.kind = read_kind(m,&s)
+            expect(&s,";")
+        }
+        else if same(what,"enum"[..]) {
+            d.shape = Shape.Enum
+            expect(&s,":")
+            d.base = s.word
+            next(&s)
+            expect(&s,"{")
+            d.count = read_enum(m,&s)
+        }
+        else if same(what,"struct"[..]) || same(what,"variant"[..]) {
+            if same(what,"variant"[..]) { d.shape = Shape.Variant }
+            expect(&s,"{")
+            d.count = read_fields(m,&s,"}",";")
+        }
+        else { complain("$1: not understood near '$2'",path,what); return }
+        if declared(m,d.cpp) >= 0 { complain("$1 is declared twice, the second time in $2",d.cpp,path) }
+        vec_push(&m.declared,d)
+    }
+}
+// Numbers follow the order in the file. An answer takes one too.
+fn read_messages(m: *Model, s: *Scan, list: *Vec[Message]) {
+    var number: i64
+    while !is(s,"}") && s.word.len > 0 {
+        number += 1
+        var g = Message { name:s.word,number:number,first:m.fields.len }
+        next(s)
+        expect(s,"(")
+        g.count = read_fields(m,s,")",",")
+        if is(s,"=>") {
+            next(s)
+            expect(s,"(")
+            g.answers = true
+            g.answer_first = m.fields.len
+            g.answer_count = read_fields(m,s,")",",")
+            number += 1
+        }
+        else { expect(s,"=|") }
+        vec_push(list,g)
+    }
+    next(s)
+}
+fn declared(m: *Model, cpp: []const u8) -> i64 {
+    for i in 0..m.declared.len { if same(m.declared.data[i].cpp,cpp) { return i } }
+    return -1
+}
+fn message(list: *Vec[Message], name: []const u8) -> *Message {
+    for i in 0..list.len { if same(list.data[i].name,name) { return list.data+i } }
+    return null
+}
+// All .ipc files below the folder, in the order of their names.
+fn read_folder(m: *Model, folder: []const u8) {
+    var names: Vec[[]const u8]
+    vec_init(&names,64)
+    defer vec_free(&names)
+    let path = join("$1",folder,""[..])
+    let d = fs_dir_open(path.ptr)
+    if d == null { complain("$1: cannot be opened",folder,""[..]); return }
+    var e: FsDirEntry
+    while fs_dir_next(d,&e) {
+        let name = (&e.name[0])[0..e.name_len]
+        if e.kind == FS_KIND_DIR { if name[0] != '.' { vec_push(&names,join("$1/",name,""[..])) } }
+        else if ends(name,".ipc"[..]) && !starts(name,"UIProcess"[..]) { vec_push(&names,join("$1",name,""[..])) }
+    }
+    fs_dir_close(d)
+    let all = vec_slice(&names)
+    for i in 1..all.len {
+        var k = i
+        while k > 0 && order(all[k],all[k-1]) { let t = all[k]; all[k] = all[k-1]; all[k-1] = t; k -= 1 }
+    }
+    for n in all {
+        if ends(n,"/"[..]) { read_folder(m,join("$1/$2",folder,n[..n.len-1])) } else { read_file(m,join("$1/$2",folder,n),false) }
+    }
+}
+fn order(a: []const u8, b: []const u8) -> bool {
+    var n = a.len
+    if b.len < n { n = b.len }
+    let c = mem_cmp_bytes(a.ptr,b.ptr,n)
+    return c < 0 || (c == 0 && a.len < b.len)
+}
+fn read_source(m: *Model, source: []const u8, ours: []const u8) {
+    read_folder(m,join("$1/Libraries",source,""[..]))
+    read_folder(m,join("$1/Services/Hub",source,""[..]))
+    read_file(m,ours,true)
+    if m.to_hub.len == 0 || m.from_hub.len == 0 { complain("$1 has no messages of the Hub",source,""[..]) }
+}
+fn read_decisions(m: *Model, path: []const u8) {
+    var rest = load(path)
+    while rest.len > 0 {
+        var line = cut(&rest,'\n')
+        if line.len == 0 || line[0] == '#' { continue }
+        let side = cut(&line,'\t')
+        let name = cut(&line,'\t')
+        let use_ = cut(&line,'\t')
+        var list = &m.to_hub
+        if same(side,"from_hub"[..]) { list = &m.from_hub } else if !same(side,"to_hub"[..]) { complain("$1: '$2' is no side",path,side) }
+        let g = message(list,name)
+        if g == null { complain("$1 is decided, but the engine has no such message ($2)",name,side); continue }
+        if g.use_ != Use.Unknown { complain("$1 is decided twice ($2)",name,side) }
+        g.note = trim(line)
+        if same(use_,"use"[..]) { g.use_ = Use.Use }
+        else if same(use_,"ignore"[..]) { g.use_ = Use.Ignore; if g.note.len == 0 { complain("$1 is ignored without a reason ($2)",name,side) } }
+        else if same(use_,"refuse"[..]) { g.use_ = Use.Refuse }
+        else { complain("$1: '$2' is no decision",name,use_) }
+    }
+    for g in vec_slice(&m.to_hub) { if g.use_ == Use.Unknown { complain("to_hub $1 is new: use, ignore or refuse it in $2",g.name,path) } }
+    for g in vec_slice(&m.from_hub) { if g.use_ == Use.Unknown { complain("from_hub $1 is new: use, ignore or refuse it in $2",g.name,path) } }
+}

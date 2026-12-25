@@ -1,0 +1,136 @@
+// Text, files and complaints for the engine tools. Everything read stays until the end.
+import std.collections
+import std.fmt
+import std.fs
+import std.io
+import std.mem
+import std.os
+
+var kept: Vec[*u8]
+var complaints: i64
+
+fn keep(size: i64) -> *u8 {
+    if kept.data == null { vec_init(&kept,64) }
+    let p = heap_alloc_zeroed(size)
+    if p == null { io_eprintln("no memory"); os_exit(1) }
+    vec_push(&kept,p)
+    return p
+}
+fn finish() {
+    if kept.data == null { return }
+    for p in vec_slice(&kept) { heap_free(p) }
+    vec_free(&kept)
+}
+fn same(a: []const u8, b: []const u8) -> bool { return a.len == b.len && mem_cmp_bytes(a.ptr,b.ptr,a.len) == 0 }
+fn starts(a: []const u8, b: []const u8) -> bool { return a.len >= b.len && mem_cmp_bytes(a.ptr,b.ptr,b.len) == 0 }
+fn ends(a: []const u8, b: []const u8) -> bool { return a.len >= b.len && mem_cmp_bytes(a.ptr+(a.len-b.len),b.ptr,b.len) == 0 }
+fn find(a: []const u8, b: []const u8, from: i64) -> i64 {
+    var i = from
+    while i+b.len <= a.len { if mem_cmp_bytes(a.ptr+i,b.ptr,b.len) == 0 { return i }; i += 1 }
+    return -1
+}
+fn trim(a: []const u8) -> []const u8 {
+    var lo: i64
+    var hi = a.len
+    while lo < hi && (a[lo] == ' ' || a[lo] == '\t') { lo += 1 }
+    while hi > lo && (a[hi-1] == ' ' || a[hi-1] == '\t' || a[hi-1] == '\r') { hi -= 1 }
+    return a[lo..hi]
+}
+// Everything up to the sign. The rest comes next time, null at the end.
+fn cut(rest: *[]const u8, sign: u8) -> []const u8 {
+    let a = *rest
+    var i: i64
+    while i < a.len && a[i] != sign { i += 1 }
+    if i < a.len { *rest = a[i+1..] } else { *rest = a[i..] }
+    return a[0..i]
+}
+// $1 to $4 stand for the texts.
+fn say(o: *StrBuf, pattern: *const u8, texts: []const []const u8) {
+    let p = pattern[..str_len(pattern)]
+    var i: i64
+    while i < p.len {
+        if p[i] == '$' && i+1 < p.len && p[i+1] >= '1' && p[i+1] <= '9' {
+            add(o,texts[(p[i+1]-'1') as i64])
+            i += 2
+        }
+        else { strbuf_push_byte(o,p[i]); i += 1 }
+    }
+}
+fn say0(o: *StrBuf, a: *const u8) { strbuf_push_cstr(o,a) }
+fn say1(o: *StrBuf, p: *const u8, a: []const u8) { let t = [a]; say(o,p,t[..]) }
+fn say2(o: *StrBuf, p: *const u8, a: []const u8, b: []const u8) { let t = [a,b]; say(o,p,t[..]) }
+fn say3(o: *StrBuf, p: *const u8, a: []const u8, b: []const u8, c: []const u8) { let t = [a,b,c]; say(o,p,t[..]) }
+fn say4(o: *StrBuf, p: *const u8, a: []const u8, b: []const u8, c: []const u8, d: []const u8) { let t = [a,b,c,d]; say(o,p,t[..]) }
+fn add(o: *StrBuf, a: []const u8) {
+    if a.len < 1 { return }
+    strbuf_reserve(o,a.len)
+    mem_copy_bytes(o.data+o.len,a.ptr,a.len)
+    o.len += a.len
+}
+// Moves what was put together out of the buffer.
+fn settle(o: *StrBuf) -> []const u8 {
+    let p = keep(o.len+1)
+    if o.len > 0 { mem_copy_bytes(p,o.data,o.len) }
+    let n = o.len
+    strbuf_free(o)
+    return p[0..n]
+}
+fn join(p: *const u8, a: []const u8, b: []const u8) -> []const u8 {
+    var o: StrBuf
+    strbuf_init(&o,128)
+    say2(&o,p,a,b)
+    return settle(&o)
+}
+fn number(n: i64) -> []const u8 {
+    var o: StrBuf
+    strbuf_init(&o,24)
+    strbuf_push_i64(&o,n)
+    return settle(&o)
+}
+fn hex(n: u64) -> []const u8 {
+    let p = keep(17)
+    for i in 0..16 { p[i] = "0123456789abcdef"[(n>>((15-i)*4)) as i64&15] }
+    return p[0..16]
+}
+fn complain(p: *const u8, a: []const u8, b: []const u8) {
+    var o: StrBuf
+    strbuf_init(&o,256)
+    defer strbuf_free(&o)
+    say2(&o,p,a,b)
+    strbuf_push_byte(&o,'\n')
+    let _ = io_write_all(2,o.data,o.len)
+    complaints += 1
+}
+fn show(o: *StrBuf) { let _ = io_write_all(1,o.data,o.len); o.len = 0 }
+
+fn load(path: []const u8) -> []const u8 {
+    let data = try_load(path)
+    if data.ptr == null { complain("$1: cannot be read",path,""[..]) }
+    return data
+}
+fn try_load(path: []const u8) -> []const u8 {
+    var none: []const u8
+    let name = join("$1",path,""[..])
+    let f = os_open(name.ptr,OS_O_RDONLY,0)
+    if f < 0 { return none }
+    defer os_close(f)
+    var s: FsStat
+    if fs_fstat(f,&s) != 0 || s.size < 0 || s.size > 1<<28 { return none }
+    let p = keep(s.size+1)
+    var at: i64
+    while at < s.size {
+        let n = os_read(f,p+at,s.size-at)
+        if n <= 0 { break }
+        at += n
+    }
+    return p[0..at]
+}
+// Unchanged files keep their time, so that nothing is compiled again.
+fn save(path: []const u8, o: *StrBuf) {
+    let old = try_load(path)
+    if old.ptr != null && same(old,o.data[0..o.len]) { return }
+    let name = join("$1",path,""[..])
+    let f = os_open(name.ptr,OS_O_WRONLY_CREAT_TRUNC,420)
+    if f < 0 || io_write_all(f,o.data,o.len) != 0 { complain("$1: cannot be written",path,""[..]) }
+    if f >= 0 { os_close(f) }
+}

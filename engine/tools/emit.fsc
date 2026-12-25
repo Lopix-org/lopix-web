@@ -1,0 +1,380 @@
+// Writes src/protocol from the model.
+import std.collections
+import std.fmt
+import std.mem
+import tools.model
+import tools.text
+
+const TOP = "// Made by engine/tools from the messages of the engine. Do not edit: make protocol\n"
+
+// ---- Names ----
+fn last_part(cpp: []const u8) -> []const u8 {
+    var i = cpp.len
+    while i > 0 && cpp[i-1] != ':' { i -= 1 }
+    return cpp[i..]
+}
+fn two_parts(cpp: []const u8) -> []const u8 {
+    let a = last_part(cpp)
+    if a.len+2 >= cpp.len { return a }
+    return join("$1$2",last_part(cpp[..cpp.len-a.len-2]),a)
+}
+fn name_types(m: *Model) {
+    let all = vec_slice(&m.declared)
+    for &d in all { d.name = last_part(d.cpp) }
+    for &d in all {
+        var again = same(d.name,"Type"[..]) || same(d.name,"Kind"[..]) || same(d.name,"Optional"[..])
+        for e in all { if d.used && e.used && !same(e.cpp,d.cpp) && same(last_part(e.cpp),last_part(d.cpp)) { again = true } }
+        if again { d.name = two_parts(d.cpp) }
+    }
+    for i in 0..all.len {
+        for k in i+1..all.len {
+            if all[i].used && all[k].used && same(all[i].name,all[k].name) { complain("$1 and $2 get the same name",all[i].cpp,all[k].cpp) }
+        }
+    }
+}
+const WORDS = " fn let var const struct union enum type if else while loop for in break continue return defer errdefer try true false null as sizeof alignof offsetof import extern asm noalias match when data raw "
+fn safe(name: []const u8) -> []const u8 {
+    if find(WORDS[..],join(" $1 ",name,""[..]),0) >= 0 { return join("$1_",name,""[..]) }
+    return name
+}
+fn camel(name: []const u8) -> []const u8 {
+    let p = keep(name.len+1)
+    var n: i64
+    var up = true
+    for c in name {
+        if c == '_' { up = true; continue }
+        p[n] = c
+        if up && c >= 'a' && c <= 'z' { p[n] = c-32 }
+        up = false
+        n += 1
+    }
+    return p[0..n]
+}
+fn shout(name: []const u8) -> []const u8 {
+    let p = keep(name.len+1)
+    for i, c in name { p[i] = c; if c >= 'a' && c <= 'z' { p[i] = c-32 } }
+    return p[0..name.len]
+}
+
+// ---- Which types are needed ----
+fn plain(name: []const u8) -> []const u8 {
+    let from = ["u8","u16","u32","u64","i8","i16","i32","i64","float","double","size_t"]
+    let to = ["u8","u16","u32","u64","i8","i16","i32","i64","f32","f64","u64"]
+    for i, f in from { if same(name,f[..str_len(f)]) { return to[i][..str_len(to[i])] } }
+    return ""[..]
+}
+fn is_text(name: []const u8) -> bool {
+    return same(name,"String"[..]) || same(name,"ByteString"[..]) || same(name,"ByteBuffer"[..])
+}
+fn need(m: *Model, kind: i64, by: []const u8) {
+    let k = m.kinds.data[kind]
+    if k.form != Form.Name { need(m,k.inner,by); return }
+    if plain(k.name).len > 0 || is_text(k.name) || same(k.name,"bool"[..]) || same(k.name,"Utf16String"[..]) || same(k.name,"File"[..]) { return }
+    let at = declared(m,k.name)
+    if at < 0 { complain("$1 is not known, but $2 uses it: add it to types.ipc",k.name,by); return }
+    let d = m.declared.data+at
+    if d.used { return }
+    d.used = true
+    if d.shape == Shape.Alias { need(m,d.kind,d.cpp) }
+    if d.shape == Shape.Struct || d.shape == Shape.Variant {
+        for i in 0..d.count { need(m,m.fields.data[d.first+i].kind,d.cpp) }
+    }
+}
+fn need_all(m: *Model) {
+    for list in [&m.to_hub,&m.from_hub] {
+        for g in vec_slice(list) {
+            if g.use_ != Use.Use && g.use_ != Use.Refuse { continue }
+            for i in 0..g.count { need(m,m.fields.data[g.first+i].kind,g.name) }
+            for i in 0..g.answer_count { need(m,m.fields.data[g.answer_first+i].kind,g.name) }
+        }
+    }
+}
+// Behind aliases.
+fn real(m: *Model, kind: i64) -> i64 {
+    var at = kind
+    loop {
+        let k = m.kinds.data[at]
+        if k.form != Form.Name { return at }
+        let d = declared(m,k.name)
+        if d < 0 || m.declared.data[d].shape != Shape.Alias { return at }
+        at = m.declared.data[d].kind
+    }
+}
+// The type in our language. `t` is what stands before names of types.fsc.
+fn spelled(m: *Model, kind: i64, t: []const u8) -> []const u8 {
+    let k = m.kinds.data[real(m,kind)]
+    if k.form == Form.Maybe { return join("wire.Optional[$1]",spelled(m,k.inner,t),""[..]) }
+    if k.form != Form.Name { return join("[]$1",spelled(m,k.inner,t),""[..]) }
+    if plain(k.name).len > 0 { return plain(k.name) }
+    if same(k.name,"bool"[..]) { return k.name }
+    if same(k.name,"File"[..]) { return "i64"[..] }
+    if is_text(k.name) || same(k.name,"Utf16String"[..]) { return "[]const u8"[..] }
+    let d = declared(m,k.name)
+    if d < 0 { return k.name }
+    return join("$1$2",t,m.declared.data[d].name)
+}
+// Structs, variants and an optional one of those are handed over by address.
+fn is_large(m: *Model, kind: i64) -> bool {
+    let k = m.kinds.data[real(m,kind)]
+    if k.form == Form.Maybe { return is_large(m,k.inner) }
+    if k.form != Form.Name { return false }
+    let d = declared(m,k.name)
+    return d >= 0 && m.declared.data[d].shape != Shape.Enum
+}
+
+// ---- Reading and writing one value ----
+fn pad(o: *StrBuf, n: i64) { for i in 0..n { strbuf_push_byte(o,' ') } }
+fn read_value(m: *Model, o: *StrBuf, kind: i64, to: []const u8, t: []const u8, deep: i64) {
+    let k = m.kinds.data[real(m,kind)]
+    pad(o,deep*4)
+    if k.form == Form.Maybe {
+        say1(o,"$1.has = wire.get_bool(rd)\n",to)
+        pad(o,deep*4)
+        say1(o,"if $1.has {\n",to)
+        read_value(m,o,k.inner,join("$1.value",to,""[..]),t,deep+1)
+        pad(o,deep*4)
+        say0(o,"}\n")
+        return
+    }
+    if k.form != Form.Name {
+        var count = "wire.get[u32](rd) as u64"[..]
+        if k.form == Form.Long { count = "wire.get[u64](rd)"[..] }
+        let n = number(deep)
+        say4(o,"let list$1 = wire.get_many[$2](rd,$3)\n",n,spelled(m,k.inner,t),count,""[..])
+        pad(o,deep*4)
+        say1(o,"for &e$1 in list$1 {\n",n)
+        read_value(m,o,k.inner,join("(*e$1)",n,""[..]),t,deep+1)
+        pad(o,deep*4)
+        say2(o,"}\n$1",""[..],""[..])
+        pad(o,deep*4)
+        say2(o,"$1 = list$2\n",to,n)
+        return
+    }
+    if plain(k.name).len > 0 { say2(o,"$1 = wire.get[$2](rd)\n",to,plain(k.name)); return }
+    if same(k.name,"bool"[..]) { say1(o,"$1 = wire.get_bool(rd)\n",to); return }
+    if same(k.name,"File"[..]) { say1(o,"$1 = wire.get_file(rd)\n",to); return }
+    if same(k.name,"Utf16String"[..]) { say1(o,"$1 = wire.get_wide(rd)\n",to); return }
+    if is_text(k.name) { say1(o,"$1 = wire.get_text(rd)\n",to); return }
+    let d = m.declared.data+declared(m,k.name)
+    if d.shape == Shape.Enum { say4(o,"$1 = wire.get[$2](rd) as $3$4\n",to,plain(d.base),t,d.name); return }
+    say3(o,"$1read_$2(rd,&$3)\n",t,d.name,to)
+}
+fn write_value(m: *Model, o: *StrBuf, kind: i64, from: []const u8, t: []const u8, deep: i64) {
+    let k = m.kinds.data[real(m,kind)]
+    pad(o,deep*4)
+    if k.form == Form.Maybe {
+        say1(o,"wire.put_bool(wr,$1.has)\n",from)
+        pad(o,deep*4)
+        say1(o,"if $1.has {\n",from)
+        write_value(m,o,k.inner,join("$1.value",from,""[..]),t,deep+1)
+        pad(o,deep*4)
+        say0(o,"}\n")
+        return
+    }
+    if k.form != Form.Name {
+        var size = "u32"[..]
+        if k.form == Form.Long { size = "u64"[..] }
+        let n = number(deep)
+        say2(o,"wire.put(wr,$1.len as $2)\n",from,size)
+        pad(o,deep*4)
+        say2(o,"for &e$2 in $1 {\n",from,n)
+        write_value(m,o,k.inner,join("(*e$1)",n,""[..]),t,deep+1)
+        pad(o,deep*4)
+        say0(o,"}\n")
+        return
+    }
+    if plain(k.name).len > 0 { say1(o,"wire.put(wr,$1)\n",from); return }
+    if same(k.name,"bool"[..]) { say1(o,"wire.put_bool(wr,$1)\n",from); return }
+    if same(k.name,"File"[..]) { say1(o,"wire.put_file(wr,$1)\n",from); return }
+    if same(k.name,"Utf16String"[..]) { say1(o,"wire.put_wide(wr,$1)\n",from); return }
+    if is_text(k.name) { say1(o,"wire.put_text(wr,$1)\n",from); return }
+    let d = m.declared.data+declared(m,k.name)
+    if d.shape == Shape.Enum { say2(o,"wire.put(wr,$1 as $2)\n",from,plain(d.base)); return }
+    say3(o,"$1write_$2(wr,&$3)\n",t,d.name,from)
+}
+
+// ---- types.fsc ----
+fn emit_types(m: *Model, o: *StrBuf) {
+    say0(o,TOP)
+    say0(o,"import wire.wire as wire\n")
+    for d in vec_slice(&m.declared) {
+        if !d.used || d.shape == Shape.Alias { continue }
+        say1(o,"\n// $1\n",d.cpp)
+        if d.shape == Shape.Enum {
+            say2(o,"enum $1: $2 { ",d.name,plain(d.base))
+            for i in 0..d.count { let f = m.fields.data[d.first+i]; say2(o,"$1 = $2, ",safe(f.name),number(f.value)) }
+            say0(o,"_ }\n")
+            continue
+        }
+        say1(o,"struct $1 {",d.name)
+        // Which of the fields it is, counted from zero.
+        if d.shape == Shape.Variant { say0(o," which: u8,") }
+        if d.keep { say0(o," raw: []const u8,") }
+        if d.count == 0 { say0(o," nothing: u8,") }
+        for i in 0..d.count { let f = m.fields.data[d.first+i]; say2(o," $1: $2,",safe(f.name),spelled(m,f.kind,""[..])) }
+        say0(o," }\n")
+        say1(o,"fn read_$1(rd: *wire.Reader, v: *$1) {\n",d.name)
+        if d.keep { say0(o,"    let from = rd.at\n") }
+        fields(m,o,&d,true)
+        if d.keep { say0(o,"    if !rd.bad { v.raw = rd.data[from..rd.at] }\n") }
+        say1(o,"}\nfn write_$1(wr: *wire.Writer, v: *const $1) {\n",d.name)
+        if d.keep { say0(o,"    if v.raw.len > 0 { wire.put_bytes(wr,v.raw.ptr,v.raw.len); return }\n") }
+        fields(m,o,&d,false)
+        say0(o,"}\n")
+    }
+}
+fn fields(m: *Model, o: *StrBuf, d: *const Declared, reads: bool) {
+    let variant = d.shape == Shape.Variant
+    var deep: i64 = 1
+    if variant {
+        deep = 2
+        if reads { say0(o,"    v.which = wire.get[u8](rd)\n    match v.which {\n") }
+        else { say0(o,"    wire.put(wr,v.which)\n    match v.which {\n") }
+    }
+    for i in 0..d.count {
+        let f = m.fields.data[d.first+i]
+        if variant { say1(o,"    $1 => {\n",number(i)) }
+        if reads { read_value(m,o,f.kind,join("v.$1",safe(f.name),""[..]),""[..],deep) }
+        else { write_value(m,o,f.kind,join("v.$1",safe(f.name),""[..]),""[..],deep) }
+        if variant { say0(o,"    }\n") }
+    }
+    if variant { if reads { say0(o,"    _ => { rd.bad = true }\n    }\n") } else { say0(o,"    _ => { wr.bad = true }\n    }\n") } }
+}
+
+// ---- to_hub.fsc and from_hub.fsc ----
+fn sorted_by(text: []const u8) -> u32 {
+    var h: u32
+    for c in text { h += c as u32; h += h<<10; h ^= h>>6 }
+    h += h<<3
+    h ^= h>>11
+    return h+(h<<15)
+}
+fn members(m: *Model, o: *StrBuf, first: i64, count: i64) {
+    if count == 0 { say0(o," nothing: u8,") }
+    for i in 0..count { let f = m.fields.data[first+i]; say2(o," $1: $2,",safe(f.name),spelled(m,f.kind,"t."[..])) }
+}
+fn emit_names(o: *StrBuf, list: *Vec[Message]) {
+    say0(o,"\n// For logs. They never hold what a message says.\nfn name_of(number: i32) -> *const u8 {\n    match number {\n")
+    for g in vec_slice(list) {
+        say2(o,"    $1 => { return \"$2\" }\n",number(g.number),g.name)
+        if g.answers { say2(o,"    $1 => { return \"$2, answer\" }\n",number(g.number+1),g.name) }
+    }
+    say0(o,"    _ => { return \"unknown\" }\n    }\n}\n")
+}
+fn emit_to_hub(m: *Model, o: *StrBuf) {
+    say0(o,TOP)
+    say0(o,"// Calls to the engine. They return false when the message could not be made.\nimport protocol.types as t\nimport wire.wire as wire\n\n")
+    say1(o,"const SIDE = $1u32\n",number(sorted_by("HubServer"[..]) as i64))
+    for g in vec_slice(&m.to_hub) {
+        if g.use_ != Use.Use { continue }
+        say1(o,"\nfn $1(wr: *wire.Writer",g.name)
+        for i in 0..g.count {
+            let f = m.fields.data[g.first+i]
+            var by = ""[..]
+            if is_large(m,f.kind) { by = "*const "[..] }
+            say3(o,", $1: $2$3",safe(f.name),by,spelled(m,f.kind,"t."[..]))
+        }
+        say1(o,") -> bool {\n    wire.begin(wr,SIDE,$1)\n",number(g.number))
+        for i in 0..g.count {
+            let f = m.fields.data[g.first+i]
+            var from = safe(f.name)
+            let k = m.kinds.data[real(m,f.kind)]
+            // write_X(wr,&(*p)) for a struct that already is an address.
+            if is_large(m,f.kind) && k.form == Form.Name { from = join("(*$1)",from,""[..]) }
+            write_value(m,o,f.kind,from,"t."[..],1)
+        }
+        say0(o,"    return wire.end(wr)\n}\n")
+        if !g.answers { continue }
+        say2(o,"const $1_ANSWER = $2i32\n",shout(g.name),number(g.number+1))
+        say1(o,"struct $1Answer {",camel(g.name))
+        members(m,o,g.answer_first,g.answer_count)
+        say2(o," }\nfn read_$2_answer(rd: *wire.Reader, v: *$1Answer) -> bool {\n",camel(g.name),g.name)
+        for i in 0..g.answer_count { let f = m.fields.data[g.answer_first+i]; read_value(m,o,f.kind,join("v.$1",safe(f.name),""[..]),"t."[..],1) }
+        say0(o,"    return !rd.bad && rd.at == rd.data.len\n}\n")
+    }
+    emit_names(o,&m.to_hub)
+}
+fn emit_from_hub(m: *Model, o: *StrBuf) {
+    say0(o,TOP)
+    say0(o,"// What the engine tells us. Texts, lists and files last until the function returns.\nimport protocol.to_hub as to_hub\nimport protocol.types as t\nimport wire.wire as wire\n\n")
+    say1(o,"const SIDE = $1u32\n// Unheard: no function was given for it. Damaged: it is not what we think it is.\nenum Outcome { Done, Ignored, Refused, Unheard, Unknown, Damaged }\n",number(sorted_by("HubClient"[..]) as i64))
+    for g in vec_slice(&m.from_hub) {
+        if g.use_ != Use.Use && g.use_ != Use.Refuse { continue }
+        say1(o,"struct $1 {",camel(g.name))
+        members(m,o,g.first,g.count)
+        say0(o," }\n")
+    }
+    say0(o,"\n// One function for each message that we use. wire.keep_file keeps a file of the message.\nstruct Heard {\n")
+    for g in vec_slice(&m.from_hub) { if g.use_ == Use.Use { say2(o,"    $1: fn(*void, *wire.Reader, *const $2),\n",g.name,camel(g.name)) } }
+    say0(o,"}\nfn deliver(rd: *wire.Reader, wr: *wire.Writer, number: i32, heard: *const Heard, to: *void) -> Outcome {\n    match number {\n")
+    for g in vec_slice(&m.from_hub) { if g.use_ == Use.Use || g.use_ == Use.Refuse { say2(o,"    $1 => { return on_$2(rd,wr,heard,to) }\n",number(g.number),g.name) } }
+    for g in vec_slice(&m.from_hub) { if g.use_ == Use.Ignore { say2(o,"    $1 => { return Outcome.Ignored } // $2\n",number(g.number),g.name) } }
+    say0(o,"    _ => { return Outcome.Unknown }\n    }\n}\n")
+    for g in vec_slice(&m.from_hub) {
+        if g.use_ != Use.Use && g.use_ != Use.Refuse { continue }
+        say2(o,"fn on_$1(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {\n    var v: $2\n",g.name,camel(g.name))
+        for i in 0..g.count { let f = m.fields.data[g.first+i]; read_value(m,o,f.kind,join("v.$1",safe(f.name),""[..]),"t."[..],1) }
+        say0(o,"    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }\n")
+        if g.use_ == Use.Use {
+            say1(o,"    if heard.$1 == null { return Outcome.Unheard }\n    heard.$1(to,rd,&v)\n    return Outcome.Done\n}\n",g.name)
+        }
+        else { refuse(m,o,&g) }
+    }
+    emit_names(o,&m.from_hub)
+}
+// "view_answer answer=false": the fields of the answer by name, the rest from the question.
+fn refuse(m: *Model, o: *StrBuf, g: *const Message) {
+    var rest = g.note
+    let to = cut(&rest,' ')
+    let a = message(&m.to_hub,to)
+    if a == null || a.use_ != Use.Use { complain("$1 is refused with $2, which must be a used message",g.name,to); return }
+    for i in 0..a.count {
+        let f = m.fields.data[a.first+i]
+        let name = safe(f.name)
+        say2(o,"    var a_$1: $2\n",name,spelled(m,f.kind,"t."[..]))
+        var given = false
+        var words = rest
+        while words.len > 0 {
+            var word = cut(&words,' ')
+            let path = cut(&word,'=')
+            if !same(path,f.name) && !starts(path,join("$1.",f.name,""[..])) { continue }
+            given = true
+            var kind = f.kind
+            if path.len > f.name.len { kind = member(m,f.kind,path[f.name.len+1..]) }
+            if kind < 0 { complain("$1: there is no $2",g.name,path); return }
+            if same(word,"none"[..]) || same(word,"empty"[..]) { continue }
+            var value = word
+            let k = m.kinds.data[real(m,kind)]
+            let d = declared(m,k.name)
+            if word[0] == '"' { value = join("$1[..]",word,""[..]) }
+            else if k.form == Form.Name && d >= 0 && m.declared.data[d].shape == Shape.Enum { value = join("t.$1.$2",m.declared.data[d].name,word) }
+            else if find(word,"."[..],0) >= 0 { value = join("v.$1",word,""[..]) }
+            var place = name
+            if path.len > f.name.len { place = join("$1.$2",name,safe(path[f.name.len+1..])) }
+            say2(o,"    a_$1 = $2\n",place,value)
+        }
+        if !given {
+            var found = false
+            for k in 0..g.count { if same(m.fields.data[g.first+k].name,f.name) { found = true } }
+            if !found { complain("$1 is refused, but nothing says what $2 is",g.name,f.name) }
+            say1(o,"    a_$1 = v.$1\n",name)
+        }
+    }
+    say1(o,"    to_hub.$1(wr",a.name)
+    for i in 0..a.count {
+        let f = m.fields.data[a.first+i]
+        if is_large(m,f.kind) { say1(o,",&a_$1",safe(f.name)) } else { say1(o,",a_$1",safe(f.name)) }
+    }
+    say0(o,")\n    return Outcome.Refused\n}\n")
+}
+fn member(m: *Model, kind: i64, name: []const u8) -> i64 {
+    let d = declared(m,m.kinds.data[real(m,kind)].name)
+    if d < 0 { return -1 }
+    let e = m.declared.data+d
+    for i in 0..e.count { if same(m.fields.data[e.first+i].name,name) { return m.fields.data[e.first+i].kind } }
+    return -1
+}
+fn emit_stamp(m: *Model, o: *StrBuf, version: []const u8) {
+    say0(o,TOP)
+    say2(o,"// Compared with the file ENGINE beside the engine, at every start.\nconst VERSION = \"$1\"\nconst FINGERPRINT = \"$2\"\n",version,hex(m.print))
+}

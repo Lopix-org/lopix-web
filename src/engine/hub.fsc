@@ -1,0 +1,163 @@
+// The engine's Hub as a running program: start, first answer, a new page, the end.
+import std.env
+import std.fmt
+import std.mem
+import std.os
+import std.process
+import link.link as link
+import protocol.stamp as stamp
+import protocol.to_hub as to_hub
+import protocol.types as t
+import wire.wire as wire
+
+const PATIENCE_MS = 20000
+// Colours that pages can ask for, as the engine numbers them, and two switches.
+const ROLES = 37
+const THEME_BYTES = 152
+
+struct Setup {
+    // Folder of the engine, and of everything that it stores.
+    engine: *const u8, profile: *const u8,
+    languages: []const []const u8, dark: bool, less_motion: bool, more_contrast: bool,
+    // The graphics card of the screen, when pictures shall come in its memory.
+    card: wire.Optional[t.DrmRenderNode], layouts: []const u64,
+}
+struct Hub {
+    link: link.Link, process: *Process, theme: i64,
+    pages_processor: bool, scripts: bool,
+}
+
+// The engine that these messages belong to? Anything else would be misread.
+fn right_engine(folder: *const u8) -> bool {
+    var path: StrBuf
+    strbuf_init(&path,256)
+    defer strbuf_free(&path)
+    strbuf_push_cstr(&path,folder)
+    strbuf_push_cstr(&path,"/ENGINE")
+    let f = os_open(strbuf_cstr(&path),OS_O_RDONLY,0)
+    if f < 0 { return false }
+    defer os_close(f)
+    var text: [128]u8
+    let n = os_read(f,&text[0],127)
+    let want = [stamp.VERSION,stamp.FINGERPRINT]
+    var at: i64
+    for w in want {
+        let size = str_len(w)
+        if at+size >= n || mem_cmp_bytes(&text[at],w,size) != 0 || text[at+size] > ' ' { return false }
+        at += size+1
+    }
+    return true
+}
+fn start(h: *Hub, s: *const Setup) -> bool {
+    var theirs: i64
+    if !link.open(&h.link,&theirs) { return false }
+    defer os_close(theirs)
+    var info: t.UIInfo
+    info.browser_shortcuts = none[[]const u8]()
+    info.preferred_languages = s.languages as [][]const u8
+    info.interface_color_scheme = t.PreferredColorScheme.Light
+    if s.dark { info.interface_color_scheme = t.PreferredColorScheme.Dark }
+    info.supports_selection_clipboard = true
+    info.supports_vertical_tabs = true
+    info.supports_private_browsing_windows = true
+    info.prefers_reduced_motion = s.less_motion
+    info.prefers_more_contrast = s.more_contrast
+    info.presentation_render_node = s.card
+    info.presentation_drm_format_modifiers = s.layouts as []u64
+    var words: StrBuf
+    strbuf_init(&words,4096)
+    defer strbuf_free(&words)
+    strbuf_push_cstr(&words,"--ui-info=")
+    if !push_info(&words,&info) { return false }
+    let second = words.len+1
+    strbuf_push_byte(&words,0)
+    strbuf_push_cstr(&words,"--ui-pid=")
+    strbuf_push_i64(&words,@syscall(39))
+    let third = words.len+1
+    strbuf_push_byte(&words,0)
+    strbuf_push_cstr(&words,"--profile-path=")
+    strbuf_push_cstr(&words,s.profile)
+    let fourth = words.len+1
+    strbuf_push_byte(&words,0)
+    strbuf_push_cstr(&words,s.engine)
+    strbuf_push_cstr(&words,"/libexec/ladybird-hub")
+    let base = strbuf_cstr(&words) as *const u8
+    let argv = [base+fourth,base,base+second,base+third]
+    // The Hub's end of the socket is its standard input, so no other program can inherit it.
+    let more = [ProcEnvPair { key:"INHERITED_HANDLES",val:"ipc:socket:0" }]
+    var how = ProcOpts { env_overrides:more[..],stdin_mode:PROC_STDIO_FD,stdin_fd:theirs }
+    if !h.link.trace { how.stdout_mode = PROC_STDIO_NULL; how.stderr_mode = PROC_STDIO_NULL }
+    h.process = proc_spawn(argv[..],&how)
+    return h.process != null
+}
+fn none[T]() -> []T { var a: []T; return a }
+fn push_info(o: *StrBuf, info: *const t.UIInfo) -> bool {
+    var w: wire.Writer
+    defer wire.writer_free(&w)
+    t.write_UIInfo(&w,info)
+    if w.bad { return false }
+    for i in 0..w.body.len {
+        let b = w.body.data[i] as i64
+        strbuf_push_byte(o,"0123456789abcdef"[b>>4])
+        strbuf_push_byte(o,"0123456789abcdef"[b&15])
+    }
+    return true
+}
+// The first question. Without an answer the Hub has ended: this profile is open elsewhere.
+fn begin(h: *Hub) -> bool {
+    to_hub.initialize(&h.link.out)
+    return link.ask(&h.link,to_hub.INITIALIZE_ANSWER,read_state,h as *void,PATIENCE_MS)
+}
+fn read_state(to: *void, rd: *wire.Reader) -> bool {
+    let h = to as *Hub
+    var a: to_hub.InitializeAnswer
+    if !to_hub.read_initialize_answer(rd,&a) { return false }
+    h.pages_processor = !a.state.gpu_painting_enabled
+    h.scripts = a.state.scripting_enabled
+    return true
+}
+// Blue, green, red and alpha for each colour that the engine asks for.
+fn set_theme(h: *Hub, colors: *const u32) -> bool {
+    var bytes: [THEME_BYTES]u8
+    mem_copy_bytes(&bytes[0],colors as *const u8,ROLES*4)
+    let file = wire.sealed("theme",bytes[..],wire.BUFFER_SEALS)
+    if file < 0 { return false }
+    if h.theme > 0 { os_close(h.theme) }
+    h.theme = file
+    return true
+}
+fn theme_of(h: *const Hub) -> wire.Optional[t.SharedBytes] {
+    return wire.some(t.SharedBytes { size:THEME_BYTES as u64,file:h.theme })
+}
+struct NewView { id: u64 }
+// Zero when the engine is gone.
+fn new_view(h: *Hub, scale: f64, rate: f64, private: bool, dark: bool) -> u64 {
+    var q = t.NewViewRequest { device_pixel_ratio:scale,maximum_frames_per_second:rate,system_theme:theme_of(h),websites_prefer_dark:dark,is_tab:true }
+    if private { q.is_private = t.IsPrivate.Yes }
+    if !to_hub.create_view(&h.link.out,&q) { return 0 }
+    var v: NewView
+    if !link.ask(&h.link,to_hub.CREATE_VIEW_ANSWER,read_view,(&v) as *void,PATIENCE_MS) { return 0 }
+    return v.id
+}
+fn read_view(to: *void, rd: *wire.Reader) -> bool {
+    var a: to_hub.CreateViewAnswer
+    if !to_hub.read_create_view_answer(rd,&a) { return false }
+    (to as *NewView).id = a.view_id
+    return true
+}
+// Closing the socket ends the Hub, and with it its helpers. It gets a moment to save.
+fn stop(h: *Hub) {
+    link.close(&h.link)
+    if h.process != null {
+        var s: ProcStatus
+        for i in 0..100 {
+            if proc_try_wait(h.process,&s) > 0 { break }
+            if i == 99 { proc_kill(h.process); let _ = proc_wait(h.process,&s) }
+            os_sleep_ms(50)
+        }
+        proc_close(h.process)
+    }
+    h.process = null
+    if h.theme > 0 { os_close(h.theme) }
+    h.theme = 0
+}

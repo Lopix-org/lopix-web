@@ -1,0 +1,51 @@
+// make protocol, types, types-accept
+//   protocol check|accept SOURCE
+//   protocol write SOURCE VERSION OUT
+import std.collections
+import std.fmt
+import std.mem
+import tools.emit
+import tools.model
+import tools.report
+import tools.sources
+import tools.text
+
+fn work(words: []const []const u8) {
+    if words.len == 2 && (same(words[0],"check"[..]) || same(words[0],"accept"[..])) {
+        check_types(words[1],"engine/types.tsv"[..],same(words[0],"accept"[..]))
+        return
+    }
+    if words.len == 3 && same(words[0],"compare"[..]) { compare(words[1],words[2]); return }
+    if words.len != 4 || !same(words[0],"write"[..]) { complain("protocol check|accept SOURCE, compare OLD NEW, write SOURCE VERSION OUT",""[..],""[..]); return }
+    check_types(words[1],"engine/types.tsv"[..],false)
+    var m: Model
+    model_new(&m)
+    defer model_free(&m)
+    read_source(&m,words[1],"engine/types.ipc"[..])
+    if complaints > 0 { return }
+    read_decisions(&m,"engine/messages.tsv"[..])
+    need_all(&m)
+    for d in vec_slice(&m.declared) { if d.ours && !d.used { complain("$1 in types.ipc is used by no message",d.cpp,""[..]) } }
+    if complaints > 0 { return }
+    name_types(&m)
+    var o: StrBuf
+    strbuf_init(&o,1<<20)
+    defer strbuf_free(&o)
+    for part in ["types","to_hub","from_hub","stamp"] {
+        o.len = 0
+        if str_equal(part,"types") { emit_types(&m,&o) }
+        if str_equal(part,"to_hub") { emit_to_hub(&m,&o) }
+        if str_equal(part,"from_hub") { emit_from_hub(&m,&o) }
+        if str_equal(part,"stamp") { emit_stamp(&m,&o,words[2]) }
+        if complaints == 0 { save(join("$1/$2.fsc",words[3],part[..str_len(part)]),&o) }
+    }
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    var words: [8][]const u8
+    var n: i64
+    for i in 1..argc { if n < 8 { words[n] = argv[i][..str_len(argv[i])]; n += 1 } }
+    work(words[..n])
+    finish()
+    if complaints > 0 { return 1 }
+    return 0
+}

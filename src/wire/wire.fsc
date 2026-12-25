@@ -1,0 +1,323 @@
+// How single values cross the engine's socket. Knows no message: those are generated in
+// protocol/. Reading never copies text. What was read lives until the message is done.
+import std.math
+import std.mem
+
+const HEAD = 12
+// Larger ones travel in shared memory, with exactly these seals.
+const INLINE_LIMIT = 65536
+const MESSAGE_LIMIT = 268435456
+const FILE_LIMIT = 256
+const MESSAGE_SEALS = 14
+const BUFFER_SEALS = 6 // SHRINK and GROW
+// Messages that wait for a busy engine.
+const QUEUE_LIMIT = 65536
+// Lists of one message may take this much memory of ours.
+const ROOM_LIMIT = 268435456
+const ROOM_PIECE = 16384
+
+fn grab(bytes: i64) -> *u8 {
+    if bytes < 1 || bytes > 1 << 30 { return null }
+    return heap_alloc(bytes)
+}
+// The old memory stays when there is none. Copies, because lists here grow rarely.
+fn regrab(old: *u8, used: i64, bytes: i64) -> *u8 {
+    let p = grab(bytes)
+    if p == null { return null }
+    if old != null { mem_copy_bytes(p,old,used); heap_free(old) }
+    return p
+}
+struct Optional[T] { has: bool, value: T }
+fn some[T](value: T) -> Optional[T] { return Optional[T] { has:true,value:value } }
+
+// Memory that is given back in one go.
+struct Piece { next: *Piece, size: i64, used: i64 }
+struct Room { first: *Piece, total: i64 }
+fn room_take(r: *Room, bytes: i64) -> *u8 {
+    let size = (bytes+15)/16*16
+    if bytes < 0 || size > ROOM_LIMIT-r.total { return null }
+    if r.first == null || r.first.size-r.first.used < size {
+        let most = max_i64(size,ROOM_PIECE)
+        let p = grab(sizeof(Piece)+most) as *Piece
+        if p == null { return null }
+        *p = Piece { next:r.first,size:most }
+        r.first = p
+    }
+    let at = (r.first as *u8)+sizeof(Piece)+r.first.used
+    r.first.used += size
+    r.total += size
+    mem_set_bytes(at,0,size)
+    return at
+}
+// Keeps one piece for the next message.
+fn room_empty(r: *Room) {
+    while r.first != null && (r.first.next != null || r.first.size > ROOM_PIECE) {
+        let p = r.first
+        r.first = p.next
+        heap_free(p as *u8)
+    }
+    if r.first != null { r.first.used = 0 }
+    r.total = 0
+}
+fn room_free(r: *Room) {
+    while r.first != null { let p = r.first; r.first = p.next; heap_free(p as *u8) }
+    r.total = 0
+}
+
+// ---- Reading ----
+// The message says what its bytes mean, so any surprise makes it bad and the rest is zero.
+struct Reader { data: []const u8, at: i64, files: []i64, file_at: i64, room: *Room, bad: bool }
+
+fn take(r: *Reader, count: i64) -> *const u8 {
+    if r.bad || count < 0 || count > r.data.len-r.at { r.bad = true; return null }
+    let p = r.data.ptr+r.at
+    r.at += count
+    return p
+}
+fn get[T](r: *Reader) -> T {
+    var out: T
+    let p = take(r,sizeof(T))
+    if p != null { mem_copy_bytes((&out) as *u8,p,sizeof(T)) }
+    return out
+}
+fn get_bool(r: *Reader) -> bool {
+    let b = get[u8](r)
+    if b > 1 { r.bad = true }
+    return b == 1
+}
+fn get_text(r: *Reader) -> []const u8 {
+    let count = get[u32](r) as i64
+    let p = take(r,count)
+    if p == null { return ""[..] }
+    return p[0..count]
+}
+// Text of two forms, both as UTF-8.
+fn get_wide(r: *Reader) -> []const u8 {
+    let narrow = get_bool(r)
+    let count = get[u32](r) as i64
+    var size = count
+    if !narrow { size = count*2 }
+    let p = take(r,size)
+    if p == null || count == 0 { return ""[..] }
+    if narrow {
+        var plain = true
+        for i in 0..count { if p[i] > 127 { plain = false; break } }
+        if plain { return p[0..count] }
+    }
+    let out = room_take(r.room,count*3)
+    if out == null { r.bad = true; return ""[..] }
+    var n: i64
+    var i: i64
+    while i < count {
+        var c = unit(p,i,narrow)
+        i += 1
+        if c >= 0xD800 && c < 0xE000 {
+            var low: u32
+            if c < 0xDC00 && i < count { low = unit(p,i,narrow) }
+            if low >= 0xDC00 && low < 0xE000 { c = 0x10000+((c-0xD800)<<10)+(low-0xDC00); i += 1 }
+            else { c = 0xFFFD }
+        }
+        n += utf8(out+n,c)
+    }
+    return out[0..n]
+}
+fn unit(p: *const u8, i: i64, narrow: bool) -> u32 {
+    if narrow { return p[i] as u32 }
+    return p[i*2] as u32 | (p[i*2+1] as u32)<<8
+}
+fn utf8(out: *u8, c: u32) -> i64 {
+    if c < 0x80 { out[0] = c as u8; return 1 }
+    if c < 0x800 { out[0] = (0xC0|c>>6) as u8; out[1] = (0x80|(c&63)) as u8; return 2 }
+    if c < 0x10000 {
+        out[0] = (0xE0|c>>12) as u8; out[1] = (0x80|(c>>6&63)) as u8; out[2] = (0x80|(c&63)) as u8
+        return 3
+    }
+    out[0] = (0xF0|c>>18) as u8; out[1] = (0x80|(c>>12&63)) as u8
+    out[2] = (0x80|(c>>6&63)) as u8; out[3] = (0x80|(c&63)) as u8
+    return 4
+}
+// The descriptor stays with the message, which closes it. keep_file takes it out.
+fn get_file(r: *Reader) -> i64 {
+    if r.bad || r.file_at >= r.files.len { r.bad = true; return -1 }
+    r.file_at += 1
+    return r.files[r.file_at-1]
+}
+fn keep_file(r: *Reader, file: i64) -> i64 {
+    for &f in r.files { if *f == file && file >= 0 { *f = -1; return file } }
+    return -1
+}
+// Room for a list. Every member takes a byte or a file, which bounds what a message can ask for.
+fn get_many[T](r: *Reader, count: u64) -> []T {
+    var none: []T
+    if r.bad || count > (r.data.len-r.at+r.files.len-r.file_at) as u64 { r.bad = true; return none }
+    if count == 0 { return none }
+    if count as i64 > ROOM_LIMIT/sizeof(T) { r.bad = true; return none }
+    let p = room_take(r.room,count as i64*sizeof(T)) as *T
+    if p == null { r.bad = true; return none }
+    return p[0..count as i64]
+}
+
+// ---- Writing ----
+// Finished messages wait here until the socket takes them.
+struct Frame { data: *u8, len: i64, sent: i64, files: [8]i64, count: i64 }
+struct Body { data: *u8, len: i64, cap: i64 }
+struct Writer { body: Body, files: [8]i64, count: i64, bad: bool, frames: *Frame, first: i64, len: i64, cap: i64 }
+
+fn put[T](w: *Writer, value: T) {
+    var v = value
+    put_bytes(w,(&v) as *const u8,sizeof(T))
+}
+fn body_grow(b: *Body, need: i64) -> bool {
+    if need < 1 || need > MESSAGE_LIMIT { return false }
+    let cap = max_i64(1024,need*2)
+    let p = regrab(b.data,b.len,cap)
+    if p == null { return false }
+    b.data = p
+    b.cap = cap
+    return true
+}
+fn put_bytes(w: *Writer, p: *const u8, count: i64) {
+    if count < 1 { return }
+    if count > MESSAGE_LIMIT-w.body.len { w.bad = true; return }
+    if w.body.len+count > w.body.cap && !body_grow(&w.body,w.body.len+count) { w.bad = true; return }
+    mem_copy_bytes(w.body.data+w.body.len,p,count)
+    w.body.len += count
+}
+fn put_bool(w: *Writer, value: bool) {
+    var b: u8
+    if value { b = 1 }
+    put(w,b)
+}
+fn put_text(w: *Writer, text: []const u8) {
+    put(w,text.len as u32)
+    put_bytes(w,text.ptr,text.len)
+}
+// The engine keeps text in one byte for each letter where that is enough, and we do the same.
+fn put_wide(w: *Writer, text: []const u8) {
+    var units: i64
+    var narrow = true
+    var i: i64
+    while i < text.len {
+        let c = letter(text,&i)
+        units += 1
+        if c > 0xFFFF { units += 1 }
+        if c > 0xFF { narrow = false }
+    }
+    put_bool(w,narrow)
+    put(w,units as u32)
+    i = 0
+    while i < text.len {
+        let c = letter(text,&i)
+        if narrow { put(w,c as u8) }
+        else if c > 0xFFFF {
+            put(w,(0xD800+((c-0x10000)>>10)) as u16)
+            put(w,(0xDC00+(c-0x10000&1023)) as u16)
+        }
+        else { put(w,c as u16) }
+    }
+}
+// The next letter of UTF-8, or the sign for a damaged one.
+fn letter(text: []const u8, at: *i64) -> u32 {
+    let a = text[*at] as u32
+    *at += 1
+    if a < 0x80 { return a }
+    var more: i64
+    var c: u32
+    var least: u32
+    if a >= 0xC2 && a < 0xE0 { more = 1; c = a&31; least = 0x80 }
+    else if a >= 0xE0 && a < 0xF0 { more = 2; c = a&15; least = 0x800 }
+    else if a >= 0xF0 && a < 0xF5 { more = 3; c = a&7; least = 0x10000 }
+    else { return 0xFFFD }
+    if more > text.len-*at { return 0xFFFD }
+    for k in 0..more {
+        let b = text[*at+k] as u32
+        if (b&0xC0) != 0x80 { return 0xFFFD }
+        c = c<<6|(b&63)
+    }
+    if c < least || c > 0x10FFFF || (c >= 0xD800 && c < 0xE000) { return 0xFFFD }
+    *at += more
+    return c
+}
+// The caller keeps its own descriptor.
+fn put_file(w: *Writer, file: i64) {
+    let copy = @syscall(72,file,1030,3) // F_DUPFD_CLOEXEC
+    if copy < 0 || w.count == 7 { w.bad = true; if copy >= 0 { @syscall(3,copy) }; return }
+    w.files[w.count] = copy
+    w.count += 1
+}
+fn begin(w: *Writer, side: u32, number: i32) {
+    w.body.len = 0
+    w.count = 0
+    w.bad = false
+    put(w,side)
+    put(w,number)
+}
+// False when the message could not be made. Nothing of it is sent then.
+@must_use
+fn end(w: *Writer) -> bool {
+    var kind: u8
+    let size = w.body.len
+    var inside = size
+    if !w.bad && size > INLINE_LIMIT {
+        let memory = sealed("message",w.body.data[0..size],MESSAGE_SEALS)
+        if memory < 0 { w.bad = true }
+        else { w.files[w.count] = memory; w.count += 1; kind = 2; inside = 0 }
+    }
+    var data: *u8
+    if !w.bad { data = grab(HEAD+inside) }
+    if data == null || !more_frames(w) {
+        if data != null { heap_free(data) }
+        for i in 0..w.count { @syscall(3,w.files[i]) }
+        w.count = 0
+        return false
+    }
+    let head = [kind as u32,size as u32,w.count as u32]
+    mem_copy_bytes(data,(&head[0]) as *const u8,HEAD)
+    if inside > 0 { mem_copy_bytes(data+HEAD,w.body.data,inside) }
+    w.frames[w.len] = Frame { data:data,len:HEAD+inside,files:w.files,count:w.count }
+    w.len += 1
+    w.count = 0
+    return true
+}
+fn more_frames(w: *Writer) -> bool {
+    if w.first > 0 && w.first == w.len { w.first = 0; w.len = 0 }
+    if w.len < w.cap { return true }
+    if w.first > 0 {
+        mem_move_bytes(w.frames as *u8,(w.frames+w.first) as *const u8,(w.len-w.first)*sizeof(Frame))
+        w.len -= w.first
+        w.first = 0
+        return true
+    }
+    let cap = max_i64(64,w.cap*2)
+    if cap > QUEUE_LIMIT { return false }
+    let p = regrab(w.frames as *u8,w.len*sizeof(Frame),cap*sizeof(Frame)) as *Frame
+    if p == null { return false }
+    w.frames = p
+    w.cap = cap
+    return true
+}
+fn writer_free(w: *Writer) {
+    for i in w.first..w.len {
+        let f = w.frames+i
+        for k in 0..f.count { @syscall(3,f.files[k]) }
+        heap_free(f.data)
+    }
+    if w.frames != null { heap_free(w.frames as *u8) }
+    if w.body.data != null { heap_free(w.body.data) }
+    *w = Writer { cap:0 }
+}
+// Memory that others can map and nobody can change any more. The engine refuses any other.
+// `seals` is MESSAGE_SEALS, or BUFFER_SEALS for memory that the engine maps to write in.
+fn sealed(name: *const u8, data: []const u8, seals: i64) -> i64 {
+    let file = @syscall(319,name,3) // memfd_create: CLOEXEC, ALLOW_SEALING
+    if file < 0 { return -1 }
+    var at: i64
+    while at < data.len {
+        let n = @syscall(1,file,data.ptr+at,data.len-at)
+        if n == -4 { continue }
+        if n <= 0 { @syscall(3,file); return -1 }
+        at += n
+    }
+    if @syscall(72,file,1033,seals) < 0 { @syscall(3,file); return -1 } // F_ADD_SEALS
+    return file
+}
