@@ -31,6 +31,16 @@ fn mark(word: *const u8, used: *i64) -> *const u8 {
     *used += h+n+1
     return to
 }
+// The program that asks the store lies beside this one, or where LOPIX_WEB_FETCH says.
+fn find_helper() {
+    let b = &all.fetch[0]
+    if env_get("LOPIX_WEB_FETCH",all.fetch[..]) > 0 { return }
+    let name = "lopix-web-fetch"
+    var n = @syscall(89,"/proc/self/exe",b,LONGEST-32) // readlink
+    while n > 0 && all.fetch[n-1] != '/' { n -= 1 }
+    if n <= 0 { all.fetch[0] = 0; return }
+    mem_copy_bytes(b+n,name,str_len(name)+1)
+}
 fn main(argc: i64, argv: **u8) -> i64 {
     kit.picture_helper()
     let given = kit.files(argc,argv)
@@ -43,6 +53,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
         if m != null { words[count] = m; count += 1 }
     }
     if env_get("LOPIX_WEB_ENGINE",all.engine[..]) <= 0 { mem_copy_bytes(&all.engine[0],ENGINE,str_len(ENGINE)+1) }
+    find_helper()
     // Its number in core is known when the files are read, which is after the kit has made sure
     // that no other copy runs.
     let f = browser.new_frame(&all,0)

@@ -21,6 +21,7 @@ import lopix.app.kit as kit
 import lopix.app.stage as stages
 import lopix.app.tab_list
 import lopix.ui.fields
+import window.addons as addons
 import window.asks as asks
 import window.icons as pictures
 import window.join as join
@@ -32,6 +33,8 @@ import window.page_bookmarks as page_bookmarks
 import window.page_history as page_history
 import window.page_new as page_new
 import window.page_settings as page_settings
+import window.page_store as page_store
+import window.popup as popup
 import window.side as side
 import window.suggestions as suggestions
 import window.top as top
@@ -74,6 +77,8 @@ struct Frame {
     placed: *Page, wait_until: i64,
     // The page of ours that has the place of a website, and the control of it that comes first.
     own: own_pages.Kind, own_first: i64, history: page_history.State, marks: page_bookmarks.State, blank_tab: u64, new_offset: i64, new_about: i64, set: page_settings.State, set_high: i64,
+    // The page Extensions, how many buttons of extensions there is room for, and where the page lies.
+    store: *page_store.Store, buttons: i64, list_offset: i64, page_view: Box,
     page_box: Box, percent: i64, link: room.Bytes,
     // The address of the link below the pointer, and that the pointer is where it would stand.
     hover: room.Bytes, aside: bool,
@@ -95,6 +100,7 @@ struct Browser {
     data: [PATH]u8, config: [PATH]u8, engine: [PATH]u8, home: [PATH]u8,
     settings: settings.Settings, bookmarks: bookmarks.Bookmarks, icons: pictures.Icons, worker: worker.Worker,
     keep: keep.Keep, asks: asks.Asks, mark: own_pages.Mark, history_asked: i64, fresh: page_new.State,
+    addons: addons.Addons, popup: popup.Popup, fetch: [PATH]u8,
     // `opened`: the first window is on the screen. `armed`: the timer for the engines runs.
     // `read`: the files are open. A start that another copy took over never gets there.
     read: bool, opened: bool, armed: bool, ending: bool,
@@ -144,6 +150,11 @@ fn any(b: *Browser) -> *Frame {
     for f in b.frames[..b.frame_count] { if f.w != null && !f.closed { return f } }
     return null
 }
+// The one that the person works in.
+fn front(b: *Browser) -> *Frame {
+    for f in b.frames[..b.frame_count] { if f.w != null && !f.closed && frame.active(f.w) { return f } }
+    return any(b)
+}
 fn others(f: *Frame) -> *Frame {
     for g in f.of.frames[..f.of.frame_count] { if g != f && g.w != null && !g.closed { return g } }
     return null
@@ -166,6 +177,7 @@ fn new_frame(b: *Browser, window: u64) -> *Frame {
 fn drop_frame(b: *Browser, f: *Frame) {
     page.leave(f)
     own_pages.leave(f)
+    addons.leave_frame(f)
     suggestions.stop(f)
     room.drop(&f.typed); room.drop(&f.shown); room.drop(&f.link); room.drop(&f.hover)
     var to: i64
@@ -246,6 +258,7 @@ fn settle(b: *Browser) {
         join.follow(b)
         follow_windows(b)
         for f in b.frames[..b.frame_count] { page.follow(f) }
+        popup.follow(b)
         if b.report { report(b) }
         refresh(b)
     }
@@ -288,6 +301,7 @@ fn watch(b: *Browser) {
         let fd = seat_fd(s)
         if fd >= 0 { let _ = kit.watch(f.w,frame.Id.Engine as i64+i,fd) } else { kit.unwatch(f.w,frame.Id.Engine as i64+i) }
     }
+    addons.watch(b)
     keep.again(b)
     wake(b)
 }
@@ -326,6 +340,7 @@ fn report(b: *Browser) {
 fn open(b: *Browser) -> bool {
     if !keep.open(b) { b.keep.off = true; return false }
     b.read = true
+    addons.open(b)
     b.join_at = b.m.change_count
     b.frame_at = b.m.change_count
     return true
@@ -353,6 +368,7 @@ fn start(b: *Browser) {
 fn leave(b: *Browser) {
     if b.ending { return }
     b.ending = true
+    addons.leave(b)
     worker.stop(&b.worker)
     if b.read { keep.close(b) }
 }
@@ -360,7 +376,9 @@ fn leave(b: *Browser) {
 fn stop(b: *Browser) {
     leave(b)
     if b.read {
+        popup.end(b)
         join.stop(b)
+        addons.close(b)
         keep.unlock(b)
         page_new.close(b)
         pictures.close(&b.icons)

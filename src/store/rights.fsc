@@ -1,0 +1,106 @@
+// What a permission in the store's answer means, in the words of the engine 2026.52.0 (FEATURES
+// and site_line in permission_text.rs), so that the store says the same as the question later.
+// The question is the engine's own and counts. To be compared at an engine update.
+import std.mem
+import data.room as room
+import store.line as line
+
+const MOST = 24
+
+struct Right { name: *const u8, text: *const u8 }
+fn table() -> [32]Right {
+    return [
+        Right { name:"webRequest",text:"See what websites load" },
+        Right { name:"webRequestBlocking",text:"See, block, and change what websites load" },
+        Right { name:"declarativeNetRequest",text:"Block content on websites" },
+        Right { name:"declarativeNetRequestFeedback",text:"See what websites load" },
+        Right { name:"declarativeNetRequestWithHostAccess",text:"See, block, and change what websites load" },
+        Right { name:"scripting",text:"Run scripts on websites" },
+        Right { name:"cookies",text:"Read and change cookies" },
+        Right { name:"history",text:"Read and change your history" },
+        Right { name:"tabs",text:"See your open tabs" },
+        Right { name:"bookmarks",text:"Read and change your bookmarks" },
+        Right { name:"browsingData",text:"Clear your browsing data" },
+        Right { name:"clipboardRead",text:"Read your clipboard" },
+        Right { name:"dns",text:"Look up the addresses of websites" },
+        Right { name:"downloads",text:"Download files and manage your downloads" },
+        Right { name:"management",text:"Manage your other extensions" },
+        Right { name:"nativeMessaging",text:"Exchange messages with other programs on your computer" },
+        Right { name:"privacy",text:"Change your privacy settings" },
+        Right { name:"proxy",text:"Change how Ladybird connects to the internet" },
+        Right { name:"sessions",text:"See and reopen recently closed tabs" },
+        Right { name:"topSites",text:"See your most visited sites" },
+        Right { name:"webNavigation",text:"See the pages you visit" },
+        Right { name:"activeTab",text:"Read and change the current page when you use it" },
+        Right { name:"alarms",text:"Schedule tasks" },
+        Right { name:"clipboardWrite",text:"Write to your clipboard" },
+        Right { name:"contextMenus",text:"Add menu items" },
+        Right { name:"identity",text:"Ask you to sign in to accounts" },
+        Right { name:"idle",text:"Know when you’re away" },
+        Right { name:"menus",text:"Add menu items" },
+        Right { name:"notifications",text:"Show notifications" },
+        Right { name:"search",text:"Run web searches" },
+        Right { name:"storage",text:"Save its own data" },
+        Right { name:"unlimitedStorage",text:"Save unlimited data" }]
+}
+
+fn is_site(p: []const u8) -> bool { return room.find_byte(p,':') > 0 || room.same(p,"<all_urls>"[..]) }
+fn known(p: []const u8) -> bool {
+    if is_site(p) { return true }
+    let words = table()
+    for &r in words { if room.same(p,r.name[..str_len(r.name)]) { return true } }
+    return false
+}
+
+enum Kind { Site, Feature, Unknown }
+struct Line { kind: Kind, text: line.Line[256] }
+// `more` is how many had no place.
+struct Lines { lines: [MOST]Line, count: i64, more: i64 }
+
+fn read(out: *Lines, permissions: []const []const u8) {
+    out.count = 0
+    out.more = 0
+    for p in permissions { if is_site(p) && every_site(p) { put(out,Kind.Site,"Read and change every website you visit, including what you type"[..],""[..],""[..]); break } }
+    let every = out.count > 0
+    for p in permissions { if is_site(p) && !every_site(p) { site(out,p,every) } }
+    // In the order of the table: what is about private things first.
+    let words = table()
+    for &r in words {
+        for p in permissions { if room.same(p,r.name[..str_len(r.name)]) { put(out,Kind.Feature,r.text[..str_len(r.text)],""[..],""[..]); break } }
+    }
+    for p in permissions { if !known(p) { put(out,Kind.Unknown,"Not recognized by Ladybird: "[..],p,""[..]) } }
+}
+fn put(out: *Lines, kind: Kind, a: []const u8, b: []const u8, c: []const u8) {
+    var l: line.Line[256]
+    if !line.add(&l,a) || !line.add(&l,b) || !line.add(&l,c) { out.more += 1; return }
+    for i in 0..out.count { if room.same(line.show(&out.lines[i].text),line.show(&l)) { return } }
+    if out.count == MOST { out.more += 1; return }
+    out.lines[out.count] = Line { kind:kind,text:l }
+    out.count += 1
+}
+// The part between "://" and the next "/".
+fn host_of(p: []const u8) -> []const u8 {
+    let at = room.find(p,"://"[..])
+    if at < 0 { return ""[..] }
+    let rest = p[at+3..]
+    let end = room.find_byte(rest,'/')
+    if end < 0 { return rest }
+    return rest[..end]
+}
+fn every_site(p: []const u8) -> bool {
+    if room.same(p,"<all_urls>"[..]) { return true }
+    return room.same(host_of(p),"*"[..]) && room.ends(p,"/*"[..]) && (room.starts(p,"*:"[..]) || room.starts(p,"http"[..])) && room.find(p,"://"[..])+6 == p.len
+}
+fn site(out: *Lines, p: []const u8, every: bool) {
+    if room.starts(p,"file:"[..]) { put(out,Kind.Site,"Read and change your local files"[..],""[..],""[..]); return }
+    // It has all of them already.
+    if every && (room.starts(p,"http"[..]) || room.starts(p,"*:"[..])) { return }
+    let host = host_of(p)
+    let whole = room.ends(p,"/*"[..]) && room.find(p,"://"[..])+3+host.len+2 == p.len
+    if host.len == 0 || host[host.len-1] == '*' { put(out,Kind.Site,"Read and change pages matching "[..],p,""[..]); return }
+    if room.starts(host,"*."[..]) {
+        if whole { put(out,Kind.Site,"Read and change all "[..],host[2..]," sites"[..]) } else { put(out,Kind.Site,"Read and change parts of all "[..],host[2..]," sites"[..]) }
+        return
+    }
+    if whole { put(out,Kind.Site,"Read and change "[..],host,""[..]) } else { put(out,Kind.Site,"Read and change parts of "[..],host,""[..]) }
+}

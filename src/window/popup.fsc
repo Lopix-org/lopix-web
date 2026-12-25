@@ -1,0 +1,259 @@
+// The small page that an extension opens below its button. It is a view of the engine, painted
+// into a panel of the kit that hangs from the button and closes at a press beside it.
+import std.math
+import std.mem
+import core.model as model
+import data.room as room
+import engine.events as ev
+import engine.engine as engine
+import engine.input as input
+import engine.pictures as pictures
+import engine.view as view
+import extensions.shelf as shelf
+import lopix.access.bridge as at
+import lopix.app.kit as kit
+import lopix.app.panels as panels
+import lopix.draw.canvas as canvas
+import lopix.theme.index
+import lopix.ui.layout
+import lopix.ui.paint
+import window.addons as addons
+import window.browser as browser
+import window.buttons as buttons
+import window.frame as frame
+import window.join as join
+import window.page as page
+
+// What Firefox allows, and what our window has room for.
+const WIDE = 800
+const HIGH = 600
+const LEAST = 25
+const BUFFERS = 8
+const MOST_BYTES = 134217728
+
+struct Buffer { number: u64, dots: *u32, bytes: i64, width: i64, height: i64, stride: i64 }
+struct Popup {
+    view: u64, seat: *browser.Seat, tab: u64, frame: *browser.Frame, extension: room.Bytes,
+    // What it asks for, in units of the window, and what it was given in pixels.
+    wide: i64, high: i64, sent: Box, percent: i64, shown: bool, opened: bool, held: u32,
+    buffers: [BUFFERS]Buffer,
+    // Our own copy of its last picture, so that a buffer goes back at once.
+    dots: *u32, dots_wide: i64, dots_high: i64,
+}
+
+fn is(s: *const browser.Seat, number: u64) -> bool { let p = &s.of.popup; return p.view == number && number != 0 && p.seat == s }
+
+// ---- What the engine tells ----
+
+fn on_popup(to: *void, number: u64, tab: u64, what: ev.Popup, width: i32, height: i32, extension: []const u8) {
+    let s = to as *browser.Seat
+    let b = s.of
+    let p = &b.popup
+    if what == ev.Popup.Open {
+        let of = join.of_view(s,tab)
+        // Only for the tab that is seen, so nothing opens over another page.
+        if of == null || of.frame == null || of.frame.w == null || browser.page_of(of.frame) != of { view.close(s.e,number); return }
+        end(b)
+        p.view = number
+        p.seat = s
+        p.tab = of.tab
+        p.frame = of.frame
+        room.add(&p.extension,extension)
+        // A hidden page does not measure itself, and then the engine waits 5 seconds before its Show.
+        view.show(s.e,number,true)
+    }
+    if !is(s,number) { return }
+    match what {
+        ev.Popup.Close => { p.view = 0; end(b) }
+        ev.Popup.Show => { p.shown = true; begin(p) }
+        _ => { p.wide = width as i64; p.high = height as i64; fit(p) }
+    }
+    browser.refresh(b)
+    browser.wake(b)
+}
+fn begin(p: *Popup) {
+    if p.opened { return }
+    p.opened = true
+    p.seat.of.turn += 1
+    kit.open_panel(p.frame.w,addons.Id.PopupPanel as i64,anchor(p,null),addons.Id.Popup as i64)
+}
+// Its own button, or that of the list when it has none here.
+fn anchor(p: *const Popup, row: *i64) -> i64 {
+    let n = buttons.place_of(p.frame,room.all(&p.extension))
+    if row != null { *row = max_i64(1,n) }
+    if n > 0 { return addons.Id.Button as i64 }
+    return addons.Id.Puzzle as i64
+}
+// Within the limits, and never larger than the window.
+fn size(p: *const Popup) -> Box {
+    let w = p.frame.w
+    let wide = min_i64(max_i64(p.wide,LEAST),min_i64(WIDE,w.area.w-24))
+    let high = min_i64(max_i64(p.high,LEAST),min_i64(HIGH,w.area.h-64))
+    return Box { w:max_i64(LEAST,wide),h:max_i64(LEAST,high) }
+}
+fn fit(p: *Popup) {
+    let percent = p.frame.w.view.percent
+    let d = snapped(size(p),percent)
+    if (d.w == p.sent.w && d.h == p.sent.h && percent == p.percent) || !join.runs(p.seat) { return }
+    p.sent = Box { w:d.w,h:d.h }
+    p.percent = percent
+    view.resize(p.seat.e,p.view,d.w as i32,d.h as i32,percent as f64/100.0)
+}
+fn on_buffer(to: *void, number: u64, x: *const ev.Buffer) {
+    let s = to as *browser.Seat
+    if !is(s,number) { page.on_buffer(to,number,x); return }
+    if x.card || x.width < 1 || x.height < 1 || x.stride < x.width*4 { return }
+    for &o in s.of.popup.buffers {
+        if o.dots != null { continue }
+        let bytes = x.stride as i64*x.height as i64
+        let from = @syscall(9,0,bytes,1,1,x.file,0) // mmap: only to read, shared
+        if from < 0 && from > -4096 { return }
+        *o = Buffer { number:x.number,dots:from as *u32,bytes:bytes,width:x.width as i64,height:x.height as i64,stride:x.stride as i64 }
+        return
+    }
+}
+fn on_buffer_gone(to: *void, number: u64, buffer: u64) {
+    let s = to as *browser.Seat
+    if !is(s,number) { page.on_buffer_gone(to,number,buffer); return }
+    for &o in s.of.popup.buffers { if o.dots != null && o.number == buffer { unmap(o) } }
+}
+fn unmap(o: *Buffer) { if o.dots != null { @syscall(11,o.dots,o.bytes) }; *o = Buffer { number:0 } }
+fn on_picture(to: *void, number: u64, i: *const ev.Picture) {
+    let s = to as *browser.Seat
+    if !is(s,number) { page.on_picture(to,number,i); return }
+    let p = &s.of.popup
+    for &o in p.buffers { if o.dots != null && o.number == i.number { take(p,o,i) } }
+    pictures.free(s.e,number,i.number)
+    if p.opened { kit.redraw(p.frame.w,addons.Id.Popup as i64,Box { w:WIDE,h:HIGH }) }
+    browser.wake(s.of)
+}
+fn take(p: *Popup, o: *const Buffer, i: *const ev.Picture) {
+    let wide = i.width as i64
+    let high = i.height as i64
+    if wide < 1 || high < 1 || wide > o.width || high > o.height { return }
+    if p.dots == null || p.dots_wide != wide || p.dots_high != high {
+        let bytes = wide*high*4
+        if wide > pictures.SIDE || high > pictures.SIDE || bytes < 4 || bytes > MOST_BYTES { return }
+        let fresh = heap_alloc(bytes) as *u32
+        if fresh == null { return }
+        if p.dots != null { heap_free(p.dots as *u8) }
+        p.dots = fresh
+        p.dots_wide = wide
+        p.dots_high = high
+    }
+    for y in 0..high { mem_copy_bytes((p.dots+y*wide) as *u8,(o.dots as *const u8)+y*o.stride,wide*4) }
+}
+fn on_unused_key(to: *void, number: u64, k: *const ev.Key) {
+    let s = to as *browser.Seat
+    if !is(s,number) { page.on_unused_key(to,number,k) }
+}
+// The engine that had it is gone, or something else takes its place.
+fn end(b: *browser.Browser) {
+    let p = &b.popup
+    if p.view != 0 && join.runs(p.seat) { view.close(p.seat.e,p.view); browser.wake(b) }
+    let f = p.frame
+    let opened = p.opened
+    for &o in p.buffers { unmap(o) }
+    if p.dots != null { heap_free(p.dots as *u8) }
+    room.drop(&p.extension)
+    *p = Popup { view:0 }
+    if opened && f != null && f.w != null && kit.panel_open(f.w,addons.Id.PopupPanel as i64) { kit.close_panel(f.w) }
+}
+fn leave(f: *browser.Frame) { if f.of.popup.frame == f { f.of.popup.opened = false; end(f.of) } }
+// Another tab is shown, or Escape and a press beside it have closed the panel.
+fn follow(b: *browser.Browser) {
+    let p = &b.popup
+    if p.view == 0 || p.frame.w == null { return }
+    let t = browser.tab_of(p.frame)
+    if t == null || t.node.id != p.tab { end(b) }
+}
+fn closed(f: *browser.Frame) {
+    let p = &f.of.popup
+    if p.frame == f && p.opened && !kit.panel_open(f.w,addons.Id.PopupPanel as i64) { end(f.of) }
+}
+
+// ---- In the window ----
+
+fn place(f: *browser.Frame) {
+    let p = &f.of.popup
+    let w = f.w
+    if p.view == 0 || p.frame != f || !p.opened { return }
+    fit(p)
+    if !kit.panel_open(w,addons.Id.PopupPanel as i64) { let _ = kit.after(w,addons.Id.PopupPanel as i64,60); return }
+    let b = size(p)
+    var place_of = panels.PanelAt { id:addons.Id.PopupPanel as i64,width:b.w+2,height:b.h+2,end:true }
+    place_of.at = anchor(p,&place_of.row)
+    // Its name says whose it is, so that it is never taken for a question of the browser.
+    let x = shelf.find(buttons.shelf_of(f),room.all(&p.extension))
+    place_of.name = "Extension"
+    if x != null { place_of.name = kit.text(w,shelf.name_of(x)) }
+    var inside: Box
+    if !kit.hanging_panel(w,&place_of,&inside) { return }
+    let a = kit.Area { name:place_of.name,draw:draw,input:hear,keys:kit.Keys.All,smooth:true,role:at.NativeRole.Group,data:p as *void }
+    kit.area(w,addons.Id.Popup as i64,Box { x:inside.x+1,y:inside.y+1,w:b.w,h:b.h },&a)
+    kit.end_panel(w)
+}
+fn draw(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let p = v.data as *const Popup
+    // The panel has round corners, and the page knows nothing of them.
+    cairo_save(c.cr)
+    box_path(c,v.box,v.theme.popup_radius-1)
+    cairo_clip(c.cr)
+    defer canvas.restore(c)
+    canvas.fill(c,v.box,0,v.theme.face)
+    if p.dots != null { paint_dots(c,Dots { dots:p.dots,wide:p.dots_wide,high:p.dots_high },v.box,1.0) }
+}
+fn hear(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
+    let p = e.data as *Popup
+    if p.view == 0 || !join.runs(p.seat) { return false }
+    let g = p.seat.e
+    kit.still(w)
+    browser.wake(p.seat.of)
+    match e.kind {
+        kit.AreaKind.Move => { mouse(p,w,e,ev.Press.Move) }
+        kit.AreaKind.Down => { mouse(p,w,e,ev.Press.Down) }
+        kit.AreaKind.Up => { mouse(p,w,e,ev.Press.Up) }
+        kit.AreaKind.Leave => { mouse(p,w,e,ev.Press.Leave) }
+        kit.AreaKind.Wheel => { wheel(p,w,e,0.0,e.wheel as f64,false) }
+        kit.AreaKind.Scroll => { wheel(p,w,e,e.scroll_x,e.scroll_y,true) }
+        kit.AreaKind.Focus => { view.focus(g,p.view,true) }
+        kit.AreaKind.Blur => { view.focus(g,p.view,false) }
+        kit.AreaKind.Key => {
+            // Escape closes it, whatever the page wants.
+            if e.sym == page.ESCAPE { end(p.seat.of); kit.refresh(w); return true }
+            press(p,e.sym,e.mods,""[..],e.repeat)
+        }
+        kit.AreaKind.Text => {
+            // One key, or what an input method has made of several.
+            if e.sym >= ' ' && e.sym < 0xff00 { press(p,e.sym,e.mods,e.text,e.repeat) } else { input.commit(g,p.view,e.text) }
+        }
+        kit.AreaKind.Compose => { input.compose(g,p.view,e.text) }
+        _ => { return false }
+    }
+    return true
+}
+fn press(p: *Popup, sym: u32, mods: u32, text: []const u8, repeat: bool) {
+    var k = ev.Key { keysym:sym,plain:frame.plain(sym),state:mods,text:text,repeat:repeat }
+    // Enter and Tab are letters to a page.
+    if sym == 0xff0d { k.text = "\r"[..] }
+    if sym == 0xff09 { k.text = "\t"[..] }
+    input.key(p.seat.e,p.view,&k)
+    k.up = true
+    k.text = ""[..]
+    input.key(p.seat.e,p.view,&k)
+}
+fn mouse(p: *Popup, w: *kit.Window, e: *const kit.AreaEvent, what: ev.Press) {
+    // The engine wants the buttons that were down before, as the mask of X11.
+    let held = p.held
+    let mask = 0x100u32<<((max_i64(1,min_i64(5,e.button))-1) as u32)
+    if what == ev.Press.Down { p.held |= mask }
+    if what == ev.Press.Up { p.held &= ~mask }
+    let m = ev.Mouse { press:what,x:e.px as i32,y:e.py as i32,screen_x:w.drag.rx as i32,screen_y:w.drag.ry as i32,button:e.button as i32,
+        clicks:max_i64(1,e.count) as i32,state:e.mods|held }
+    input.mouse(p.seat.e,p.view,&m)
+}
+fn wheel(p: *Popup, w: *kit.Window, e: *const kit.AreaEvent, right: f64, down: f64, fine: bool) {
+    var m = ev.Wheel { x:e.px as i32,y:e.py as i32,screen_x:w.drag.rx as i32,screen_y:w.drag.ry as i32,right:right,down:down,fine:fine,state:e.mods }
+    if fine { m.glide = ev.Glide.Going; if e.last { m.glide = ev.Glide.Ended } }
+    input.wheel(p.seat.e,p.view,&m)
+}

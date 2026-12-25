@@ -1,0 +1,126 @@
+// Extensions as a person uses them: the browser, the real engine, signed extensions of Mozilla's
+// store, and played.fsc in place of the store. Pictures go to /output. make window-extensions
+import std.io
+import std.os
+import std.process
+import std.testing
+import engine.client as client
+import window.browser as browser
+import sandbox
+import window.desk as desk
+
+const PAGE = "127.0.0.1:8080/extension.html"
+var id: u32
+var left: i64
+var top: i64
+var bad: bool
+const RED = 0xA32929
+
+fn check(ok: bool, what: *const u8) -> bool {
+    if bad { return false }
+    test_expect(ok,what)
+    if ok { io_print("ok    "); io_println(what) } else { bad = true; desk.shot("fault") }
+    return ok
+}
+fn title(want: *const u8, what: *const u8) -> bool { if bad { return false }; return check(desk.titled(id,want),what) }
+fn at(x: i64, y: i64, button: u32) { if !bad { desk.click(left+x,top+y,button) } }
+fn wait(ms: i64) { if !bad { os_sleep_ms(ms) } }
+fn shot(name: *const u8) { if !bad { desk.shot(name) } }
+fn start() -> *Process {
+    let args = ["/suite/lopix-web"]
+    let p = proc_spawn(args[..],null)
+    if p != null { id = desk.window(1) }
+    if !check(p != null && id != 0 && desk.active(id),"a window with the keyboard") { return p }
+    check(desk.place(id,130,74,1660,918),"its place")
+    wait(300)
+    desk.origin(id,&left,&top)
+    return p
+}
+fn go(address: *const u8) { desk.with(desk.CTRL,'l'); wait(100); desk.line(address) }
+// Searches, and adds the card in this column with the keyboard on Cancel at first.
+fn add(words: *const u8, column: i64, name: *const u8) {
+    if bad { return }
+    desk.with(desk.CTRL,'t'); wait(150)
+    go("about:store")
+    title("Extensions","the store")
+    wait(500)
+    // The page still shows what was searched before.
+    desk.with(desk.CTRL,'a'); wait(100)
+    desk.line(words)
+    wait(900); shot(name)
+    at(745+326*column,439,1)
+    wait(1800)
+}
+fn yes() { desk.key(0xff09); wait(100); desk.key(desk.ENTER) }
+// Is a place in the middle of the popup other than the red of the page?
+fn dotted(there: bool, what: *const u8) {
+    if bad { return }
+    let from = browser.now()
+    while (desk.dot(left+1400,top+330) != RED) != there && browser.now()-from < 9000 { os_sleep_ms(10) }
+    io_print("      "); io_print_i64(browser.now()-from); io_println(" ms")
+    // 5 seconds are the engine's own patience with a popup that cannot measure itself.
+    check((desk.dot(left+1400,top+330) != RED) == there && browser.now()-from < 3000,what)
+}
+fn popup(what: *const u8) { at(1526,22,1); dotted(true,what) }
+fn first() {
+    let p = start()
+    if p == null || bad { return }
+    go(PAGE)
+    title("white covered","without extensions the page is white and covered")
+    add("dark",0,"search"); shot("question")
+    yes(); wait(4000); shot("added")
+    // It opens a page of its own first, which cannot be reached here.
+    desk.with(desk.CTRL,'3')
+    title("dark covered","Dark Reader makes the page dark")
+    wait(300); shot("button")
+    // One button, left of the puzzle.
+    popup("the button opens the popup"); shot("popup")
+    desk.key(desk.ESCAPE)
+    dotted(false,"Escape closes it")
+    popup("and it opens again")
+    at(600,600,1)
+    dotted(false,"a press beside it closes it")
+    shot("popup-gone")
+    add("overlay",1,"search-overlay"); shot("question-overlay")
+    yes(); wait(4000)
+    desk.with(desk.CTRL,'9')
+    title("dark covered","the page again")
+    at(1526,22,1)
+    title("dark free","the button of the other removes what is in the way")
+    at(1562,22,1); wait(500); shot("list")
+    desk.key(desk.ESCAPE); wait(200)
+    go("about:extensions"); wait(1500); shot("manage")
+    desk.ask_to_close(id)
+    check(desk.window(0) == 0 && desk.ended(p),"it ends")
+    proc_close(p)
+}
+fn again() {
+    if bad { return }
+    let p = start()
+    if p == null || bad { return }
+    go(PAGE)
+    title("dark covered","both are there after the next start")
+    desk.with(desk.CTRL,'t'); go("about:store"); wait(900)
+    at(1182,234,1); wait(500); shot("installed")
+    // Only the engine's own page can switch one off, and the window has to follow. Its "Remove"
+    // asks with confirm(), which needs the questions of websites ().
+    desk.with(desk.CTRL,'t'); go("about:extensions"); wait(1200)
+    at(1166,174,1); wait(800); shot("off")
+    desk.with(desk.CTRL,'t'); go(PAGE)
+    title("white covered","Dark Reader is switched off")
+    at(1562,22,1); wait(400); shot("list-after")
+    desk.key(desk.ESCAPE); wait(200)
+    go("about:store"); wait(900); at(1182,234,1); wait(500); shot("installed-after")
+    desk.ask_to_close(id)
+    check(desk.ended(p),"it ends again")
+    proc_close(p)
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    sandbox.only()
+    @syscall(83,"/tmp/home/played",0x1C0)
+    if !client.serve() || !desk.open() { io_eprintln("no desktop"); return 1 }
+    first()
+    again()
+    desk.close()
+    return test_finish()
+}

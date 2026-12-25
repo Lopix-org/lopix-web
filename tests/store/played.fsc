@@ -1,0 +1,106 @@
+// In place of lopix-web-fetch: answers from files and uses no network. tests/store/answers/played/map.tsv
+// says which. A file of the same name in PLAYED counts first, and there stands `asked`, the
+// addresses so far. With a file `offline` nothing answers.
+import std.mem
+import std.os
+import data.room as room
+import store.parcel as parcel
+import store.sha256 as sha256
+
+const ANSWERS = "/tests/store/answers/played/"
+const PLAYED = "/tmp/home/played/"
+const LIMIT = 4194304
+var p: parcel.Parcel
+var data: [LIMIT]u8
+var map: [8192]u8
+var name: [512]u8
+
+fn path(folder: *const u8, file: []const u8) -> *const u8 {
+    var n: i64
+    for c in folder[..str_len(folder)] { name[n] = c; n += 1 }
+    for c in file { if n < 511 { name[n] = c; n += 1 } }
+    name[n] = 0
+    return &name[0]
+}
+fn load(from: *const u8, to: []u8) -> i64 {
+    let f = os_open(from,0,0)
+    if f < 0 { return -1 }
+    var n: i64
+    while n < to.len { let got = os_read(f,to.ptr+n,to.len-n); if got <= 0 { break }; n += got }
+    os_close(f)
+    return n
+}
+fn answer(address: []const u8) -> []const u8 {
+    let size = load(path(ANSWERS,"map.tsv"[..]),map[..])
+    var rest = map[..size]
+    while rest.len > 0 {
+        let end = room.find_byte(rest,'\n')
+        if end < 0 { break }
+        let row = rest[..end]
+        rest = rest[end+1..]
+        let tab = room.find_byte(row,'\t')
+        if tab < 1 || row[0] == '#' || room.find(address,row[..tab]) < 0 { continue }
+        var n = load(path(PLAYED,row[tab+1..]),data[..])
+        if n < 0 { n = load(path(ANSWERS,row[tab+1..]),data[..]) }
+        // The archives of the real extensions, where the Makefile has put them.
+        if n < 0 { n = load(row_path(row[tab+1..]),data[..]) }
+        if n < 0 { break }
+        return data[..n]
+    }
+    return data[..0]
+}
+fn row_path(file: []const u8) -> *const u8 { return path("/extensions/",file) }
+fn say(word: parcel.Word, a: i64, b: i64, text: []const u8) {
+    let h = parcel.Head { word:word,number:p.head.number,a:a,b:b }
+    while parcel.send(0,&h,text) == parcel.Sent.Full { os_sleep_ms(1) }
+}
+fn put(to: *const u8, text: []const u8, flags: i64) -> bool {
+    let f = @syscall(2,to,flags,0x180) // 0600
+    if f < 0 { return false }
+    let n = @syscall(1,f,text.ptr,text.len)
+    @syscall(3,f)
+    return n == text.len
+}
+fn one(folder: *const u8) {
+    let address = p.text[..p.len]
+    let asked = path(PLAYED,"asked"[..])
+    let _ = put(asked,address,0x441) && put(asked,"\n"[..],0x441) // WRONLY, CREAT, APPEND
+    if load(path(PLAYED,"offline"[..]),data[..1]) >= 0 { say(parcel.Word.Failed,parcel.Reason.Network as i64,0,""[..]); return }
+    let found = answer(address)
+    if found.len == 0 { say(parcel.Word.Failed,parcel.Reason.Refused as i64,404,""[..]); return }
+    if p.head.word == parcel.Word.Get {
+        if found.len > p.head.a { say(parcel.Word.Failed,parcel.Reason.Large as i64,0,""[..]); return }
+        var at: i64
+        while at < found.len {
+            var n = found.len-at
+            if n > parcel.TEXT { n = parcel.TEXT }
+            say(parcel.Word.Data,0,0,found[at..at+n])
+            at += n
+        }
+        say(parcel.Word.Done,360,0,""[..])
+        return
+    }
+    var s: sha256.Sum
+    sha256.begin(&s)
+    sha256.add(&s,found)
+    let sum = sha256.end(&s)
+    if found.len != p.head.a || !sha256.same(&sum[0],&p.head.sum[0]) { say(parcel.Word.Failed,parcel.Reason.Wrong as i64,0,""[..]); return }
+    var b: room.Bytes
+    room.add(&b,folder[..str_len(folder)]); room.add_byte(&b,'/')
+    room.add_number(&b,@syscall(39)); room.add_byte(&b,'-'); room.add_number(&b,p.head.number); room.add(&b,".xpi"[..])
+    let file = room.all(&b)
+    if put(path("",file),found,0xC1) { say(parcel.Word.Done,0,0,file) } else { say(parcel.Word.Failed,parcel.Reason.Disk as i64,0,""[..]) }
+    room.drop(&b)
+}
+struct Poll { fd: i32, events: i16, back: i16 }
+fn main(argc: i64, argv: **u8) -> i64 {
+    if argc != 2 { return 2 }
+    loop {
+        match parcel.receive(0,&p) {
+            parcel.Got.Gone => { return 0 }
+            parcel.Got.Nothing => { var w = Poll { fd:0,events:1 }; @syscall(7,&w,1,-1) }
+            parcel.Got.Parcel => { if p.head.word == parcel.Word.Get as i64 || p.head.word == parcel.Word.Save as i64 { one(argv[1]) } }
+        }
+    }
+    return 0
+}

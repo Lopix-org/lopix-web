@@ -126,9 +126,9 @@ fn on_popup(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionPopupOpen) 
     let v = view.adopt(e,m.view_id,engine.Kind.Popup,owner.page.private)
     if v == null { return }
     v.owner = owner.number
-    popup(e,v,ev.Popup.Open,m.size.width,m.size.height)
+    popup(e,v,ev.Popup.Open,m.size.width,m.size.height,m.extension_id)
 }
-fn popup(e: *engine.Engine, v: *engine.View, what: ev.Popup, width: i32, height: i32) { if !e.ending { e.on.popup(e.on.to,v.number,v.owner,what,width,height) } }
+fn popup(e: *engine.Engine, v: *engine.View, what: ev.Popup, width: i32, height: i32, extension: []const u8) { if !e.ending { e.on.popup(e.on.to,v.number,v.owner,what,width,height,extension) } }
 fn one(e: *engine.Engine, id: u64) -> *engine.View {
     let v = engine.seen(e,id)
     if v == null || v.kind != engine.Kind.Popup { return null }
@@ -137,7 +137,7 @@ fn one(e: *engine.Engine, id: u64) -> *engine.View {
 fn on_size(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionPopupResize) {
     let e = to as *engine.Engine
     let v = one(e,m.view_id)
-    if v != null { popup(e,v,ev.Popup.Size,m.size.width,m.size.height) }
+    if v != null { popup(e,v,ev.Popup.Size,m.size.width,m.size.height,""[..]) }
 }
 fn on_show(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionPopupShow) {
     let e = to as *engine.Engine
@@ -145,7 +145,7 @@ fn on_show(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionPopupShow) {
     if v == null { return }
     // It takes no input before it knows this.
     to_hub.extension_popup_did_show(&e.h.link.out,m.view_id)
-    popup(e,v,ev.Popup.Show,0,0)
+    popup(e,v,ev.Popup.Show,0,0,""[..])
 }
 fn on_close(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionPopupClose) {
     let e = to as *engine.Engine
@@ -154,6 +154,6 @@ fn on_close(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionPopupClose)
     let number = v.number
     let owner = v.owner
     engine.drop_view(e,v)
-    if !e.ending { e.on.popup(e.on.to,number,owner,ev.Popup.Close,0,0) }
+    if !e.ending { e.on.popup(e.on.to,number,owner,ev.Popup.Close,0,0,""[..]) }
 }
 fn on_sidebar(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionSidebarOpen) { to_hub.destroy_view(&(to as *engine.Engine).h.link.out,m.view_id) }

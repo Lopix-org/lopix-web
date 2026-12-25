@@ -1,0 +1,55 @@
+// The buttons of the extensions as a copy, and how the texts of the engine are taken apart.
+import std.testing
+import data.check as check
+import data.room as room
+import engine.events as ev
+import extensions.shelf as shelf
+
+fn copies() {
+    var s: shelf.Shelf
+    var id = ['a' as u8,'@' as u8,'b' as u8]
+    var dots = [0xff112233u32,0xff445566u32]
+    let tabs = [ev.Face { view:7,title:"here"[..],badge:"12"[..],enabled:true }]
+    var from = [
+        ev.Button { extension:id[..],name:"One"[..],tabs:tabs[..] },
+        ev.Button { extension:""[..],name:""[..],tabs:tabs[..0] },
+    ]
+    from[0].face.icon = ev.Image { pixels:&dots[0],width:2,height:1 }
+    from[1].face.icon = ev.Image { pixels:&dots[0],width:100000,height:100000 }
+    check.ok(shelf.learn(&s,from[..]) && s.list.len == 2,"both are there")
+    // What the engine lent is gone after the call.
+    id[0] = 'x'
+    dots[0] = 0
+    let b = shelf.find(&s,"a@b"[..])
+    check.ok(b != null && shelf.find(&s,"x@b"[..]) == null,"its ID is a copy")
+    check.ok(shelf.find(&s,""[..]) == null,"no ID finds nothing")
+    if b != null {
+        check.ok(b.face.icon.pixels != null && b.face.icon.pixels[0] == 0xff112233,"so is its picture")
+        check.ok(room.same(shelf.face_in(b,7).badge,"12"[..]) && shelf.face_in(b,8) == &b.face && shelf.face_in(b,0) == &b.face,"each tab has its look")
+    }
+    check.ok(s.list[1].face.icon.pixels == null,"no picture of any size")
+    check.ok(room.same(shelf.name_of(&s.list[1]),"Extension without a name"[..]),"without a name it says so")
+    let keys = ["Alt+Shift+D"[..]]
+    shelf.learn_keys(&s,keys[..])
+    check.ok(s.keys.len == 1 && room.same(s.keys[0],"Alt+Shift+D"[..]),"its shortcut")
+    shelf.learn(&s,from[..0])
+    check.ok(s.list.len == 0 && s.keys.len == 1,"the new list counts, the shortcuts stay")
+    shelf.empty(&s)
+    check.ok(s.list.len == 0 && s.keys.len == 0,"empty")
+}
+fn texts() {
+    var w = shelf.words("Version 1.2\nIt can:\nBe careful\nwith it"[..])
+    check.ok(room.same(w.version,"Version 1.2"[..]) && room.same(w.intro,"It can:"[..]) && room.same(w.notice,"Be careful\nwith it"[..]),"three parts")
+    w = shelf.words("Version 1.2"[..])
+    check.ok(room.same(w.version,"Version 1.2"[..]) && w.intro.len == 0 && w.notice.len == 0,"only the first")
+    w = shelf.words(""[..])
+    check.ok(w.version.len == 0,"nothing")
+    check.ok(room.same(shelf.version_before("Version 1.1 to 1.2"[..]),"1.1"[..]),"the version before")
+    check.ok(shelf.version_before("Version 1.1"[..]).len == 0 && shelf.version_before("Version to 2"[..]).len == 0,"none before")
+    check.ok(room.same(shelf.badge("123456"[..]),"1234"[..]) && room.same(shelf.badge("äöüßx"[..]),"äöüß"[..]) && shelf.badge(""[..]).len == 0,"four whole letters")
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    copies()
+    texts()
+    return test_finish()
+}

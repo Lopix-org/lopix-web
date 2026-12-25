@@ -1,0 +1,468 @@
+// Extensions in a window without a display: the Hub of window.fsc is played, and the store is
+// played.fsc, which answers from files. With a folder it writes pictures: make window-look
+import std.io
+import std.math
+import std.mem
+import std.os
+import std.testing
+import data.room as room
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import lopix.theme.index
+import protocol.types as t
+import protocol.to_hub as to_hub
+import sandbox
+import store.ledger as ledger
+import store.line as line
+import store.queue as queue
+import store.shop as shop
+import window.addons as addons
+import window.browser as browser
+import window.buttons as buttons
+import window.frame as frame
+import window.install as install
+import window.own_pages as own_pages
+import window.page_new as page_new
+import window.page_store as page_store
+import window.popup as popup
+import window.window as play
+import wire.wire as wire
+
+const SITE = "https://northridge.example/"
+const QUIET = "quiet@northridge.example"
+const KEYRING = "keyring@northridge.example"
+const SIDE = 32
+
+fn text(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+// The calls that are about extensions, with what they carry.
+fn heard(name: *const u8, rd: *wire.Reader) -> bool {
+    let views = ["extension_action_clicked","extension_command_activated","open_extension_options_page"]
+    for v in views { if str_equal(v,name) { play.word(name); play.word(" "); play.num(wire.get[u64](rd)); play.word(" "); say(wire.get_text(rd)); return true } }
+    if str_equal(name,"view_click_extension_menu_item") { play.word("line "); let _ = wire.get[u64](rd); play.num(wire.get[u64](rd)); play.word("; "); return true }
+    if str_equal(name,"answer_extension_install") { play.word("answer "); play.num(wire.get[u64](rd)); if wire.get_bool(rd) { play.word(" yes; ") } else { play.word(" no; ") }; return true }
+    if str_equal(name,"extension_popup_dismissed") { play.word("dismissed "); play.num(wire.get[u64](rd)); play.word("; "); return true }
+    if str_equal(name,"install_extension_from_file") { play.word("offer; "); return true }
+    if str_equal(name,"set_extension_pinned") { play.word("pin "); let who = wire.get_text(rd); if wire.get_bool(rd) { play.word("on ") } else { play.word("off ") }; say(who); return true }
+    if str_equal(name,"view_mouse_event") || str_equal(name,"view_key_event") { return true }
+    if number_is(name) { menu(); return true }
+    return false
+}
+fn number_is(name: *const u8) -> bool { return str_equal(name,"extension_button_menu_items") }
+fn say(s: []const u8) {
+    var b: [128]u8
+    let n = min_i64(127,s.len)
+    mem_copy_bytes(&b[0],s.ptr,n)
+    b[n] = 0
+    play.word(&b[0]); play.word("; ")
+}
+fn end() { let _ = wire.end(&play.fake.out) }
+fn menu() {
+    wire.begin(&play.fake.out,to_hub.SIDE,to_hub.EXTENSION_BUTTON_MENU_ITEMS_ANSWER)
+    let w = &play.fake.out
+    var lines = [t.ExtensionMenuItem { id:5,type_:"normal"[..],title:"Pause on this website"[..],enabled:true },t.ExtensionMenuItem { id:6,type_:"checkbox"[..],title:"Strict"[..],enabled:true,checked:true }]
+    wire.put(w,1u32)
+    let m = t.ExtensionMenu { extension_id:text(QUIET),extension_name:"Quiet Blocker"[..],items:lines[..] }
+    t.write_ExtensionMenu(w,&m)
+    end()
+}
+
+// ---- What the engine says ----
+
+struct Shown { id: *const u8, name: *const u8, badge: *const u8, rgb: u32, pinned: bool, on: bool }
+fn pixels(rgb: u32) -> i64 {
+    var dots: [1024]u32
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let dx = max_i64(0,max_i64(6-x,x-25))
+            let dy = max_i64(0,max_i64(6-y,y-25))
+            if dx*dx+dy*dy <= 36 { dots[y*SIDE+x] = 0xff000000|rgb }
+            let r = (x-15)*(x-15)+(y-15)*(y-15)
+            if r >= 36 && r <= 72 { dots[y*SIDE+x] = 0xffffffff }
+        }
+    }
+    let p = &dots[0] as *const u8
+    return wire.sealed("icon",p[..4096],wire.MESSAGE_SEALS)
+}
+fn shows(list: []const Shown) {
+    let w = &play.fake.out
+    wire.begin(w,play.HUB,play.number_of("extension_actions_changed"))
+    wire.put(w,list.len as u32)
+    for &s in list {
+        var a = t.ExtensionAction { extension_id:text(s.id),display_name:text(s.name),pinned:s.pinned,has_options_page:true }
+        a.state = t.ExtensionActionState { title:text(s.name),badge_text:text(s.badge),enabled:s.on }
+        a.state.badge_background_color = wire.some(0xffff7a45u32)
+        a.state.icon = wire.some(wire.some(t.Pixels { file:pixels(s.rgb),size:t.IntSize { width:32,height:32 },format:t.BitmapFormat.BGRA8888 }))
+        t.write_ExtensionAction(w,&a)
+    }
+    wire.put_bool(w,true)
+    end()
+    play.pump()
+}
+fn asks(request: u64, update: bool, version: *const u8, fresh: *const u8) {
+    wire.begin(&play.fake.out,play.HUB,play.number_of("extension_install_prompt"))
+    var words = [text(fresh)]
+    var every = ["Read and change every website you visit, including what you type"[..]]
+    var own = ["Save its own data"[..]]
+    var old = [t.ExtensionPermissionGroup { heading:"Websites"[..],lines:every[..] },t.ExtensionPermissionGroup { heading:"Other"[..],lines:own[..] }]
+    var more = [t.ExtensionPermissionGroup { heading:"Browser and data"[..],lines:words[..] }]
+    var p = t.ExtensionInstallPrompt { request_id:request,is_update:update,title:"Add “Quiet Blocker”?"[..],version_line:text(version),intro:"It can:"[..],groups:old[..],is_signed:true }
+    if update { p.title = "Update “Quiet Blocker”?"[..]; p.groups = more[..]; p.kept_intro = wire.some("It can already:"[..]); p.kept_groups = old[..] }
+    t.write_ExtensionInstallPrompt(&play.fake.out,&p)
+    end()
+    play.pump()
+}
+
+// ---- Waiting for the helper ----
+
+fn a() -> *addons.Addons { return &play.b.addons }
+// Also what the event loop does when the worker has something.
+fn turn() { frame.found(play.b); play.pump(); os_sleep_ms(1) }
+fn until(done: fn() -> bool, what: *const u8) {
+    let last = os_clock_ns()+3000000000
+    while os_clock_ns() < last { if done() { return }; turn() }
+    // What follows would only wait in vain.
+    test_expect(false,what)
+    let q = &a().queue
+    if q.count > 0 { play.word("stage "); play.num(q.items[0].stage as i64 as u64) }
+    if trial.message(play.front().w) != null { play.word(" message "); play.word(trial.message(play.front().w)) }
+    play.log[play.log_len] = 0
+    io_eprintln(&play.log[0])
+    let f = os_open("/tmp/home/played/asked",0,0)
+    let n = os_read(f,&asked[0],65536)
+    let _ = os_write(2,&asked[0],n)
+    os_close(f)
+    os_exit(1)
+}
+fn there() -> bool { let s = play.front().store; return s != null && s.state != page_store.State.Loading }
+fn entry_there() -> bool { return play.front().store.entry_state != page_store.State.Loading }
+fn offered() -> bool { let q = &a().queue; return q.count > 0 && q.items[0].stage == queue.Stage.Offered }
+fn free() -> bool { return a().queue.count == 0 && !a().queue.checking }
+fn quiet_there() -> bool { return ledger.find(&a().ledger,text(QUIET)) != null }
+// The engine says nothing when it went well, so after three seconds it did.
+fn settled() { queue.tick(&a().queue,browser.now()+4000); addons.round(play.b); play.pump() }
+fn file(name: *const u8, from: *const u8) {
+    var path: room.Bytes
+    room.add(&path,"/tmp/home/played/"[..]); room.add(&path,text(name)); room.add_byte(&path,0)
+    let to = @syscall(2,path.data,0x241,0x180)
+    if from != null {
+        var b: [16384]u8
+        let f = os_open(from,0,0)
+        let n = os_read(f,&b[0],16384)
+        os_close(f)
+        test_expect(n > 0 && os_write(to,&b[0],n) == n,name)
+    }
+    os_close(to)
+    room.drop(&path)
+}
+var asked: [65536]u8
+fn count_of(what: *const u8) -> i64 {
+    let f = os_open("/tmp/home/played/asked",0,0)
+    if f < 0 { return 0 }
+    let n = os_read(f,&asked[0],65536)
+    os_close(f)
+    var rest = asked[..n]
+    var many: i64
+    loop { let at = room.find(rest,text(what)); if at < 0 { return many }; many += 1; rest = rest[at+1..] }
+}
+fn is_open(id: addons.Id) -> bool { return kit.panel_open(play.front().w,id as i64) }
+fn has(id: addons.Id, row: i64) -> bool { return trial.spot(play.front().w,id as i64,row).w > 0 }
+// It may be gone after the press.
+fn click(id: addons.Id, row: i64) { test_expect(has(id,row),"a control to press"); let _ = trial.click(play.front().w,id as i64,row); play.pump() }
+// As if the question had been read.
+fn read_it() { for &o in a().open { o.since = 0 }; trial.wait_guard(play.front().w) }
+
+// ---- The tests ----
+
+// Without the one that the store then brings.
+fn others() {
+    let list = [Shown { id:"night@northridge.example",name:"Night Pages",badge:"",rgb:0x504a78,pinned:true,on:true }]
+    shows(list[..])
+}
+fn three(badge: *const u8) {
+    let list = [Shown { id:QUIET,name:"Quiet Blocker",badge:badge,rgb:0xb23a40,pinned:true,on:true },Shown { id:KEYRING,name:"Keyring",badge:"",rgb:0x2e6fb8,pinned:true,on:true },
+        Shown { id:"night@northridge.example",name:"Night Pages",badge:"",rgb:0x504a78,pinned:true,on:false },Shown { id:"style@northridge.example",name:"Style Notebook",badge:"",rgb:0x607034,on:true }]
+    shows(list[..])
+}
+fn beside() {
+    three("12")
+    let f = play.front()
+    test_expect(f.buttons == 3 && has(addons.Id.Button,1) && has(addons.Id.Button,3) && !has(addons.Id.Button,4),"the pinned ones stand beside the address")
+    test_expect(trial.spot(f.w,addons.Id.Button as i64,1).x < trial.spot(f.w,addons.Id.Button as i64,2).x,"in their order")
+    play.picture("ext-buttons")
+    play.log_len = 0
+    click(addons.Id.Button,2)
+    play.told("extension_action_clicked 1 keyring@northridge.example; ","a click")
+    let _ = trial.click(f.w,addons.Id.Button as i64,3)
+    play.told("","one that does nothing here is grey")
+    click(addons.Id.Puzzle,1)
+    test_expect(is_open(addons.Id.ListPanel) && has(addons.Id.Pin,4),"the list has all of them")
+    play.picture("ext-list")
+    click(addons.Id.Pin,4)
+    play.told("pin on style@northridge.example; ","the engine is told")
+    let _ = trial.key(f.w,play.ESCAPE,0)
+    play.pump()
+    let _ = trial.right_click(f.w,addons.Id.Button as i64,1)
+    play.pump(); play.pump()
+    play.picture("ext-menu")
+    test_expect(trial.choose(f.w,addons.Id.MenuLine as i64,5),"a line of its own")
+    play.told("line 5; ","which the engine runs")
+    let keys = ["Alt+Shift+D"[..],"Ctrl+T"[..]]
+    let w = &play.fake.out
+    wire.begin(w,play.HUB,play.number_of("extension_shortcuts_changed"))
+    wire.put(w,2u32); for k in keys { wire.put_text(w,k) }
+    wire.put(w,0u32)
+    end()
+    play.pump()
+    let _ = trial.key(f.w,'d',9)
+    play.told("extension_command_activated 1 Alt+Shift+D; ","a shortcut")
+    let before = play.count()
+    let _ = trial.key(f.w,'t',play.CTRL)
+    play.told("open 2; ","but Ctrl+T stays ours")
+    test_expect(play.count() == before+1,"and opens a tab")
+    let _ = trial.key(f.w,'w',play.CTRL)
+    play.pump(); play.log_len = 0
+}
+fn small_page() {
+    let f = play.front()
+    let w = &play.fake.out
+    let who = text(QUIET)
+    wire.begin(w,play.HUB,play.number_of("extension_popup_open"))
+    wire.put(w,90u64); wire.put(w,1u64); wire.put_text(w,who); wire.put(w,346i32); wire.put(w,280i32)
+    end(); play.pump()
+    test_expect(!is_open(addons.Id.PopupPanel),"not before it wants to be seen")
+    play.say("extension_popup_show",90); end()
+    let wide = 346*play.scale/100
+    let high = 280*play.scale/100
+    let bytes = wide*high*4
+    if bytes < 4 || bytes > 4000000 { return }
+    let dots = heap_alloc(bytes)
+    if dots == null { return }
+    for i in 0..wide*high { ((dots+i*4) as *u32)[0] = 0xff202428+((i/wide/24%2) as u32)*0x080808 }
+    let memory = wire.sealed("popup",(dots as *const u8)[0..bytes],wire.BUFFER_SEALS)
+    heap_free(dots)
+    play.say("view_install_backing_stores",90)
+    wire.put(w,3u64); wire.put(w,1u32); wire.put(w,1i32); wire.put(w,1u32)
+    let s = t.SharedImage { bitmap:wire.some(t.Pixels { file:memory,size:t.IntSize { width:wide as i32,height:high as i32 },format:t.BitmapFormat.BGRx8888 }) }
+    t.write_SharedImage(w,&s)
+    end()
+    play.say("view_present_backing_store",90)
+    wire.put(w,3u64); wire.put(w,1i32); wire.put(w,wide as i32); wire.put(w,high as i32); wire.put(w,1.0)
+    end()
+    play.say("view_accept_presented_backing_store",90)
+    wire.put(w,1i32); wire.put(w,0i32); wire.put(w,0i32); wire.put(w,wide as i32); wire.put(w,high as i32)
+    end()
+    play.pump()
+    let b = trial.spot(f.w,addons.Id.Popup as i64,1)
+    test_expect(is_open(addons.Id.PopupPanel) && b.w == wide && b.h == high,"as large as it asks")
+    test_expect(play.b.popup.dots != null,"its picture")
+    play.picture("ext-popup")
+    play.say("extension_popup_resize",90); wire.put(w,5000i32); wire.put(w,5000i32); end()
+    play.pump()
+    let c = trial.spot(f.w,addons.Id.Popup as i64,1)
+    test_expect(c.w <= 800*play.scale/100 && c.h <= 600*play.scale/100 && c.y+c.h <= 918*play.scale/100,"never more than Firefox gives, nor than the window has")
+    play.log_len = 0
+    let _ = trial.key(f.w,play.ESCAPE,0)
+    // The kit closes the panel, and our timer sees that a moment later.
+    popup.closed(f)
+    play.told("dismissed 90; ","Escape closes it")
+    test_expect(!is_open(addons.Id.PopupPanel) && play.b.popup.view == 0,"and nothing is left")
+    // Not over a page that nobody looks at.
+    wire.begin(w,play.HUB,play.number_of("extension_popup_open"))
+    wire.put(w,91u64); wire.put(w,77u64); wire.put_text(w,who); wire.put(w,300i32); wire.put(w,200i32)
+    end(); play.pump()
+    test_expect(play.b.popup.view == 0,"none for a tab that is not there")
+    play.log_len = 0
+}
+fn store_page() {
+    let f = play.front()
+    others()
+    page_store.show(f,page_store.Chip.Recommended)
+    until(there,"the first page of the store")
+    let _ = trial.wait_images(f.w)
+    for i in 0..60 { turn() }
+    let _ = trial.wait_images(f.w)
+    let s = f.store
+    test_expect(s.state == page_store.State.Good && s.count == 6,"six of them")
+    test_expect(page_store.label_of(&s.cards[0]) == shop.Label.NotTested && page_store.label_of(&s.cards[3]) == shop.Label.MayNotWork && page_store.label_of(&s.cards[5]) != shop.Label.Works,"no label without a reason")
+    test_expect(kit.image_info(&s.icons[0]).there,"with their pictures")
+    play.picture("store")
+    click(addons.Id.Search,1)
+    let _ = trial.type_text(f.w,"night"[..])
+    let _ = trial.submit(f.w,false)
+    play.pump()
+    until(there,"a search")
+    test_expect(s.count == 2 && s.searching,"what was found")
+    for i in 0..30 { turn() }
+    let _ = trial.wait_images(f.w)
+    play.picture("store-search")
+    page_store.open_entry(f,text(QUIET))
+    until(entry_there,"one of them")
+    for i in 0..30 { turn() }
+    let _ = trial.wait_images(f.w)
+    test_expect(s.entry_state == page_store.State.Good && s.rights.count == 2,"with what it may do")
+    play.picture("store-details")
+}
+fn installs() {
+    let f = play.front()
+    play.log_len = 0
+    click(addons.Id.AddThis,1)
+    until(offered,"it is offered to the engine")
+    play.told("offer; ","as a file")
+    asks(7,false,"Version 1.0","")
+    test_expect(is_open(addons.Id.InstallPanel),"the question")
+    play.picture("ext-install")
+    // What was meant for the page.
+    let _ = trial.key(f.w,0xff0d,0)
+    let _ = trial.click(f.w,addons.Id.Yes as i64,1)
+    play.told("","neither Enter nor a click counts right after it appeared")
+    test_expect(is_open(addons.Id.InstallPanel),"and it stays")
+    read_it()
+    let _ = trial.key(f.w,0xff0d,0)
+    play.told("answer 7 no; ","Enter is Cancel, unless somebody goes to Add")
+    until(free,"over")
+    click(addons.Id.AddThis,1)
+    until(offered,"once more")
+    play.log_len = 0
+    asks(8,false,"Version 1.0","")
+    let _ = trial.key(f.w,play.ESCAPE,0)
+    for i in 0..100 { turn() }
+    install.closed(f)
+    play.told("answer 8 no; ","Escape is a no")
+    until(free,"over")
+    click(addons.Id.AddThis,1)
+    until(offered,"and again")
+    play.log_len = 0
+    asks(9,false,"Version 1.0","")
+    read_it()
+    click(addons.Id.Yes,1)
+    play.told("answer 9 yes; ","yes")
+    settled()
+    three("3")
+    test_expect(quiet_there() && addons.installed(play.b,text(QUIET)),"we know it")
+    test_expect(addons.installed(play.b,"quiet-blocker"[..]),"by its other name, too")
+    test_expect(!addons.installed(play.b,"keyring"[..]),"and no other")
+    test_expect(trial.message(f.w) != null,"and say so")
+    // Somebody else asks in the engine's page: it is shown, not decided.
+    asks(20,false,"Version 9","")
+    test_expect(is_open(addons.Id.InstallPanel),"a question that is not ours")
+    read_it()
+    click(addons.Id.No,1)
+    play.told("answer 20 no; ","is answered, too")
+}
+fn updates() {
+    let f = play.front()
+    let r = ledger.find(&a().ledger,text(QUIET))
+    if r == null { return }
+    let before = count_of("&guid=")
+    file("same.json","/tests/store/answers/played/newer.json")
+    file("quiet.json","/tests/store/answers/played/quiet-2.json")
+    page_store.show(f,page_store.Chip.Installed)
+    play.pump()
+    play.log_len = 0
+    click(addons.Id.UpdateAll,1)
+    until(offered,"a newer version comes by itself")
+    test_expect(count_of("&guid=") == before+1,"after one look")
+    asks(11,true,"Version 1.0 to 2.0","Read and change your history")
+    test_expect(!is_open(addons.Id.InstallPanel),"nobody is disturbed")
+    play.told("offer; answer 11 no; ","but it gets nothing more by itself")
+    until(free,"over")
+    test_expect(room.same(line.show(&ledger.find(&a().ledger,text(QUIET)).wants),"2.0"[..]) && addons.waiting(play.b),"it waits for an answer")
+    play.picture("store-installed")
+    click(addons.Id.Puzzle,1)
+    play.picture("ext-list-waiting")
+    test_expect(has(addons.Id.Look,1),"which the list shows")
+    click(addons.Id.Look,1)
+    until(offered,"now somebody asked")
+    play.log_len = 0
+    asks(12,true,"Version 1.0 to 2.0","Read and change your history")
+    test_expect(is_open(addons.Id.InstallPanel),"so it is a question")
+    play.picture("ext-update")
+    read_it()
+    click(addons.Id.Yes,1)
+    play.told("answer 12 yes; ","and allowed")
+    settled()
+    let now = ledger.find(&a().ledger,text(QUIET))
+    test_expect(room.same(line.show(&now.version),"2.0"[..]) && now.wants.len == 0 && now.updated > 0,"the new version, and when it came")
+    play.picture("store-updated")
+    queue.tick(&a().queue,browser.now()+59*60000)
+    for i in 0..20 { turn() }
+    test_expect(count_of("&guid=") == before+1,"no second look within an hour")
+    queue.tick(&a().queue,browser.now()+61*60000)
+    until(free,"but then")
+    test_expect(count_of("&guid=") == before+2,"by itself")
+}
+fn website() {
+    let f = play.front()
+    let _ = trial.key(f.w,'2',play.CTRL)
+    play.pump()
+    play.state(1,"https://addons.mozilla.org/en-US/firefox/addon/keyring/","Keyring",false,true)
+    play.pump()
+    test_expect(has(addons.Id.OfPage,1),"a button on the pages of the store")
+    play.picture("store-website")
+    play.state(1,"https://addons.mozilla.org.evil.example/en-US/firefox/addon/keyring/","Keyring",false,true)
+    play.pump()
+    test_expect(!has(addons.Id.OfPage,1),"but not on others that look like it")
+    play.state(1,SITE,"North Ridge",false,true)
+    play.pump()
+}
+fn without_store() {
+    let f = play.front()
+    file("offline",null)
+    page_store.show(f,page_store.Chip.Privacy)
+    until(there,"no answer")
+    test_expect(f.store.state == page_store.State.Offline && has(addons.Id.FileButton,1),"a file still works")
+    test_expect(kit.focused(f.w) != frame.Id.Address,"and the address field stays closed")
+    play.picture("store-offline")
+    play.log_len = 0
+    click(addons.Id.FileButton,1)
+    let files = ["/tests/store/answers/played/quiet-2.xpi"]
+    test_expect(trial.answer_file(f.w,kit.FileEnd.Picked,files[..]),"the file dialog")
+    until(offered,"a file")
+    play.told("offer; ","goes to the engine")
+    asks(15,false,"Version 2.0","")
+    test_expect(is_open(addons.Id.InstallPanel),"with the same question")
+    // The engine takes it back when it ends.
+    addons.engine_ended(&play.b.seats[0])
+    play.pump()
+    test_expect(!is_open(addons.Id.InstallPanel) && f.buttons == 0,"an engine that ended leaves nothing behind")
+}
+fn welcome() {
+    let f = play.front()
+    test_expect(kit.has(f.w,page_new.Id.Extensions as i64),"the welcome offers extensions")
+    play.picture("store-welcome")
+    let _ = trial.click(f.w,page_new.Id.Extensions as i64,1)
+    play.pump()
+    test_expect(own_pages.shown(f) == own_pages.Kind.Store,"and leads to the store")
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    kit.picture_helper()
+    sandbox.only()
+    play.scale = 100
+    var light = false
+    if argc > 3 {
+        play.out = argv[1]
+        play.scale = room.number(text(argv[2]))
+        light = str_equal(argv[3],"light")
+    }
+    test_expect(resolve(Appearance { scale:play.scale,light:light,reduced_motion:true },&play.style.theme),"theme")
+    @syscall(83,"/tmp/home/played",0x1C0)
+    play.more = heard
+    let _ = play.open()
+    mem_copy_bytes(&play.b.fetch[0],"/suite/tests/store/played",26)
+    play.pump()
+    welcome()
+    play.state(1,SITE,"North Ridge",false,true)
+    play.pump()
+    // As after an address that a person entered.
+    frame.leave_address(play.front())
+    play.pump()
+    beside()
+    small_page()
+    store_page()
+    installs()
+    updates()
+    website()
+    without_store()
+    play.close()
+    return test_finish()
+}

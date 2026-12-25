@@ -44,6 +44,7 @@ import wire.wire as wire
 
 const ESCAPE = 0xff1bu32
 const CTRL = 4u32
+const HUB = from_hub.SIDE
 var b: *browser.Browser
 var app: kit.App
 var fake: link.Link
@@ -53,6 +54,8 @@ var scale: i64
 var views: u64
 var log: [4096]u8
 var log_len: i64
+// Another test reads calls of its own here. True when it has.
+var more: fn(*const u8, *wire.Reader) -> bool
 // The settings that the engine was told.
 var update: room.Bytes
 // The last key that a page was asked about.
@@ -91,6 +94,7 @@ fn on_call(to: *void, number: i32, rd: *wire.Reader) {
         return
     }
     let name = to_hub.name_of(number)
+    if more != null && more(name,rd) { return }
     if str_equal(name,"update_settings") { let _ = wire.get[u64](rd); room.add(&update,wire.get_text(rd)); return }
     if str_equal(name,"view_enqueue_key_event") { let _ = wire.get[u64](rd); asked = wire.get[u64](rd); return }
     if str_equal(name,"view_set_system_theme") { themes += 1; return }

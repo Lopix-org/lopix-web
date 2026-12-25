@@ -12,7 +12,7 @@ const ROWS = 500
 const VERSION = 64
 
 struct Row {
-    id: line.Line[256], name: line.Line[320], version: line.Line[VERSION], sum: [32]u8,
+    id: line.Line[256], slug: line.Line[256], name: line.Line[320], version: line.Line[VERSION], sum: [32]u8,
     from_store: bool, // else from a file, and never updated from the store
     manual: bool,     // the user turned updates off
     gone: bool,       // the store does not have it any more
@@ -97,6 +97,7 @@ fn read_row(l: *Ledger, n: *const json.Node) {
     r.installed = json.number(n,"installed"[..],0,0,1<<52)
     r.updated = json.number(n,"updated"[..],0,0,1<<52)
     r.checked = json.number(n,"checked"[..],0,0,1<<52)
+    line.set_plain(&r.slug,json.text(n,"slug"[..]))
     line.set_plain(&r.wants,json.text(n,"wants"[..]))
     line.set_plain(&r.refused,json.text(n,"refused"[..]))
 }
@@ -104,31 +105,36 @@ fn read_row(l: *Ledger, n: *const json.Node) {
 fn save(l: *Ledger) -> bool {
     var b: room.Bytes
     defer room.drop(&b)
-    store.begin(&l.file,&b)
-    json.open(&b,"extensions"[..],'[')
-    for i in 0..l.count {
-        let r = &l.rows[i]
-        json.open(&b,""[..],'{')
-        json.put_text(&b,"id"[..],line.show(&r.id))
-        json.put_text(&b,"name"[..],line.show(&r.name))
-        json.put_text(&b,"version"[..],line.show(&r.version))
-        var sum: [64]u8
-        sha256.write(&r.sum[0],&sum[0])
-        json.put_text(&b,"sha256"[..],sum[..])
-        if r.from_store { json.put_text(&b,"from"[..],"store"[..]) } else { json.put_text(&b,"from"[..],"file"[..]) }
-        json.put_flag(&b,"updates"[..],!r.manual)
-        json.put_flag(&b,"gone"[..],r.gone)
-        json.put_number(&b,"installed"[..],r.installed)
-        json.put_number(&b,"updated"[..],r.updated)
-        json.put_number(&b,"checked"[..],r.checked)
-        if r.wants.len > 0 { json.put_text(&b,"wants"[..],line.show(&r.wants)) }
-        if r.refused.len > 0 { json.put_text(&b,"refused"[..],line.show(&r.refused)) }
-        json.close(&b,'}')
-    }
-    json.close(&b,']')
+    pack(l,&b)
     if !store.save(&l.file,&b) { return false }
     l.changed = false
     return true
+}
+// What `store.save` writes, for a thread that has no ledger.
+fn pack(l: *const Ledger, b: *room.Bytes) {
+    store.begin(&l.file,b)
+    json.open(b,"extensions"[..],'[')
+    for i in 0..l.count {
+        let r = &l.rows[i]
+        json.open(b,""[..],'{')
+        json.put_text(b,"id"[..],line.show(&r.id))
+        json.put_text(b,"name"[..],line.show(&r.name))
+        json.put_text(b,"version"[..],line.show(&r.version))
+        var sum: [64]u8
+        sha256.write(&r.sum[0],&sum[0])
+        json.put_text(b,"sha256"[..],sum[..])
+        if r.from_store { json.put_text(b,"from"[..],"store"[..]) } else { json.put_text(b,"from"[..],"file"[..]) }
+        json.put_flag(b,"updates"[..],!r.manual)
+        json.put_flag(b,"gone"[..],r.gone)
+        json.put_number(b,"installed"[..],r.installed)
+        json.put_number(b,"updated"[..],r.updated)
+        json.put_number(b,"checked"[..],r.checked)
+        if r.slug.len > 0 { json.put_text(b,"slug"[..],line.show(&r.slug)) }
+        if r.wants.len > 0 { json.put_text(b,"wants"[..],line.show(&r.wants)) }
+        if r.refused.len > 0 { json.put_text(b,"refused"[..],line.show(&r.refused)) }
+        json.close(b,'}')
+    }
+    json.close(b,']')
 }
 
 // ---- Versions as Mozilla orders them: parts between points, each a number, letters, a number, letters. ----

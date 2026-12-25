@@ -1,0 +1,259 @@
+// The question before an extension is installed, updated with more rights, or allowed more. The
+// engine writes what the extension can do, and it is shown unchanged. No answer means no.
+import std.math
+import std.mem
+import data.room as room
+import engine.events as ev
+import extensions.shelf as shelf
+import lopix.access.bridge as at
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.theme.roles
+import lopix.ui.layout
+import lopix.ui.paint
+import lopix.ui.push_button
+import store.line as line
+import store.queue as queue
+import window.addons as addons
+import window.browser as browser
+import window.commands as commands
+
+// Our own, and some of the engine's page or of extensions that run.
+const OPEN = 8
+// What just came below the pointer or an Enter is no answer.
+const GUARD_MS = 500
+const WIDE = 500
+const PAD = 24
+const ROW = 42
+const BUTTON = 34
+
+// `item` is the number in the queue, or 0 for what others have started.
+struct Asked { request: u64, item: i64, ready: bool, room: room.Room, q: ev.Question, shown: *browser.Frame, since: i64, offset: i64 }
+
+// Copies the question. False when there is no room for one more.
+fn keep(b: *browser.Browser, request: u64, q: *const ev.Question) -> bool {
+    for &o in b.addons.open {
+        if o.request != 0 { continue }
+        *o = Asked { request:request,q:*q }
+        let r = &o.room
+        o.q.text = room.copy(r,q.text)
+        o.q.detail = room.copy(r,q.detail)
+        let items = room.many[ev.Item](r,q.items.len)
+        for i in 0..items.len { items[i] = q.items[i]; items[i].text = room.copy(r,q.items[i].text) }
+        o.q.items = items
+        // The user has to see everything, so half a question is none.
+        if r.bad || items.len != q.items.len { forget(o); return false }
+        return true
+    }
+    return false
+}
+fn forget(o: *Asked) { room.empty(&o.room); *o = Asked { request:0 } }
+fn find(b: *browser.Browser, request: u64) -> *Asked {
+    for &o in b.addons.open { if o.request == request && request != 0 { return o } }
+    return null
+}
+// Now it is to be seen.
+fn ask(b: *browser.Browser, request: u64, item: i64) {
+    let o = find(b,request)
+    if o == null { return }
+    o.ready = true
+    o.item = item
+    browser.refresh(b)
+}
+// It is over, however it went.
+fn end(b: *browser.Browser, request: u64) {
+    let o = find(b,request)
+    if o == null { return }
+    let f = o.shown
+    forget(o)
+    if f != null && f.w != null && kit.panel_open(f.w,addons.Id.InstallPanel as i64) { kit.close_panel(f.w) }
+    browser.refresh(b)
+}
+fn answered(b: *browser.Browser, request: u64, yes: bool) {
+    let o = find(b,request)
+    if o == null { return }
+    let item = o.item
+    if item == 0 { addons.answer(b,request,yes); return }
+    queue.on_answer(&b.addons.queue,item,yes,browser.now())
+    end(b,request)
+    addons.round(b)
+}
+fn leave(f: *browser.Frame) { for &o in f.of.addons.open { if o.shown == f { o.shown = null } } }
+
+// ---- What a person does ----
+
+fn on_screen(f: *browser.Frame) -> *Asked {
+    for &o in f.of.addons.open { if o.request != 0 && o.ready && o.shown == f { return o } }
+    return null
+}
+fn press(f: *browser.Frame, id: i64) {
+    let b = f.of
+    let o = on_screen(f)
+    if o == null { return }
+    // A press on Add that came too early must not leave the keyboard there.
+    if kit.now()-o.since < GUARD_MS { kit.focus(f.w,addons.Id.No as i64); return }
+    match id {
+        addons.Id.Yes => { answered(b,o.request,true) }
+        addons.Id.No => { answered(b,o.request,false) }
+        addons.Id.Remove => { answered(b,o.request,false); addons.manage(f) }
+        _ => {}
+    }
+}
+// Escape and a press beside it only close the panel. That is a no.
+fn closed(f: *browser.Frame) {
+    let o = on_screen(f)
+    if o != null && f.w != null && !kit.panel_open(f.w,addons.Id.InstallPanel as i64) { answered(f.of,o.request,false) }
+}
+
+// ---- How it looks ----
+
+// The name between the marks of the engine's title.
+fn name_in(title: []const u8) -> []const u8 {
+    let from = room.find(title,"“"[..])
+    let to = room.find(title,"”"[..])
+    if from < 0 || to < from+3 { return title }
+    return title[from+3..to]
+}
+fn put(w: *kit.Window, a: *const u8, x: []const u8, c: *const u8) -> *const u8 { return layouts.join(w,a,layouts.join(w,kit.text(w,x),c)) }
+struct Says { title: *const u8, text: *const u8, yes: *const u8, no: *const u8, manage: bool }
+fn says(f: *browser.Frame, o: *const Asked) -> Says {
+    let w = f.w
+    let q = &o.q
+    let t = shelf.words(q.detail)
+    let version = t.version
+    var s = Says { title:kit.text(w,q.text),yes:"Add",no:"Cancel" }
+    if q.ask == ev.Ask.Allow { s.text = kit.text(w,q.detail); s.yes = "Allow"; s.no = "Do not allow"; return s }
+    if q.update && !q.allowed_before {
+        let old = shelf.version_before(version)
+        let start = "Version "[..]
+        var fresh = ""[..]
+        if old.len > 0 { fresh = version[start.len+old.len+4..] }
+        s.title = put(w,"“",name_in(q.text),"” asks for more")
+        s.text = layouts.join(w,put(w,"Version ",fresh," is ready. You are using "),put(w,"",old,", which keeps working. New in this version:"))
+        if q.added == 0 { s.text = layouts.join(w,put(w,"Version ",fresh," is ready. You are using "),put(w,"",old,".")) }
+        s.yes = "Allow and update"
+        s.no = put(w,"Keep ",old,"")
+        s.manage = true
+        return s
+    }
+    let i = queue.get(&f.of.addons.queue,o.item)
+    var from = ". "
+    if i != null { from = " from the Firefox store. "; if i.kind == queue.Kind.File { from = " from a file. " } }
+    var signed = "Signed by Mozilla. "
+    if !q.signed { signed = "Not signed by Mozilla, so nobody has checked who made it. " }
+    var last = "It will be able to:"
+    if q.items.len == 0 { last = "It asks for no special rights." }
+    s.text = layouts.join(w,put(w,"",version,from),layouts.join(w,signed,last))
+    if q.allowed_before { s.yes = "Allow" }
+    return s
+}
+fn icon_of(head: []const u8) -> icons.Icon {
+    if room.same(head,"Websites"[..]) { return icons.Icon.Eye }
+    if room.same(head,"Browser and data"[..]) { return icons.Icon.Save }
+    if room.same(head,"Other"[..]) { return icons.Icon.Info }
+    return icons.Icon.Warning
+}
+fn place(f: *browser.Frame) {
+    let w = f.w
+    let b = f.of
+    var o = on_screen(f)
+    if o == null {
+        if browser.front(b) != f { return }
+        // The first that nobody has seen. One that waited goes on in another window.
+        for &x in b.addons.open { if x.shown != null { return } }
+        for &x in b.addons.open { if x.request != 0 && x.ready && (o == null || x.request < o.request) { o = x } }
+        if o == null { return }
+        o.shown = f
+        o.offset = 0
+        o.since = kit.now()
+        kit.open_panel(w,addons.Id.InstallPanel as i64,addons.Id.Puzzle as i64,addons.Id.No as i64)
+        kit.refresh(w)
+        return
+    }
+    if !kit.panel_open(w,addons.Id.InstallPanel as i64) {
+        // Not inside of view, because the answer changes much: see closed.
+        let _ = kit.after(w,addons.Id.InstallPanel as i64,60)
+        return
+    }
+    let s = says(f,o)
+    let q = &o.q
+    let wide = min_i64(WIDE,w.area.w-16)
+    let inner = wide-2*PAD
+    let text_high = layouts.measure(w,s.text,TypeRole.Body,inner).h
+    var list: i64
+    for &i in q.items { if i.head && icon_of(i.text) != icons.Icon.Warning { continue }; list += row_high(w,i,inner) }
+    let around = PAD+40+10+text_high+14+20+BUTTON+PAD-4
+    let list_high = min_i64(list,max_i64(ROW,w.area.h-16-around))
+    var high = around
+    if list > 0 { high += list_high } else { high -= 16 }
+    var middle = w.area
+    if f.page_view.w > wide { middle = f.page_view }
+    let box = Box { x:middle.x+(middle.w-wide)/2,y:w.area.y+max_i64(0,(w.area.h-high)/2),w:wide,h:min_i64(high,w.area.h) }
+    if !kit.question_panel(w,addons.Id.InstallPanel as i64,box) { return }
+    let x = box.x+PAD
+    var y = box.y+PAD
+    addons.picture(f,box_in(w,box,PAD,y,40,40),item_id(f,o),layouts.Tone.Face)
+    let head = box_in(w,box,PAD+54,y+8,inner-54,24)
+    layouts.mark(w,head,layouts.Mark { name:s.title,style:TypeRole.Module,tone:layouts.Tone.Face })
+    layouts.speak(w,addons.Id.Words as i64,1,at.NativeRole.Heading,s.title,head)
+    let body = box_in(w,box,PAD,y+50,inner,text_high)
+    layouts.mark(w,body,layouts.Mark { name:s.text,style:TypeRole.Body,ink:layouts.Ink.Sub,tone:layouts.Tone.Face,wrap:true })
+    layouts.speak(w,addons.Id.Words as i64,2,at.NativeRole.Label,s.text,body)
+    y += 40+10+text_high+14
+    if list > 0 {
+        let frame_box = Box { x:x,y:y,w:inner,h:list_high }
+        kit.drawing(w,frame_box,draw_frame,null)
+        let r = kit.begin_scroll(w,addons.Id.InstallScroll as i64,inset(frame_box,1),"What it will be able to do",list-2,&o.offset)
+        rows(w,r,q.items)
+        kit.end_scroll(w)
+    }
+    var foot = Box { x:x,y:box.y+box.h-PAD+4-BUTTON,w:inner,h:BUTTON }
+    let yes = PushButton { name:s.yes,primary:true }
+    let no = PushButton { name:s.no }
+    let more = PushButton { name:"Manage",plain:true }
+    if s.manage { kit.button(w,addons.Id.Remove as i64,kit.cut_start(w,&foot,kit.button_width(w,more)),more,null) }
+    let last = kit.cut_end(w,&foot,kit.button_width(w,yes))
+    kit.cut_end(w,&foot,10)
+    kit.button(w,addons.Id.No as i64,kit.cut_end(w,&foot,kit.button_width(w,no)),no,null)
+    kit.button(w,addons.Id.Yes as i64,last,yes,null)
+    kit.end_panel(w)
+}
+fn item_id(f: *browser.Frame, o: *const Asked) -> []const u8 {
+    let i = queue.get(&f.of.addons.queue,o.item)
+    if i == null { return ""[..] }
+    return line.show(&i.id)
+}
+fn box_in(w: *kit.Window, box: Box, start: i64, y: i64, wide: i64, high: i64) -> Box { return leading_part(w.view,box,start,y,wide,high).logical }
+fn row_high(w: *kit.Window, i: *const ev.Item, inner: i64) -> i64 {
+    return max_i64(ROW,layouts.measure(w,kit.text(w,i.text),TypeRole.Body,inner-60).h+22)
+}
+// Known headings are an icon. Any other says its own words, such as what the engine does not know.
+fn rows(w: *kit.Window, box: Box, items: []const ev.Item) {
+    var y = box.y
+    var icon = icons.Icon.Info
+    for n, &i in items {
+        if i.head { icon = icon_of(i.text); if icon != icons.Icon.Warning { continue } }
+        let high = row_high(w,i,box.w+2)
+        let row = Box { x:box.x,y:y,w:box.w,h:high }
+        if y > box.y { kit.drawing(w,Box { x:row.x,y:row.y,w:row.w,h:1 },draw_line,null) }
+        let text = kit.text(w,i.text)
+        var start = 14
+        var ink = layouts.Ink.Main
+        if !i.head {
+            layouts.mark(w,box_in(w,row,14,y+(high-18)/2,18,18),layouts.Mark { icon:icon as i64,ink:layouts.Ink.Sub,tone:layouts.Tone.Face })
+            start = 44
+        } else { ink = layouts.Ink.Sub }
+        let words = box_in(w,row,start,y,box.w-start-10,high)
+        layouts.mark(w,words,layouts.Mark { name:text,style:TypeRole.Body,ink:ink,tone:layouts.Tone.Face,wrap:true })
+        layouts.speak(w,addons.Id.Words as i64,10+n,at.NativeRole.Label,text,words)
+        y += high
+    }
+}
+fn draw_frame(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    edge_fill(c,v.box,v.percent,v.theme.radius,1,wash(v.theme,v.theme.face,Wash.Line),v.theme.face)
+}
+fn draw_line(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) { fill(c,v.box,0,wash(v.theme,v.theme.face,Wash.Line)) }

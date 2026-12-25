@@ -27,7 +27,7 @@ ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind 
 	--ro-bind $(abspath $(BUILD)) /suite
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-crash window-look look-pages window-pages site-window
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-crash window-extensions window-look look-pages window-pages site-window
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
@@ -138,6 +138,7 @@ $(BUILD)/%: %.fsc $(SOURCES) $(LIBS)/.ready Makefile
 # ---- The browser ----
 lopix-web: $(BUILD)/lopix-web
 $(BUILD)/lopix-web: $(BUILD)/src/main $(BUILD)/fetch/lopix-web-fetch
+	cp $(BUILD)/fetch/lopix-web-fetch $(@D)
 	cp $< $@
 # For a person, on the own desktop: make run, or make run OPEN=ladybird.org
 # Everything is kept in ~/.local/share/lopix-web. Tests never do this.
@@ -148,10 +149,12 @@ run: $(BUILD)/lopix-web $(ENGINE)/ENGINE
 	$(if $(filter no,$(CARD)),$(WITHOUT_CARD)) env DISPLAY='$(DISPLAY)' XAUTHORITY='$(XAUTHORITY)' DBUS_SESSION_BUS_ADDRESS='$(DBUS_SESSION_BUS_ADDRESS)' \
 		LOPIX_WEB_ENGINE='$(ENGINE)' $< $(OPEN)
 # Pictures of the window without a display and without pages, to compare with design/screens.
-window-look: $(BUILD)/tests/window/window
+DRAWN = window addons
+window-look: $(DRAWN:%=$(BUILD)/tests/window/%) $(BUILD)/tests/store/played
 	rm -rf build/look
 	for way in '100 dark' '100 light' '200 dark'; do set -- $$way; mkdir -p build/look/$$1-$$2; \
-		$(ISOLATE) --bind $(abspath build/look) /look /suite/tests/window/window /look/$$1-$$2 $$1 $$2 || exit 1; done
+		for one in $(DRAWN); do $(ISOLATE) --chdir /tmp/home --ro-bind $(abspath tests) /tests --bind $(abspath build/look) /look /suite/tests/window/$$one /look/$$1-$$2 $$1 $$2 || touch build/look/failed & done; done; \
+		wait; test ! -e build/look/failed
 # The same for our own pages, in build/look-pages.
 LOOKS := 100-dark 100-light 200-dark 200-light
 look-pages: $(LOOKS:%=look-pages/%)
@@ -168,6 +171,11 @@ WITH_CARD = $(if $(RENDER),--dev-bind $(RENDER) $(RENDER))
 window: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 	mkdir -p build/window
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) $(WITH_CARD) --bind $(abspath build/window) /output /usr/bin/timeout -k 3 100 /suite/tests/window/live
+# Extensions in the window with the real engine and signed ones. The store is played. Pictures are
+window-extensions: $(BUILD)/tests/engine/extended $(BUILD)/tests/store/played $(BUILD)/lopix-web $(EXTENSIONS)/.ready
+	mkdir -p build/extended
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --ro-bind $(abspath $(EXTENSIONS)) /extensions --ro-bind $(abspath tests) /tests \
+		--setenv LOPIX_WEB_FETCH /suite/tests/store/played --bind $(abspath build/extended) /output /usr/bin/timeout -k 3 100 /suite/tests/engine/extended
 # What happens when a page, the engine and the browser itself are killed. Pictures are in build/crash.
 window-crash: $(BUILD)/tests/window/crash $(BUILD)/lopix-web
 	mkdir -p build/crash
