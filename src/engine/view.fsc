@@ -303,12 +303,12 @@ fn state(e: *engine.Engine, v: *engine.View, rd: *wire.Reader, s: *const t.ViewS
     v.site_len = 0
     if site.len > 0 && site.len <= 256 { mem_copy_bytes(&v.site[0],site.ptr,site.len); v.site_len = site.len }
     let address = text.sum(1,s.displayed_url.text)
+    let title = text.sum(1,s.title)
+    if address != v.address || title != v.title { p.safety = safety(e,v,s.displayed_url.text,s.title) }
     if address != v.address {
         v.address = address
-        p.safety = safety(s.displayed_url.text)
         engine.tell(e,v,ev.Change.Address,text.tidy(rd.room,s.displayed_url.text,text.LONG))
     }
-    let title = text.sum(1,s.title)
     if title != v.title { v.title = title; engine.tell(e,v,ev.Change.Title,text.tidy(rd.room,s.title,text.SHORT)) }
     let none = ""[..]
     if sites.learn(v,s) { engine.tell(e,v,ev.Change.Grants,text.origin(rd.room,&s.permission_origin.value)) }
@@ -323,11 +323,36 @@ fn state(e: *engine.Engine, v: *engine.View, rd: *wire.Reader, s: *const t.ViewS
     if p.typing != old.typing || p.secret != old.secret || p.caret.x != old.caret.x || p.caret.y != old.caret.y || p.caret.height != old.caret.height { engine.tell(e,v,ev.Change.Typing,none) }
 }
 fn rect(x: i32, y: i32, width: i32, height: i32) -> ev.Rect { return ev.Rect { x:x,y:y,width:width,height:height } }
-fn safety(s: []const u8) -> ev.Safety {
-    if text.starts(s,"https:"[..]) { return ev.Safety.Safe }
-    if text.starts(s,"about:certificate"[..]) { return ev.Safety.Broken }
+// The messages say nothing about certificates, but two things show it. A page that could not be loaded keeps
+// its address and has this title. And where a person is asked, `about:certificate` follows the address: who
+// then sees the website has accepted. That holds until the engine ends, so it is kept as long. A website can
+// use the title, too, but only against itself.
+const NOT_SECURE = "Can\xe2\x80\x99t connect securely to "
+fn safety(e: *engine.Engine, v: *engine.View, s: []const u8, title: []const u8) -> ev.Safety {
+    if text.starts(s,"https:"[..]) {
+        v.secure = website(s,v.page.private)
+        if text.starts(title,NOT_SECURE[..str_len(NOT_SECURE)]) { return ev.Safety.Broken }
+        for d in e.doubts { if d == v.secure { return ev.Safety.Doubted } }
+        return ev.Safety.Safe
+    }
+    if text.starts(s,"about:certificate"[..]) {
+        var known = v.secure == 0
+        for d in e.doubts { if d == v.secure { known = true } }
+        if !known { e.doubts[e.doubted%engine.DOUBTS] = v.secure; e.doubted += 1 }
+        return ev.Safety.Broken
+    }
     if text.starts(s,"about:"[..]) || text.starts(s,"file:"[..]) || text.starts(s,"data:"[..]) { return ev.Safety.Local }
     return ev.Safety.Open
+}
+// Private windows accept for themselves.
+fn website(s: []const u8, private: bool) -> u64 {
+    var from: i64 = 6
+    while from < s.len && s[from] == '/' { from += 1 }
+    var end = from
+    while end < s.len && s[end] != '/' && s[end] != '?' && s[end] != '#' { if s[end] == '@' { from = end+1 }; end += 1 }
+    var start: u64 = 2
+    if private { start = 3 }
+    return text.sum(start,s[from..end])
 }
 fn on_commit(to: *void, rd: *wire.Reader, m: *const from_hub.ViewTopLevelNavigationCommit) {
     let e = to as *engine.Engine
