@@ -15,6 +15,9 @@ extern "libX11.so.6" fn XOpenDisplay(name: *const u8) -> *void
 extern "libX11.so.6" fn XSync(d: *void, discard: i32) -> i32
 extern "libX11.so.6" fn XKeysymToKeycode(d: *void, sym: u64) -> u8
 extern "libX11.so.6" fn XTranslateCoordinates(d: *void, from: u64, to: u64, x: i32, y: i32, left: *i32, top: *i32, child: *u64) -> i32
+extern "libX11.so.6" fn XGetImage(d: *void, id: u64, x: i32, y: i32, w: u32, h: u32, planes: u64, format: i32) -> *void
+extern "libX11.so.6" fn XGetPixel(image: *void, x: i32, y: i32) -> u64
+extern "libX11.so.6" fn XDestroyImage(image: *void) -> i32
 extern "libXtst.so.6" fn XTestFakeKeyEvent(d: *void, code: u32, pressed: i32, delay: u64) -> i32
 extern "libXtst.so.6" fn XTestFakeButtonEvent(d: *void, button: u32, pressed: i32, delay: u64) -> i32
 extern "libXtst.so.6" fn XTestFakeMotionEvent(d: *void, screen: i32, x: i32, y: i32, delay: u64) -> i32
@@ -179,6 +182,14 @@ fn ended(p: *Process) -> bool {
         os_sleep_ms(10)
     }
     return false
+}
+// The colour at this place of the screen, 0xRRGGBB, or -1.
+fn dot(px: i64, py: i64) -> i64 {
+    let i = XGetImage(keys,d.screen.root as u64,px as i32,py as i32,1,1,0xffffff,2)
+    if i == null { return -1 }
+    let c = XGetPixel(i,0,0)&0xffffff
+    XDestroyImage(i)
+    return c as i64
 }
 // As the session of Lopix tells its look.
 fn publish(text: *const u8) { prop.put8(&d,d.screen.root,prop.atom(&d,"_LOPIX_APP_THEME"[..]),prop.atom(&d,"UTF8_STRING"[..]),text[..str_len(text)]) }

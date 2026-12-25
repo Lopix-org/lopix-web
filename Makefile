@@ -27,7 +27,7 @@ ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind 
 	--ro-bind $(abspath $(BUILD)) /suite
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-crash window-look site-window
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-crash window-extensions window-look site-window
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
@@ -165,6 +165,11 @@ WITH_CARD = $(if $(RENDER),--dev-bind $(RENDER) $(RENDER))
 window: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 	mkdir -p build/window
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) $(WITH_CARD) --bind $(abspath build/window) /output /usr/bin/timeout -k 3 100 /suite/tests/window/live
+# Extensions in the window with the real engine and signed ones. The store is played. Pictures are
+window-extensions: $(BUILD)/tests/engine/extended $(BUILD)/tests/store/played $(BUILD)/lopix-web $(EXTENSIONS)/.ready
+	mkdir -p build/extended
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --ro-bind $(abspath $(EXTENSIONS)) /extensions --ro-bind $(abspath tests) /tests \
+		--setenv LOPIX_WEB_FETCH /suite/tests/store/played --bind $(abspath build/extended) /output /usr/bin/timeout -k 3 100 /suite/tests/engine/extended
 # What happens when a page, the engine and the browser itself are killed. Pictures are in build/crash.
 window-crash: $(BUILD)/tests/window/crash $(BUILD)/lopix-web
 	mkdir -p build/crash

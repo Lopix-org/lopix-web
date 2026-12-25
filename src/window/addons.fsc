@@ -301,9 +301,10 @@ fn engine_ended(s: *browser.Seat) {
 
 // ---- What a person wants ----
 
-fn add(b: *browser.Browser, key: []const u8) {
+// `name` is for what we say when it fails, "" when it is not known.
+fn add(b: *browser.Browser, key: []const u8, name: []const u8) {
     let a = &b.addons
-    if a.on { let _ = queue.install(&a.queue,key,browser.now()) }
+    if a.on { queue.call(&a.queue,queue.install(&a.queue,key,browser.now()),name) }
     round(b)
 }
 fn add_file(b: *browser.Browser, path: []const u8) {
@@ -405,7 +406,7 @@ fn press(f: *browser.Frame, a: *const kit.Action) {
         Id.Look,Id.PageLook => { buttons.look(f,a.row) }
         Id.Manage,Id.PageManage => { kit.close_panel(f.w); if a.row == 1 { page_store.show(f,page_store.Chip.Installed) } else { manage(f) } }
         Id.ToStore => { kit.close_panel(f.w); page_store.show(f,page_store.Chip.Recommended) }
-        Id.OfPage => { add(f.of,of_page(f)) }
+        Id.OfPage => { add(f.of,of_page(f),""[..]) }
         Id.Yes,Id.No,Id.Remove => { install.press(f,a.id) }
         Id.FileButton => { let ask = kit.FileAsk { title:"Install an extension from a file" }; let _ = kit.open_file(f.w,Id.File as i64,&ask) }
         Id.Updates,Id.UpdateAll,Id.Site => { page_installed.press(f,a.id,a.row) }
