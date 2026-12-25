@@ -1,0 +1,158 @@
+// The order of the buttons, what the page Customize offers, and its Undo.
+import std.mem
+import data.check as check
+import data.choices as choices
+import data.json as json
+import data.layout as layout
+import data.room as room
+import data.settings as settings
+import data.store as store
+import sandbox
+
+fn all(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+fn is(l: *const layout.Layout, want: *const u8, what: *const u8) {
+    var b: room.Bytes
+    defer room.drop(&b)
+    layout.save(l,&b,""[..])
+    var got: room.Bytes
+    defer room.drop(&got)
+    // Without the quotes and line breaks it is easier to read here.
+    for c in room.all(&b) { if c != '"' && c != '\n' { room.add_byte(&got,c) } }
+    check.same(room.all(&got),want,what)
+}
+fn read(l: *layout.Layout, text: *const u8) {
+    var r: room.Room
+    defer room.empty(&r)
+    layout.load(l,json.read(&r,all(text)))
+}
+fn order() {
+    var l: layout.Layout
+    var none: [layout.MOST]bool
+    layout.usual(&l)
+    is(&l,"{left:[tabs,back,forward,reload],right:[extensions,downloads,menu],foot:[],unused:[home,history,bookmarks,find,zoom,picture,private,settings]}","at first")
+    let menu = layout.of_own(&l,layout.Own.Menu)
+    check.ok(layout.move(&l,menu,layout.Place.Unused,-1) < 0 && layout.move(&l,menu,layout.Place.Foot,-1) < 0,"the menu stays in the bar")
+    check.ok(layout.move(&l,layout.of_own(&l,layout.Own.Home),layout.Place.Left,layout.of_own(&l,layout.Own.Back)) >= 0,"box to bar")
+    check.ok(layout.move(&l,layout.of_own(&l,layout.Own.Reload),layout.Place.Foot,-1) >= 0,"bar to foot")
+    check.ok(layout.move(&l,layout.of_own(&l,layout.Own.Downloads),layout.Place.Unused,-1) >= 0,"bar to box")
+    is(&l,"{left:[tabs,home,back,forward],right:[extensions,menu],foot:[reload],unused:[history,bookmarks,find,zoom,picture,private,settings,downloads]}","after three moves")
+    let home = layout.of_own(&l,layout.Own.Home)
+    check.ok(layout.move(&l,home,layout.Place.Left,home) < 0 && layout.move(&l,home,layout.Place.Left,layout.of_own(&l,layout.Own.Back)) < 0,"where it stands already is no change")
+    // Steps go over the address and stop at the ends.
+    check.ok(layout.step(&l,layout.of_own(&l,layout.Own.Forward),false,none[..],true) >= 0,"over the address")
+    is(&l,"{left:[tabs,home,back],right:[forward,extensions,menu],foot:[reload],unused:[history,bookmarks,find,zoom,picture,private,settings,downloads]}","to the start of the other side")
+    check.ok(layout.step(&l,layout.of_own(&l,layout.Own.Forward),true,none[..],true) >= 0,"and back")
+    check.ok(layout.step(&l,layout.of_own(&l,layout.Own.Tabs),true,none[..],false) < 0 && layout.step(&l,layout.of_own(&l,layout.Own.Menu),false,none[..],false) < 0
+        && layout.step(&l,layout.of_own(&l,layout.Own.Reload),true,none[..],false) < 0 && layout.step(&l,layout.of_own(&l,layout.Own.Find),true,none[..],false) < 0,"not beyond the ends")
+    let _ = layout.step(&l,layout.of_own(&l,layout.Own.Tabs),false,none[..],true)
+    is(&l,"{left:[home,tabs,back,forward],right:[extensions,menu],foot:[reload],unused:[history,bookmarks,find,zoom,picture,private,settings,downloads]}","one to the end")
+}
+fn extensions() {
+    var l: layout.Layout
+    layout.usual(&l)
+    check.ok(layout.learn(&l,"a"[..],true) && layout.learn(&l,"b"[..],true) && layout.learn(&l,"c"[..],false) && !layout.learn(&l,"a"[..],false),"each is learned once")
+    is(&l,"{left:[tabs,back,forward,reload],right:[extension:a,extension:b,extensions,downloads,menu],foot:[],unused:[home,history,bookmarks,find,zoom,picture,private,settings,extension:c]}","in their order")
+    // One that is away does not count as a neighbour, and keeps its place.
+    var away: [layout.MOST]bool
+    away[layout.of_extension(&l,"b"[..])] = true
+    let _ = layout.step(&l,layout.of_own(&l,layout.Own.Extensions),true,away[..],true)
+    is(&l,"{left:[tabs,back,forward,reload],right:[extensions,extension:a,extension:b,downloads,menu],foot:[],unused:[home,history,bookmarks,find,zoom,picture,private,settings,extension:c]}","over one that is away")
+}
+fn gaps() {
+    var l: layout.Layout
+    layout.usual(&l)
+    for i in 0..2 { check.ok(layout.move(&l,layout.of_own(&l,layout.Own.Gap),layout.Place.Foot,-1) >= 0 || i == 1,"a gap") }
+    var in_box: i64
+    for &i in l.items[..l.count] { if layout.is(i,layout.Own.Gap) && i.place == layout.Place.Unused { in_box += 1 } }
+    check.ok(in_box == 1,"one is always left in the box")
+    let count = l.count
+    for i in 0..l.count { if l.items[i].place == layout.Place.Foot { let _ = layout.move(&l,i,layout.Place.Unused,-1); break } }
+    check.ok(l.count == count-1,"one that comes back is gone")
+}
+fn files() {
+    var l: layout.Layout
+    // Unknown names stay, doubles and what may not be there go, and new ones wait in the box.
+    read(&l,"{\"left\":[\"back\",\"later\",\"back\",7,\"gap\",\"gap\"],\"foot\":[\"menu\",\"extension:x\",\"home\"],\"right\":\"no\",\"unused\":[\"gap\",\"tabs\"]}")
+    is(&l,"{left:[back,later,gap,gap],right:[menu],foot:[extension:x,home],unused:[tabs,forward,reload,extensions,downloads,history,bookmarks,find,zoom,picture,private,settings]}","a damaged file")
+    check.ok(l.items[layout.find(&l,"later"[..])].own == -1 && layout.extension(&l.items[layout.find(&l,"later"[..])]).len == 0,"an unknown one is nothing to show")
+    var junk: room.Bytes
+    defer room.drop(&junk)
+    room.add(&junk,"{\"left\":["[..])
+    for i in 0..400 { if i > 0 { room.add_byte(&junk,',') }; room.add(&junk,"\"extension:"[..]); room.add_number(&junk,i); room.add_byte(&junk,'"') }
+    room.add(&junk,"]}"[..])
+    var r: room.Room
+    defer room.empty(&r)
+    layout.load(&l,json.read(&r,room.all(&junk)))
+    check.ok(l.count <= layout.MOST && layout.of_own(&l,layout.Own.Menu) >= 0 && layout.of_own(&l,layout.Own.Gap) >= 0,"too many leave room for ours")
+}
+fn narrow() {
+    var l: layout.Layout
+    layout.usual(&l)
+    let _ = layout.learn(&l,"a"[..],true)
+    let _ = layout.learn(&l,"b"[..],true)
+    let _ = layout.move(&l,layout.of_own(&l,layout.Own.Find),layout.Place.Left,-1)
+    var h: [layout.MOST]bool
+    layout.fit(&l,false,10*layout.STEP,1,h[..])
+    for x in h { check.ok(!x,"all have room") }
+    layout.fit(&l,false,9*layout.STEP,1,h[..])
+    check.ok(h[layout.of_extension(&l,"b"[..])] && !h[layout.of_extension(&l,"a"[..])],"the last extension goes first")
+    layout.fit(&l,false,layout.STEP,1,h[..])
+    check.ok(h[layout.of_extension(&l,"a"[..])] && !h[layout.of_own(&l,layout.Own.Find)],"but only extensions")
+    layout.fit(&l,false,7*layout.STEP,3,h[..])
+    check.ok(h[layout.of_own(&l,layout.Own.Find)] && !h[layout.of_own(&l,layout.Own.Tabs)],"then what was added")
+    layout.fit(&l,false,0,3,h[..])
+    check.ok(h[layout.of_own(&l,layout.Own.Tabs)] && !h[layout.of_own(&l,layout.Own.Menu)],"the menu stays")
+}
+fn looks() {
+    for i in 0..choices.COUNT {
+        let c = choices.choice(i)
+        for k in 0..choices.many(&c) { check.ok(c.values[choices.value_at(&c,k)][0] != 0,"a value with a name") }
+        check.ok((choices.many(&c) == 0) == (c.key == settings.Key.TabsSide || c.key == settings.Key.RowHeight),"rows that would do nothing do not show")
+    }
+    let tabs = choices.choice(1)
+    check.ok(choices.many(&tabs) == 2 && choices.value_at(&tabs,1) == choices.HIDDEN && choices.value_at(&tabs,2) < 0,"tabs are full or hidden")
+}
+fn undo() {
+    var s: settings.Settings
+    check.write("settings.json"[..],"{\"format\":1,\"bookmarks_bar\":false,\"row_height\":2,\"tabs\":1,\"tabs_side\":1}"[..])
+    check.ok(settings.open(&s,check.HOME[..]) == store.State.Good && settings.number(&s,settings.Key.BookmarksBar) == choices.NEVER,"the switch of before means never")
+    check.ok(settings.number(&s,settings.Key.RowHeight) == 2 && settings.number(&s,settings.Key.TabsSide) == 1 && !choices.hidden(&s),"values for later are kept")
+    var past: choices.Past
+    var was: choices.Before
+    for i in 0..choices.STEPS+3 {
+        choices.note(&s,&was)
+        was.space = i as u64
+        choices.push(&past,&was)
+        settings.set_number(&s,settings.Key.Animations,i%2)
+        if i == choices.STEPS+1 { let _ = layout.move(&s.buttons,layout.of_own(&s.buttons,layout.Own.Home),layout.Place.Foot,-1) }
+    }
+    let _ = settings.save(&s)
+    settings.close(&s)
+    check.ok(settings.open(&s,check.HOME[..]) == store.State.Good && s.buttons.items[layout.of_own(&s.buttons,layout.Own.Home)].place == layout.Place.Foot,"the order is saved")
+    check.ok(settings.number(&s,settings.Key.BookmarksBar) == choices.NEVER,"and the bar in its new form")
+    choices.note(&s,&was)
+    choices.push(&past,&was)
+    choices.usual(&s)
+    check.ok(choices.marks_show(&s,false) && choices.motion(&s) == 100 && s.buttons.items[layout.of_own(&s.buttons,layout.Own.Home)].place == layout.Place.Unused,"defaults")
+    check.ok(choices.pop(&past,&s,&was) && s.buttons.items[layout.of_own(&s.buttons,layout.Own.Home)].place == layout.Place.Foot && !choices.marks_show(&s,true),"which can be undone")
+    let _ = choices.pop(&past,&s,&was)
+    check.ok(was.space == choices.STEPS as u64+2 && settings.number(&s,settings.Key.Animations) == 1,"one after the other")
+    let _ = choices.pop(&past,&s,&was)
+    check.ok(s.buttons.items[layout.of_own(&s.buttons,layout.Own.Home)].place == layout.Place.Unused,"the button goes back into the box")
+    var left: i64
+    while choices.pop(&past,&s,&was) { left += 1 }
+    check.ok(left == choices.STEPS-3,"the oldest are forgotten")
+    settings.close(&s)
+}
+fn main() -> i64 {
+    sandbox.only()
+    check.ok(store.folder(check.HOME[..]),"folder")
+    order()
+    extensions()
+    gaps()
+    files()
+    narrow()
+    looks()
+    undo()
+    return check.end()
+}

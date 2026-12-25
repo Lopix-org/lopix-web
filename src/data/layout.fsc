@@ -1,0 +1,250 @@
+// Which button stands where: left and right of the address, at the foot of the tabs, or in the box
+// of unused ones. One order for all windows, with the extensions in it. Without a window.
+import std.mem
+import data.json as json
+import data.letters as letters
+import data.room as room
+
+enum Place { Left, Right, Foot, Unused }
+const PLACES = 4
+const MOST = 160
+const NAME = 160
+// In front of the name of an extension.
+const EXTENSION = "extension:"
+// Units of the window that one takes.
+const STEP = 36
+const GAP_WIDE = 18
+
+// Our own ones. The name never changes, because the file has it. A new one is a line here.
+enum Own { Tabs, Back, Forward, Reload, Extensions, Downloads, Menu, Home, History, Bookmarks, Find, Zoom, Picture, Private, Settings, Gap }
+const OWN = 16
+struct Known { name: *const u8, place: Place }
+fn known(o: Own) -> Known {
+    match o {
+        Own.Tabs => { return Known { name:"tabs",place:Place.Left } }
+        Own.Back => { return Known { name:"back",place:Place.Left } }
+        Own.Forward => { return Known { name:"forward",place:Place.Left } }
+        Own.Reload => { return Known { name:"reload",place:Place.Left } }
+        Own.Extensions => { return Known { name:"extensions",place:Place.Right } }
+        Own.Downloads => { return Known { name:"downloads",place:Place.Right } }
+        // The only way to everything else, so it stays in the bar.
+        Own.Menu => { return Known { name:"menu",place:Place.Right } }
+        Own.Home => { return Known { name:"home",place:Place.Unused } }
+        Own.History => { return Known { name:"history",place:Place.Unused } }
+        Own.Bookmarks => { return Known { name:"bookmarks",place:Place.Unused } }
+        Own.Find => { return Known { name:"find",place:Place.Unused } }
+        Own.Zoom => { return Known { name:"zoom",place:Place.Unused } }
+        Own.Picture => { return Known { name:"picture",place:Place.Unused } }
+        Own.Private => { return Known { name:"private",place:Place.Unused } }
+        Own.Settings => { return Known { name:"settings",place:Place.Unused } }
+        // As many as a person wants. The one in the box is never used up.
+        Own.Gap => { return Known { name:"gap",place:Place.Unused } }
+    }
+}
+
+// `own` is -1 for an extension and for a name of a newer version, which stays in the file.
+struct Item { place: Place, own: i64, len: i64, text: [NAME]u8 }
+// The order inside of a place is that of the list.
+struct Layout { items: [MOST]Item, count: i64 }
+
+fn all(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+fn name_of(i: *const Item) -> []const u8 { return i.text[..i.len] }
+fn is(i: *const Item, o: Own) -> bool { return i.own == o as i64 }
+// The extension of this button. Empty for others.
+fn extension(i: *const Item) -> []const u8 {
+    let s = name_of(i)
+    let head = all(EXTENSION)
+    if i.own >= 0 || !room.starts(s,head) { return ""[..] }
+    return s[head.len..]
+}
+fn find(l: *const Layout, name: []const u8) -> i64 {
+    for i in 0..l.count { if room.same(name_of(&l.items[i]),name) { return i } }
+    return -1
+}
+fn of_own(l: *const Layout, o: Own) -> i64 { return find(l,all(known(o).name)) }
+fn of_extension(l: *const Layout, id: []const u8) -> i64 {
+    for i in 0..l.count { if id.len > 0 && room.same(extension(&l.items[i]),id) { return i } }
+    return -1
+}
+fn may_stand(i: *const Item, to: Place) -> bool { return !is(i,Own.Menu) || to == Place.Left || to == Place.Right }
+
+// ---- Changing ----
+
+// At the end, or -1 without room.
+fn add(l: *Layout, name: []const u8, to: Place) -> i64 {
+    if l.count == MOST || name.len == 0 || name.len > NAME || !letters.valid(name) { return -1 }
+    let i = &l.items[l.count]
+    *i = Item { place:to,own:-1,len:name.len }
+    mem_copy_bytes(&i.text[0],name.ptr,name.len)
+    for o in 0..OWN { if room.same(name,all(known(o as Own).name)) { i.own = o } }
+    l.count += 1
+    return l.count-1
+}
+fn drop(l: *Layout, at: i64) {
+    for k in at..l.count-1 { l.items[k] = l.items[k+1] }
+    l.count -= 1
+}
+// Before that item, or at the end of the place with -1. Returns where it is now, or -1 when it may
+// not go there or nothing would change.
+fn move(l: *Layout, at: i64, to: Place, before: i64) -> i64 {
+    if at < 0 || at >= l.count || before >= l.count || !may_stand(&l.items[at],to) { return -1 }
+    let was = l.items[at]
+    if was.place == Place.Unused && to == Place.Unused { return -1 }
+    if is(&was,Own.Gap) && to == Place.Unused {
+        drop(l,at)
+        return of_own(l,Own.Gap)
+    }
+    if is(&was,Own.Gap) && was.place == Place.Unused {
+        if l.count == MOST { return -1 }
+        l.items[l.count] = was
+        l.count += 1
+        return put(l,l.count-1,to,before)
+    }
+    if before == at || (was.place == to && next_in(l,at) == before) { return -1 }
+    return put(l,at,to,before)
+}
+fn put(l: *Layout, at: i64, to: Place, before: i64) -> i64 {
+    var one = l.items[at]
+    one.place = to
+    drop(l,at)
+    var goal = l.count
+    if before >= 0 { goal = before; if before > at { goal -= 1 } }
+    for k in goal..l.count rev { l.items[k+1] = l.items[k] }
+    l.items[goal] = one
+    l.count += 1
+    return goal
+}
+fn next_in(l: *const Layout, at: i64) -> i64 {
+    for k in at+1..l.count { if l.items[k].place == l.items[at].place { return k } }
+    return -1
+}
+// One place toward the start or the end among those that are there. `away` are the others. From one
+// side of the address it goes on at the other side. Changes nothing with `really` false.
+fn step(l: *Layout, at: i64, back: bool, away: []const bool, really: bool) -> i64 {
+    if at < 0 || at >= l.count { return -1 }
+    let here = l.items[at].place
+    if here == Place.Unused { return -1 }
+    var beside = -1
+    var behind = -1
+    for k in 0..l.count {
+        if k == at || l.items[k].place != here || away[k] { continue }
+        if k < at { beside = k } else if behind < 0 { behind = k }
+    }
+    if back {
+        if beside >= 0 { return moved(l,at,here,beside,really) }
+        if here == Place.Right { return moved(l,at,Place.Left,-1,really) }
+        return -1
+    }
+    if behind >= 0 { return moved(l,at,here,next_in(l,behind),really) }
+    if here != Place.Left { return -1 }
+    for k in 0..l.count { if l.items[k].place == Place.Right { return moved(l,at,Place.Right,k,really) } }
+    return moved(l,at,Place.Right,-1,really)
+}
+fn moved(l: *Layout, at: i64, to: Place, before: i64, really: bool) -> i64 {
+    if really { return move(l,at,to,before) }
+    return at
+}
+// An extension that nobody has placed yet stands before the button of all extensions, or in the box.
+// One that comes back finds its old place.
+fn learn(l: *Layout, id: []const u8, shown: bool) -> bool {
+    if id.len == 0 || of_extension(l,id) >= 0 { return false }
+    var name: [NAME]u8
+    let head = all(EXTENSION)
+    if head.len+id.len > NAME { return false }
+    mem_copy_bytes(&name[0],head.ptr,head.len)
+    mem_copy_bytes(&name[head.len],id.ptr,id.len)
+    let at = add(l,name[..head.len+id.len],Place.Unused)
+    if at < 0 { return false }
+    if shown { show(l,at) }
+    return true
+}
+// From the box to where extensions usually stand.
+fn show(l: *Layout, at: i64) {
+    let lead = of_own(l,Own.Extensions)
+    if lead >= 0 && l.items[lead].place != Place.Unused { let _ = move(l,at,l.items[lead].place,lead); return }
+    let menu = of_own(l,Own.Menu)
+    if menu >= 0 { let _ = move(l,at,l.items[menu].place,menu) }
+}
+fn usual(l: *Layout) {
+    *l = Layout { count:0 }
+    for i in 0..OWN { let k = known(i as Own); let _ = add(l,all(k.name),k.place) }
+}
+fn same(a: *const Layout, b: *const Layout) -> bool {
+    if a.count != b.count { return false }
+    for i in 0..a.count { if a.items[i].place != b.items[i].place || !room.same(name_of(&a.items[i]),name_of(&b.items[i])) { return false } }
+    return true
+}
+
+// ---- A narrow window ----
+
+// Hides the least important ones until the rest has room: gaps, then extensions, which are in their
+// list too, then what a person added, and the usual ones last. Never the menu.
+fn rank(i: *const Item) -> i64 {
+    if is(i,Own.Gap) { return 0 }
+    if i.own < 0 { return 1 }
+    if is(i,Own.Menu) { return 4 }
+    if known(i.own as Own).place == Place.Unused { return 2 }
+    return 3
+}
+fn wide(i: *const Item) -> i64 { if is(i,Own.Gap) { return GAP_WIDE }; return STEP }
+// `hidden` comes with those that are not there at all. `most` is the last rank that may go.
+fn fit(l: *const Layout, foot: bool, space: i64, most: i64, hidden: []bool) {
+    loop {
+        var need: i64
+        var worst = -1
+        for i in 0..l.count {
+            let x = &l.items[i]
+            if hidden[i] || x.place == Place.Unused || (x.place == Place.Foot) != foot { continue }
+            need += wide(x)
+            if rank(x) <= most && (worst < 0 || rank(x) <= rank(&l.items[worst])) { worst = i }
+        }
+        if need <= space || worst < 0 { return }
+        hidden[worst] = true
+    }
+}
+
+// ---- The file ----
+
+fn title(p: Place) -> []const u8 {
+    match p {
+        Place.Left => { return "left"[..] }
+        Place.Right => { return "right"[..] }
+        Place.Foot => { return "foot"[..] }
+        Place.Unused => { return "unused"[..] }
+    }
+}
+fn load(l: *Layout, object: *const json.Node) {
+    usual(l)
+    if object == null || object.kind != json.Kind.Object { return }
+    *l = Layout { count:0 }
+    for p in 0..PLACES {
+        let to = p as Place
+        var count: i64
+        var n = json.list(object,title(to),&count)
+        while n != null {
+            let gap = room.same(n.text,all(known(Own.Gap).name))
+            if n.kind == json.Kind.Text && (!gap || to != Place.Unused) && (gap || find(l,n.text) < 0) && l.count < MOST-OWN {
+                let at = add(l,n.text,to)
+                if at >= 0 && !may_stand(&l.items[at],to) { l.count -= 1 }
+            }
+            n = n.next
+        }
+    }
+    // What is new since the file was written waits in the box.
+    for i in 0..OWN {
+        let k = known(i as Own)
+        if i == Own.Menu as i64 { if of_own(l,Own.Menu) < 0 { let _ = add(l,all(k.name),Place.Right) } }
+        else if i == Own.Gap as i64 || of_own(l,i as Own) < 0 { let _ = add(l,all(k.name),Place.Unused) }
+    }
+}
+fn save(l: *const Layout, out: *room.Bytes, name: []const u8) {
+    json.open(out,name,'{')
+    for p in 0..PLACES {
+        json.open(out,title(p as Place),'[')
+        for &i in l.items[..l.count] {
+            if i.place as i64 == p && !(is(i,Own.Gap) && i.place == Place.Unused) { json.put_text(out,""[..],name_of(i)) }
+        }
+        json.close(out,']')
+    }
+    json.close(out,'}')
+}

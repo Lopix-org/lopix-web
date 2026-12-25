@@ -2,6 +2,7 @@
 // A new one is one name in Key and one line in `rule`. What we do not know stays in the file.
 import data.address as address
 import data.json as json
+import data.layout as layout
 import data.letters as letters
 import data.room as room
 import data.shortcuts as shortcuts
@@ -12,13 +13,17 @@ const FILE_LIMIT = 1048576
 const TEXT = 2048
 // An object from the name of a command to its keys, for those that differ from the default.
 const SHORTCUTS = "shortcuts"
+// Which button stands where, see data/layout.
+const BUTTONS = "buttons"
 
 enum Key {
     SearchAddress, SearchSuggestions, NewTabAddress, RestoreSession, BookmarksBar,
     Zoom, AskWhereToSave, DownloadFolder, HistoryDays, LopixSearch, LopixHistory,
     PrivacySignal,
+    // The page Customize. What their numbers mean: data/choices.
+    RoundedPage, Animations, Tabs, TabsSide, RowHeight,
 }
-const COUNT = 12
+const COUNT = 17
 // Flags are numbers from 0 to 1 here and true or false in the file.
 struct Rule { name: *const u8, kind: json.Kind, number: i64, least: i64, most: i64, text: *const u8 }
 fn rule(k: Key) -> Rule {
@@ -29,7 +34,12 @@ fn rule(k: Key) -> Rule {
         // Empty is our own new tab page.
         Key.NewTabAddress => { return Rule { name:"new_tab_address",kind:json.Kind.Text,text:"" } }
         Key.RestoreSession => { return Rule { name:"restore_session",kind:json.Kind.Flag,number:1,most:1,text:"" } }
-        Key.BookmarksBar => { return Rule { name:"bookmarks_bar",kind:json.Kind.Flag,number:1,most:1,text:"" } }
+        Key.BookmarksBar => { return Rule { name:"bookmarks_bar",kind:json.Kind.Number,most:2,text:"" } }
+        Key.RoundedPage => { return Rule { name:"rounded_page",kind:json.Kind.Flag,number:1,most:1,text:"" } }
+        Key.Animations => { return Rule { name:"animations",kind:json.Kind.Number,number:2,most:2,text:"" } }
+        Key.Tabs => { return Rule { name:"tabs",kind:json.Kind.Number,most:2,text:"" } }
+        Key.TabsSide => { return Rule { name:"tabs_side",kind:json.Kind.Number,most:1,text:"" } }
+        Key.RowHeight => { return Rule { name:"row_height",kind:json.Kind.Number,number:1,most:2,text:"" } }
         Key.Zoom => { return Rule { name:"zoom",kind:json.Kind.Number,number:100,least:25,most:500,text:"" } }
         Key.AskWhereToSave => { return Rule { name:"ask_where_to_save",kind:json.Kind.Flag,most:1,text:"" } }
         // Empty is the desktop's folder for downloads.
@@ -42,12 +52,13 @@ fn rule(k: Key) -> Rule {
         Key.LopixHistory => { return Rule { name:"lopix_history",kind:json.Kind.Flag,most:1,text:"" } }
     }
 }
-struct Settings { file: store.File, room: room.Room, root: *json.Node, numbers: [COUNT]i64, texts: [COUNT]room.Bytes, keys: shortcuts.Table, changed: bool }
+struct Settings { file: store.File, room: room.Room, root: *json.Node, numbers: [COUNT]i64, texts: [COUNT]room.Bytes, keys: shortcuts.Table, buttons: layout.Layout, changed: bool }
 
 // Usable in any case. The state says whether the user should hear about the file.
 fn open(s: *Settings, folder: []const u8) -> store.State {
     *s = Settings { changed:false }
     for i in 0..COUNT { reset(s,i as Key) }
+    layout.usual(&s.buttons)
     s.changed = false
     if !store.file(&s.file,folder,"settings.json"[..],FORMAT,FILE_LIMIT) { return store.State.Failed }
     s.root = store.read(&s.file,&s.room)
@@ -55,6 +66,8 @@ fn open(s: *Settings, folder: []const u8) -> store.State {
         let u = rule(i as Key)
         let name = u.name[..length(u.name)]
         let n = json.get(s.root,name)
+        // It was a switch before: always, or never.
+        if n != null && i == Key.BookmarksBar as i64 && n.kind == json.Kind.Flag { if !n.flag { s.numbers[i] = u.most }; continue }
         // A value of the wrong kind is as good as none.
         if n == null || n.kind != u.kind { continue }
         match n.kind {
@@ -65,6 +78,7 @@ fn open(s: *Settings, folder: []const u8) -> store.State {
         }
     }
     shortcuts.load(&s.keys,json.get(s.root,SHORTCUTS[..]))
+    layout.load(&s.buttons,json.get(s.root,BUTTONS[..]))
     s.changed = false
     return s.file.state
 }
@@ -135,13 +149,14 @@ fn write(s: *const Settings, out: *room.Bytes) {
     }
     let old = json.get(s.root,SHORTCUTS[..])
     if old != null || shortcuts.any(&s.keys) { shortcuts.save(&s.keys,old,out,SHORTCUTS[..]) }
+    layout.save(&s.buttons,out,BUTTONS[..])
     if s.root != null {
         var n = s.root.first
         while n != null { if !known(n.name) { json.put_node(out,n.name,n) }; n = n.next }
     }
 }
 fn known(name: []const u8) -> bool {
-    if room.same(name,"format"[..]) || room.same(name,SHORTCUTS[..]) { return true }
+    if room.same(name,"format"[..]) || room.same(name,SHORTCUTS[..]) || room.same(name,BUTTONS[..]) { return true }
     for i in 0..COUNT { let u = rule(i as Key); if room.same(name,u.name[..length(u.name)]) { return true } }
     return false
 }

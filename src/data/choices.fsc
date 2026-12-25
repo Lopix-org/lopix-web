@@ -1,0 +1,100 @@
+// The looks that the page Customize offers as rows of buttons, and Undo for the whole page.
+// Without a window.
+import std.mem
+import data.layout as layout
+import data.settings as settings
+
+// Values are in the order of their numbers in settings. A value shows as soon as the window can
+// do it: `ready` has one letter for each, "1" or "0". A row with less than two of them does not show.
+struct Choice { key: settings.Key, name: *const u8, note: *const u8, values: [3]*const u8, ready: *const u8 }
+const ALWAYS = 0
+const NEW_TAB = 1
+const NEVER = 2
+const FULL = 0
+const ICONS = 1
+const HIDDEN = 2
+const COUNT = 5
+fn choice(i: i64) -> Choice {
+    match i {
+        0 => { return Choice { key:settings.Key.Animations,name:"Animations",note:"Off, when the desktop reduces motion",values:["Off","Short","Normal"],ready:"111" } }
+        // Waiting for : a narrow list, the other side, and other heights. Set the letters here
+        // and use the numbers in frame.bars and side.place.
+        1 => { return Choice { key:settings.Key.Tabs,name:"Tabs",values:["Full","Icons","Hidden"],ready:"101" } }
+        2 => { return Choice { key:settings.Key.TabsSide,name:"Side of the tabs",values:["Left","Right",""],ready:"00" } }
+        3 => { return Choice { key:settings.Key.RowHeight,name:"Height of rows",values:["Compact","Normal","Large"],ready:"000" } }
+        _ => { return Choice { key:settings.Key.BookmarksBar,name:"Bookmarks bar",values:["Always","New tab","Never"],ready:"111" } }
+    }
+}
+// The number of the value that stands at this place of the row, or -1.
+fn value_at(c: *const Choice, place: i64) -> i64 {
+    var left = place
+    for v in 0..str_len(c.ready) { if c.ready[v] == '1' { if left == 0 { return v }; left -= 1 } }
+    return -1
+}
+fn many(c: *const Choice) -> i64 {
+    var n: i64
+    while value_at(c,n) >= 0 { n += 1 }
+    return n
+}
+// Percent of the usual length, for the kit.
+fn motion(s: *const settings.Settings) -> i64 { return 50*settings.number(s,settings.Key.Animations) }
+// The value of a file for something that this version cannot do yet counts as full.
+fn hidden(s: *const settings.Settings) -> bool { return settings.number(s,settings.Key.Tabs) == HIDDEN }
+fn marks_show(s: *const settings.Settings, empty_tab: bool) -> bool {
+    let v = settings.number(s,settings.Key.BookmarksBar)
+    return v == ALWAYS || (v == NEW_TAB && empty_tab)
+}
+
+// ---- Undo ----
+
+const LOOKS = 6
+fn look(i: i64) -> settings.Key {
+    if i < COUNT { return choice(i).key }
+    return settings.Key.RoundedPage
+}
+// Everything that the page can change. The colour is that of one space, 0 for none.
+struct Before { buttons: layout.Layout, looks: [LOOKS]i64, space: u64, accent: i64, tinted: bool }
+const STEPS = 20
+struct Past { steps: [STEPS]*Before, count: i64 }
+
+fn same(a: *const Before, b: *const Before) -> bool {
+    for i in 0..LOOKS { if a.looks[i] != b.looks[i] { return false } }
+    return a.space == b.space && a.accent == b.accent && a.tinted == b.tinted && layout.same(&a.buttons,&b.buttons)
+}
+fn note(s: *const settings.Settings, out: *Before) {
+    out.buttons = s.buttons
+    for i in 0..LOOKS { out.looks[i] = settings.number(s,look(i)) }
+}
+// Keeps a copy of how it was. The oldest one goes when there are too many.
+fn push(p: *Past, was: *const Before) {
+    let b = heap_alloc(sizeof(Before)) as *Before
+    if b == null { return }
+    *b = *was
+    if p.count == STEPS {
+        heap_free(p.steps[0] as *u8)
+        for i in 0..STEPS-1 { p.steps[i] = p.steps[i+1] }
+        p.count -= 1
+    }
+    p.steps[p.count] = b
+    p.count += 1
+}
+// The last one, and settings are as they were then. The colour is for whoever has the spaces.
+fn pop(p: *Past, s: *settings.Settings, out: *Before) -> bool {
+    if p.count == 0 { return false }
+    p.count -= 1
+    let b = p.steps[p.count]
+    *out = *b
+    heap_free(b as *u8)
+    p.steps[p.count] = null
+    s.buttons = out.buttons
+    for i in 0..LOOKS { settings.set_number(s,look(i),out.looks[i]) }
+    return true
+}
+fn forget(p: *Past) { for i in 0..p.count { heap_free(p.steps[i] as *u8) }; *p = Past { count:0 } }
+fn usual(s: *settings.Settings) {
+    let old = s.buttons
+    layout.usual(&s.buttons)
+    // Extensions are still there, beside the address as after an install.
+    for &i in old.items[..old.count] { let id = layout.extension(i); if id.len > 0 { let _ = layout.learn(&s.buttons,id,true) } }
+    for i in 0..LOOKS { settings.reset(s,look(i)) }
+}
