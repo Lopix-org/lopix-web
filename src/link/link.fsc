@@ -13,6 +13,7 @@ const BUFFER = 262144
 const FILES = 512
 // Work for one round of the window, so that a busy page cannot hold it up.
 const ROUND = 256
+const NESTED = 8
 
 struct Link {
     socket: i64, pid: i64, out: wire.Writer,
@@ -20,10 +21,12 @@ struct Link {
     heard: from_hub.Heard, to: *void,
     // Why the connection ended, for the log. Null while it is there.
     broken: *const u8,
-    // The answer that `ask` waits for goes here.
-    wanted: i32, answer: fn(*void, *wire.Reader) -> bool, answer_to: *void, answered: bool,
+    // What `ask` waits for, the oldest question first.
+    asked: [NESTED]Question, asking: i64,
     trace: bool, unheard: i64, damaged: i64,
 }
+// A function that hears a message may ask too, so one question can wait inside another.
+struct Question { number: i32, read: fn(*void, *wire.Reader) -> bool, to: *void, done: bool, good: bool }
 struct Vector { data: *u8, len: i64 }
 struct Packet { address: *u8, address_len: u32, vector: *Vector, count: i64, control: *u8, control_len: i64, flags: u32 }
 struct Poll { fd: i32, events: i16, back: i16 }
@@ -38,7 +41,8 @@ fn open(l: *Link, theirs: *i64) -> bool {
     l.into = wire.grab(BUFFER)
     l.trace = env_has("LOPIX_WEB_TRACE")
     l.broken = null
-    return l.into != null
+    if l.into == null { os_close(l.socket); os_close(*theirs); l.socket = 0; return false }
+    return true
 }
 fn close(l: *Link) {
     if l.socket > 0 { os_close(l.socket) }
@@ -59,13 +63,13 @@ fn flush(l: *Link) -> bool {
     while w.first < w.len && l.broken == null {
         let f = w.frames+w.first
         var vector = Vector { data:f.data+f.sent,len:f.len-f.sent }
-        var control: [64]u8
+        var control: [16+wire.FILES_OUT*4]u8
         var p = Packet { vector:&vector,count:1 }
         if f.count > 0 {
             let size = 16+f.count*4
             let head = [size as u32,0u32,1u32,1u32] // SOL_SOCKET, SCM_RIGHTS
             mem_copy_bytes(&control[0],(&head[0]) as *const u8,16)
-            for i in 0..f.count { let v = f.files[i] as i32; mem_copy_bytes(&control[16+i*4],(&v) as *const u8,4) }
+            mem_copy_bytes(&control[16],f.data+f.len,f.count*4)
             p.control = &control[0]
             p.control_len = (size+7) & ~7
         }
@@ -74,8 +78,7 @@ fn flush(l: *Link) -> bool {
         if n == -11 { return false }
         if n < 0 { fail(l,"the engine does not listen any more"); return true }
         // They went with the first byte.
-        for i in 0..f.count { os_close(f.files[i]) }
-        f.count = 0
+        wire.close_files(f)
         f.sent += n
         if f.sent == f.len { heap_free(f.data); w.first += 1 }
     }
@@ -166,10 +169,14 @@ fn hand_over(l: *Link, data: []const u8, files: []i64, room: *wire.Room) {
     let number = wire.get[i32](&rd)
     if side == to_hub.SIDE {
         if l.trace { note("answer",to_hub.name_of(number),data.len) }
-        if number == l.wanted && l.answer != null {
-            l.wanted = 0
-            l.answered = l.answer(l.answer_to,&rd)
-            if !l.answered { fail(l,"an answer of the engine is not what we expect") }
+        // Answers come in the order of the questions, so the oldest one gets it.
+        for i in 0..l.asking {
+            let q = &l.asked[i]
+            if q.number != number || q.done { continue }
+            q.done = true
+            q.good = q.read(q.to,&rd)
+            if !q.good { fail(l,"an answer of the engine is not what we expect") }
+            break
         }
         return
     }
@@ -207,20 +214,20 @@ fn receive(l: *Link) -> bool {
 // Sends what waits and hands over messages until the answer is there. Only for the start
 // and for a new view.
 fn ask(l: *Link, number: i32, read: fn(*void, *wire.Reader) -> bool, to: *void, patience_ms: i64) -> bool {
-    l.wanted = number
-    l.answer = read
-    l.answer_to = to
-    l.answered = false
+    if l.asking == NESTED { fail(l,"too many questions inside each other"); return false }
+    let q = &l.asked[l.asking]
+    *q = Question { number:number,read:read,to:to }
+    l.asking += 1
     let end = os_clock_ns()+patience_ms*1000000
-    while l.wanted == number && l.broken == null {
+    while !q.done && l.broken == null {
         let sent = flush(l)
-        if receive(l) || l.wanted != number { continue }
+        if receive(l) || q.done { continue }
         let left = (end-os_clock_ns())/1000000
-        if left <= 0 { l.wanted = 0; fail(l,"the engine does not answer"); break }
+        if left <= 0 { fail(l,"the engine does not answer"); break }
         wait(l,sent,left)
     }
-    l.answer = null
-    return l.answered
+    l.asking -= 1
+    return q.good
 }
 fn wait(l: *Link, sent: bool, ms: i64) {
     var p = Poll { fd:l.socket as i32,events:1 }
