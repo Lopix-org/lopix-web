@@ -1,0 +1,293 @@
+// An empty tab: the websites that are used most and what was closed a moment ago. At the very
+// first start it says welcome. Private windows and tabs without any past have the text in own.
+// Its controls have the numbers below those of the first page of ours, see own_pages.
+import std.math
+import std.mem
+import core.edit as edit
+import core.model as model
+import core.text as words
+import data.history as history
+import data.room as room
+import lopix.access.bridge as at
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.draw.text as drawn
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.theme.roles
+import lopix.ui.commands as strip
+import lopix.ui.layout
+import lopix.ui.menu as items
+import lopix.ui.paint
+import lopix.ui.state
+import window.browser as browser
+import window.frame as frame
+import window.icons as pictures
+import window.own as own
+import window.own_pages as own_pages
+import window.page_bookmarks as page_bookmarks
+import window.page_history as page_history
+import window.top as top
+import window.worker as worker
+
+enum Id { Card = 2001, Closed = 2011, Scroll = 2020, Entry, Welcome = 2030, Import, Extensions, Open }
+enum Entry { Open = 1, Copy, Forget }
+const CARDS = 8
+const CLOSED = 4
+const WIDE = 748
+const HIGH = 108
+const GAP = 10
+const PICTURE = 40
+const ROW = 40
+const HEAD = 30
+
+// The same for all windows. `job` holds the texts, null until the worker has answered once.
+struct State { job: *worker.Job, asked: bool, again: bool, answered: bool, welcome: u64 }
+// What was closed, newest first: the number of the step that brings it back.
+struct Gone { step: u64, tab: *model.Tab, count: i64 }
+struct Thing { f: *browser.Frame, id: i64, card: bool, name: *const u8, note: *const u8, picture: Dots, icon: i64 }
+
+fn blank(f: *browser.Frame) -> bool {
+    let t = browser.tab_of(f)
+    return t != null && t.face.address.len == 0 && !browser.private(f)
+}
+fn welcome(f: *browser.Frame) -> bool { return blank(f) && browser.tab_of(f).node.id == f.of.fresh.welcome }
+// The first empty tab of the very first start says welcome.
+fn begin(f: *browser.Frame) { if f.of.keep.first && f.of.fresh.welcome == 0 && blank(f) { f.of.fresh.welcome = browser.tab_of(f).node.id } }
+// After every round, in a window that is there: an empty tab came to the screen.
+fn follow(f: *browser.Frame) {
+    var tab: u64
+    if blank(f) { tab = browser.tab_of(f).node.id }
+    if tab != 0 && tab != f.blank_tab { ask(f.of); if welcome(f) { kit.focus(f.w,Id.Open as i64); kit.refresh(f.w) } }
+    f.blank_tab = tab
+}
+fn ask(b: *browser.Browser) {
+    let s = &b.fresh
+    // The answer on its way may be older than what just changed.
+    if s.asked { s.again = true; return }
+    s.asked = worker.often(&b.worker,CARDS)
+    if !s.asked { s.answered = true }
+}
+fn came(b: *browser.Browser, @consume j: *worker.Job) {
+    let s = &b.fresh
+    if s.job != null { worker.free_job(s.job) }
+    s.job = j
+    s.asked = false
+    s.answered = true
+    if s.again { s.again = false; ask(b) }
+}
+fn close(b: *browser.Browser) { if b.fresh.job != null { worker.free_job(b.fresh.job) }; b.fresh = State {} }
+fn often(b: *const browser.Browser) -> []const history.Hit {
+    var none: []const history.Hit
+    if b.fresh.job == null { return none }
+    return b.fresh.job.often
+}
+fn closed(b: *browser.Browser, out: []Gone) -> i64 {
+    let m = &b.m
+    var n: i64
+    for i in 0..m.step_count rev {
+        let s = &m.steps[i]
+        if n == out.len { break }
+        if s.private != 0 { continue }
+        if s.act == model.Act.Clear && s.count > 1 { out[n] = Gone { step:s.number,count:s.count }; n += 1; continue }
+        if s.act != model.Act.Close { continue }
+        let k = model.find(m,s.id)
+        if k == null || k.kind != model.Kind.Tab || model.alive(k) { continue }
+        let t = k as *model.Tab
+        if t.face == null || t.face.address.len == 0 { continue }
+        out[n] = Gone { step:s.number,tab:t }
+        n += 1
+    }
+    return n
+}
+
+// ---- What lies where ----
+
+// False: there is nothing to show here, and own has a text for it.
+fn place(f: *browser.Frame, box: Box) -> bool {
+    if !blank(f) { return false }
+    let w = f.w
+    let b = f.of
+    if welcome(f) { greet(f,box); return true }
+    var gone: [CLOSED]Gone
+    let sites = often(b)
+    let n = closed(b,gone[..])
+    if sites.len == 0 && n == 0 {
+        // A moment without words is better than words that go again at once.
+        if !b.fresh.answered { kit.drawing(w,box,own.draw_ground,null) }
+        return !b.fresh.answered
+    }
+    kit.drawing(w,box,own.draw_ground,null)
+    let wide = min_i64(WIDE,box.w-48)
+    if wide < 100 { return true }
+    let across = max_i64(1,min_i64(4,(wide+GAP)/(150+GAP)))
+    var high: i64
+    if sites.len > 0 { high = HEAD+(sites.len+across-1)/across*(HIGH+GAP)+GAP }
+    if n > 0 { high += HEAD+n*ROW+10 }
+    let air = max_i64(16,min_i64(100,(box.h-high)/4))
+    let inside = kit.begin_scroll(w,Id.Scroll as i64,box,"New tab",high+air+16,&f.new_offset)
+    let x = inside.x+(inside.w-wide)/2
+    var y = inside.y+air
+    if sites.len > 0 {
+        head(w,1,"Often used",Box { x:x,y:y,w:wide,h:20 })
+        y += HEAD
+        let all = wide-(across-1)*GAP
+        for i, &h in sites {
+            let c = i%across
+            // Every dot of the width is used, also when it cannot be divided.
+            let from = c*all/across+c*GAP
+            let to = (c+1)*all/across+c*GAP
+            let t = kit.take[Thing](w)
+            if t == null { break }
+            *t = Thing { f:f,id:Id.Card+i,card:true,icon:frame.SITE_ICON,picture:pictures.of_address(&b.icons,&b.worker,h.address) }
+            if h.title.len > 0 { t.name = kit.text(w,h.title) } else { t.name = page_history.address_of(w,h.address) }
+            thing(w,leading_part(w.view,Box { x:x,y:y,w:wide,h:high },from,y+i/across*(HIGH+GAP),to-from,HIGH).logical,t)
+        }
+        y += (sites.len+across-1)/across*(HIGH+GAP)+GAP
+    }
+    if n > 0 {
+        head(w,2,"Closed a moment ago",Box { x:x,y:y,w:wide,h:20 })
+        y += HEAD
+        for i, &g in gone[..n] {
+            let t = kit.take[Thing](w)
+            if t == null { break }
+            *t = Thing { f:f,id:Id.Closed+i,icon:frame.SITE_ICON }
+            if g.tab == null { t.name = frame.number(w,g.count," tabs"); t.note = "closed together"; t.icon = icons.Icon.Layers as i64 }
+            else {
+                let address = words.read(&g.tab.face.address)
+                t.name = kit.text(w,top.title_of(g.tab))
+                let kind = own_pages.of_tab(g.tab)
+                if kind != own_pages.Kind.None { t.icon = own_pages.of(kind).icon as i64 }
+                else { t.picture = pictures.of_address(&b.icons,&b.worker,address); if g.tab.face.title.len > 0 { t.note = page_history.address_of(w,address) } }
+            }
+            thing(w,Box { x:x,y:y,w:wide,h:ROW },t)
+            y += ROW
+        }
+    }
+    kit.end_scroll(w)
+    return true
+}
+fn head(w: *kit.Window, row: i64, name: *const u8, box: Box) {
+    layouts.mark(w,box,layouts.Mark { name:name,style:TypeRole.Emphasis,tone:layouts.Tone.Deep })
+    layouts.speak(w,Id.Scroll+5,row,at.NativeRole.Heading,name,box)
+}
+fn thing(w: *kit.Window, box: Box, t: *Thing) {
+    var name = t.name
+    if t.note != null { name = layouts.join(w,name,layouts.join(w," ",t.note)) }
+    let a = kit.Area { name:name,draw:draw,input:use,keys:kit.Keys.Some,role:at.NativeRole.Command,data:t as *void }
+    kit.area(w,t.id,box,&a)
+}
+fn greet(f: *browser.Frame, box: Box) {
+    var l: [3]layouts.Button
+    var n: i64
+    l[n] = layouts.Button { id:Id.Import as i64,name:"Import bookmarks…" }
+    n += 1
+    if own_pages.of(own_pages.Kind.Store).ready { l[n] = layouts.Button { id:Id.Extensions as i64,name:"Find extensions" }; n += 1 }
+    l[n] = layouts.Button { id:Id.Open as i64,name:"Open a page",primary:true }
+    n += 1
+    let s = layouts.Screen { id:Id.Welcome as i64,icon:frame.SITE_ICON,title:"Welcome to Lopix Web",buttons:l[..n],
+        text:"Tabs are on the left. The bar at the top searches, opens addresses and finds your tabs." }
+    layouts.screen(f.w,box,&s)
+}
+
+// ---- Drawing ----
+
+fn draw(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let d = v.data as *const Thing
+    let t = v.theme
+    let b = v.box
+    let hot = same_key(w.state.hover,kit.key(d.id,1))
+    var bg = t.deep
+    if d.card {
+        bg = t.base
+        var edge = wash(t,t.base,Wash.Line)
+        if hot { edge = readable_ink(bg,t.sub) }
+        edge_fill(c,b,v.percent,t.radius,1,edge,bg)
+        picture(c,v,w.view,Box { x:b.x+(b.w-PICTURE)/2,y:b.y+21,w:PICTURE,h:PICTURE },d,bg)
+        let style = text_style(t,TypeRole.Body)
+        let n = min_i64(b.w-20,drawn.measure_text(c,d.name,style,drawn.TextOptions { width:b.w-20 }).logical.w+1)
+        let line = Box { x:b.x+(b.w-n)/2,y:b.y+70,w:n,h:22 }
+        drawn.paint_text_centered(c,line,line.x,d.name,style,drawn.TextOptions { width:n },readable_ink(bg,t.ink))
+    } else {
+        if hot { bg = wash(t,t.deep,Wash.Hover); edge_fill(c,b,v.percent,t.radius,0,bg,bg) }
+        picture(c,v,w.view,leading_part(w.view,b,12,b.y+(ROW-18)/2,18,18).logical,d,bg)
+        let n = put(c,v,w.view,43,b.w-55,d.name,TypeRole.Body,readable_ink(bg,t.ink))
+        if d.note != null && b.w-55-n-13 > 40 { let _ = put(c,v,w.view,43+n+13,b.w-55-n-13,d.note,TypeRole.Auxiliary,readable_ink(bg,t.sub)) }
+    }
+    if v.focused { focus_outline(c,t,inset(b,2),t.radius,bg) }
+}
+fn picture(c: *const Canvas, v: *const kit.AreaView, view: Viewport, spot: Box, d: *const Thing, bg: u32) {
+    if d.picture.dots != null { paint_dots(c,d.picture,spot,1.0) }
+    else { icons.paint_icon(c,d.icon,icons.measure_icon(spot.x,spot.y,spot.w,v.percent),indicator_ink(bg,v.theme.sub),view.rtl) }
+}
+fn put(c: *const Canvas, v: *const kit.AreaView, view: Viewport, x: i64, wide: i64, s: *const u8, role: TypeRole, ink: u32) -> i64 {
+    let style = text_style(v.theme,role)
+    let n = min_i64(wide,drawn.measure_text(c,s,style,drawn.TextOptions { width:wide }).logical.w+1)
+    let p = leading_part(view,v.box,x,v.box.y,n,v.box.h).logical
+    drawn.paint_text_centered(c,p,p.x,s,style,drawn.TextOptions { width:n },ink)
+    return n
+}
+
+// ---- What a person does ----
+
+fn use(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
+    let t = e.data as *const Thing
+    let key = e.kind == kit.AreaKind.Key
+    var a = kit.Action { kind:kit.ActionKind.Press,id:t.id,row:1,mods:e.mods }
+    if (e.kind == kit.AreaKind.Up && e.button == 1) || (key && (e.sym == 0xff0d || e.sym == ' ')) { frame.act(t.f as *void,w,&a); return true }
+    // The middle button means a new tab, as on a link.
+    if e.kind == kit.AreaKind.Up && e.button == 2 { a.mods = a.mods|strip.COMMAND_CTRL; frame.act(t.f as *void,w,&a); return true }
+    if (e.kind == kit.AreaKind.Up && e.button == 3) || (key && e.sym == 0xff67) { a.kind = kit.ActionKind.Context; frame.act(t.f as *void,w,&a); return true }
+    if key {
+        var step: i64
+        if e.sym == 0xff51 || e.sym == 0xff52 { step = -1 }
+        if e.sym == 0xff53 || e.sym == 0xff54 { step = 1 }
+        if step != 0 && kit.has(w,t.id+step) { kit.focus(w,t.id+step) }
+        return step != 0
+    }
+    return e.kind == kit.AreaKind.Down || e.kind == kit.AreaKind.Focus || e.kind == kit.AreaKind.Blur
+}
+fn act(f: *browser.Frame, a: *const kit.Action) {
+    let b = f.of
+    let sites = often(b)
+    if a.kind == kit.ActionKind.Press && a.id >= Id.Card && a.id < Id.Card+sites.len { frame.go(f,sites[a.id-Id.Card].address,a.mods); return }
+    if a.kind == kit.ActionKind.Press && a.id >= Id.Closed && a.id < Id.Closed+CLOSED {
+        var gone: [CLOSED]Gone
+        let n = closed(b,gone[..])
+        let i = a.id-Id.Closed
+        if i < n && edit.bring_back(&b.m,f.window,gone[i].step) { frame.leave_address(f) }
+        return
+    }
+    if a.kind == kit.ActionKind.Context && a.id >= Id.Card && a.id < Id.Card+sites.len { f.new_about = a.id-Id.Card; menu(f,a.id); return }
+    if a.kind != kit.ActionKind.Press { return }
+    match a.id {
+        Id.Entry => { entry(f,a.row as Entry) }
+        Id.Import => {
+            own_pages.show(f,own_pages.Kind.Bookmarks)
+            let p = kit.Action { kind:kit.ActionKind.Press,id:page_bookmarks.Id.Import as i64,row:1 }
+            page_bookmarks.act(f,&p)
+        }
+        Id.Extensions => { own_pages.show(f,own_pages.Kind.Store) }
+        Id.Open => { frame.to_address(f) }
+        _ => {}
+    }
+}
+fn menu(f: *browser.Frame, id: i64) {
+    let l = [items.MenuItem { target:kit.key(Id.Entry as i64,Entry.Open as i64),name:"Open in new tab",icon:icons.Icon.Plus as i64 },
+        items.MenuItem { target:kit.key(Id.Entry as i64,Entry.Copy as i64),name:"Copy address",icon:icons.Icon.Copy as i64 },
+        items.MenuItem { role:items.MenuRole.Separator },
+        items.MenuItem { target:kit.key(Id.Entry as i64,Entry.Forget as i64),name:"Delete this page from the history",icon:icons.Icon.Trash as i64,danger:true }]
+    kit.menu(f.w,id,l[..])
+}
+fn entry(f: *browser.Frame, what: Entry) {
+    let sites = often(f.of)
+    if f.new_about >= sites.len { return }
+    let address = sites[f.new_about].address
+    match what {
+        Entry.Open => { let _ = edit.open_tab(&f.of.m,edit.Open { window:f.window,address:address,background:true,beside:true }) }
+        Entry.Copy => { let _ = kit.copy(f.w,address) }
+        Entry.Forget => { worker.forget(&f.of.worker,worker.Gone.Page,address,0,0) }
+    }
+}

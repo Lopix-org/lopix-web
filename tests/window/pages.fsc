@@ -1,0 +1,449 @@
+// Our own pages in a window without a display. The window and the played Hub are those of
+// window.fsc. With a folder it writes pictures: make window-look
+import std.math
+import std.mem
+import std.os
+import std.testing
+import core.commands as commands
+import core.edit as edit
+import core.model as model
+import core.pages as pages
+import core.text as words
+import data.bookmarks as bookmarks
+import data.history as history
+import data.sqlite as sqlite
+import engine.events as ev
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import lopix.theme.index
+import sandbox
+import window.browser as browser
+import window.commands as own_commands
+import window.frame as frame
+import window.icons as pictures
+import window.join as join
+import window.lines as lines
+import window.own_pages as own_pages
+import window.page_bookmarks as page_bookmarks
+import window.page_history as page_history
+import window.page_new as page_new
+import window.window as play
+import window.worker as worker
+
+const SITE = "https://northridge.example/"
+var room: [96]u8
+
+fn front() -> *browser.Frame { return play.front() }
+fn shows(kind: own_pages.Kind, what: *const u8) { play.pump(); test_expect(own_pages.shown(front()) == kind && front().own == kind,what) }
+// The address of ours as the engine has it, with a zero behind it.
+fn inside(address: *const u8) -> *const u8 {
+    let s = own_pages.outside(play.b,address[..str_len(address)],room[..95])
+    room[s.len] = 0
+    return &room[0]
+}
+fn go(address: *const u8) {
+    trial.key(front().w,'l',play.CTRL)
+    trial.type_text(front().w,address[..str_len(address)])
+    trial.submit(front().w,false)
+    play.pump()
+}
+fn frame_of_pages() {
+    let w = play.open()
+    let b = play.b
+    let m = &b.m
+    play.pump()
+    // The frame is the same for every page, so all of them take part here.
+    for i in 1..own_pages.KINDS { own_pages.table[i].ready = true }
+    play.told("open 1; ","the first tab")
+    go("about:history")
+    play.told("view_load 1; ","an address of ours is loaded, too")
+    shows(own_pages.Kind.History,"and shown in the empty tab at once")
+    play.same(play.title(),"History – Lopix Web","before the engine has said something")
+    play.state(1,inside("about:history"),inside("about:history"),false,false)
+    play.pump()
+    play.same(play.title(),"History – Lopix Web","its title")
+    play.same(words.read(&browser.tab_of(front()).face.address),"about:history","the secret never comes out")
+    test_expect(!browser.tab_of(front()).face.loading,"it does not load")
+    test_expect(!own_commands.possible(front(),commands.Do.Bookmark,0) && !own_commands.possible(front(),commands.Do.Duplicate,0),"nothing that is only for websites")
+    // To a website and back.
+    play.state(1,SITE,"North Ridge",false,true)
+    shows(own_pages.Kind.None,"a website in the same tab")
+    play.same(play.title(),"North Ridge – Lopix Web","with its own title")
+    play.state(1,inside("about:history"),inside("about:history"),false,false)
+    shows(own_pages.Kind.History,"back")
+    play.state(1,SITE,"",false,true)
+    play.pump()
+    play.same(play.title(),"northridge.example/ – Lopix Web","a website without a title does not keep ours")
+    play.log_len = 0
+    // What a website may not do.
+    play.state(1,"about:history","History",false,true)
+    shows(own_pages.Kind.None,"a link of a website to our page shows nothing of ours")
+    play.same(words.read(&browser.tab_of(front()).face.address),SITE,"and not its address")
+    play.state(1,"about:blank?00000000000000000000000000000000-history","",false,true)
+    shows(own_pages.Kind.None,"nor does a wrong secret")
+    let tabs = play.count()
+    for address in ["about:settings",inside("about:settings")] {
+        let o = ev.Opened { from:1,address:address[..str_len(address)],front:true }
+        join.on_opened(&b.seats[0] as *void,&o)
+        let list = [address[..str_len(address)]]
+        join.on_wanted(&b.seats[0] as *void,list[..],false,false)
+    }
+    browser.settle(b)
+    test_expect(play.count() == tabs,"nor a new tab")
+    play.log_len = 0
+    // One tab for each.
+    // A website hears Ctrl+H first, so here it comes from the menu.
+    own_commands.run(front(),commands.Do.History,0)
+    shows(own_pages.Kind.History,"History in the menu")
+    test_expect(play.count() == tabs+1,"a tab of its own beside the website")
+    let first = browser.tab_of(front()).node.id
+    trial.key(w,'j',play.CTRL)
+    shows(own_pages.Kind.Downloads,"Ctrl+J")
+    trial.key(w,'h',play.CTRL)
+    shows(own_pages.Kind.History,"Ctrl+H again")
+    test_expect(play.count() == tabs+2 && browser.tab_of(front()).node.id == first,"goes to the tab that is there")
+    trial.key(w,'t',play.CTRL)
+    go("about:downloads")
+    shows(own_pages.Kind.Downloads,"the address does the same")
+    // It works while the engine does not.
+    join.drop_pages(&b.seats[0])
+    let _ = edit.choose(m,front().window,first)
+    browser.settle(b)
+    shows(own_pages.Kind.History,"without an engine")
+    // And after the next start, where the engine's history of the tab still fits.
+    let secret = b.mark
+    own_pages.show(front(),own_pages.Kind.Downloads)
+    browser.settle(b)
+    play.close()
+    let _ = play.open()
+    play.pump()
+    test_expect(mem_cmp_bytes(&secret.text[0],&play.b.mark.text[0],own_pages.SECRET) == 0,"the same secret after the next start")
+    // Downloads is not ready any more, because the table is as it was.
+    shows(own_pages.Kind.None,"a page that is not ready stays closed")
+    own_pages.show(front(),own_pages.Kind.History)
+    browser.settle(play.b)
+    shows(own_pages.Kind.History,"the other one is there")
+    play.close()
+}
+// Until the thread has answered. The test ends by itself when it never does.
+fn wait_history(count: i64) -> bool {
+    for i in 0..200 {
+        play.pump()
+        frame.found(play.b)
+        let s = &front().history
+        if s.there && !s.waits && (count < 0 || s.count == count) { play.pump(); return true }
+        os_sleep_ms(1)
+    }
+    return false
+}
+fn visit(h: *history.History, address: *const u8, title: *const u8, time: i64) {
+    let v = history.Visit { address:address[..str_len(address)],title:title[..str_len(title)],time:time,how:history.How.Link }
+    if !history.add_now(h,&v) { test_expect(false,"a visit") }
+}
+fn day_start() -> i64 { let now = browser.now(); return now-history.minute_of(now)*60000-now%60000 }
+// What stands in design/screens/web-history.png.
+fn some_visits(h: *history.History) {
+    let today = day_start()
+    let was = today-history.DAY
+    let minute = 60000
+    visit(h,"https://paper.example/","Morning paper",was+510*minute)
+    visit(h,"https://outpost.example/","Boots and packs",was+1023*minute)
+    visit(h,"https://northridge.example/huts/forest","Forest hut",was+1099*minute)
+    visit(h,"https://huts.example/","Lookout hut bookings",was+1102*minute)
+    visit(h,"https://recipes.example/","Camp stove recipes",was+1300*minute)
+    visit(h,"https://mail.tidewater.example/","Tidewater Mail",today+552*minute)
+    visit(h,"https://weather.example/ridge","Weather for the ridge",today+597*minute)
+    visit(h,"https://board.example/trail-map/128","Tile cache is slow after sleep",today+621*minute)
+    visit(h,"https://ficshscript.example/manual","Functions – FicshScript manual",today+638*minute)
+    visit(h,"https://northridge.example/","North Ridge Trails",today+641*minute)
+}
+fn icon(address: *const u8, rgb: u32) { pictures.note(&play.b.icons,address[..str_len(address)],play.dots(rgb)) }
+fn icons_of_design() {
+    icon("https://paper.example/",0x4a5568); icon("https://outpost.example/",0x8a5636); icon("https://northridge.example/huts/forest",0x2f7f5f)
+    icon("https://huts.example/",0x5b6b34); icon("https://recipes.example/",0xb83f5a); icon("https://mail.tidewater.example/",0x3a78d8)
+    icon("https://weather.example/ridge",0xd98a12); icon("https://board.example/trail-map/128",0x6a4fb0); icon("https://ficshscript.example/manual",0x2f4f7f)
+    icon("https://northridge.example/",0x2f7f5f)
+}
+fn history_page() {
+    let _ = play.open()
+    play.pump()
+    some_visits(&play.b.worker.history)
+    icons_of_design()
+    trial.key(front().w,'h',play.CTRL)
+    test_expect(wait_history(10),"ten visits")
+    let w = front().w
+    let s = &front().history
+    test_expect(kit.focused(w) == page_history.Id.Search,"the search has the keyboard")
+    test_expect(page_history.count_of(front()) == 12 && lines.is_head(page_history.heads(s),6),"two days")
+    s.lines.hot = 3
+    play.picture("web-history")
+    trial.click(w,page_history.Id.Delete as i64,1)
+    play.picture("web-history-delete")
+    trial.key(w,play.ESCAPE,0)
+    kit.focus(w,page_history.Id.List as i64)
+    play.pump()
+    trial.key(w,0xff54,0)
+    trial.key(w,0xff67,0)
+    play.picture("web-history-menu")
+    trial.key(w,play.ESCAPE,0)
+    kit.focus(w,page_history.Id.Search as i64)
+    play.pump()
+    trial.type_text(w,"trails ridge"[..])
+    test_expect(wait_history(1),"a search with two words")
+    play.picture("web-history-search")
+    trial.key(w,play.ESCAPE,0)
+    test_expect(wait_history(10),"Escape empties it")
+    // Deleting: one line, a day, all.
+    s.lines.chosen = 2
+    page_history.entry(front(),page_history.Entry.Row)
+    test_expect(wait_history(9),"one line is gone")
+    s.lines.chosen = 6
+    page_history.do(front(),lines.Do.Delete,5,0,0)
+    play.pump()
+    let asked = trial.question(w)
+    test_expect(asked != null && str_equal(asked,"Delete the history of this day: Yesterday?"),"a question before a day goes")
+    play.picture("web-history-day")
+    test_expect(trial.answer(w,1) && wait_history(4),"only today is left")
+    page_history.span(front(),page_history.Span.All)
+    play.pump()
+    test_expect(trial.answer(w,1) && wait_history(0),"nothing is left")
+    play.picture("web-history-empty")
+    play.close()
+}
+// A hundred thousand visits. Nothing may take longer than a few pictures of the screen.
+fn long_history() {
+    let _ = play.open()
+    play.pump()
+    let h = &play.b.worker.history
+    let now = browser.now()
+    let _ = sqlite.run(&h.data,"BEGIN")
+    let address = "https://site0000000.example/"
+    var text: [32]u8
+    mem_copy_bytes(&text[0],address,str_len(address)+1)
+    for i in 0..100000 {
+        var n = i
+        for k in 0..7 { text[18-k] = ('0' as i64+n%10) as u8; n = n/10 }
+        visit(h,&text[0],"A page",now-i*300000)
+    }
+    let _ = sqlite.run(&h.data,"COMMIT")
+    trial.key(front().w,'h',play.CTRL)
+    test_expect(wait_history(-1),"the first lines")
+    let w = front().w
+    let s = &front().history
+    test_expect(s.count >= 200,"some of them")
+    kit.focus(w,page_history.Id.List as i64)
+    play.pump()
+    // To the end of what is there, again and again: it goes on.
+    var longest: i64
+    for i in 0..30 {
+        let from = os_clock_ns()
+        trial.key(w,0xff57,0)
+        longest = max_i64(longest,os_clock_ns()-from)
+        let _ = wait_history(-1)
+    }
+    test_expect(s.count >= 6000,"the end moves on")
+    test_expect(longest < 50000000,"the window never waits")
+    test_expect(s.lines.chosen > 5000,"the keyboard is far down")
+    play.close()
+}
+fn mark(folder: i64, title: *const u8, address: *const u8) -> i64 {
+    return bookmarks.add(&play.b.bookmarks,folder,0,title[..str_len(title)],address[..str_len(address)],1)
+}
+fn at(i: i64, want: i64, what: *const u8) { play.pump(); let s = &front().marks; test_expect(s.count > i && page_bookmarks.ids(s)[i] == want,what) }
+fn wait_file() {
+    for i in 0..200 { if trial.message(front().w) != null { break }; play.pump(); frame.found(play.b); os_sleep_ms(1) }
+    play.pump()
+}
+fn bookmarks_page() {
+    let _ = play.open()
+    play.pump()
+    let b = &play.b.bookmarks
+    icons_of_design()
+    // As in design/screens/web-bookmarks.png.
+    let trips = mark(bookmarks.BAR,"Trips","")
+    let huts = mark(trips,"Lookout hut bookings","https://huts.example/")
+    let _ = mark(trips,"Weather for the ridge","https://weather.example/ridge")
+    let trails = mark(trips,"North Ridge Trails","https://northridge.example/")
+    let reading = mark(bookmarks.BAR,"Reading","")
+    let manual = mark(reading,"Functions – FicshScript manual","https://ficshscript.example/manual")
+    let _ = mark(reading,"Morning paper","https://paper.example/")
+    let kitchen = mark(bookmarks.BAR,"Kitchen","")
+    let stove = mark(kitchen,"Camp stove recipes","https://recipes.example/")
+    own_pages.show(front(),own_pages.Kind.Bookmarks)
+    browser.settle(play.b)
+    play.pump()
+    let w = front().w
+    let s = &front().marks
+    test_expect(s.count == 10 && s.head_count == 4,"four folders with six links")
+    at(1,trips,"the first folder after the bar")
+    s.lines.hot = 5
+    play.picture("web-bookmarks")
+    s.lines.hot = 0
+    kit.focus(w,page_bookmarks.Id.List as i64)
+    play.pump()
+    // Alt and the arrows: within the folder, into the next one, and back.
+    s.lines.chosen = 5
+    trial.key(w,0xff54,8)
+    at(5,trails,"down out of its folder, into the next one")
+    test_expect(bookmarks.get(b,trails).parent.id == reading && s.lines.chosen == 6,"where the keyboard goes along")
+    trial.key(w,0xff52,8)
+    at(4,trails,"and up again")
+    trial.key(w,0xff52,8)
+    at(3,trails,"one place further")
+    s.lines.chosen = 6
+    trial.key(w,0xff52,8)
+    at(1,reading,"a folder changes places with the one before")
+    trial.key(w,0xff54,8)
+    at(1,trips,"and back")
+    // Dragging the last link to the first line of the first folder.
+    page_bookmarks.do(front(),lines.Do.Move,9,2,0)
+    at(2,stove,"a drag to below a heading")
+    // The menu, F2, and an own name.
+    s.lines.chosen = 4
+    trial.key(w,0xff67,0)
+    play.picture("web-bookmarks-menu")
+    trial.key(w,play.ESCAPE,0)
+    s.lines.chosen = 4
+    trial.key(w,0xffbf,0)
+    play.pump()
+    play.picture("web-bookmarks-edit")
+    trial.write(w,page_bookmarks.Id.Name as i64,"The hut"[..])
+    trial.click(w,page_bookmarks.Id.Done as i64,1)
+    play.same(bookmarks.get(b,huts).text.title,"The hut","another name")
+    // Removing, and Undo in the message.
+    page_bookmarks.remove(front(),bookmarks.get(b,trips))
+    play.pump()
+    play.picture("web-bookmarks-removed")
+    test_expect(bookmarks.get(b,huts) == null && trial.undo(w),"a folder goes with all in it")
+    play.pump()
+    test_expect(bookmarks.get(b,huts) != null,"Undo brings it back")
+    // Searching shows folders with a result only.
+    kit.focus(w,page_bookmarks.Id.Search as i64)
+    play.pump()
+    trial.type_text(w,"manual"[..])
+    play.pump()
+    test_expect(s.count == 2 && page_bookmarks.ids(s)[1] == manual,"a search")
+    play.picture("web-bookmarks-search")
+    trial.key(w,play.ESCAPE,0)
+    play.pump()
+    test_expect(s.count == 10,"Escape empties it")
+    // Out to a file and in again.
+    let path = "/tmp/home/bookmarks.html"
+    let paths = [path]
+    let q = kit.FileAsk { title:"Export" }
+    let _ = kit.save_file(w,page_bookmarks.Id.To as i64,&q)
+    test_expect(trial.answer_file(w,kit.FileEnd.Picked,paths[..]),"a place for the file")
+    wait_file()
+    play.same(message(),"Bookmarks exported","it is written")
+    kit.close_notice(w)
+    play.pump()
+    trial.click(w,page_bookmarks.Id.Import as i64,1)
+    test_expect(trial.answer_file(w,kit.FileEnd.Picked,paths[..]),"the file to import")
+    wait_file()
+    play.same(message(),"6 bookmarks imported","all of them")
+    play.picture("web-bookmarks-imported")
+    let all = b.count
+    test_expect(s.count > 18 && trial.undo(w),"in a folder of their own")
+    play.pump()
+    test_expect(b.count < all && s.count == 10,"which one Undo takes back")
+    play.close()
+    let _ = play.open()
+    test_expect(bookmarks.has(&play.b.bookmarks,"https://huts.example/"[..]) != null,"bookmarks stay")
+    play.close()
+}
+fn wait_often(count: i64) -> bool {
+    for i in 0..200 {
+        play.pump()
+        frame.found(play.b)
+        if !play.b.fresh.asked && page_new.often(play.b).len == count { play.pump(); return true }
+        os_sleep_ms(1)
+    }
+    return false
+}
+fn new_tab_page() {
+    let w = play.open()
+    let b = play.b
+    play.pump()
+    // As in design/screens/web-new-tab.png: how often says the order.
+    let h = &b.worker.history
+    let _ = history.forget_all(h)
+    let now = browser.now()
+    let sites = ["https://huts.example/","https://weather.example/ridge","https://ficshscript.example/manual","https://board.example/trail-map/128",
+        "https://recipes.example/","https://paper.example/","https://outpost.example/","https://tiles.example/14"]
+    let names = ["Lookout hut bookings","Weather for the ridge","Functions – FicshScript manual","Tile cache is slow after sleep",
+        "Camp stove recipes","Morning paper","Boots and packs","Map tiles, zoom 14"]
+    for i, s in sites { for k in 0..20-i*2 { visit(h,s,names[i],now-k*1000) } }
+    visit(h,"https://huts.example/map","A second page there",now)
+    icons_of_design()
+    icon("https://tiles.example/14",0x3f8f8a)
+    // Two tabs that are closed again.
+    let gone = ["https://calendar.tidewater.example/","https://northridge.example/huts/forest"]
+    let titles = ["Calendar","Forest hut"]
+    icon("https://calendar.tidewater.example/",0xc04a36)
+    browser.begin(b)
+    for i, a in gone {
+        let t = edit.open_tab(&b.m,edit.Open { window:front().window,address:a[..str_len(a)],background:true })
+        let _ = pages.set_title(&b.m,model.tab(&b.m,t).face.node.id,titles[i][..str_len(titles[i])])
+        let _ = edit.close_tab(&b.m,t)
+    }
+    browser.settle(b)
+    trial.key(w,'t',play.CTRL)
+    test_expect(wait_often(8),"eight websites, each once")
+    test_expect(front().editing && kit.focused(w) == frame.Id.Address,"the address has the keyboard")
+    play.same(page_new.often(b)[0].address,"https://huts.example/","the most used one first")
+    kit.close_notice(w)
+    play.picture("web-new-tab")
+    // The arrows go from one to the next, and the menu forgets a page.
+    kit.focus(w,page_new.Id.Card as i64)
+    play.pump()
+    trial.key(w,0xff53,0)
+    play.pump()
+    test_expect(kit.focused(w) == page_new.Id.Card+1,"an arrow goes on")
+    trial.key(w,0xff67,0)
+    play.picture("web-new-tab-menu")
+    trial.key(w,play.ESCAPE,0)
+    front().new_about = 7
+    page_new.entry(front(),page_new.Entry.Forget)
+    test_expect(wait_often(7),"a page is gone from the history and from here")
+    // What was closed comes back, not only the last one.
+    let tabs = play.count()
+    var some: [4]page_new.Gone
+    test_expect(page_new.closed(b,some[..]) == 2,"two closed tabs")
+    trial.click(w,page_new.Id.Closed+1,1)
+    play.pump()
+    play.same(words.read(&browser.tab_of(front()).face.address),gone[0],"the older one is back and shown")
+    test_expect(play.count() == tabs+1 && page_new.closed(b,some[..]) == 1,"the other one waits")
+    trial.key(w,'t',play.CTRL)
+    play.pump()
+    play.log_len = 0
+    trial.click(w,page_new.Id.Card+1,1)
+    play.pump()
+    test_expect(play.log_len > 0 && !front().editing,"a press opens the website")
+    // Nothing of this in a private window.
+    let own = browser.window_of(front())
+    own.private = true
+    test_expect(!page_new.blank(front()),"a private window shows no past")
+    own.private = false
+    // The next test counts its own visits.
+    worker.forget(&b.worker,worker.Gone.Time,""[..],0,1<<62)
+    test_expect(wait_often(0),"no website is left")
+    play.close()
+}
+fn message() -> []const u8 { let s = trial.message(front().w); if s == null { return ""[..] }; return s[..str_len(s)] }
+fn main(argc: i64, argv: **u8) -> i64 {
+    sandbox.only()
+    play.scale = 100
+    var light = false
+    if argc > 3 {
+        play.out = argv[1]
+        if str_equal(argv[2],"200") { play.scale = 200 }
+        light = str_equal(argv[3],"light")
+    }
+    test_expect(resolve(Appearance { scale:play.scale,light:light,reduced_motion:true },&play.style.theme),"theme")
+    if play.out == null { frame_of_pages() }
+    new_tab_page()
+    history_page()
+    bookmarks_page()
+    if play.out == null { long_history() }
+    return test_finish()
+}

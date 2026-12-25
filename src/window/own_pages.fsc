@@ -1,0 +1,223 @@
+// Pages that the kit draws in the place of a website: history, bookmarks, settings and so on.
+// They are tabs like any other. Here is the table of them, and what makes them safe.
+//
+// The engine keeps the way back and forward of a tab. So for each of our pages it gets an empty
+// page of its own whose address holds a secret, and core gets the short address. A website may
+// link to "about:history", but it does not know the secret, so nothing of ours opens.
+import std.mem
+import std.os
+import core.commands as commands
+import core.edit as edit
+import core.model as model
+import core.text as words
+import data.store as store
+import lopix.app.kit as kit
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.ui.layout
+import window.browser as browser
+import window.frame as frame
+import window.join as join
+import window.page_bookmarks as page_bookmarks
+import window.page_downloads as page_downloads
+import window.page_history as page_history
+import window.page_new as page_new
+import window.page_settings as page_settings
+import window.page_store as page_store
+
+enum Kind { None, History, Bookmarks, Downloads, Store, Settings }
+const KINDS = 6
+// Numbers of controls: each page has a hundred, from `first(kind)` on.
+const FIRST = 2000
+const EACH = 100
+
+struct Own {
+    // Not ready: menus show it grey, and its address opens nothing of ours.
+    ready: bool,
+    address: *const u8, title: *const u8, icon: icons.Icon, command: commands.Do,
+    // The page comes to the screen or is loaded again: read what it shows, say who gets the keyboard.
+    enter: fn(*browser.Frame) -> i64,
+    place: fn(*browser.Frame, Box),
+    // Every action of the kit whose number is one of this page.
+    act: fn(*browser.Frame, *const kit.Action),
+    // Ctrl+F: the field for searching, 0 for none.
+    find: i64,
+    // The window is gone: give back memory.
+    leave: fn(*browser.Frame),
+}
+// Filled at the start, by `open`.
+var table: [KINDS]Own
+fn fill() {
+    // Not a page, only the numbers of an empty tab.
+    table[Kind.None as i64] = Own { act:page_new.act }
+    table[Kind.History as i64] = Own { ready:true,find:page_history.Id.Search as i64,leave:page_history.leave,address:"about:history",title:"History",icon:icons.Icon.Clock,command:commands.Do.History,
+        enter:page_history.enter,place:page_history.place,act:page_history.act }
+    table[Kind.Bookmarks as i64] = Own { ready:true,find:page_bookmarks.Id.Search as i64,leave:page_bookmarks.leave,address:"about:bookmarks",title:"Bookmarks",icon:icons.Icon.Star,command:commands.Do.Bookmarks,
+        enter:page_bookmarks.enter,place:page_bookmarks.place,act:page_bookmarks.act }
+    table[Kind.Downloads as i64] = Own { address:"about:downloads",title:"Downloads",icon:icons.Icon.Download,command:commands.Do.Downloads,
+        enter:page_downloads.enter,place:page_downloads.place,act:page_downloads.act }
+    table[Kind.Store as i64] = Own { address:"about:store",title:"Extensions",icon:icons.Icon.Puzzle,command:commands.Do.Extensions,
+        enter:page_store.enter,place:page_store.place,act:page_store.act }
+    table[Kind.Settings as i64] = Own { address:"about:settings",title:"Settings",icon:icons.Icon.Settings,command:commands.Do.Settings,
+        enter:page_settings.enter,place:page_settings.place,act:page_settings.act }
+}
+fn of(kind: Kind) -> *Own { return &table[kind as i64] }
+fn first(kind: Kind) -> i64 { return FIRST+kind as i64*EACH }
+
+// ---- Which one ----
+
+// The page with this short address. Only core's addresses and what a person typed may be asked,
+// never what the engine tells: see `marked`.
+fn named(address: []const u8) -> Kind {
+    for i, &o in table { if o.ready && words.same(address,o.address[..str_len(o.address)]) { return i as Kind } }
+    return Kind.None
+}
+// Is it one of ours, ready or not? The engine has pages of its own under some of these.
+fn taken(address: []const u8) -> bool {
+    for &o in table { if o.address != null && words.same(address,o.address[..str_len(o.address)]) { return true } }
+    return false
+}
+fn of_tab(t: *const model.Tab) -> Kind { if t == null { return Kind.None }; return named(words.read(&t.face.address)) }
+fn of_page(p: *browser.Page) -> Kind {
+    if p == null { return Kind.None }
+    let f = model.page(&p.seat.of.m,p.id)
+    if f == null { return Kind.None }
+    return named(words.read(&f.address))
+}
+fn by_command(act: commands.Do) -> Kind {
+    for i, &o in table { if o.address != null && o.command == act { return i as Kind } }
+    return Kind.None
+}
+fn ready(act: commands.Do) -> bool { let k = by_command(act); return k != Kind.None && of(k).ready }
+
+// ---- The address in the engine ----
+
+const SECRET = 32
+const HEAD = "about:blank?"
+struct Mark { text: [SECRET]u8, there: bool }
+
+// It lives as long as the profile, because the engine's history of a tab holds it.
+fn open(b: *browser.Browser, keep: bool) {
+    fill()
+    var path: store.Path
+    let k = &b.mark
+    if !store.join(&path,browser.folder_of(b),"own-pages"[..]) { return }
+    let fd = os_open(&path.text[0],0xA0000,0) // read only, no link, close on exec
+    if fd >= 0 {
+        k.there = store.all_of(fd,&k.text[0],SECRET) == SECRET
+        let _ = os_close(fd)
+        for c in k.text { if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { k.there = false } }
+    }
+    if k.there { return }
+    var bytes: [SECRET/2]u8
+    if @syscall(318,&bytes[0],SECRET/2,0) != SECRET/2 { return }
+    let hexes = "0123456789abcdef"[..]
+    for i, c in bytes { k.text[i*2] = hexes[(c>>4) as i64]; k.text[i*2+1] = hexes[(c&15) as i64] }
+    k.there = true
+    if keep { let _ = store.put(&path,(&k.text[0] as *const u8)[..SECRET]) }
+}
+// What the engine loads for this address: the same one, unless it is a page of ours.
+fn outside(b: *const browser.Browser, address: []const u8, room: []u8) -> []const u8 {
+    let kind = named(address)
+    if kind == Kind.None || !b.mark.there { return address }
+    let head = str_len(HEAD)
+    let name = address[6..]
+    mem_copy_bytes(&room[0],HEAD,head)
+    mem_copy_bytes(&room[head],&b.mark.text[0],SECRET)
+    room[head+SECRET] = '-'
+    mem_copy_bytes(&room[head+SECRET+1],name.ptr,name.len)
+    return (room.ptr as *const u8)[..head+SECRET+1+name.len]
+}
+// Does it hold the secret? Such an address must never be shown or written down.
+fn secret(b: *const browser.Browser, address: []const u8) -> bool {
+    let head = str_len(HEAD)
+    return b.mark.there && address.len > head+SECRET && words.same(address[head..head+SECRET],b.mark.text[..])
+}
+// No tab opens with one of these because the engine says so.
+fn ours(b: *const browser.Browser, address: []const u8) -> bool { return taken(address) || secret(b,address) }
+// The page that the engine stands on, when it is one that we have loaded.
+fn marked(b: *const browser.Browser, address: []const u8) -> Kind {
+    if !secret(b,address) { return Kind.None }
+    var room: [96]u8
+    for i, &o in table { if o.ready && words.same(address,outside(b,o.address[..str_len(o.address)],room[..])) { return i as Kind } }
+    return Kind.None
+}
+
+// ---- Opening ----
+
+// The tab that has it already, else an empty tab, else a new one.
+fn show(f: *browser.Frame, kind: Kind) {
+    let m = &f.of.m
+    let o = of(kind)
+    if kind == Kind.None || !o.ready { return }
+    let there = tab_with(f,kind)
+    if there != 0 {
+        let _ = edit.choose(m,f.window,there)
+        // It is on the screen already: look again what is new.
+        if kind == f.own { again(f) }
+        frame.leave_address(f)
+        return
+    }
+    let address = o.address[..str_len(o.address)]
+    let t = browser.tab_of(f)
+    if t == null || t.face.address.len > 0 || !join.load(browser.page_of(f),address) {
+        let _ = edit.open_tab(m,edit.Open { window:f.window,address:address,beside:t != null })
+    }
+    frame.leave_address(f)
+}
+// From one of our pages to another: in the same tab, unless it has one.
+fn turn(f: *browser.Frame, kind: Kind) {
+    if kind == f.own || !of(kind).ready { return }
+    let there = tab_with(f,kind)
+    let o = of(kind)
+    if there != 0 { let _ = edit.choose(&f.of.m,f.window,there) }
+    else if !join.load(browser.page_of(f),o.address[..str_len(o.address)]) { show(f,kind) }
+}
+fn tab_with(f: *browser.Frame, kind: Kind) -> u64 {
+    let own = browser.space_of(f)
+    if own == null { return 0 }
+    let here = in_space(own,kind)
+    if here != 0 || own.private { return here }
+    var n = f.of.m.spaces.first
+    while n != null {
+        let id = in_space(n as *model.Space,kind)
+        if id != 0 { return id }
+        n = n.next
+    }
+    return 0
+}
+fn in_space(s: *const model.Space, kind: Kind) -> u64 {
+    var t = model.first_tab(&s.node)
+    while t != null { if of_tab(t) == kind { return t.node.id }; t = model.next_tab(t,&s.node) }
+    return 0
+}
+
+// ---- In a window ----
+
+fn shown(f: *browser.Frame) -> Kind { return of_tab(browser.tab_of(f)) }
+// After every round. A tab may go from a website to one of our pages and back.
+fn follow(f: *browser.Frame) {
+    if f.w == null { return }
+    page_new.follow(f)
+    let kind = shown(f)
+    if kind == f.own { return }
+    f.own = kind
+    if kind != Kind.None { f.own_first = of(kind).enter(f) }
+    if !f.editing { frame.to_page(f) }
+    kit.refresh(f.w)
+}
+fn again(f: *browser.Frame) { if f.own != Kind.None { f.own_first = of(f.own).enter(f) }; kit.refresh(f.w) }
+fn place(f: *browser.Frame, box: Box) -> bool {
+    let kind = shown(f)
+    if kind == Kind.None { return false }
+    of(kind).place(f,box)
+    return true
+}
+// False: the number is of no page.
+fn act(f: *browser.Frame, a: *const kit.Action) -> bool {
+    if a.id < FIRST || a.id >= FIRST+KINDS*EACH { return false }
+    let o = of(((a.id-FIRST)/EACH) as Kind)
+    if o.act != null { o.act(f,a) }
+    return true
+}
+fn leave(f: *browser.Frame) { for &o in table { if o.leave != null { o.leave(f) } } }

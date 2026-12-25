@@ -22,6 +22,8 @@ import window.browser as browser
 import window.commands as commands
 import window.frame as frame
 import window.join as join
+import window.own_pages as own_pages
+import window.page_new as page_new
 
 // How long the page before stays while the new one has no picture yet. This avoids a flash.
 const HOLD_MS = 300
@@ -84,7 +86,7 @@ fn follow(f: *browser.Frame) {
     let now = browser.page_of(f)
     if now == f.placed { return }
     let time = kit.now()
-    if now != null && !now.painted && !now.blank && f.placed != null && !f.placed.blank {
+    if now != null && !now.painted && !now.blank && own_pages.of_page(now) == own_pages.Kind.None && f.placed != null && !f.placed.blank {
         if f.wait_until == 0 { f.wait_until = time+HOLD_MS; let _ = kit.after(f.w,frame.Id.Hold as i64,HOLD_MS) }
         if time < f.wait_until { return }
     }
@@ -93,7 +95,7 @@ fn follow(f: *browser.Frame) {
     if f.finding { commands.end_find(f) }
     f.placed = now
     f.hover.len = 0
-    if now != null && now.blank { frame.to_address(f) } else if !f.editing { frame.to_page(f) }
+    if now != null && now.blank { if !page_new.welcome(f) { frame.to_address(f) } } else if !f.editing { frame.to_page(f) }
 }
 
 // ---- Pictures ----

@@ -7,6 +7,7 @@ import core.edit as edit
 import core.model as model
 import core.saved as saved
 import data.bookmarks as bookmarks
+import data.history as history
 import data.room as room
 import data.session as session
 import data.settings as settings
@@ -15,6 +16,7 @@ import lopix.app.kit as kit
 import window.browser as browser
 import window.frame as frame
 import window.loads as loads
+import window.own_pages as own_pages
 import window.worker as worker
 
 const SAVE_MS = 3000
@@ -32,6 +34,8 @@ struct Keep {
     dirty: bool,
     // Another copy has the profile, or the files cannot be used: nothing is written.
     off: bool,
+    // There was never a session here, and no history either.
+    first: bool,
 }
 
 // ---- Folders ----
@@ -59,12 +63,14 @@ fn open(b: *browser.Browser) -> bool {
     let config = browser.zero_ended(&b.config[0])
     if !store.folder(data) || !store.folder(config) { return false }
     k.off = !lock(k,data)
+    own_pages.open(b,!k.off)
     let _ = settings.open(&b.settings,config)
     let _ = bookmarks.open(&b.bookmarks,data)
     loads.open(&b.loads,data)
     if !k.off {
         k.start = session.open(&k.keeper,data,&k.room,&k.last)
         worker.start(&b.worker,data,&k.keeper,b.app)
+        k.first = k.last.spaces.len == 0 && b.worker.opened == history.Opened.New
     }
     return restore(b)
 }
@@ -192,6 +198,14 @@ fn save(b: *browser.Browser) {
     if !b.keep.off && !bytes.bad { worker.save(&b.worker,&bytes) }
     room.drop(&bytes)
     if !b.keep.off && b.loads.changed { let _ = loads.save(&b.loads) }
+}
+// Bookmarks are written by the worker, too.
+fn save_marks(b: *browser.Browser) {
+    if b.keep.off { return }
+    var bytes: room.Bytes
+    bookmarks.write(&b.bookmarks,&bytes)
+    if !bytes.bad { worker.save_marks(&b.worker,&b.bookmarks.file,&bytes) }
+    room.drop(&bytes)
 }
 fn write(b: *browser.Browser, out: *room.Bytes) {
     var r: room.Room

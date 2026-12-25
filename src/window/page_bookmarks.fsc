@@ -1,0 +1,402 @@
+// The page Bookmarks: every folder is a heading with its links below it. The tree itself is
+// data/bookmarks, this file only holds the order of the lines on the screen.
+import std.math
+import std.mem
+import core.edit as edit
+import data.bookmarks as bookmarks
+import data.exchange as exchange
+import data.history as history
+import data.room as room
+import lopix.access.bridge as at
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.theme.metrics
+import lopix.ui.fields
+import lopix.ui.menu as items
+import lopix.ui.push_button
+import window.browser as browser
+import window.frame as frame
+import window.icons as pictures
+import window.keep as keep
+import window.lines as lines
+import window.own_pages as own_pages
+import window.page_head as page_head
+import window.page_history as page_history
+import window.top as top
+import window.worker as worker
+
+enum Id { Search = 2200, Import, Entry, Told, From, To, List = 2210, None = 2220, Panel = 2230, Text, Name, Link, Cancel, Done }
+enum Entry { Open = 1, Copy, Edit, Remove, Folder, Up, Down, Export }
+enum Panel { None, Link, Folder, New }
+
+struct State {
+    field: FieldState, lines: lines.Lines,
+    // The number of the bookmark or folder in each line, and which lines are folders.
+    ids: room.Bytes, heads: room.Bytes, count: i64, head_count: i64,
+    // Which bookmarks and words these lines were made of.
+    stamp: i64, made: bool,
+    // The panel: what it is for and about.
+    panel: Panel, about: i64, name: FieldState, link: FieldState,
+    // The change that the message can take back is the last one, while the stamp is this.
+    undo: i64,
+}
+
+fn ids(s: *const State) -> []const i64 { return (s.ids.data as *const i64)[..s.count] }
+fn heads(s: *const State) -> []const i64 { return (s.heads.data as *const i64)[..s.head_count] }
+fn heads_of(f: *browser.Frame) -> []const i64 { return heads(&f.marks) }
+fn count_of(f: *browser.Frame) -> i64 { return f.marks.count }
+fn node(f: *browser.Frame, i: i64) -> *bookmarks.Node {
+    let s = &f.marks
+    if i < 0 || i >= s.count { return null }
+    return bookmarks.get(&f.of.bookmarks,ids(s)[i])
+}
+fn enter(f: *browser.Frame) -> i64 { f.marks.made = false; return Id.Search as i64 }
+fn leave(f: *browser.Frame) { room.drop(&f.marks.ids); room.drop(&f.marks.heads); f.marks.count = 0; f.marks.head_count = 0 }
+
+// ---- The lines ----
+
+fn put(s: *State, id: i64, head: bool) {
+    if head { room.add(&s.heads,((&s.count) as *const u8)[..sizeof(i64)]); s.head_count += 1 }
+    room.add(&s.ids,((&id) as *const u8)[..sizeof(i64)])
+    s.count += 1
+}
+fn make(f: *browser.Frame) {
+    let s = &f.marks
+    let b = &f.of.bookmarks
+    if s.made && s.stamp == b.stamp { return }
+    s.made = true
+    s.stamp = b.stamp
+    s.count = 0
+    s.head_count = 0
+    s.ids.len = 0
+    s.heads.len = 0
+    var small: room.Bytes
+    defer room.drop(&small)
+    var w: history.Words
+    history.split_words(&small,frame.field_text(&s.field),&w)
+    let bar = bookmarks.get(b,bookmarks.BAR)
+    if bar == null { return }
+    // The bar, what lies outside of all folders, and then the folders as in the tree.
+    links(s,bar,room.all(&small),&w)
+    var loose = false
+    var n = b.root.first
+    while n != null { if !n.folder { loose = true }; n = n.after }
+    if loose { links(s,b.root,room.all(&small),&w) }
+    folders(s,bar,room.all(&small),&w)
+    folders(s,b.root,room.all(&small),&w)
+    if s.ids.bad || s.heads.bad { leave(f) }
+}
+fn folders(s: *State, folder_of: *const bookmarks.Node, small: []const u8, w: *const history.Words) {
+    var n = folder_of.first
+    while n != null {
+        if n.folder && n.id != bookmarks.BAR { links(s,n,small,w); folders(s,n,small,w) }
+        n = n.after
+    }
+}
+// While somebody searches, only folders with a result.
+fn links(s: *State, folder_of: *const bookmarks.Node, small: []const u8, w: *const history.Words) {
+    var head = w.count > 0
+    if !head { put(s,folder_of.id,true) }
+    var n = folder_of.first
+    while n != null {
+        if !n.folder && (w.count == 0 || history.has_words(n.text.words,small,w)) {
+            if head { put(s,folder_of.id,true); head = false }
+            put(s,n.id,false)
+        }
+        n = n.after
+    }
+}
+fn searching(s: *const State) -> bool { return s.field.edit.line.text.len > 0 }
+fn line_of(s: *const State, id: i64) -> i64 {
+    for i, x in ids(s) { if x == id { return i } }
+    return -1
+}
+// Keeps the keyboard on the same bookmark, wherever it went.
+fn follow(f: *browser.Frame, id: i64) {
+    make(f)
+    let i = line_of(&f.marks,id)
+    if i < 0 { return }
+    f.marks.lines.chosen = i+1
+    f.marks.lines.hot = 0
+    lines.reveal(&f.marks.lines,heads(&f.marks),i)
+}
+
+// ---- Drawing ----
+
+fn place(f: *browser.Frame, box: Box) {
+    let w = f.w
+    let s = &f.marks
+    make(f)
+    let head = page_head.Head { kind:own_pages.Kind.Bookmarks,field:Id.Search as i64,words:"Search bookmarks",name:"Import…" }
+    let rest = page_head.place(f,box,&head,&s.field)
+    if s.count == 0 {
+        let none = layouts.Screen { id:Id.None as i64,icon:icons.Icon.Search as i64,title:"Nothing found",text:"No bookmark has all these words." }
+        layouts.screen(w,rest,&none)
+    } else {
+        let spec = lines.Spec { id:Id.List as i64,name:"Bookmarks",count:count_of,heads:heads_of,line:line,act:do,moves:!searching(s) }
+        lines.place(f,rest,page_head.column(box),&spec,&s.lines)
+    }
+    panel(f)
+}
+fn line(f: *browser.Frame, i: i64, l: *lines.Line) {
+    let w = f.w
+    let n = node(f,i)
+    if n == null { return }
+    if n.folder { l.name = folder_name(w,n); return }
+    if n.text.title.len > 0 { l.name = kit.text(w,n.text.title); l.note = page_history.address_of(w,n.text.address) }
+    else { l.name = page_history.address_of(w,n.text.address) }
+    l.icon = frame.SITE_ICON
+    l.picture = pictures.of_address(&f.of.icons,&f.of.worker,n.text.address)
+}
+// A folder in a folder says where it is.
+fn folder_name(w: *kit.Window, n: *const bookmarks.Node) -> *const u8 {
+    if n.id == bookmarks.BAR { return "Bookmarks bar" }
+    if n.id == bookmarks.ROOT { return "Other bookmarks" }
+    let name = kit.text(w,n.text.title)
+    if n.parent == null || n.parent.id == bookmarks.BAR || n.parent.id == bookmarks.ROOT { return name }
+    return layouts.join(w,folder_name(w,n.parent),layouts.join(w," / ",name))
+}
+
+// ---- Changing ----
+
+fn saved(f: *browser.Frame) { keep.save_marks(f.of); browser.refresh(f.of) }
+fn told(f: *browser.Frame, line_of_it: *const u8) {
+    f.marks.undo = f.of.bookmarks.stamp
+    let _ = kit.notice(f.w,Id.Told as i64,line_of_it,"Undo")
+}
+fn remove(f: *browser.Frame, n: *const bookmarks.Node) {
+    var line_of_it = "Folder removed, with everything in it"
+    if !n.folder { line_of_it = top.quoted(f.w,top.mark_name(n)," removed") }
+    if !bookmarks.remove(&f.of.bookmarks,n.id) { return }
+    told(f,line_of_it)
+    saved(f)
+}
+// To the gap before line `gap`. A link goes behind what is above the gap, a folder before
+// what is below it, because below a heading a folder has no place of its own.
+fn move(f: *browser.Frame, n: *const bookmarks.Node, gap: i64) {
+    let b = &f.of.bookmarks
+    let id = n.id
+    var into = bookmarks.ROOT
+    var before: i64
+    if n.folder {
+        let next = node(f,gap)
+        if next != null {
+            if next.id == bookmarks.BAR { return }
+            if next.id == bookmarks.ROOT { if next.first != null { before = next.first.id } }
+            else { into = next.parent.id; before = next.id }
+        }
+    } else {
+        let last = node(f,gap-1)
+        if last == null { return }
+        if last.folder { into = last.id; if last.first != null { before = last.first.id } }
+        else { into = last.parent.id; if last.after != null { before = last.after.id } }
+    }
+    if before == id || !bookmarks.move(b,id,into,before) { return }
+    follow(f,id)
+    saved(f)
+}
+// One step with the keyboard. Folders change places with the folder beside them.
+fn step(f: *browser.Frame, i: i64, down: bool) {
+    let n = node(f,i)
+    if n == null || searching(&f.marks) { return }
+    if !n.folder {
+        if down { if i+1 < f.marks.count { move(f,n,i+2) } } else { move(f,n,i-1) }
+        return
+    }
+    if bookmarks.fixed(n) { return }
+    var to = n.before
+    if down { to = n.after }
+    while to != null && !to.folder { if down { to = to.after } else { to = to.before } }
+    if to == null || to.id == bookmarks.BAR { return }
+    var before = to.id
+    if down { before = 0; if to.after != null { before = to.after.id } }
+    let id = n.id
+    if bookmarks.move(&f.of.bookmarks,id,n.parent.id,before) { follow(f,id); saved(f) }
+}
+
+// ---- What a person does ----
+
+fn act(f: *browser.Frame, a: *const kit.Action) {
+    let s = &f.marks
+    match a.kind {
+        kit.ActionKind.Change => { if a.id == Id.Search { s.made = false; s.lines = lines.Lines {} } }
+        kit.ActionKind.Escape => {
+            if a.id == Id.Search && searching(s) { frame.put(&s.field,""[..]); s.made = false }
+            if a.id == Id.Panel { s.panel = Panel.None }
+        }
+        kit.ActionKind.Submit => {
+            if a.id == Id.Search { kit.focus(f.w,Id.List as i64) }
+            if a.id == Id.Name || a.id == Id.Link { done(f) }
+        }
+        kit.ActionKind.Undo => { if a.id == Id.Told && s.undo == f.of.bookmarks.stamp && bookmarks.undo(&f.of.bookmarks) { saved(f) } }
+        kit.ActionKind.File => { file(f,a) }
+        kit.ActionKind.Press => {
+            if a.id == Id.Import { let q = kit.FileAsk { title:"Import bookmarks from an HTML file" }; let _ = kit.open_file(f.w,Id.From as i64,&q) }
+            if a.id == Id.Entry { entry(f,a.row as Entry) }
+            if a.id == Id.Cancel { close(f) }
+            if a.id == Id.Done { done(f) }
+        }
+        _ => {}
+    }
+    kit.refresh(f.w)
+}
+fn do(f: *browser.Frame, what: lines.Do, i: i64, to: i64, mods: u32) {
+    let n = node(f,i)
+    if n == null { return }
+    match what {
+        lines.Do.Open => { if !n.folder { frame.go(f,n.text.address,mods) } }
+        lines.Do.Delete => { remove(f,n) }
+        lines.Do.Edit => { edit_node(f,n) }
+        lines.Do.Up => { step(f,i,false) }
+        lines.Do.Down => { step(f,i,true) }
+        lines.Do.Move => { move(f,n,to) }
+        lines.Do.Menu => { menu(f,n) }
+    }
+}
+fn item(l: []items.MenuItem, n: *i64, e: Entry, name: *const u8, keys: *const u8, icon: icons.Icon, reason: *const u8) {
+    l[*n] = items.MenuItem { target:kit.key(Id.Entry as i64,e as i64),name:name,shortcut:keys,icon:icon as i64,reason:reason,danger:e == Entry.Remove }
+    *n += 1
+}
+fn menu(f: *browser.Frame, n: *const bookmarks.Node) {
+    var l: [8]items.MenuItem
+    var k: i64
+    var still: *const u8
+    if bookmarks.fixed(n) { still = "This one always stays" }
+    if n.folder { item(l[..],&k,Entry.Folder,"New folder in it…",null,icons.Icon.Plus,null); item(l[..],&k,Entry.Edit,"Rename…","F2",icons.Icon.Edit,still) }
+    else {
+        item(l[..],&k,Entry.Open,"Open in new tab",null,icons.Icon.Plus,null)
+        item(l[..],&k,Entry.Copy,"Copy address",null,icons.Icon.Copy,null)
+        item(l[..],&k,Entry.Edit,"Edit…","F2",icons.Icon.Edit,null)
+    }
+    if searching(&f.marks) { still = "Not while you search" }
+    item(l[..],&k,Entry.Up,"Move up","Alt+Up",icons.Icon.Up,still)
+    item(l[..],&k,Entry.Down,"Move down","Alt+Down",icons.Icon.Dropdown,still)
+    if n.folder { item(l[..],&k,Entry.Export,"Export all bookmarks…",null,icons.Icon.Save,null) }
+    if !bookmarks.fixed(n) { item(l[..],&k,Entry.Remove,"Remove","Del",icons.Icon.Trash,null) }
+    kit.menu(f.w,Id.List+2,l[..k])
+}
+// About the chosen line.
+fn entry(f: *browser.Frame, what: Entry) {
+    let i = f.marks.lines.chosen-1
+    let n = node(f,i)
+    if n == null { return }
+    match what {
+        Entry.Open => { let _ = edit.open_tab(&f.of.m,edit.Open { window:f.window,address:n.text.address,background:true,beside:true }) }
+        Entry.Copy => { let _ = kit.copy(f.w,n.text.address) }
+        Entry.Edit => { edit_node(f,n) }
+        Entry.Remove => { remove(f,n) }
+        Entry.Folder => { open_panel(f,Panel.New,n.id,""[..],""[..]) }
+        Entry.Up => { step(f,i,false) }
+        Entry.Down => { step(f,i,true) }
+        Entry.Export => { let q = kit.FileAsk { title:"Export bookmarks",name:"bookmarks.html" }; let _ = kit.save_file(f.w,Id.To as i64,&q) }
+    }
+}
+fn file(f: *browser.Frame, a: *const kit.Action) {
+    if a.value == kit.FileEnd.Cancelled { return }
+    if a.value != kit.FileEnd.Picked || a.files.len == 0 { let _ = kit.notice(f.w,Id.None as i64,kit.text(f.w,a.text),null); return }
+    let path = a.files[0][..str_len(a.files[0])]
+    if a.id == Id.From { worker.read_file(&f.of.worker,path); return }
+    var out: room.Bytes
+    exchange.write(&f.of.bookmarks,&out)
+    worker.write_file(&f.of.worker,path,&out)
+    room.drop(&out)
+}
+// A file was read or written by the worker.
+fn came(b: *browser.Browser, j: *const worker.Job) {
+    let f = browser.any(b)
+    if f == null { return }
+    let w = f.w
+    if j.what == worker.What.WriteFile {
+        var said = "Bookmarks exported"
+        if !j.good { said = "The bookmarks could not be written there" }
+        let _ = kit.notice(w,Id.None as i64,said,null)
+        return
+    }
+    if !j.good { let _ = kit.notice(w,Id.None as i64,"This file could not be read",null); return }
+    let got = exchange.read(&b.bookmarks,room.all(&j.more),"Imported"[..],browser.now())
+    if got.links == 0 {
+        // The empty folder goes again.
+        if got.folder != 0 { let _ = bookmarks.undo(&b.bookmarks) }
+        let _ = kit.notice(w,Id.None as i64,"There are no bookmarks in this file",null)
+        return
+    }
+    follow(f,got.folder)
+    var said = layouts.join(w,frame.number(w,got.links," bookmarks imported"),"")
+    if got.links == 1 { said = "1 bookmark imported" }
+    if got.skipped > 0 { said = layouts.join(w,said,layouts.join(w,", ",frame.number(w,got.skipped," left out"))) }
+    told(f,said)
+    saved(f)
+}
+
+// ---- The panel for name and address ----
+
+fn edit_node(f: *browser.Frame, n: *const bookmarks.Node) {
+    if n.folder { if !bookmarks.fixed(n) { open_panel(f,Panel.Folder,n.id,n.text.title,""[..]) } }
+    else { open_panel(f,Panel.Link,n.id,n.text.title,n.text.address) }
+}
+fn open_panel(f: *browser.Frame, what: Panel, about: i64, name: []const u8, link: []const u8) {
+    let s = &f.marks
+    s.panel = what
+    s.about = about
+    frame.put(&s.name,name)
+    frame.put(&s.link,link)
+    // An address longer than the field takes stays as it is.
+    kit.open_panel(f.w,Id.Panel as i64,Id.List as i64,Id.Name as i64)
+}
+fn close(f: *browser.Frame) { f.marks.panel = Panel.None; kit.close_panel(f.w) }
+fn wrong(s: *const State) -> *const u8 {
+    if s.name.edit.line.text.len == 0 { return "It needs a name" }
+    if s.panel == Panel.Link && s.link.edit.line.text.len == 0 { return "It needs an address" }
+    return null
+}
+fn done(f: *browser.Frame) {
+    let s = &f.marks
+    let b = &f.of.bookmarks
+    if s.panel == Panel.None || wrong(s) != null { return }
+    var id = s.about
+    var good = true
+    match s.panel {
+        Panel.New => { id = bookmarks.add(b,s.about,0,frame.field_text(&s.name),""[..],browser.now()); good = id != 0 }
+        Panel.Folder => { good = bookmarks.change(b,id,frame.field_text(&s.name),""[..]) }
+        _ => { good = bookmarks.change(b,id,frame.field_text(&s.name),frame.field_text(&s.link)) }
+    }
+    close(f)
+    if !good { let _ = kit.notice(f.w,Id.None as i64,"This could not be saved",null); return }
+    follow(f,id)
+    saved(f)
+}
+fn panel(f: *browser.Frame) {
+    let w = f.w
+    let s = &f.marks
+    if !kit.panel_open(w,Id.Panel as i64) || s.panel == Panel.None { return }
+    var title = "New folder"
+    if s.panel == Panel.Link { title = "Edit bookmark" }
+    if s.panel == Panel.Folder { title = "Rename folder" }
+    let wide = min_i64(458,w.area.w-16)
+    var high = 24+24+12+61+20+34+20
+    if s.panel == Panel.Link { high += 16+61 }
+    let box = Box { x:w.area.x+(w.area.w-wide)/2,y:w.area.y+max_i64(0,(w.area.h-high)/2),w:wide,h:min_i64(high,w.area.h) }
+    if !kit.question_panel(w,Id.Panel as i64,box) { return }
+    var rest = Box { x:box.x+24,y:box.y+20,w:wide-48,h:high-40 }
+    let head = kit.cut_top(w,&rest,24)
+    layouts.mark(w,head,layouts.Mark { name:title,style:TypeRole.Module,tone:layouts.Tone.Face })
+    layouts.speak(w,Id.Text as i64,1,at.NativeRole.Heading,title,head)
+    kit.cut_top(w,&rest,16)
+    field(w,&rest,Id.Name,"Name",&s.name)
+    if s.panel == Panel.Link { kit.cut_top(w,&rest,16); field(w,&rest,Id.Link,"Address",&s.link) }
+    var foot = kit.cut_bottom(w,&rest,34)
+    let main = PushButton { name:"Save",primary:true }
+    let other = PushButton { name:"Cancel" }
+    let last = kit.cut_end(w,&foot,kit.button_width(w,main))
+    kit.cut_end(w,&foot,10)
+    kit.button(w,Id.Cancel as i64,kit.cut_end(w,&foot,kit.button_width(w,other)),other,null)
+    kit.button(w,Id.Done as i64,last,main,wrong(s))
+    kit.end_panel(w)
+}
+fn field(w: *kit.Window, rest: *Box, id: Id, name: *const u8, s: *FieldState) {
+    layouts.mark(w,kit.cut_top(w,rest,20),layouts.Mark { name:name,style:TypeRole.Body,tone:layouts.Tone.Face })
+    kit.cut_top(w,rest,7)
+    kit.field(w,id as i64,kit.cut_top(w,rest,34),name,s)
+}

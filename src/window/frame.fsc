@@ -45,8 +45,12 @@ import window.join as join
 import window.keep as keep
 import window.menus as menus
 import window.own as own
+import window.own_pages as own_pages
 import window.page as page
 import window.secret as secret
+import window.page_bookmarks as page_bookmarks
+import window.page_history as page_history
+import window.page_new as page_new
 import window.side as side
 import window.site as site
 import window.suggestions as suggestions
@@ -90,7 +94,7 @@ fn view(data: *void, w: *kit.Window) {
     f.w = w
     if browser.window_of(f) == null { own.place(f,w.area); return }
     let p = f.placed
-    if kit.is_full_screen(w) && p != null && !p.blank && p.frame == f { measure(f,w.area); kit.stage(w,Id.Page as i64,w.area,&p.stage); return }
+    if kit.is_full_screen(w) && p != null && !p.blank && p.frame == f && own_pages.shown(f) == own_pages.Kind.None { measure(f,w.area); kit.stage(w,Id.Page as i64,w.area,&p.stage); return }
     let t = browser.tab_of(f)
     top.retitle(f,t)
     own_commands.place(w)
@@ -142,6 +146,7 @@ fn content(f: *browser.Frame, t: *model.Tab, box: Box) {
         b = inset(box,1)
     }
     measure(f,b)
+    if own_pages.place(f,b) { return }
     let p = f.placed
     if p != null && !p.blank && p.frame == f && !p.about.crashed { kit.stage(w,Id.Page as i64,b,&p.stage) } else { own.place(f,b) }
 }
@@ -181,6 +186,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
     if browser.window_of(f) == null { return }
     let m = &b.m
     browser.begin(b)
+    if own_pages.act(f,a) { browser.settle(b); return }
     match a.kind {
         kit.ActionKind.Press => { press(f,a) }
         kit.ActionKind.Change => {
@@ -245,7 +251,8 @@ fn started(f: *browser.Frame) {
     kit.private_window(w,browser.private(f))
     badge.put(w)
     let t = browser.tab_of(f)
-    if t != null && t.face.address.len == 0 { to_address(f) }
+    page_new.begin(f)
+    if t != null && t.face.address.len == 0 && !page_new.welcome(f) { to_address(f) }
     kit.refresh(w)
 }
 fn stopped(f: *browser.Frame) {
@@ -271,7 +278,11 @@ fn found(b: *browser.Browser) {
     loop {
         let j = worker.take(&b.worker)
         if j == null { break }
-        if j.what == worker.What.Look { suggestions.came(b,j) }
+        if j.what == worker.What.List { page_history.came(b,j); continue }
+        if j.what == worker.What.Often { page_new.came(b,j); continue }
+        if j.what == worker.What.ReadFile || j.what == worker.What.WriteFile { page_bookmarks.came(b,j); worker.free_job(j); continue }
+        if j.what == worker.What.Forget { page_history.changed(b); page_new.ask(b) }
+        else if j.what == worker.What.Look { suggestions.came(b,j) }
         else { pictures.note(&b.icons,room.all(&j.text),pictures.unpack(&b.icons,room.all(&j.more))) }
         worker.free_job(j)
     }
@@ -350,7 +361,8 @@ fn to_address(f: *browser.Frame) {
 fn to_page(f: *browser.Frame) {
     if f.w == null { return }
     let p = f.placed
-    if p != null && !p.blank { kit.focus(f.w,Id.Page as i64) }
+    if own_pages.shown(f) != own_pages.Kind.None { if f.own_first != 0 { kit.focus(f.w,f.own_first) } }
+    else if p != null && !p.blank { kit.focus(f.w,Id.Page as i64) }
     kit.refresh(f.w)
 }
 // The kit tells the drawn address that it has the keyboard, which the field had until now.
@@ -397,6 +409,8 @@ fn submit(f: *browser.Frame, mods: u32) {
 // Alt or Control opens a new tab.
 fn go(f: *browser.Frame, to: []const u8, mods: u32) {
     let b = f.of
+    let own = own_pages.named(to)
+    if own != own_pages.Kind.None { own_pages.show(f,own); browser.settle(b); return }
     let p = browser.page_of(f)
     if p == null || (mods&(strip.COMMAND_ALT|strip.COMMAND_CTRL)) != 0 { let _ = edit.open_tab(&b.m,edit.Open { window:f.window,address:to }) }
     else if !join.load(p,to) { let _ = kit.notice(f.w,Id.Message as i64,"This address cannot be opened",null) }

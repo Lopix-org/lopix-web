@@ -23,6 +23,7 @@ import window.icons as icons
 import window.keep as keep
 import window.loads as loads
 import window.menus as menus
+import window.own_pages as own_pages
 import window.page as page
 import window.trouble as trouble
 import window.waiting as waiting
@@ -233,7 +234,7 @@ fn open(b: *browser.Browser, tab: u64, made: u64, by: *browser.Seat) -> *browser
     b.pages = p
     if made == 0 && by == null && address.len > 0 {
         let old = keep.past_of(b,tab)
-        if old.len == 0 || !view.restore(s.e,p.view,old) { let _ = view.load(s.e,p.view,address) }
+        if old.len == 0 || !view.restore(s.e,p.view,old) { var room: [96]u8; let _ = view.load(s.e,p.view,own_pages.outside(b,address,room[..])) }
     }
     if t.muted { mute(b,tab) }
     return p
@@ -253,12 +254,13 @@ fn drop(p: *browser.Page) {
 }
 // What a person typed or chose, in the tab that is shown. `address` comes from data/address.
 fn load(p: *browser.Page, address: []const u8) -> bool {
-    if p == null || !runs(p.seat) || !view.load(p.seat.e,p.view,address) { return false }
+    var room: [96]u8
+    if p == null || !runs(p.seat) || !view.load(p.seat.e,p.view,own_pages.outside(p.seat.of,address,room[..])) { return false }
     waiting.forgive(&p.seat.of.asks.waiting,p.seat.number,p.view)
     p.about.crashed = false
     // Only an empty tab says at once where it goes. Elsewhere the old page is still there, and
     // its address must not be another one.
-    if p.blank { p.blank = false; let _ = pages.set_address(&p.seat.of.m,p.id,address); let _ = pages.set_loading(&p.seat.of.m,p.id,true,5) }
+    if p.blank { p.blank = false; let _ = pages.set_address(&p.seat.of.m,p.id,address); if own_pages.named(address) == own_pages.Kind.None { let _ = pages.set_loading(&p.seat.of.m,p.id,true,5) } }
     return true
 }
 fn act(p: *browser.Page, what: view.Act) {
@@ -278,17 +280,27 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
     let p = of_view(own,number)
     if p == null { return }
     p.about = *about
+    if p.refused && what != ev.Change.Address {
+        if what == ev.Change.Loading && !about.loading { turn_back(p) }
+        return
+    }
     match what {
         ev.Change.Address => {
+            p.refused = false
             // A new view first tells of the empty page in it.
             if (s.len == 0 || words.same(s,NOTHING[..])) && !p.arrived { return }
             p.arrived = true
+            if own_pages.secret(b,s) { arrive(p,own_pages.marked(b,s)); return }
+            // Without the secret it was a website that led here, and the engine shows a page of its own.
+            if own_pages.taken(s) { p.refused = true; return }
+            // The title of our page is no title for a website.
+            if own_pages.of_page(p) != own_pages.Kind.None { let _ = pages.set_title(m,p.id,""[..]) }
             p.blank = false
             let _ = pages.set_address(m,p.id,s)
         }
-        ev.Change.Title => { if p.arrived { let _ = pages.set_title(m,p.id,s) } }
+        ev.Change.Title => { if p.arrived && !own_pages.secret(b,s) && own_pages.of_page(p) == own_pages.Kind.None { let _ = pages.set_title(m,p.id,s) } }
         ev.Change.Loading => {
-            if !p.blank { let _ = pages.set_loading(m,p.id,about.loading,about.progress as i64) }
+            if !p.blank { let _ = pages.set_loading(m,p.id,about.loading && own_pages.of_page(p) == own_pages.Kind.None,about.progress as i64) }
             // Another page is there now, and nothing is marked in it yet.
             if !about.loading && p.frame != null && p.frame.placed == p && p.frame.finding { commands.look_for(p.frame) }
         }
@@ -305,10 +317,33 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
         _ => { page.heard(p,what) }
     }
 }
+// The engine stands on the empty page behind one of ours.
+fn arrive(p: *browser.Page, kind: own_pages.Kind) {
+    let m = &p.seat.of.m
+    // A page of ours that this version does not have.
+    if kind == own_pages.Kind.None || !own_pages.of(kind).ready { p.refused = true; return }
+    let o = own_pages.of(kind)
+    p.blank = false
+    let _ = pages.set_address(m,p.id,o.address[..str_len(o.address)])
+    let _ = pages.set_title(m,p.id,o.title[..str_len(o.title)])
+    let _ = pages.set_icon(m,p.id,0)
+    let _ = pages.set_loading(m,p.id,false,0)
+}
+// Not earlier: only now the engine knows that there is a way back.
+fn turn_back(p: *browser.Page) {
+    p.refused = false
+    let _ = pages.set_loading(&p.seat.of.m,p.id,false,0)
+    let m = &p.seat.of.m
+    let t = model.tab(m,p.tab)
+    if p.about.back { act(p,view.Act.Back) }
+    // A tab that a website has opened only for this.
+    else if t != null && t.face.node.id == p.id && t.opener != 0 { let _ = edit.close_tab(m,p.tab) }
+    else { let _ = view.load(p.seat.e,p.view,NOTHING[..]); browser.wake(p.seat.of) }
+}
 fn on_icon(to: *void, number: u64, i: *const ev.Image) {
     let s = to as *browser.Seat
     let p = of_view(s,number)
-    if p == null { return }
+    if p == null || p.refused || own_pages.of_page(p) != own_pages.Kind.None { return }
     let f = model.page(&s.of.m,p.id)
     if f == null { return }
     let icon = icons.learn(&s.of.icons,i)
@@ -327,13 +362,14 @@ fn on_history(to: *void, number: u64, bytes: []const u8) {
 fn on_visited(to: *void, number: u64, address: []const u8, title: []const u8, only_title: bool) {
     let s = to as *browser.Seat
     let p = of_view(s,number)
-    if p == null || p.private { return }
+    if p == null || p.private || own_pages.secret(s.of,address) { return }
     worker.visit(&s.of.worker,address,title,browser.now(),only_title)
 }
 // A page or the engine opens a tab.
 fn on_opened(to: *void, o: *const ev.Opened) {
     let s = to as *browser.Seat
     let b = s.of
+    if own_pages.ours(b,o.address) { if o.view != 0 { view.close(s.e,o.view) }; return }
     let from = of_view(s,o.from)
     var window: u64
     var opener: u64
@@ -370,7 +406,7 @@ fn on_wanted(to: *void, addresses: []const []const u8, window: bool, private: bo
     var into = f.window
     if window || private || browser.private(f) { into = edit.new_window(&b.m,private) }
     if into == 0 { return }
-    for a in addresses { let _ = edit.open_tab(&b.m,edit.Open { window:into,address:a }) }
+    for a in addresses { if own_pages.ours(b,a) { continue }; let _ = edit.open_tab(&b.m,edit.Open { window:into,address:a }) }
     if addresses.len == 0 && !window && !private { let _ = edit.open_tab(&b.m,edit.Open { window:into,address:""[..] }) }
 }
 fn on_found(to: *void, number: u64, at: i64, count: i64) {

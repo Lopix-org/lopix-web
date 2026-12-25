@@ -36,6 +36,8 @@ import window.downloads as downloads
 import window.frame as frame
 import window.icons as pictures
 import window.join as join
+import window.own_pages as own_pages
+import window.page_new as page_new
 import window.suggestions as suggestions
 import window.site as site
 import window.trouble as trouble
@@ -49,6 +51,8 @@ const MARKS = LINK_ROW
 const MANY_MARKS = 200
 
 fn title_of(t: *const model.Tab) -> []const u8 {
+    let own = own_pages.of_tab(t)
+    if own != own_pages.Kind.None { let name = own_pages.of(own).title; return name[..str_len(name)] }
     let title = words.read(&t.face.title)
     if title.len > 0 { return title }
     let a = words.read(&t.face.address)
@@ -58,7 +62,7 @@ fn title_of(t: *const model.Tab) -> []const u8 {
 }
 fn retitle(f: *browser.Frame, t: *const model.Tab) {
     var name = "Private window"[..]
-    if !f.w.private { name = ""[..]; if t != null { name = title_of(t) } }
+    if !f.w.private { name = ""[..]; if t != null { name = title_of(t) }; if page_new.welcome(f) { name = "Welcome"[..] } }
     if name.len == 0 { kit.title(f.w,"Lopix Web"); return }
     kit.title(f.w,layouts.join(f.w,kit.text(f.w,name),layouts.join(f.w," – ","Lopix Web")))
 }
@@ -138,7 +142,9 @@ fn at_rest(f: *browser.Frame, t: *const model.Tab, b: Box) {
     if d == null { return }
     *d = Rest { before:"",site:"",after:"Search or enter an address",icon:icons.Icon.Search as i64 }
     var value = ""
-    if t != null && t.face.address.len > 0 {
+    let own = own_pages.of_tab(t)
+    if own != own_pages.Kind.None { d.icon = own_pages.of(own).icon as i64; d.site = own_pages.of(own).title; d.after = ""; value = d.site }
+    else if t != null && t.face.address.len > 0 {
         var r: room.Room
         let s = address.show(&r,words.read(&t.face.address))
         d.before = kit.text(w,s.before); d.site = kit.text(w,s.site); d.after = kit.text(w,s.after)
@@ -151,7 +157,7 @@ fn at_rest(f: *browser.Frame, t: *const model.Tab, b: Box) {
     }
     let a = kit.Area { name:"Address",draw:draw_rest,input:enter,keys:kit.Keys.Some,role:at.NativeRole.Entry,value:value,data:d as *void }
     kit.area(w,frame.Id.Address as i64,b,&a)
-    if t == null || t.face.address.len == 0 || t.face.crashed || trouble.down(f) { return }
+    if t == null || t.face.address.len == 0 || own != own_pages.Kind.None || t.face.crashed || trouble.down(f) { return }
     site.lock(f,b,d.icon,d.bad)
     // Later than the area, so it is above it.
     let known = bookmarks.has(&f.of.bookmarks,words.read(&t.face.address)) != null
