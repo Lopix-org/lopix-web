@@ -26,10 +26,15 @@ ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind 
 	--setenv XDG_RUNTIME_DIR /tmp/run --setenv PATH /usr/bin --setenv LANG C.UTF-8 --setenv LOPIX_ISOLATED 1 $(TRACE) \
 	$(SUITE)
 SUITE = --ro-bind $(abspath $(BUILD)) /suite
+# For tests with certificates of their own: a file of the test in the place of those that this computer trusts.
+OWN_ROOTS = --bind $(abspath $(BUILD)/$(@F).pem) $(realpath /etc/ssl/certs/ca-certificates.crt)
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --setenv LOPIX_WEB_ENGINE /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-sound window-notices window-extensions window-popup window-drag window-look look-pages window-pages site-window install install-web install-engine window-installed
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-secure window-sound window-notices window-extensions window-popup window-drag window-look look-pages window-pages site-window install install-web install-engine window-installed
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
+$(BUILD)/%.pem:
+	mkdir -p $(@D)
+	touch $@
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
 	$< write $(ENGINE_SOURCE) src/protocol
@@ -101,8 +106,8 @@ site: $(BUILD)/tests/engine/site
 	$(ISOLATE) $(WITH_ENGINE) --bind $(abspath build/out) /out --ro-bind-try /run/systemd/resolve /run/systemd/resolve \
 		/usr/bin/timeout 90 /suite/tests/engine/site /opt/ladybird /tmp/profile $(ADDRESS) /out $(DO)
 # What a window does with pages, in the real engine without network.
-pages: $(BUILD)/tests/engine/pages
-	$(ISOLATE) $(WITH_ENGINE) /usr/bin/timeout 60 /suite/tests/engine/pages /opt/ladybird
+pages: $(BUILD)/tests/engine/pages $(BUILD)/pages.pem
+	$(ISOLATE) $(WITH_ENGINE) $(OWN_ROOTS) /usr/bin/timeout 60 /suite/tests/engine/pages /opt/ladybird
 # Files dragged into a page of the real engine.
 drag: $(BUILD)/tests/engine/drag
 	$(ISOLATE) $(WITH_ENGINE) /usr/bin/timeout 40 /suite/tests/engine/drag /opt/ladybird
@@ -213,6 +218,10 @@ window-crash: $(BUILD)/tests/window/crash $(BUILD)/lopix-web
 window-ask: $(BUILD)/tests/window/ask $(BUILD)/lopix-web
 	mkdir -p build/ask
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/ask) /output /usr/bin/timeout -k 3 60 /suite/tests/window/ask
+# The lock, the certificate and the size of a website, dark and light. Pictures are in build/secure.
+window-secure: $(BUILD)/tests/window/ask $(BUILD)/lopix-web $(BUILD)/window-secure.pem
+	mkdir -p build/secure
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) $(OWN_ROOTS) --bind $(abspath build/secure) /output /usr/bin/timeout -k 3 60 /suite/tests/window/ask --secure
 # A page that plays, and what the desktop hears of it on a private bus. Pictures are in build/sound.
 window-sound: $(BUILD)/tests/window/sound $(BUILD)/lopix-web
 	mkdir -p build/sound

@@ -9,6 +9,10 @@ const BODY_LIMIT = 2097152
 const FILE_LIMIT = 134217728
 const ADDRESS_LIMIT = 8192
 const JOBS = 16
+// Certificates of one website, as text.
+const CHAIN_LIMIT = 262144
+const CHAIN_MOST = 10
+const PLACE_LIMIT = 262
 
 enum Word {
     // To the helper. `text` is the address
@@ -16,6 +20,8 @@ enum Word {
     Save,    // a: size, b: most milliseconds, sum
     Cancel,
     Proxy,   // text: its address, or nothing. Before the first request
+    Chain,   // text: "name:port" of any website, a: most bytes, b: most milliseconds. Only the greeting of TLS
+             // goes there and no request. Data is its certificates as PEM, its own first, and `a` of Done a Flaw
     // Back
     Data,     // text: the next bytes of an answer
     Progress, // a: bytes so far, b: of these
@@ -34,6 +40,29 @@ enum Reason {
     Gone,        // the helper ended
     Missing,     // the helper cannot be started
     _
+}
+// What libcurl did not like about a certificate.
+enum Flaw { None, Expired, Early, Self, Unknown, Name, Revoked, Other, _ }
+// "name:port" with letters, digits, dots, - and _, or a number in brackets. Nothing that ends the name in an address.
+fn is_place(s: []const u8) -> bool {
+    var end = s.len-1
+    while end > 0 && s[end] != ':' { end -= 1 }
+    if end < 1 || s.len > PLACE_LIMIT || s.len-end < 2 || s.len-end > 6 { return false }
+    var port: i64
+    for c in s[end+1..] { if c < '0' || c > '9' { return false }; port = port*10+(c-'0') as i64 }
+    if port < 1 || port > 65535 { return false }
+    var name = s[..end]
+    let six = name[0] == '['
+    if six {
+        if name.len < 4 || name[name.len-1] != ']' { return false }
+        name = name[1..name.len-1]
+    }
+    for c in name {
+        let low = c|32
+        if (c >= '0' && c <= '9') || c == '.' || (low >= 'a' && low <= 'f') || (six && c == ':') { continue }
+        if six || !((low >= 'a' && low <= 'z') || c == '-' || c == '_') { return false }
+    }
+    return name[0] != '-' && name[0] != '.'
 }
 struct Head { word: i64, number: i64, a: i64, b: i64, c: i64, sum: [32]u8 }
 struct Parcel { head: Head, text: [TEXT]u8, len: i64 }

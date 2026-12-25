@@ -1,0 +1,105 @@
+// Websites with certificates of the test: good, expired, for another name, signed by nobody, and more. The
+// certificates come from the command `openssl`, the servers from its library. Only in the sandbox.
+import std.io
+import std.mem
+import std.os
+import std.process
+
+extern "libssl.so" fn TLS_server_method() -> *void
+extern "libssl.so" fn SSL_CTX_new(way: *void) -> *void
+extern "libssl.so" fn SSL_CTX_use_certificate_chain_file(c: *void, path: *const u8) -> i32
+extern "libssl.so" fn SSL_CTX_use_PrivateKey_file(c: *void, path: *const u8, kind: i32) -> i32
+extern "libssl.so" fn SSL_new(c: *void) -> *void
+extern "libssl.so" fn SSL_set_fd(s: *void, fd: i32) -> i32
+extern "libssl.so" fn SSL_accept(s: *void) -> i32
+extern "libssl.so" fn SSL_shutdown(s: *void) -> i32
+extern "libssl.so" fn SSL_read(s: *void, to: *u8, most: i32) -> i32
+extern "libssl.so" fn SSL_write(s: *void, from: *const u8, count: i32) -> i32
+
+// The folder is private and goes with the sandbox. ROOTS is what the system trusts there: the Makefile
+// puts a file of the test in its place, so the helper that is shipped and the engine trust our root.
+const FOLDER = "/tmp/home/tls"
+const ROOTS = "/etc/ssl/certs/ca-certificates.crt"
+const HEARD = "/tmp/home/tls/heard"
+
+const MAKE = "set -e; umask 077; mkdir -p /tmp/home/tls; cd /tmp/home/tls
+cat >c.cnf <<END
+[req]
+distinguished_name=dn
+[dn]
+[ca]
+basicConstraints=critical,CA:TRUE
+keyUsage=critical,keyCertSign,cRLSign
+subjectKeyIdentifier=hash
+[site]
+basicConstraints=critical,CA:FALSE
+END
+one() { n=$1; kind=$2; subject=$3; shift 3; openssl req -config c.cnf -x509 -nodes -extensions $kind -subj \"$subject\" -keyout $n.key -out $n.pem \"$@\" 2>>log; }
+ec='-newkey ec -pkeyopt ec_paramgen_curve:P-256'
+by='-CA middle.pem -CAkey middle.key'
+one root ca '/O=Fernwood Trust/CN=Fernwood Root X1' $ec -days 3650
+one middle ca '/O=Fernwood Trust/CN=Fernwood R12' $ec -days 1000 -CA root.pem -CAkey root.key
+one good site '/CN=localhost' $ec -days 62 $by -addext subjectAltName=DNS:localhost,DNS:www.northridge.example,IP:127.0.0.1,IP:::1 &
+one expired site '/CN=localhost' $ec -not_before 20260101000000Z -not_after 20260301000000Z $by -addext subjectAltName=DNS:localhost &
+one other site '/CN=elsewhere.example' $ec -days 30 $by -addext subjectAltName=DNS:elsewhere.example &
+one self site '/O=Nobody/CN=localhost' -newkey rsa:2048 -days 30 -addext subjectAltName=DNS:localhost &
+many=DNS:localhost; i=0; while [ $i -lt 700 ]; do many=$many,DNS:name-$i.a-rather-long-name-for-a-website.example; i=$((i+1)); done
+one many site '/CN=localhost' $ec -days 30 $by -addext subjectAltName=$many &
+one odd site \"/CN=$(printf 'local\\342\\200\\256host\\001 <b>')\" -utf8 -newkey ed25519 -days 30 $by -addext subjectAltName=DNS:localhost &
+wait
+for n in good expired other many odd; do cat middle.pem >>$n.pem; done
+if test -w /etc/ssl/certs/ca-certificates.crt; then cat root.pem >/etc/ssl/certs/ca-certificates.crt; fi
+: >heard
+test -s good.pem && test -s expired.pem && test -s other.pem && test -s self.pem && test -s many.pem && test -s odd.pem
+"
+
+fn make() -> bool {
+    let args = ["/usr/bin/bash","-c",MAKE]
+    let p = proc_spawn(args[..],null)
+    if p == null { return false }
+    var s: ProcStatus
+    let _ = proc_wait(p,&s)
+    return s.exited && s.exit_code == 0
+}
+fn path(name: *const u8, ending: *const u8, out: []u8) -> *const u8 {
+    var n: i64
+    for part in [FOLDER,"/",name,ending] { for c in part[..str_len(part)] { if n < 127 { out[n] = c; n += 1 } } }
+    out[n] = 0
+    return out.ptr
+}
+const NOTHING: [4]u64 = [1,0,0,0]
+// https://localhost:PORT with this certificate, in a process that ends with this one. Everything that a
+// client says inside of the encryption is written to HEARD.
+fn serve(port: i64, name: *const u8) -> bool {
+    var room: [128]u8
+    let c = SSL_CTX_new(TLS_server_method())
+    if c == null || SSL_CTX_use_certificate_chain_file(c,path(name,".pem",room[..])) != 1 || SSL_CTX_use_PrivateKey_file(c,path(name,".key",room[..]),1) != 1 { return false }
+    let s = @syscall(41,2,0x80001,0) // INET, STREAM and CLOEXEC
+    let one = 1i32
+    @syscall(54,s,1,2,&one,4) // REUSEADDR
+    let address: [16]u8 = [2,0,(port>>8) as u8,(port&255) as u8,127,0,0,1,0,0,0,0,0,0,0,0]
+    if @syscall(49,s,&address[0],16) < 0 || @syscall(50,s,64) < 0 { return false }
+    let child = @syscall(57)
+    if child != 0 { os_close(s); return child > 0 }
+    @syscall(157,1,9) // End with the parent.
+    @syscall(13,17,&NOTHING[0],0,8) // Nobody waits for the children.
+    loop {
+        let to = @syscall(43,s,0,0)
+        if to < 0 { continue }
+        // The engine opens connections ahead of time, so each one gets a process.
+        if @syscall(57) == 0 { @syscall(157,1,9); talk(c,to); os_exit(0) }
+        os_close(to)
+    }
+}
+fn talk(c: *void, to: i64) {
+    let s = SSL_new(c)
+    if s == null || SSL_set_fd(s,to as i32) != 1 || SSL_accept(s) != 1 { return }
+    var q: [8192]u8
+    let n = SSL_read(s,&q[0],8192)
+    if n <= 0 { return }
+    let f = @syscall(2,HEARD,0x401,0) // WRONLY, APPEND
+    let _ = io_write_all(f,&q[0],n as i64)
+    let answer = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n<title>Secure</title><body style=\"font:30px sans-serif;margin:60px\">Encrypted"
+    SSL_write(s,answer,str_len(answer) as i32)
+    SSL_shutdown(s)
+}

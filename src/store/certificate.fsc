@@ -1,0 +1,319 @@
+// Reads certificates, for showing them. Whether one is good is decided by the engine and libcurl, never here.
+// All of it comes from a stranger: every length is checked against what is there, lists have a limit, and
+// names are cleaned like those of the store.
+import std.math
+import std.mem
+import data.letters as letters
+import data.room as room
+import store.line as line
+import store.parcel as parcel
+import store.sha256 as sha256
+
+const DER_LIMIT = 98304
+const NAMES = 5
+const SERIAL = 32
+
+enum Key { Other, Rsa, Ec, Ed25519, Ed448 }
+struct Certificate {
+    // Where its text stands in the chain.
+    at: i64, size: i64,
+    // "Fernwood R12, Fernwood Trust". `name` is the short one for a list.
+    name: line.Line[200], owner: line.Line[400], issuer: line.Line[400],
+    from: i64, until: i64, // seconds since 1970
+    key: Key, bits: i64, serial: [SERIAL]u8, serial_size: i64,
+    // Websites it is for: the first few, and how many there are.
+    sites: [NAMES]line.Line[200], count: i64,
+    sum: [32]u8,
+}
+struct Chain { list: [parcel.CHAIN_MOST]Certificate, count: i64 }
+
+const BEGIN = "-----BEGIN CERTIFICATE-----"
+const END = "-----END CERTIFICATE-----"
+
+// Up to the first that is not in order. False when that is the website's own.
+fn read(c: *Chain, text: []const u8) -> bool {
+    c.count = 0
+    let first = BEGIN[..str_len(BEGIN)]
+    let last = END[..str_len(END)]
+    let der = heap_alloc(DER_LIMIT)
+    if der == null { return false }
+    defer heap_free(der)
+    var at: i64
+    while c.count < parcel.CHAIN_MOST {
+        let from = room.find(text[at..],first)
+        if from < 0 { break }
+        let body = at+from+first.len
+        let size = room.find(text[body..],last)
+        if size < 0 { break }
+        let n = plain(text[body..body+size],der[0..DER_LIMIT])
+        let x = &c.list[c.count]
+        *x = Certificate { at:at+from,size:first.len+size+last.len }
+        if n < 1 || !one(x,der[0..n]) { break }
+        c.count += 1
+        at = body+size+last.len
+    }
+    return c.count > 0
+}
+// Base64, or -1.
+fn plain(text: []const u8, out: []u8) -> i64 {
+    var n: i64
+    var bits: u32
+    var have: i64
+    var ends: i64
+    for c in text {
+        if c == '\n' || c == '\r' { continue }
+        if c == '=' { ends += 1; continue }
+        var v: u32
+        if c >= 'A' && c <= 'Z' { v = (c-'A') as u32 }
+        else if c >= 'a' && c <= 'z' { v = (c-'a') as u32+26 }
+        else if c >= '0' && c <= '9' { v = (c-'0') as u32+52 }
+        else if c == '+' { v = 62 }
+        else if c == '/' { v = 63 }
+        else { return -1 }
+        if ends > 0 { return -1 }
+        bits = (bits<<6|v)&0xFFFFFF
+        have += 6
+        if have < 8 { continue }
+        have -= 8
+        if n >= out.len { return -1 }
+        out[n] = (bits>>(have as u32)) as u8
+        n += 1
+    }
+    if ends > 2 || have >= 6 || (bits&((1u32<<(have as u32))-1)) != 0 { return -1 }
+    return n
+}
+
+// ---- DER ----
+
+const SEQUENCE = 0x30u8
+const SET = 0x31u8
+const INTEGER = 0x02u8
+const BITS = 0x03u8
+const OCTETS = 0x04u8
+const OBJECT = 0x06u8
+
+struct Item { tag: u8, body: []const u8 }
+// Takes one from the front.
+fn next(rest: *[]const u8, i: *Item) -> bool {
+    let s = *rest
+    if s.len < 2 || (s[0]&31) == 31 { return false }
+    var n = s[1] as i64
+    var head: i64 = 2
+    if n >= 128 {
+        let more = n-128
+        if more < 1 || more > 3 || s.len < 2+more { return false }
+        n = 0
+        for b in s[2..2+more] { n = n*256+b as i64 }
+        // Only the shortest way to write a length is right.
+        if s[2] == 0 || n < 128 { return false }
+        head += more
+    }
+    if n > s.len-head { return false }
+    i.tag = s[0]
+    i.body = s[head..head+n]
+    *rest = s[head+n..]
+    return true
+}
+fn want(rest: *[]const u8, tag: u8, i: *Item) -> bool { return next(rest,i) && i.tag == tag }
+
+fn one(x: *Certificate, der: []const u8) -> bool {
+    var rest = der
+    var i: Item
+    if !want(&rest,SEQUENCE,&i) || rest.len != 0 { return false }
+    var outer = i.body
+    if !want(&outer,SEQUENCE,&i) { return false }
+    var t = i.body
+    if !next(&t,&i) { return false }
+    // The version stands first, unless it is the oldest.
+    if i.tag == 0xA0 && !next(&t,&i) { return false }
+    if i.tag != INTEGER || i.body.len < 1 || i.body.len > SERIAL { return false }
+    mem_copy_bytes(&x.serial[0],i.body.ptr,i.body.len)
+    x.serial_size = i.body.len
+    var none: line.Line[200]
+    if !want(&t,SEQUENCE,&i) { return false }
+    if !want(&t,SEQUENCE,&i) || !person(i.body,&none,&x.issuer) { return false }
+    if !want(&t,SEQUENCE,&i) { return false }
+    var span = i.body
+    if !next(&span,&i) || !time(&i,&x.from) || !next(&span,&i) || !time(&i,&x.until) || span.len != 0 { return false }
+    if !want(&t,SEQUENCE,&i) || !person(i.body,&x.name,&x.owner) { return false }
+    if !want(&t,SEQUENCE,&i) || !key(x,i.body) { return false }
+    while t.len > 0 {
+        if !next(&t,&i) { return false }
+        if i.tag == 0xA3 && !extensions(x,i.body) { return false }
+    }
+    if x.name.len == 0 && x.count > 0 { x.name = x.sites[0] }
+    var s: sha256.Sum
+    sha256.begin(&s)
+    sha256.add(&s,der)
+    x.sum = sha256.end(&s)
+    return true
+}
+// The common name and the organization, the first of each.
+fn person(s: []const u8, short: *line.Line[200], long: *line.Line[400]) -> bool {
+    var parts: [2]line.Line[200]
+    var rest = s
+    var i: Item
+    while rest.len > 0 {
+        if !want(&rest,SET,&i) { return false }
+        var set = i.body
+        while set.len > 0 {
+            if !want(&set,SEQUENCE,&i) { return false }
+            var pair = i.body
+            if !want(&pair,OBJECT,&i) { return false }
+            let what = i.body
+            if !next(&pair,&i) || pair.len != 0 { return false }
+            if what.len != 3 || what[0] != 0x55 || what[1] != 4 { continue }
+            if what[2] == 3 && parts[0].len == 0 { words(&parts[0],&i) }
+            if what[2] == 10 && parts[1].len == 0 { words(&parts[1],&i) }
+        }
+    }
+    *short = parts[0]
+    if short.len == 0 { *short = parts[1] }
+    let _ = line.set(long,line.show(&parts[0]))
+    if parts[1].len > 0 && !room.same(line.show(&parts[0]),line.show(&parts[1])) {
+        if long.len > 0 { let _ = line.add(long,", "[..]) }
+        let _ = line.add(long,line.show(&parts[1]))
+    }
+    return true
+}
+// Text in one of the old alphabets, too.
+fn words(to: *line.Line[200], i: *const Item) {
+    let s = i.body
+    match i.tag {
+        0x0C,0x12,0x13,0x16 => { line.set_clean(to,s) }
+        0x14,0x1E => {
+            var b: room.Bytes
+            defer room.drop(&b)
+            var step = 1
+            if i.tag == 0x1E { step = 2 }
+            var at: i64
+            while at+step <= s.len && at < 1024 {
+                var c = s[at] as u32
+                if step == 2 { c = c<<8|s[at+1] as u32 }
+                if c >= 0xD800 && c < 0xE000 { c = letters.DAMAGED }
+                letters.add(&b,c)
+                at += step
+            }
+            line.set_clean(to,room.all(&b))
+        }
+        _ => {}
+    }
+}
+fn number(s: []const u8, at: i64) -> i64 { return (s[at]-'0') as i64*10+(s[at+1]-'0') as i64 }
+fn time(i: *const Item, out: *i64) -> bool {
+    var s = i.body
+    var year: i64
+    if i.tag != 0x17 && i.tag != 0x18 { return false }
+    if s.len < 1 || s[s.len-1] != 'Z' { return false }
+    for c in s[..s.len-1] { if c < '0' || c > '9' { return false } }
+    if i.tag == 0x17 {
+        if s.len != 13 { return false }
+        year = 1900+number(s,0)
+        if year < 1950 { year += 100 }
+        s = s[2..]
+    } else {
+        if s.len != 15 { return false }
+        year = number(s,0)*100+number(s,2)
+        s = s[4..]
+    }
+    let month = number(s,0)
+    let day = number(s,2)
+    if month < 1 || month > 12 || day < 1 || day > 31 || number(s,4) > 23 || number(s,6) > 59 || number(s,8) > 59 { return false }
+    *out = days(year,month,day)*86400+number(s,4)*3600+number(s,6)*60+number(s,8)
+    return true
+}
+// Since 1970. The year begins in March, so the odd day is its last.
+fn days(year: i64, month: i64, day: i64) -> i64 {
+    var y = year
+    var m = month-3
+    if m < 0 { m += 12; y -= 1 }
+    return y*365+y/4-y/100+y/400+(m*153+2)/5+day-1-719468
+}
+fn is(s: []const u8, numbers: []const u8) -> bool { return room.same(s,numbers) }
+fn key(x: *Certificate, s: []const u8) -> bool {
+    var rest = s
+    var i: Item
+    if !want(&rest,SEQUENCE,&i) { return false }
+    var way = i.body
+    if !want(&way,OBJECT,&i) { return false }
+    let kind = i.body
+    let rsa: [9]u8 = [0x2A,0x86,0x48,0x86,0xF7,0x0D,1,1,1]
+    let ec: [7]u8 = [0x2A,0x86,0x48,0xCE,0x3D,2,1]
+    let ed: [3]u8 = [0x2B,0x65,0x70]
+    if !want(&rest,BITS,&i) || i.body.len < 1 || rest.len != 0 { return false }
+    var inside = i.body[1..]
+    if is(kind,rsa[..]) {
+        if !want(&inside,SEQUENCE,&i) { return false }
+        inside = i.body
+        if !want(&inside,INTEGER,&i) { return false }
+        var n = i.body
+        while n.len > 0 && n[0] == 0 { n = n[1..] }
+        if n.len == 0 { return false }
+        x.key = Key.Rsa
+        x.bits = n.len*8
+        var top = n[0]
+        while top < 128 { top <<= 1; x.bits -= 1 }
+        return true
+    }
+    if is(kind,ec[..]) {
+        x.key = Key.Ec
+        let p256: [8]u8 = [0x2A,0x86,0x48,0xCE,0x3D,3,1,7]
+        let p384: [5]u8 = [0x2B,0x81,4,0,0x22]
+        let p521: [5]u8 = [0x2B,0x81,4,0,0x23]
+        if !next(&way,&i) { return false }
+        if is(i.body,p256[..]) { x.bits = 256 }
+        if is(i.body,p384[..]) { x.bits = 384 }
+        if is(i.body,p521[..]) { x.bits = 521 }
+        return true
+    }
+    if kind.len == 3 && kind[0] == ed[0] && kind[1] == ed[1] {
+        if kind[2] == 0x70 { x.key = Key.Ed25519; x.bits = 256 }
+        if kind[2] == 0x71 { x.key = Key.Ed448; x.bits = 456 }
+    }
+    return true
+}
+fn extensions(x: *Certificate, s: []const u8) -> bool {
+    var rest = s
+    var i: Item
+    if !want(&rest,SEQUENCE,&i) || rest.len != 0 { return false }
+    var list = i.body
+    while list.len > 0 {
+        if !want(&list,SEQUENCE,&i) { return false }
+        var e = i.body
+        if !want(&e,OBJECT,&i) { return false }
+        let what = i.body
+        if !next(&e,&i) { return false }
+        // Whether it must be understood.
+        if i.tag == 1 && !next(&e,&i) { return false }
+        if i.tag != OCTETS || e.len != 0 { return false }
+        if what.len != 3 || what[0] != 0x55 || what[1] != 0x1D || what[2] != 0x11 { continue }
+        var names = i.body
+        if !want(&names,SEQUENCE,&i) || names.len != 0 { return false }
+        names = i.body
+        while names.len > 0 {
+            if !next(&names,&i) { return false }
+            if i.tag != 0x82 && i.tag != 0x87 { continue }
+            if x.count < NAMES {
+                if i.tag == 0x82 { line.set_clean(&x.sites[x.count],i.body) } else if !address(&x.sites[x.count],i.body) { return false }
+            }
+            x.count += 1
+        }
+    }
+    return true
+}
+fn address(to: *line.Line[200], s: []const u8) -> bool {
+    var b: room.Bytes
+    defer room.drop(&b)
+    if s.len == 4 { for i, c in s { if i > 0 { room.add_byte(&b,'.') }; room.add_number(&b,c as i64) } }
+    else if s.len == 16 {
+        let hexes = "0123456789abcdef"[..]
+        for i in 0..8 {
+            if i > 0 { room.add_byte(&b,':') }
+            let v = s[i*2] as i64*256+s[i*2+1] as i64
+            var shift = 12
+            while shift > 0 && (v>>shift) == 0 { shift -= 4 }
+            while shift >= 0 { room.add_byte(&b,hexes[v>>shift&15]); shift -= 4 }
+        }
+    } else { return false }
+    return line.set(to,room.all(&b))
+}
