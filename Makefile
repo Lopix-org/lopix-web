@@ -141,8 +141,13 @@ $(BUILD)/lopix-web: $(BUILD)/src/main $(BUILD)/fetch/lopix-web-fetch
 	cp $< $@
 # For a person, on the own desktop: make run, or make run OPEN=ladybird.org
 # Everything is kept in ~/.local/share/lopix-web. Tests never do this.
+# With a graphics card in reach the engine paints with it, tests it and gives it to WebGL and
+# video. This was never tried here, so the browser sees none: its /dev has only the basic
+# devices. CARD=yes shows it everything.
+CARD ?= no
+WITHOUT_CARD = bwrap --die-with-parent --bind / / --dev /dev --bind /dev/shm /dev/shm
 run: $(BUILD)/lopix-web $(ENGINE)/ENGINE
-	env DISPLAY='$(DISPLAY)' XAUTHORITY='$(XAUTHORITY)' DBUS_SESSION_BUS_ADDRESS='$(DBUS_SESSION_BUS_ADDRESS)' \
+	$(if $(filter yes,$(CARD)),,$(WITHOUT_CARD)) env DISPLAY='$(DISPLAY)' XAUTHORITY='$(XAUTHORITY)' DBUS_SESSION_BUS_ADDRESS='$(DBUS_SESSION_BUS_ADDRESS)' \
 		LOPIX_WEB_ENGINE='$(ENGINE)' $< $(OPEN)
 # Pictures of the window without a display and without pages, to compare with design/screens.
 window-look: $(BUILD)/tests/window/window
