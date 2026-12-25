@@ -1,163 +1,233 @@
-// What the tests with the real engine share: one Hub with one page, and a small web server.
+// What the tests with the real engine share: a window without a window, and a small web server.
 import std.io
 import std.mem
 import std.os
+import engine.engine as engine
+import engine.events as ev
 import engine.hub as hub
+import engine.pictures as pictures
+import engine.questions as questions
+import engine.view as view
+import engine.windows as windows
 import link.link as link
-import protocol.from_hub as from_hub
-import protocol.to_hub as to_hub
-import protocol.types as t
-import wire.wire as wire
 
 const PORT = 8080
+const WIDTH = 1000
+const HEIGHT = 700
+const BUFFERS = 64
+struct Memory { number: u64, data: *const u8, size: i64, stride: i64 }
+struct Text { data: [400]u8, len: i64 }
 struct Client {
-    h: hub.Hub, view: u64, shown: i32,
-    title: [400]u8, title_len: i64, loaded: i64, crashed: i64, windows: i64, tabs: i64,
-    prompts: i64, request: u64, signed: bool, notices: i64, notice: [400]u8, notice_len: i64,
-    // The buttons of extensions that run, "ID ID ".
-    buttons: [400]u8, buttons_len: i64,
+    e: engine.Engine, view: u64, stage: ev.Stage,
+    page: ev.Page, title: Text, address: Text, loaded: i64, begun: i64, windows: i64, opened: i64, last_opened: u64, may_close: i64, stays: i64,
+    // Pictures of `view`
+    memory: [BUFFERS]Memory, shown: ev.Picture, frames: i64, icon: i32, visited: i64,
+    found: i64, total: i64, selected: Text, steps: [16]i32, step_count: i64, history: [65536]u8, history_len: i64,
+    question: u64, ask: ev.Ask, asked: i64, gone: i64, signed: bool, said: Text, site: Text, second_item: i64, program: Text,
+    keys: i64, keysym: u32, notices: i64, notice: Text, copied: Text, menu_link: Text, download: ev.Load, file: Text,
+    // The buttons of extensions that run, "ID ID ", and the last popup.
+    buttons: Text, popup: u64, popup_width: i32, popup_height: i32, popup_shown: bool,
+    // Prints what happens.
+    talk: bool,
 }
 
 fn say(s: []const u8) { let _ = io_write_all(1,s.ptr,s.len) }
 fn number(label: *const u8, n: i64) { io_print(label); io_print_i64(n) }
-fn keep(to: *u8, len: *i64, s: []const u8) {
+fn add(to: *Text, s: []const u8) {
     var n = s.len
-    if n > 399-*len { n = 399-*len }
-    if n > 0 { mem_copy_bytes(to+*len,s.ptr,n); *len += n }
-    to[*len] = 0
+    if n > 399-to.len { n = 399-to.len }
+    if n > 0 { mem_copy_bytes(&to.data[to.len],s.ptr,n); to.len += n }
+    to.data[to.len] = 0
 }
+fn keep(to: *Text, s: []const u8) { to.len = 0; add(to,s) }
 fn has(text: *const u8, part: *const u8) -> bool {
     let n = str_len(part)
     for i in 0..str_len(text)-n+1 { if mem_cmp_bytes(text+i,part,n) == 0 { return true } }
     return false
 }
+fn line(c: *const Client, what: *const u8, s: []const u8) { if c.talk { io_print("  "); io_print(what); io_print(" "); say(s); io_println("") } }
 
-// Pictures have to go back even when nobody looks at them.
-fn on_stores(to: *void, rd: *wire.Reader, v: *const from_hub.ViewInstallBackingStores) {
+// ---- What the engine tells ----
+fn on_stage(to: *void, s: ev.Stage) { (to as *Client).stage = s }
+fn on_page(to: *void, v: u64, what: ev.Change, p: *const ev.Page, s: []const u8) {
     let c = to as *Client
-    c.shown = -1
-    if v.bitmap_ids.len > 0 { c.shown = v.bitmap_ids[0] }
-}
-fn on_present(to: *void, rd: *wire.Reader, v: *const from_hub.ViewPresentBackingStore) {
-    let c = to as *Client
-    if c.shown >= 0 && c.shown != v.bitmap_id { to_hub.release_backing_store(&c.h.link.out,v.page_id,c.shown) }
-    c.shown = v.bitmap_id
-}
-fn on_finish(to: *void, rd: *wire.Reader, v: *const from_hub.ViewLoadFinish) {
-    let c = to as *Client
-    if v.view_id == c.view { c.loaded += 1 }
-}
-fn on_title(to: *void, rd: *wire.Reader, v: *const from_hub.ViewTitleChange) {
-    let c = to as *Client
-    if v.view_id != c.view { return }
-    c.title_len = 0
-    keep(&c.title[0],&c.title_len,v.title)
-}
-fn on_crash(to: *void, rd: *wire.Reader, v: *const from_hub.ViewWebContentCrashed) { (to as *Client).crashed += 1 }
-fn on_window(to: *void, rd: *wire.Reader, v: *const from_hub.AppOpenNewWindow) { (to as *Client).windows += 1 }
-fn on_tab(to: *void, rd: *wire.Reader, v: *const from_hub.AppOpenViewInNewTab) { (to as *Client).tabs += 1 }
-fn on_buttons(to: *void, rd: *wire.Reader, v: *const from_hub.ExtensionActionsChanged) {
-    let c = to as *Client
-    c.buttons_len = 0
-    c.buttons[0] = 0
-    for &a in v.actions { keep(&c.buttons[0],&c.buttons_len,a.extension_id); keep(&c.buttons[0],&c.buttons_len," "[..]) }
-}
-fn on_prompt(to: *void, rd: *wire.Reader, v: *const from_hub.ExtensionInstallPrompt) {
-    let c = to as *Client
-    c.prompts += 1
-    c.request = v.prompt.request_id
-    c.signed = v.prompt.is_signed
-    io_print("  asked: "); say(v.prompt.title); io_print(" | "); say(v.prompt.version_line)
-    io_print(" | "); say(v.prompt.intro); io_println("")
-    for &g in v.prompt.groups {
-        io_print("    "); say(g.heading); io_println("")
-        for line in g.lines { io_print("      "); say(line); io_println("") }
+    if v != c.view { return }
+    c.page = *p
+    match what {
+    ev.Change.Title => { keep(&c.title,s); line(c,"title",s) }
+    ev.Change.Address => { keep(&c.address,s); line(c,"address",s) }
+    ev.Change.Loading => { if p.loading { c.begun += 1 } else { c.loaded += 1; line(c,"loaded",""[..]) } }
+    ev.Change.Crashed => { line(c,"crashed",""[..]) }
+    ev.Change.MayClose => { c.may_close += 1 }
+    ev.Change.Stays => { c.stays += 1 }
+    _ => {}
     }
-    io_print("    "); say(v.prompt.notice); io_println("")
 }
-fn on_notice(to: *void, rd: *wire.Reader, v: *const from_hub.ExtensionNotice) {
+fn on_icon(to: *void, v: u64, i: *const ev.Image) { let c = to as *Client; if v == c.view { c.icon = i.width } }
+fn on_opened(to: *void, o: *const ev.Opened) {
+    let c = to as *Client
+    c.opened += 1
+    line(c,"opened",o.address)
+    c.last_opened = o.view
+    if o.view == 0 {
+        c.last_opened = open_one(c)
+        if o.start.len > 0 { view.follow(&c.e,c.last_opened,o.start) } else { view.load(&c.e,c.last_opened,o.address) }
+    }
+}
+fn on_wanted(to: *void, list: []const []const u8, window: bool, private: bool) { if window { (to as *Client).windows += 1 } }
+fn on_found(to: *void, v: u64, one: i64, total: i64) { let c = to as *Client; c.found = one; c.total = total }
+fn on_visited(to: *void, v: u64, where: []const u8, title: []const u8, only_title: bool) { (to as *Client).visited += 1 }
+fn on_selected(to: *void, v: u64, s: []const u8) { keep(&(to as *Client).selected,s) }
+fn on_entries(to: *void, v: u64, list: []const ev.Entry) {
+    let c = to as *Client
+    c.step_count = 0
+    for &x in list { if c.step_count < 16 { c.steps[c.step_count] = x.step; c.step_count += 1 } }
+}
+fn on_history(to: *void, v: u64, s: []const u8) {
+    let c = to as *Client
+    if s.len <= 65536 { mem_copy_bytes(&c.history[0],s.ptr,s.len); c.history_len = s.len }
+}
+fn on_buffer(to: *void, v: u64, b: *const ev.Buffer) {
+    let c = to as *Client
+    if v != c.view { return }
+    let size = b.stride as i64*b.height as i64
+    let p = @syscall(9,0,size,1,1,b.file,0)
+    if p < 0 { return }
+    for &m in c.memory { if m.number == 0 { *m = Memory { number:b.number,data:p as *const u8,size:size,stride:b.stride as i64 }; return } }
+    @syscall(11,p,size)
+}
+fn forget(m: *Memory) { if m.number != 0 { @syscall(11,m.data,m.size) }; m.number = 0 }
+// The one on the "screen" stays, as in a window.
+fn on_buffer_gone(to: *void, v: u64, n: u64) { let c = to as *Client; for &m in c.memory { if m.number == n && c.shown.number != n { forget(m) } } }
+fn on_picture(to: *void, v: u64, p: *const ev.Picture) {
+    let c = to as *Client
+    if v != c.view { return }
+    if c.shown.number != 0 && c.shown.number != p.number { pictures.free(&c.e,v,c.shown.number) }
+    c.shown = *p
+    c.frames += 1
+}
+// Blue, green, red of one point of the page that is shown.
+fn colour(c: *const Client, x: i64, y: i64) -> u32 {
+    for &m in c.memory {
+        if m.number == 0 || m.number != c.shown.number { continue }
+        let p = m.data+y*m.stride+x*4
+        return p[0] as u32 | (p[1] as u32)<<8 | (p[2] as u32)<<16
+    }
+    return 0
+}
+// Where that picture is in memory, to save it.
+fn rows(c: *const Client) -> *const Memory {
+    for &m in c.memory { if m.number != 0 && m.number == c.shown.number { return m } }
+    return null
+}
+fn on_question(to: *void, q: *const ev.Question) {
+    let c = to as *Client
+    c.asked += 1
+    c.question = q.number
+    c.ask = q.ask
+    c.signed = q.signed
+    keep(&c.said,q.text)
+    keep(&c.site,q.site)
+    if q.items.len > 1 { c.second_item = q.items[1].id }
+    line(c,"asked",q.text)
+    if q.ask != ev.Ask.Install { return }
+    io_print("  asked: "); say(q.text); io_println("")
+    say(q.detail); io_println("")
+    for &i in q.items { if !i.head { io_print("    ") }; io_print("  "); say(i.text); io_println("") }
+}
+fn on_question_gone(to: *void, n: u64) { (to as *Client).gone += 1 }
+fn on_menu(to: *void, m: *const ev.Menu) { keep(&(to as *Client).menu_link,m.link) }
+fn on_download(to: *void, d: *const ev.Download) { let c = to as *Client; c.download = d.state; keep(&c.file,d.file) }
+fn on_key(to: *void, v: u64, k: *const ev.Key) { let c = to as *Client; if !k.up { c.keys += 1; c.keysym = k.keysym } }
+fn on_copied(to: *void, s: []const u8, selection: bool) { if !selection { keep(&(to as *Client).copied,s) } }
+fn on_buttons(to: *void, list: []const ev.Button) {
+    let c = to as *Client
+    keep(&c.buttons,""[..])
+    for &b in list { add(&c.buttons,b.extension); add(&c.buttons," "[..]) }
+}
+fn on_popup(to: *void, v: u64, owner: u64, what: ev.Popup, width: i32, height: i32) {
+    let c = to as *Client
+    if what == ev.Popup.Close { c.popup = 0; return }
+    c.popup = v
+    if what == ev.Popup.Show { c.popup_shown = true; view.show(&c.e,v,true); return }
+    c.popup_width = width
+    c.popup_height = height
+    view.resize(&c.e,v,width,height,1.0)
+}
+fn on_program(to: *void, s: []const u8) { keep(&(to as *Client).program,s) }
+fn on_message(to: *void, title: []const u8, s: []const u8) {
     let c = to as *Client
     c.notices += 1
-    c.notice_len = 0
-    keep(&c.notice[0],&c.notice_len,v.text)
-    io_print("  notice: "); say(v.title); io_print(" | "); say(v.text); io_println("")
+    keep(&c.notice,s)
+    io_print("  notice: "); say(title); io_print(" | "); say(s); io_println("")
 }
 
-// Starts it, or starts it again.
-fn begin(c: *Client, engine: *const u8, profile: *const u8) -> hub.Begin {
-    let heard = &c.h.link.heard
-    heard.view_install_backing_stores = on_stores
-    heard.view_present_backing_store = on_present
-    heard.view_load_finish = on_finish
-    heard.view_title_change = on_title
-    heard.view_web_content_crashed = on_crash
-    heard.app_open_new_window = on_window
-    heard.app_open_view_in_new_tab = on_tab
-    heard.extension_actions_changed = on_buttons
-    heard.extension_install_prompt = on_prompt
-    heard.extension_notice = on_notice
-    c.h.link.to = c as *void
-    c.buttons_len = 0
-    c.buttons[0] = 0
-    c.view = 0
+// ---- What the tests do ----
+// Starts it, or starts it again, and waits for its first answer.
+fn begin(c: *Client, folder: *const u8, profile: *const u8) -> ev.Stage {
+    let on = ev.Events {
+        to:c as *void,stage:on_stage,page:on_page,icon:on_icon,opened:on_opened,wanted:on_wanted,found:on_found,selected:on_selected,entries:on_entries,
+        history:on_history,buffer:on_buffer,buffer_gone:on_buffer_gone,picture:on_picture,question:on_question,question_gone:on_question_gone,menu:on_menu,
+        download:on_download,unused_key:on_key,copied:on_copied,buttons:on_buttons,popup:on_popup,message:on_message,program:on_program,visited:on_visited,
+    }
     let languages = ["en"[..]]
-    let s = hub.Setup { engine:engine,profile:profile,languages:languages[..] }
-    if !hub.start(&c.h,&s) { return hub.Begin.Failed }
-    return hub.begin(&c.h)
+    let s = hub.Setup { engine:folder,profile:profile,languages:languages[..] }
+    var colours: [hub.ROLES]u32
+    for &k in colours { *k = 0xff303030 }
+    keep(&c.buttons,""[..])
+    c.view = 0
+    c.stage = ev.Stage.Starting
+    if !engine.start(&c.e,&s,&colours[0],&on) { return ev.Stage.Failed }
+    until(c,is_answered,40000)
+    return c.stage
 }
+fn is_answered(c: *Client) -> bool { return c.stage != ev.Stage.Starting }
+fn open_one(c: *Client) -> u64 { let o = view.Open { width:WIDTH,height:HEIGHT,scale:1.0 }; return view.open(&c.e,&o) }
+// A new page in front.
 fn open_view(c: *Client) -> bool {
-    var colors: [hub.ROLES]u32
-    for &k in colors { *k = 0xff303030 }
-    if !hub.set_theme(&c.h,&colors) { return false }
-    c.view = hub.new_view(&c.h,1.0,60.0,false,false)
+    for &m in c.memory { forget(m) }
+    c.shown = ev.Picture { number:0 }
+    c.frames = 0
+    c.view = open_one(c)
     if c.view == 0 { return false }
-    let o = &c.h.link.out
-    to_hub.ui_did_start(o)
-    // Extensions act only in tabs whose window we reported.
-    var views = [wire.some(c.view)]
-    let report = t.WindowReport { window_key:1,is_focused:true,bounds:t.IntRect { width:1000,height:700 },view_ids:views[..],current_index:wire.some(0u32) }
-    to_hub.window_did_report(o,&report)
-    let size = t.DevicePixelSize { width:1000,height:700 }
-    to_hub.view_set_viewport(o,c.view,&size,1.0)
-    to_hub.view_set_system_visibility_state(o,c.view,t.VisibilityState.Visible)
-    to_hub.view_set_presents_from_cpu_memory(o,c.view,true)
-    to_hub.view_set_has_system_focus(o,c.view,true)
-    to_hub.view_set_current_tab_of_window(o,c.view,true)
+    let tabs = [c.view]
+    let w = windows.Window { key:1,views:tabs[..],focused:true,bounds:ev.Rect { width:WIDTH,height:HEIGHT } }
+    windows.report(&c.e,&w)
+    view.show(&c.e,c.view,true)
+    view.focus(&c.e,c.view,true)
     return true
 }
 fn load(c: *Client, address: *const u8) {
-    c.title_len = 0
-    c.title[0] = 0
+    keep(&c.title,""[..])
     c.loaded = 0
-    let url = wire.some(t.URL { text:address[..str_len(address)] })
-    to_hub.view_load(&c.h.link.out,c.view,&url,t.NavigationHistoryBehavior.Auto)
+    view.load(&c.e,c.view,address[..str_len(address)])
 }
+fn answer(c: *Client, yes: bool) -> bool { let a = ev.Answer { yes:yes }; return questions.answer(&c.e,c.question,&a) }
 // Handles messages until the condition holds. False when it did not in time, or the engine is gone.
 fn until(c: *Client, done: fn(*Client) -> bool, ms: i64) -> bool {
     let end = os_clock_ns()+ms*1000000
-    let l = &c.h.link
     loop {
         if done(c) { return true }
-        if l.broken != null { return false }
-        let sent = link.flush(l)
-        if link.receive(l) || done(c) { continue }
+        if engine.fd(&c.e) < 0 { return false }
+        if engine.round(&c.e) || done(c) { continue }
         let left = (end-os_clock_ns())/1000000
-        if left <= 0 { return false }
-        link.wait(l,sent,left)
+        if left <= 0 || engine.fd(&c.e) < 0 { return done(c) }
+        link.wait(&c.e.h.link,!engine.wants_write(&c.e),left)
     }
 }
 fn never(c: *Client) -> bool { return false }
 fn is_loaded(c: *Client) -> bool { return c.loaded > 0 }
-fn title_is(c: *Client, address: *const u8, title: *const u8, ms: i64) -> bool {
-    load(c,address)
+fn wait_title(c: *Client, title: *const u8, ms: i64) -> bool {
     let end = os_clock_ns()+ms*1000000
-    while os_clock_ns() < end && c.h.link.broken == null {
-        if str_equal(&c.title[0],title) { return true }
-        until(c,never,10)
+    while os_clock_ns() < end && engine.fd(&c.e) >= 0 {
+        if str_equal(&c.title.data[0],title) { return true }
+        until(c,never,5)
     }
-    io_print("  title: "); io_println(&c.title[0])
+    io_print("  title: "); io_println(&c.title.data[0])
     return false
 }
+fn title_is(c: *Client, address: *const u8, title: *const u8, ms: i64) -> bool { load(c,address); return wait_title(c,title,ms) }
+fn stop(c: *Client) { engine.stop(&c.e); for &m in c.memory { forget(m) }; c.shown = ev.Picture { number:0 } }
 
 // ---- The web server ----
 // A process of its own that ends with this one: http://127.0.0.1:8080/NAME is /pages/NAME, and
@@ -201,6 +271,12 @@ fn reply(to: i64) {
             send(to,q[first..end])
             return
         }
+        return
+    }
+    if has(&q[0],"GET /secret ") {
+        // anna:pw
+        if has(&q[0],"Basic YW5uYTpwdw==") { send(to,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<title>Secret</title>"[..]) }
+        else { send(to,"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"[..]) }
         return
     }
     var path: [64]u8

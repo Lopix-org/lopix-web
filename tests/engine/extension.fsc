@@ -4,8 +4,9 @@ import std.io
 import std.mem
 import std.os
 import engine.client as client
-import engine.hub as hub
-import protocol.to_hub as to_hub
+import engine.events as ev
+import engine.extensions as extensions
+import engine.view as view
 
 const PROFILE = "/tmp/profile"
 const PAGE = "http://127.0.0.1:8080/extension.html"
@@ -22,16 +23,17 @@ fn check(ok: bool, what: *const u8) {
     if ok { io_print("ok    ") } else { io_print("FAIL  "); failed += 1 }
     io_println(what)
 }
-fn asked(x: *client.Client) -> bool { return x.prompts > 0 || x.notices > 0 }
+fn asked(x: *client.Client) -> bool { return x.asked > 0 || x.notices > 0 }
 fn told(x: *client.Client) -> bool { return x.notices > 0 }
-fn dark_runs(x: *client.Client) -> bool { return client.has(&x.buttons[0],DARK) }
-fn overlay_runs(x: *client.Client) -> bool { return client.has(&x.buttons[0],OVERLAY) }
-fn is_free(x: *client.Client) -> bool { return client.has(&x.title[0],"free") }
+fn dark_runs(x: *client.Client) -> bool { return client.has(&x.buttons.data[0],DARK) }
+fn overlay_runs(x: *client.Client) -> bool { return client.has(&x.buttons.data[0],OVERLAY) }
+fn popup_shown(x: *client.Client) -> bool { return x.popup_shown }
+fn is_free(x: *client.Client) -> bool { return client.has(&x.title.data[0],"free") }
 
 // A click before the extension's own page has started is lost without a message, so click again.
 fn button_works() -> bool {
     for i in 1..20 {
-        to_hub.extension_action_clicked(&c.h.link.out,c.view,OVERLAY[..],false)
+        extensions.click(&c.e,c.view,OVERLAY[..])
         if client.until(&c,is_free,500) { client.number("  clicks needed: ",i); io_println(""); return true }
     }
     return false
@@ -39,13 +41,13 @@ fn button_works() -> bool {
 // Offers a file. True when the engine asks, false when it refuses.
 fn offer(path: *const u8) -> bool {
     io_print("offer "); io_println(path)
-    c.prompts = 0
+    c.asked = 0
     c.notices = 0
-    to_hub.install_extension_from_file(&c.h.link.out,path[..str_len(path)])
+    extensions.install(&c.e,path[..str_len(path)])
     client.until(&c,asked,WAIT)
-    return c.prompts == 1 && c.notices == 0
+    return c.asked == 1 && c.notices == 0
 }
-fn answer(yes: bool) { to_hub.answer_extension_install(&c.h.link.out,c.request,yes) }
+fn answer(yes: bool) { client.answer(&c,yes) }
 fn read_all(path: *const u8, to: *u8) -> i64 {
     let f = os_open(path,OS_O_RDONLY,0)
     if f < 0 { return 0 }
@@ -78,20 +80,18 @@ fn main(argc: i64, argv: **u8) -> i64 {
     if argc < 3 { return 2 }
     let good = &file[0]
     let bad = &changed[0]
-    var dark: [256]u8
-    var overlay: [256]u8
-    var n: i64
-    client.keep(&dark[0],&n,argv[2][..str_len(argv[2])]); client.keep(&dark[0],&n,"/darkreader.xpi"[..])
-    n = 0
-    client.keep(&overlay[0],&n,argv[2][..str_len(argv[2])]); client.keep(&overlay[0],&n,"/behind_the_overlay.xpi"[..])
+    var dark: client.Text
+    var overlay: client.Text
+    client.add(&dark,argv[2][..str_len(argv[2])]); client.add(&dark,"/darkreader.xpi"[..])
+    client.add(&overlay,argv[2][..str_len(argv[2])]); client.add(&overlay,"/behind_the_overlay.xpi"[..])
     if !client.serve() { io_println("no web server"); return 1 }
-    defer hub.stop(&c.h)
+    defer client.stop(&c)
 
-    if client.begin(&c,argv[1],PROFILE) != hub.Begin.Ready || !client.open_view(&c) { io_println("engine does not start"); return 1 }
+    if client.begin(&c,argv[1],PROFILE) != ev.Stage.Ready || !client.open_view(&c) { io_println("engine does not start"); return 1 }
     check(client.title_is(&c,PAGE,"white covered",WAIT),"without extensions the page is white and covered")
 
     // Changed copies.
-    let size = read_all(&overlay[0],good)
+    let size = read_all(&overlay.data[0],good)
     check(size > 1000 && size < LIMIT,"the extension file is there")
     mem_copy_bytes(bad,good,size)
     bad[size/2] ^= 1
@@ -110,29 +110,36 @@ fn main(argc: i64, argv: **u8) -> i64 {
     else { check(c.notices == 1,"no signature: refused without a question") }
 
     // No.
-    check(offer(&dark[0]) && c.signed,"Dark Reader: the engine asks, signed")
+    check(offer(&dark.data[0]) && c.signed,"Dark Reader: the engine asks, signed")
     answer(false)
     // The engine handles messages in order, so the answer is done when this page is there.
-    check(client.title_is(&c,PAGE,"white covered",WAIT) && c.buttons_len == 0 && c.notices == 0,"after no the page is as before and nothing runs")
+    check(client.title_is(&c,PAGE,"white covered",WAIT) && c.buttons.len == 0 && c.notices == 0,"after no the page is as before and nothing runs")
 
     // Yes.
-    check(offer(&dark[0]),"Dark Reader: asked again")
+    check(offer(&dark.data[0]),"Dark Reader: asked again")
     answer(true)
     check(client.until(&c,dark_runs,WAIT),"Dark Reader runs")
     check(client.title_is(&c,PAGE,"dark covered",WAIT),"its content script makes the page dark")
-    check(offer(&overlay[0]) && c.signed,"Behind The Overlay: the engine asks, signed")
+    check(offer(&overlay.data[0]) && c.signed,"Behind The Overlay: the engine asks, signed")
     answer(true)
     check(client.until(&c,overlay_runs,WAIT),"Behind The Overlay runs")
     check(button_works(),"its button removes what covers the page")
 
+    // The popup of a button is a page of its own, below the tab.
+    extensions.click(&c.e,c.view,DARK[..])
+    check(client.until(&c,popup_shown,WAIT) && c.popup_width > 50 && c.popup_height > 50,"Dark Reader's button opens a popup and says its size")
+    client.number("  popup ",c.popup_width as i64); client.number("x",c.popup_height as i64); io_println("")
+    view.close(&c.e,c.popup)
+    c.popup = 0
+
     // Again with the same profile.
-    hub.stop(&c.h)
-    check(client.begin(&c,argv[1],PROFILE) == hub.Begin.Ready && client.open_view(&c),"the engine starts again with the same profile")
+    client.stop(&c)
+    check(client.begin(&c,argv[1],PROFILE) == ev.Stage.Ready && client.open_view(&c),"the engine starts again with the same profile")
     check(client.until(&c,dark_runs,WAIT) && client.until(&c,overlay_runs,WAIT),"both extensions are still there")
     check(client.title_is(&c,PAGE,"dark covered",WAIT),"the page is dark again")
     check(button_works(),"the button still works")
-    check(c.h.link.damaged == 0 && c.h.link.broken == null && c.crashed == 0,"every message was understood and nothing crashed")
-    client.number("tabs that extensions opened: ",c.tabs); io_println("")
+    check(c.e.h.link.damaged == 0 && c.stage == ev.Stage.Ready && !c.page.crashed,"every message was understood and nothing crashed")
+    client.number("tabs that extensions opened: ",c.opened); io_println("")
     client.number("failed: ",failed); io_println("")
     if failed > 0 { return 1 }
     return 0

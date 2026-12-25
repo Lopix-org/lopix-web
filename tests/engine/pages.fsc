@@ -1,0 +1,209 @@
+// The layer against the real engine: everything a window does with an ordinary page.
+//   pages ENGINE
+import std.fs
+import std.io
+import std.mem
+import std.os
+import engine.client as client
+import engine.engine as engine
+import engine.events as ev
+import engine.input as input
+import engine.menu as menu
+import engine.questions as questions
+import engine.view as view
+
+const PLAY = "http://127.0.0.1:8080/play.html"
+const OTHER = "http://127.0.0.1:8080/a.html"
+const WAIT = 5000
+const GREEN = 0x00cc00u32
+var c: client.Client
+var failed: i64
+
+fn check(ok: bool, what: *const u8) {
+    if ok { io_print("ok    ") } else { io_print("FAIL  "); failed += 1 }
+    io_println(what)
+}
+fn mouse(press: ev.Press, x: i32, y: i32, button: i32) { let m = ev.Mouse { press:press,x:x,y:y,button:button,clicks:1 }; input.mouse(&c.e,c.view,&m) }
+fn click(x: i32, y: i32, button: i32) { mouse(ev.Press.Move,x,y,0); mouse(ev.Press.Down,x,y,button); mouse(ev.Press.Up,x,y,button) }
+// One of the things on play.html. False when no question comes.
+fn thing(n: i32) { click(60+n%8*110,25+(n>>3)*40,1) }
+fn asked(x: *client.Client) -> bool { return x.asked > 0 }
+fn asks(n: i32, what: ev.Ask) -> bool {
+    c.asked = 0
+    thing(n)
+    return client.until(&c,asked,WAIT) && c.ask == what
+}
+fn key(keysym: u32, code: i64, s: []const u8) {
+    var k = ev.Key { keysym:keysym,plain:keysym,code:code,text:s }
+    input.key(&c.e,c.view,&k)
+    k.up = true
+    input.key(&c.e,c.view,&k)
+}
+fn title(s: *const u8) -> bool { return client.wait_title(&c,s,WAIT) }
+fn found(x: *client.Client) -> bool { return x.total >= 0 }
+fn second(x: *client.Client) -> bool { return x.found == 2 }
+fn green(x: *client.Client) -> bool { return client.colour(x,500,300) == GREEN }
+fn zoomed(x: *client.Client) -> bool { return x.page.zoom > 1.05 }
+fn not_zoomed(x: *client.Client) -> bool { return x.page.zoom == 1.0 }
+fn stepped(x: *client.Client) -> bool { return x.step_count > 0 }
+fn saved(x: *client.Client) -> bool { return x.history_len > 0 }
+fn full(x: *client.Client) -> bool { return x.page.full }
+fn opened(x: *client.Client) -> bool { return x.opened > 0 }
+fn unused(x: *client.Client) -> bool { return x.keys > 0 }
+fn copied(x: *client.Client) -> bool { return x.copied.len > 0 }
+fn selected(x: *client.Client) -> bool { return x.selected.len > 0 }
+fn stays(x: *client.Client) -> bool { return x.stays > 0 }
+fn may_close(x: *client.Client) -> bool { return x.may_close > 0 }
+fn linked(x: *client.Client) -> bool { return x.menu_link.len > 0 }
+fn fetched(x: *client.Client) -> bool { return x.download == ev.Load.Done }
+fn can_back(x: *client.Client) -> bool { return x.page.back && x.loaded > 0 }
+fn quiet(x: *client.Client) -> bool { return x.e.updates_off }
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    if argc < 2 { return 2 }
+    if !client.serve() { io_println("no web server"); return 1 }
+    defer client.stop(&c)
+    let from = os_clock_ns()
+    if client.begin(&c,argv[1],"/tmp/profile") != ev.Stage.Ready || !client.open_view(&c) { io_println("the engine does not start"); return 1 }
+    check(client.until(&c,quiet,WAIT),"the engine's own search for updates is off")
+    check(client.title_is(&c,PLAY,"Play",WAIT) && client.until(&c,green,WAIT),"a page with its colour in the picture")
+    check(c.page.safety == ev.Safety.Open && str_equal(&c.address.data[0],PLAY) && !c.page.back && c.visited > 0,"its address, and not private on the way")
+
+    // Questions
+    check(asks(0,ev.Ask.Alert) && str_equal(&c.said.data[0],"Hello") && str_equal(&c.site.data[0],"http://127.0.0.1:8080") && client.answer(&c,true) && title("alert closed"),"alert")
+    check(asks(1,ev.Ask.Confirm) && client.answer(&c,true) && title("confirm true"),"confirm: yes")
+    check(asks(1,ev.Ask.Confirm) && client.answer(&c,false) && title("confirm false"),"confirm: no")
+    var a = ev.Answer { yes:true,text:"Anna"[..] }
+    check(asks(2,ev.Ask.Text) && questions.answer(&c.e,c.question,&a) && title("prompt Anna"),"text")
+    check(asks(3,ev.Ask.Notifications) && client.answer(&c,true) && title("permission granted"),"permission")
+    a = ev.Answer { yes:true }
+    check(asks(5,ev.Ask.Choice),"a choice list")
+    a.choice = c.second_item
+    check(questions.answer(&c.e,c.question,&a) && title("select two"),"its second line")
+    a.colour = 0x123456
+    check(asks(6,ev.Ask.Colour) && questions.answer(&c.e,c.question,&a) && title("color #123456"),"colour")
+    let files = ["/nowhere"[..],"/pages/login.html"[..]]
+    a.files = files[..]
+    check(asks(7,ev.Ask.Files) && questions.answer(&c.e,c.question,&a) && client.until(&c,file_title,WAIT),"a file, with its name and size")
+    c.asked = 0
+    thing(9)
+    check(client.until(&c,program,WAIT) && c.asked == 0 && str_equal(&c.program.data[0],"mailto:anna@a.example"),"a mail link")
+    client.keep(&c.program,""[..])
+    check(asks(13,ev.Ask.Program) && client.answer(&c,true) && client.until(&c,program,WAIT) && str_equal(&c.program.data[0],"tel:123"),"another program, after a yes")
+
+    // Keys
+    c.keys = 0
+    key(0xFFC2,71,""[..])
+    check(client.until(&c,unused,WAIT) && c.keysym == 0xFFC2,"F5: the page did not use it")
+    c.keys = 0
+    key(0xFFBF,68,""[..])
+    check(title("F2 F2") && c.keys == 0,"F2: the page used it")
+
+    // Text on the page
+    c.total = -1
+    view.find(&c.e,c.view,"needle"[..],false)
+    check(client.until(&c,found,WAIT) && c.total == 3 && c.found == 1,"find: the first of three")
+    view.act(&c.e,c.view,view.Act.FindNext)
+    check(client.until(&c,second,WAIT),"the second")
+    c.total = -1
+    view.find(&c.e,c.view,"needle"[..],true)
+    check(client.until(&c,found,WAIT) && c.total == 2,"two with small letters")
+    view.act(&c.e,c.view,view.Act.FindEnd)
+    thing(12)
+    check(title("selected"),"text is selected")
+    view.act(&c.e,c.view,view.Act.Selection)
+    view.act(&c.e,c.view,view.Act.Copy)
+    check(client.until(&c,selected,WAIT) && client.until(&c,copied,WAIT) && client.has(&c.copied.data[0],"needle one") && client.has(&c.selected.data[0],"needle one"),"read and copied")
+    view.act(&c.e,c.view,view.Act.ZoomIn)
+    check(client.until(&c,zoomed,WAIT),"larger")
+    view.act(&c.e,c.view,view.Act.ZoomReset)
+    check(client.until(&c,not_zoomed,WAIT),"normal again")
+
+    // Full screen, new tabs, menus, downloads
+    thing(10)
+    check(client.until(&c,full,WAIT),"the page wants the whole screen")
+    view.full(&c.e,c.view,true)
+    check(title("full"),"and gets it")
+    view.full(&c.e,c.view,false)
+    check(title("small"),"and it ends")
+    thing(8)
+    check(client.until(&c,opened,WAIT) && c.last_opened != 0,"a new tab of the page")
+    view.close(&c.e,c.last_opened)
+    click(500,25,3)
+    check(client.until(&c,linked,WAIT) && str_equal(&c.menu_link.data[0],OTHER),"a menu on a link")
+    c.asked = 0
+    menu.act(&c.e,c.view,menu.Act.SaveLink)
+    a.text = "/tmp/saved.html"[..]
+    check(client.until(&c,asked,WAIT) && c.ask == ev.Ask.SaveAs && questions.answer(&c.e,c.question,&a) && client.until(&c,fetched,WAIT) && fs_exists("/tmp/saved.html"),"what it leads to is saved")
+
+    c.opened = 0
+    view.act(&c.e,c.view,view.Act.Source)
+    check(client.until(&c,opened,WAIT) && c.last_opened != 0,"the source of the page, in a tab of its own")
+    view.close(&c.e,c.last_opened)
+
+    // Hidden and back
+    view.show(&c.e,c.view,false)
+    client.until(&c,client.never,50)
+    check(green(&c),"a hidden page keeps its last picture")
+    view.show(&c.e,c.view,true)
+
+    // History
+    thing(4)
+    check(title("Local page") && client.until(&c,can_back,WAIT),"a link")
+    view.act(&c.e,c.view,view.Act.Back)
+    check(title("Play") && c.page.forward,"back")
+    view.act(&c.e,c.view,view.Act.Forward)
+    check(title("Local page"),"forward")
+    view.entries(&c.e,c.view,-1)
+    check(client.until(&c,stepped,WAIT),"the list of pages before")
+    view.go_to(&c.e,c.view,c.steps[0])
+    check(title("Play"),"one of them")
+    view.save(&c.e,c.view)
+    check(client.until(&c,saved,WAIT),"history as bytes")
+    view.close(&c.e,c.view)
+    check(client.open_view(&c) && view.restore(&c.e,c.view,c.history[..c.history_len]) && title("Play") && c.page.forward,"restored in a new view, with the way forward")
+    view.act(&c.e,c.view,view.Act.Forward)
+    check(title("Local page"),"which works")
+
+    // An address that would end the engine
+    c.loaded = 0
+    check(view.load(&c.e,c.view,"http://1.2.3.999/"[..]) && client.until(&c,client.is_loaded,WAIT) && engine.fd(&c.e) >= 0,"a wrong address does no harm")
+    check(client.title_is(&c,PLAY,"Play",WAIT),"and the next one loads")
+    client.keep(&c.title,""[..])
+    view.act(&c.e,c.view,view.Act.ReloadAll)
+    check(title("Play"),"loaded again without the cache")
+
+    // Leaving with unsaved text
+    thing(11)
+    key('x',53,"x"[..])
+    check(title("text x"),"typed")
+    c.asked = 0
+    view.act(&c.e,c.view,view.Act.AskClose)
+    check(client.until(&c,asked,WAIT) && c.ask == ev.Ask.Leave && client.answer(&c,false) && client.until(&c,stays,WAIT),"the page asks before it goes, and stays")
+    c.asked = 0
+    view.act(&c.e,c.view,view.Act.AskClose)
+    check(client.until(&c,asked,WAIT) && client.answer(&c,true) && client.until(&c,may_close,WAIT),"or may close")
+    c.asked = 0
+    client.load(&c,OTHER)
+    check(client.until(&c,asked,WAIT) && c.ask == ev.Ask.Leave,"the same before another address")
+    let old = c.question
+    view.close(&c.e,c.view)
+    check(c.gone > 0 && !questions.answer(&c.e,old,&a),"closing answers it")
+
+    // Server that wants a name
+    client.open_view(&c)
+    c.asked = 0
+    client.load(&c,"http://127.0.0.1:8080/secret")
+    a = ev.Answer { yes:true,text:"anna"[..],secret:"pw"[..] }
+    check(client.until(&c,asked,WAIT) && c.ask == ev.Ask.Login && questions.answer(&c.e,c.question,&a) && title("Secret"),"name and password")
+    check(c.e.h.link.damaged == 0 && c.stage == ev.Stage.Ready,"every message was understood")
+
+    // The same profile again: the setting is there before we send it.
+    client.stop(&c)
+    check(client.begin(&c,argv[1],"/tmp/profile") == ev.Stage.Ready && c.e.updates_off,"no search for updates after a new start")
+    client.number("ms ",(os_clock_ns()-from)/1000000); client.number(", failed ",failed); io_println("")
+    if failed > 0 { return 1 }
+    return 0
+}
+fn file_title(x: *client.Client) -> bool { return client.has(&x.title.data[0],"file login.html ") }
+fn program(x: *client.Client) -> bool { return x.program.len > 0 }

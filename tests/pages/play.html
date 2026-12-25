@@ -1,0 +1,36 @@
+<!doctype html><meta charset=utf-8><title>Play</title><style>
+body{margin:0;background:#0c0;font:16px sans-serif}main>*{position:absolute;width:100px;height:30px;box-sizing:border-box;margin:0;padding:0}
+p{position:absolute;top:400px;margin:20px}</style><main></main><p>needle one, needle two and Needle three.</p><script>
+// tests/engine/pages.fsc clicks these in this order, eight in a row. The title says what came of it.
+const say = text => document.title = text
+const things = {
+    alert: () => { alert('Hello'); say('alert closed') },
+    confirm: () => say('confirm ' + confirm('Sure?')),
+    prompt: () => say('prompt ' + prompt('Name?', 'nobody')),
+    permission: async () => say('permission ' + await Notification.requestPermission()),
+    link: '<a href="a.html">link</a>',
+    select: '<select><option>one<option>two<option>three</select>',
+    color: '<input type=color value="#ff0000">',
+    file: '<input type=file>',
+    popup: () => open('a.html'),
+    mail: '<a href="mailto:anna@a.example">mail</a>',
+    full: () => document.documentElement.requestFullscreen().catch(e => say('full ' + e)),
+    text: '<input>',
+    copy: () => { getSelection().selectAllChildren(document.querySelector('p')); say('selected') },
+    call: '<a href="tel:123">call</a>',
+}
+let n = 0
+for (const name in things) {
+    const isCode = typeof things[name] == 'function'
+    document.querySelector('main').insertAdjacentHTML('beforeend', isCode ? `<button>${name}</button>` : things[name])
+    const e = document.querySelector('main').lastChild
+    e.style.left = 10 + n % 8 * 110 + 'px'
+    e.style.top = 10 + (n >> 3) * 40 + 'px'
+    n++
+    if (isCode) e.onclick = things[name]
+    else e.oninput = () => say(e.files?.length ? `file ${e.files[0].name} ${e.files[0].size}` : name + ' ' + e.value)
+}
+addEventListener('beforeunload', e => { if (document.querySelectorAll('input')[2].value) e.preventDefault() })
+addEventListener('fullscreenchange', () => say(document.fullscreenElement ? 'full' : 'small'))
+addEventListener('keydown', e => { if (e.key == 'F2') { e.preventDefault(); say('F2 ' + e.code) } })
+</script>

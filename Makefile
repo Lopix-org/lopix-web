@@ -25,7 +25,7 @@ ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind 
 	--ro-bind $(abspath $(BUILD)) /suite
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept extension two
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two
 all: $(BUILD)/tests/engine/site
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
@@ -95,6 +95,9 @@ site: $(BUILD)/tests/engine/site
 	mkdir -p build/out
 	$(ISOLATE) $(WITH_ENGINE) --bind $(abspath build/out) /out --ro-bind-try /run/systemd/resolve /run/systemd/resolve \
 		/usr/bin/timeout 90 /suite/tests/engine/site /opt/ladybird /tmp/profile $(ADDRESS) /out $(DO)
+# What a window does with pages, in the real engine without network.
+pages: $(BUILD)/tests/engine/pages
+	$(ISOLATE) $(WITH_ENGINE) /usr/bin/timeout 60 /suite/tests/engine/pages /opt/ladybird
 # Signed extensions in the real engine, without network. The files come from Mozilla's store once.
 EXTENSIONS := build/extensions
 extension: $(BUILD)/tests/engine/extension $(EXTENSIONS)/.ready

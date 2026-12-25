@@ -7,7 +7,9 @@ import std.mem
 import std.os
 import std.process
 import engine.client as client
-import engine.hub as hub
+import engine.engine as engine
+import engine.events as ev
+import engine.view as view
 
 const LOGIN = "http://127.0.0.1:8080/login.html"
 const LOGIN_ANNA = "http://127.0.0.1:8080/login.html?anna"
@@ -34,16 +36,15 @@ fn took(what: *const u8, from: i64) { io_print("      "); io_print(what); client
 
 // ---- The programs of an engine ----
 fn proc_file(pid: i64, name: *const u8, to: []u8) -> i64 {
-    var path: [64]u8
-    var n: i64
-    client.keep(&path[0],&n,"/proc/"[..])
+    var path: client.Text
+    client.add(&path,"/proc/"[..])
     var digits: [20]u8
-    var k: i64
+    var k: i64 = 20
     var rest = pid
-    while rest > 0 { digits[k] = (rest%10+48) as u8; k += 1; rest = rest/10 }
-    for i in 0..k rev { path[n] = digits[i]; n += 1 }
-    client.keep(&path[0],&n,name[..str_len(name)])
-    let f = os_open(&path[0],OS_O_RDONLY,0)
+    while rest > 0 { k -= 1; digits[k] = (rest%10+48) as u8; rest = rest/10 }
+    client.add(&path,digits[k..])
+    client.add(&path,name[..str_len(name)])
+    let f = os_open(&path.data[0],OS_O_RDONLY,0)
     if f < 0 { return -1 }
     defer os_close(f)
     let got = os_read(f,to.ptr,to.len-1)
@@ -89,7 +90,7 @@ fn look(hub_pid: i64) {
     }
 }
 fn memory(what: *const u8, c: *client.Client, list: bool) -> i64 {
-    look(proc_pid(c.h.process))
+    look(proc_pid(c.e.h.process))
     var total: i64
     var programs: i64
     var hidden: i64
@@ -109,9 +110,9 @@ fn alive(pid: i64) -> bool {
     if proc_file(pid,"/stat",text[..]) < 0 { return false }
     return !client.has(&text[0],") Z ")
 }
-fn start(c: *client.Client, engine: *const u8, profile: *const u8, what: *const u8) -> bool {
+fn start(c: *client.Client, folder: *const u8, profile: *const u8, what: *const u8) -> bool {
     let from = os_clock_ns()
-    if client.begin(c,engine,profile) != hub.Begin.Ready { return false }
+    if client.begin(c,folder,profile) != ev.Stage.Ready { return false }
     io_print("      "); io_print(what); client.number(": first answer ms ",since(from))
     if !client.open_view(c) { return false }
     client.number(", view ms ",since(from))
@@ -120,31 +121,31 @@ fn start(c: *client.Client, engine: *const u8, profile: *const u8, what: *const 
     client.number(", page ms ",since(from)); io_println("")
     return ok
 }
-fn is_broken(c: *client.Client) -> bool { return c.h.link.broken != null }
-fn is_crashed(c: *client.Client) -> bool { return c.crashed > 0 }
+fn is_broken(c: *client.Client) -> bool { return c.stage == ev.Stage.Ended }
+fn is_crashed(c: *client.Client) -> bool { return c.page.crashed }
 fn has_window(c: *client.Client) -> bool { return c.windows > 0 }
 
 fn main(argc: i64, argv: **u8) -> i64 {
     if argc < 2 { return 2 }
-    let engine = argv[1]
+    let folder = argv[1]
     if !client.serve() { io_println("no web server"); return 1 }
-    defer { hub.stop(&a.h); hub.stop(&b.h); hub.stop(&third.h) }
-    if !start(&a,engine,"/tmp/a","first engine") { io_println("engine does not start"); return 1 }
+    defer { client.stop(&a); client.stop(&b); client.stop(&third) }
+    if !start(&a,folder,"/tmp/a","first engine") { io_println("engine does not start"); return 1 }
     if argc > 2 {
-        @syscall(62,proc_pid(a.h.process),19) // SIGSTOP
+        @syscall(62,proc_pid(a.e.h.process),19) // SIGSTOP
         let from = os_clock_ns()
-        let end = client.begin(&third,engine,"/tmp/a")
-        check(end == hub.Begin.Stuck,"a profile whose engine hangs says so")
+        let end = client.begin(&third,folder,"/tmp/a")
+        check(end == ev.Stage.Stuck,"a profile whose engine hangs says so")
         client.number("      result ",end as i64); io_println("")
         took("answer after",from)
-        @syscall(62,proc_pid(a.h.process),18)
+        @syscall(62,proc_pid(a.e.h.process),18)
         return failed
     }
     check(client.title_is(&a,LOGIN_ANNA,ANNA,WAIT),"anna is logged in with the first engine")
     client.until(&a,client.never,1500)
     let one = memory("one engine, one page",&a,true)
 
-    check(start(&b,engine,"/tmp/b","second engine"),"a second engine runs beside it")
+    check(start(&b,folder,"/tmp/b","second engine"),"a second engine runs beside it")
     check(client.title_is(&b,LOGIN,NOBODY,WAIT),"the second engine knows neither cookie nor storage of the first")
     check(client.title_is(&b,LOGIN_BERT,BERT,WAIT),"bert is logged in with the second engine")
     check(client.title_is(&a,LOGIN,ANNA,WAIT),"the first engine still has anna, and only anna")
@@ -155,21 +156,23 @@ fn main(argc: i64, argv: **u8) -> i64 {
 
     // The profile of a running engine.
     var from = os_clock_ns()
-    check(client.begin(&third,engine,"/tmp/a") == hub.Begin.InUse,"a profile in use: the new Hub ends at once with status 0")
+    check(client.begin(&third,folder,"/tmp/a") == ev.Stage.InUse,"a profile in use: the new Hub ends at once with status 0")
     took("known after",from)
-    hub.stop(&third.h)
+    client.stop(&third)
     check(client.until(&a,has_window,WAIT),"and the running one is asked to open a window")
 
     // A page process.
-    look(proc_pid(b.h.process))
+    look(proc_pid(b.e.h.process))
     for i in 0..now.count { if now.list[i].ours && client.has(&now.list[i].name[0],"render") { @syscall(62,now.list[i].pid,9) } }
-    check(client.until(&b,is_crashed,WAIT) && b.h.link.broken == null,"killed page process: we are told, the engine goes on")
-    check(client.title_is(&b,LOGIN,BERT,WAIT),"and the same view loads a page again")
+    check(client.until(&b,is_crashed,WAIT) && engine.fd(&b.e) >= 0,"killed page process: we are told, the engine goes on")
+    client.keep(&b.title,""[..])
+    view.act(&b.e,b.view,view.Act.Reload)
+    check(client.wait_title(&b,BERT,WAIT) && !b.page.crashed,"and the same view loads its page again")
 
     // The Hub.
-    look(proc_pid(a.h.process))
+    look(proc_pid(a.e.h.process))
     from = os_clock_ns()
-    proc_kill(a.h.process)
+    proc_kill(a.e.h.process)
     check(client.until(&a,is_broken,WAIT) == true,"killed Hub: the connection ends")
     took("seen after",from)
     var left: i64 = 1
@@ -181,8 +184,8 @@ fn main(argc: i64, argv: **u8) -> i64 {
     check(left == 0,"its helpers end by themselves")
     took("all gone after",from)
     check(client.title_is(&b,LOGIN,BERT,WAIT),"the other engine does not notice")
-    hub.stop(&a.h)
-    check(start(&a,engine,"/tmp/a","after the kill"),"the same profile starts again")
+    client.stop(&a)
+    check(start(&a,folder,"/tmp/a","after the kill"),"the same profile starts again")
     // The engine writes cookies every 30 seconds and at its end, so a fresh one may be gone.
     let kept = client.title_is(&a,LOGIN,ANNA,2000)
     if kept { io_println("      the login of a few seconds ago survived") }
@@ -190,10 +193,10 @@ fn main(argc: i64, argv: **u8) -> i64 {
     check(client.title_is(&a,LOGIN_ANNA,ANNA,WAIT),"anna logs in again")
 
     from = os_clock_ns()
-    hub.stop(&a.h)
+    client.stop(&a)
     took("a normal end takes",from)
-    check(start(&a,engine,"/tmp/a","after a normal end") && client.title_is(&a,LOGIN,ANNA,WAIT),"after a normal end anna is still logged in")
-    check(a.h.link.damaged == 0 && b.h.link.damaged == 0,"every message was understood")
+    check(start(&a,folder,"/tmp/a","after a normal end") && client.title_is(&a,LOGIN,ANNA,WAIT),"after a normal end anna is still logged in")
+    check(a.e.h.link.damaged == 0 && b.e.h.link.damaged == 0,"every message was understood")
     client.number("failed: ",failed); io_println("")
     if failed > 0 { return 1 }
     return 0
