@@ -47,7 +47,7 @@ struct Own {
 // Filled at the start, by `open`.
 var table: [KINDS]Own
 fn fill() {
-    table[Kind.History as i64] = Own { address:"about:history",title:"History",icon:icons.Icon.Clock,command:commands.Do.History,
+    table[Kind.History as i64] = Own { ready:true,find:page_history.Id.Search as i64,leave:page_history.leave,address:"about:history",title:"History",icon:icons.Icon.Clock,command:commands.Do.History,
         enter:page_history.enter,place:page_history.place,act:page_history.act }
     table[Kind.Bookmarks as i64] = Own { address:"about:bookmarks",title:"Bookmarks",icon:icons.Icon.Star,command:commands.Do.Bookmarks,
         enter:page_bookmarks.enter,place:page_bookmarks.place,act:page_bookmarks.act }
@@ -68,6 +68,11 @@ fn first(kind: Kind) -> i64 { return FIRST+kind as i64*EACH }
 fn named(address: []const u8) -> Kind {
     for i, &o in table { if o.ready && words.same(address,o.address[..str_len(o.address)]) { return i as Kind } }
     return Kind.None
+}
+// Is it one of ours, ready or not? The engine has pages of its own under some of these.
+fn taken(address: []const u8) -> bool {
+    for &o in table { if o.address != null && words.same(address,o.address[..str_len(o.address)]) { return true } }
+    return false
 }
 fn of_tab(t: *const model.Tab) -> Kind { if t == null { return Kind.None }; return named(words.read(&t.face.address)) }
 fn of_page(p: *browser.Page) -> Kind {
@@ -126,7 +131,7 @@ fn secret(b: *const browser.Browser, address: []const u8) -> bool {
     return b.mark.there && address.len > head+SECRET && words.same(address[head..head+SECRET],b.mark.text[..])
 }
 // No tab opens with one of these because the engine says so.
-fn ours(b: *const browser.Browser, address: []const u8) -> bool { return named(address) != Kind.None || secret(b,address) }
+fn ours(b: *const browser.Browser, address: []const u8) -> bool { return taken(address) || secret(b,address) }
 // The page that the engine stands on, when it is one that we have loaded.
 fn marked(b: *const browser.Browser, address: []const u8) -> Kind {
     if !secret(b,address) { return Kind.None }
@@ -143,13 +148,27 @@ fn show(f: *browser.Frame, kind: Kind) {
     let o = of(kind)
     if kind == Kind.None || !o.ready { return }
     let there = tab_with(f,kind)
-    if there != 0 { let _ = edit.choose(m,f.window,there); frame.leave_address(f); return }
+    if there != 0 {
+        let _ = edit.choose(m,f.window,there)
+        // It is on the screen already: look again what is new.
+        if kind == f.own { again(f) }
+        frame.leave_address(f)
+        return
+    }
     let address = o.address[..str_len(o.address)]
     let t = browser.tab_of(f)
     if t == null || t.face.address.len > 0 || !join.load(browser.page_of(f),address) {
         let _ = edit.open_tab(m,edit.Open { window:f.window,address:address,beside:t != null })
     }
     frame.leave_address(f)
+}
+// From one of our pages to another: in the same tab, unless it has one.
+fn turn(f: *browser.Frame, kind: Kind) {
+    if kind == f.own || !of(kind).ready { return }
+    let there = tab_with(f,kind)
+    let o = of(kind)
+    if there != 0 { let _ = edit.choose(&f.of.m,f.window,there) }
+    else if !join.load(browser.page_of(f),o.address[..str_len(o.address)]) { show(f,kind) }
 }
 fn tab_with(f: *browser.Frame, kind: Kind) -> u64 {
     let own = browser.space_of(f)
@@ -181,6 +200,7 @@ fn follow(f: *browser.Frame) {
     f.own = kind
     if kind != Kind.None { f.own_first = of(kind).enter(f) }
     if !f.editing { frame.to_page(f) }
+    kit.refresh(f.w)
 }
 fn again(f: *browser.Frame) { if f.own != Kind.None { f.own_first = of(f.own).enter(f) }; kit.refresh(f.w) }
 fn place(f: *browser.Frame, box: Box) -> bool {

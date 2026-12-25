@@ -1,14 +1,258 @@
-// The page History.  fills it. What each function is for stands at Own in own_pages.
+// The page History: where the user has been, by days, newest first. The worker reads and
+// deletes, 200 lines at a time, and this file keeps what has come.
+import std.math
+import std.mem
+import core.edit as edit
+import data.address as address
+import data.history as history
+import data.room as room
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
 import lopix.draw.canvas
-import lopix.theme.metrics
+import lopix.draw.icons as icons
+import lopix.ui.commands as strip
+import lopix.ui.fields
+import lopix.ui.menu as items
 import window.browser as browser
-import window.own as own
+import window.frame as frame
+import window.icons as pictures
+import window.lines as lines
+import window.own_pages as own_pages
+import window.page_head as page_head
+import window.worker as worker
 
-fn enter(f: *browser.Frame) -> i64 { return 0 }
-fn place(f: *browser.Frame, box: Box) {
-    kit.drawing(f.w,box,own.draw_ground,null)
-    layouts.mark(f.w,Box { x:box.x+24,y:box.y+20,w:box.w-48,h:32 },layouts.Mark { name:"History",style:TypeRole.Heading,tone:layouts.Tone.Deep })
+enum Id { Search = 2100, Delete, Span, Entry, Sure, List = 2110, None = 2120 }
+enum Span { Hour = 1, Day, Week, Month, All }
+enum Entry { Open = 1, Copy, Row, Page, Site, Day }
+// So many lines before the end the next ones are asked for.
+const AHEAD = 60
+const AGAIN = 5000
+
+struct State {
+    field: FieldState, lines: lines.Lines,
+    // Answers whose texts are on the screen, and all their rows and headings in one piece each.
+    answers: *worker.Job, rows: room.Bytes, heads: room.Bytes, count: i64, head_count: i64,
+    // Of the newest question. `there`: an answer has come. `end`: there is nothing older.
+    number: i64, waits: bool, there: bool, end: bool,
+    // What the question on the screen is about.
+    from: i64, until: i64,
 }
-fn act(f: *browser.Frame, a: *const kit.Action) {}
+
+fn rows(s: *const State) -> []const history.Row { return (s.rows.data as *const history.Row)[..s.count] }
+fn heads(s: *const State) -> []const i64 { return (s.heads.data as *const i64)[..s.head_count] }
+fn heads_of(f: *browser.Frame) -> []const i64 { return heads(&f.history) }
+fn count_of(f: *browser.Frame) -> i64 { return f.history.count+f.history.head_count }
+// A heading stands for the first row below it.
+fn row_of(s: *const State, i: i64) -> *const history.Row {
+    let n = i-lines.heads_before(heads(s),i)
+    if i < 0 || n < 0 || n >= s.count { return null }
+    return &rows(s)[n]
+}
+
+// ---- Asking ----
+
+fn enter(f: *browser.Frame) -> i64 { ask(f,true); return Id.Search as i64 }
+// From the start, with as many lines as there were, or the ones after the last.
+fn ask(f: *browser.Frame, again: bool) {
+    let s = &f.history
+    if !again && (s.waits || s.end || !s.there) { return }
+    var text: room.Bytes
+    room.add(&text,frame.field_text(&s.field))
+    if again { f.of.history_asked += 1; s.number = f.of.history_asked }
+    var from = history.Ask { words:room.all(&text),limit:history.PAGE }
+    if again { from.limit = min_i64(AGAIN,max_i64(history.PAGE,s.count)) }
+    else if s.count > 0 { let last = &rows(s)[s.count-1]; from.before = last.time; from.before_visit = last.visit }
+    s.waits = worker.list(&f.of.worker,&from,s.number,again)
+    room.drop(&text)
+}
+fn clear(s: *State) {
+    while s.answers != null { let j = s.answers; s.answers = j.next; worker.free_job(j) }
+    s.count = 0
+    s.head_count = 0
+    s.rows.len = 0
+    s.heads.len = 0
+}
+// The worker has read. The job is ours from here on.
+fn came(b: *browser.Browser, @consume j: *worker.Job) {
+    for f in b.frames[..b.frame_count] {
+        let s = &f.history
+        if s.number != j.number { continue }
+        if j.again { clear(s) }
+        s.waits = false
+        s.there = true
+        s.end = j.rows.len < j.ask.limit
+        for &r in j.rows {
+            if s.count == 0 || rows(s)[s.count-1].day != r.day {
+                let at = s.count+s.head_count
+                room.add(&s.heads,((&at) as *const u8)[..sizeof(i64)])
+                s.head_count += 1
+            }
+            room.add(&s.rows,(r as *const u8)[..sizeof(history.Row)])
+            s.count += 1
+        }
+        j.next = s.answers
+        s.answers = j
+        if s.rows.bad || s.heads.bad { clear(s); s.rows.bad = false; s.heads.bad = false; s.end = true }
+        return
+    }
+    worker.free_job(j)
+}
+// Something was deleted, by whichever window.
+fn changed(b: *browser.Browser) {
+    for f in b.frames[..b.frame_count] { if f.own == own_pages.Kind.History { ask(f,true) } }
+}
+fn leave(f: *browser.Frame) { clear(&f.history); room.drop(&f.history.rows); room.drop(&f.history.heads) }
+
+// ---- Drawing ----
+
+fn place(f: *browser.Frame, box: Box) {
+    let w = f.w
+    let s = &f.history
+    let head = page_head.Head { kind:own_pages.Kind.History,field:Id.Search as i64,words:"Search history",name:"Delete…" }
+    let rest = page_head.place(f,box,&head,&s.field)
+    if s.there && s.count == 0 {
+        var none = layouts.Screen { id:Id.None as i64,icon:icons.Icon.Clock as i64,title:"No history yet",text:"Pages you visit appear here. Those from private windows never do." }
+        if s.field.edit.line.text.len > 0 { none = layouts.Screen { id:Id.None as i64,icon:icons.Icon.Search as i64,title:"Nothing found",text:"No page in the history has all these words." } }
+        layouts.screen(w,rest,&none)
+        return
+    }
+    let spec = lines.Spec { id:Id.List as i64,name:"History",count:count_of,heads:heads_of,line:line,act:do }
+    lines.place(f,rest,page_head.column(box),&spec,&s.lines)
+    if lines.at_height(heads(s),count_of(f),s.lines.offset+rest.h)+AHEAD > count_of(f) { ask(f,false) }
+}
+fn line(f: *browser.Frame, i: i64, l: *lines.Line) {
+    let w = f.w
+    let s = &f.history
+    let r = row_of(s,i)
+    if r == null { return }
+    if lines.is_head(heads(s),i) { l.name = day_name(w,r.day); return }
+    let m = history.minute_of(r.time)
+    let digit = "0123456789"
+    let clock = [digit[m/600],digit[m/60%10],':',digit[m%60/10],digit[m%10]]
+    l.time = kit.text(w,clock[..])
+    if r.title.len > 0 { l.name = kit.text(w,r.title); l.note = address_of(w,r.address) } else { l.name = address_of(w,r.address) }
+    l.icon = frame.SITE_ICON
+    l.picture = pictures.of_address(&f.of.icons,&f.of.worker,r.address)
+}
+// As the address bar shows it, and without a slash alone at the end.
+fn address_of(w: *kit.Window, a: []const u8) -> *const u8 {
+    var r: room.Room
+    var s = address.show(&r,a).text
+    if s.len > 1 && s[s.len-1] == '/' { s = s[..s.len-1] }
+    let out = kit.text(w,s)
+    room.empty(&r)
+    return out
+}
+fn day_name(w: *kit.Window, day: i64) -> *const u8 {
+    let today = history.day_of(browser.now())
+    if day == today { return "Today" }
+    if day == today-1 { return "Yesterday" }
+    let week = ["Thursday, ","Friday, ","Saturday, ","Sunday, ","Monday, ","Tuesday, ","Wednesday, "]
+    let months = [" January"," February"," March"," April"," May"," June"," July"," August"," September"," October"," November"," December"]
+    let d = date(day)
+    var name = layouts.join(w,week[((day%7)+7)%7],frame.number(w,d.day,months[d.month-1]))
+    if d.year != date(today).year { name = layouts.join(w,name,layouts.join(w," ",frame.number(w,d.year,""))) }
+    return name
+}
+struct Date { year: i64, month: i64, day: i64 }
+// Days since 1970 as a date. Years begin in March here, so that the leap day is the last one.
+fn date(days: i64) -> Date {
+    let z = days+719468
+    let age = z/146097
+    let n = z-age*146097
+    let year = (n-n/1460+n/36524-n/146096)/365
+    let left = n-(365*year+year/4-year/100)
+    let m = (5*left+2)/153
+    var d = Date { year:year+age*400,month:m+3,day:left-(153*m+2)/5+1 }
+    if d.month > 12 { d.month -= 12; d.year += 1 }
+    return d
+}
+
+// ---- What a person does ----
+
+fn act(f: *browser.Frame, a: *const kit.Action) {
+    match a.kind {
+        kit.ActionKind.Change => { if a.id == Id.Search { f.history.lines = lines.Lines {}; ask(f,true) } }
+        kit.ActionKind.Escape => { if a.id == Id.Search && f.history.field.edit.line.text.len > 0 { frame.put(&f.history.field,""[..]); ask(f,true) } }
+        kit.ActionKind.Submit => { if a.id == Id.Search && f.history.count > 0 { kit.focus(f.w,Id.List as i64) } }
+        kit.ActionKind.Press => {
+            if a.id == Id.Delete { spans(f) }
+            if a.id == Id.Span { span(f,a.row as Span) }
+            if a.id == Id.Entry { entry(f,a.row as Entry) }
+        }
+        kit.ActionKind.Answer => { if a.id == Id.Sure && a.value == 1 { worker.forget(&f.of.worker,worker.Gone.Time,""[..],f.history.from,f.history.until) } }
+        _ => {}
+    }
+}
+fn spans(f: *browser.Frame) {
+    let names = ["The last hour","Today","The last 7 days","The last 30 days","All history"]
+    var l: [5]items.MenuItem
+    for i, name in names { l[i] = items.MenuItem { target:kit.key(Id.Span as i64,i+1),name:name } }
+    kit.menu(f.w,Id.Delete as i64,l[..])
+}
+fn span(f: *browser.Frame, which: Span) {
+    let now = browser.now()
+    var from: i64
+    var title = "Delete the history of the last hour?"
+    match which {
+        Span.Hour => { from = now-3600000 }
+        Span.Day => { from = now-history.minute_of(now)*60000-60000; title = "Delete the history of today?" }
+        Span.Week => { from = now-7*history.DAY; title = "Delete the history of the last 7 days?" }
+        Span.Month => { from = now-30*history.DAY; title = "Delete the history of the last 30 days?" }
+        Span.All => { title = "Delete all history?" }
+    }
+    sure(f,title,from,1<<62)
+}
+fn sure(f: *browser.Frame, title: *const u8, from: i64, until: i64) {
+    f.history.from = from
+    f.history.until = until
+    let buttons = ["Cancel","Delete"]
+    let q = kit.Question { title:title,body:"Lopix Web forgets these visits, also in the address bar. Open tabs and bookmarks stay. This cannot be undone.",buttons:buttons[..] }
+    kit.ask(f.w,Id.Sure as i64,&q)
+}
+fn do(f: *browser.Frame, what: lines.Do, i: i64, to: i64, mods: u32) {
+    let s = &f.history
+    let r = row_of(s,i)
+    if r == null { return }
+    let head = lines.is_head(heads(s),i)
+    match what {
+        lines.Do.Open => { frame.go(f,r.address,mods) }
+        lines.Do.Delete => { if head { entry(f,Entry.Day) } else { entry(f,Entry.Row) } }
+        lines.Do.Menu => { menu(f,head) }
+        _ => {}
+    }
+}
+fn menu(f: *browser.Frame, head: bool) {
+    let w = f.w
+    var l: [8]items.MenuItem
+    if head {
+        l[0] = items.MenuItem { target:kit.key(Id.Entry as i64,Entry.Day as i64),name:"Delete this day…",icon:icons.Icon.Trash as i64,danger:true }
+        kit.menu(w,Id.List+2,l[..1])
+        return
+    }
+    l[0] = items.MenuItem { target:kit.key(Id.Entry as i64,Entry.Open as i64),name:"Open in new tab",icon:icons.Icon.Plus as i64 }
+    l[1] = items.MenuItem { target:kit.key(Id.Entry as i64,Entry.Copy as i64),name:"Copy address",icon:icons.Icon.Copy as i64 }
+    l[2] = items.MenuItem { role:items.MenuRole.Separator }
+    l[3] = items.MenuItem { target:kit.key(Id.Entry as i64,Entry.Row as i64),name:"Delete from this day",shortcut:"Del",icon:icons.Icon.Trash as i64,danger:true }
+    l[4] = items.MenuItem { target:kit.key(Id.Entry as i64,Entry.Page as i64),name:"Delete this page everywhere",danger:true }
+    l[5] = items.MenuItem { target:kit.key(Id.Entry as i64,Entry.Site as i64),name:"Delete everything of this website",danger:true }
+    kit.menu(w,Id.List+2,l[..6])
+}
+// About the chosen line.
+fn entry(f: *browser.Frame, what: Entry) {
+    let r = row_of(&f.history,f.history.lines.chosen-1)
+    if r == null { return }
+    let w = &f.of.worker
+    match what {
+        Entry.Open => { let _ = edit.open_tab(&f.of.m,edit.Open { window:f.window,address:r.address,background:true,beside:true }) }
+        Entry.Copy => { let _ = kit.copy(f.w,r.address) }
+        Entry.Row => { worker.forget(w,worker.Gone.Row,""[..],r.visit,0) }
+        Entry.Page => { worker.forget(w,worker.Gone.Page,r.address,0,0) }
+        Entry.Site => { worker.forget(w,worker.Gone.Site,r.address,0,0) }
+        Entry.Day => {
+            // All visits of a day lie between the first minute of it and that of the next.
+            let start = r.time-history.minute_of(r.time)*60000-r.time%60000
+            sure(f,layouts.join(f.w,"Delete the history of this day: ",layouts.join(f.w,day_name(f.w,r.day),"?")),start,start+history.DAY)
+        }
+    }
+}

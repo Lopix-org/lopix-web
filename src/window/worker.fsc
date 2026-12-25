@@ -1,5 +1,6 @@
 // One thread for the disk: the history and the session file. Nobody else touches either of them
 // while it runs. What it finds waits in a second list, and a message of the kit says so.
+import std.math
 import std.mem
 import std.sync
 import data.history as history
@@ -11,12 +12,20 @@ import window.frame as frame
 
 const WAITING = 4096
 
-enum What { Visit, Title, Icon, WantIcon, Look, Save, Steady }
-struct Job { next: *Job, what: What, text: room.Bytes, more: room.Bytes, time: i64, search: *suggest.Search }
+enum What { Visit, Title, Icon, WantIcon, Look, Save, Steady, List, Forget }
+// What to forget: one line of the list, a page, a website, or a time.
+enum Gone { Row, Page, Site, Time }
+struct Job {
+    next: *Job, what: What, text: room.Bytes, more: room.Bytes, time: i64, search: *suggest.Search,
+    // Of List: the question with its words in `text`, and the answer in `room`. `again`: from the newest on.
+    number: i64, again: bool, ask: history.Ask, rows: []history.Row, room: room.Room,
+    // Of Forget. Of a time from `time` up to but without `until`.
+    gone: Gone, until: i64,
+}
 struct Worker {
     history: history.History, opened: history.Opened, keeper: *session.Keeper, app: *kit.App,
     // The newest text in the address field. Older searches stop by themselves.
-    newest: i64,
+    newest: i64, newest_list: i64,
     runs: bool, thread: Thread,
     // Shared by both threads, under the lock.
     lock: Mutex, wake: CondVar, first: *Job, last: *Job, count: i64, ending: bool, found: *Job,
@@ -56,6 +65,7 @@ fn job(what: What, text: []const u8, more: []const u8) -> *Job {
 fn free_job(@consume j: *Job) {
     room.drop(&j.text)
     room.drop(&j.more)
+    room.empty(&j.room)
     if j.search != null { suggest.clear(j.search); heap_free(j.search as *u8) }
     heap_free(j as *u8)
 }
@@ -92,6 +102,24 @@ fn look(w: *Worker, s: *suggest.Search, newest: i64) -> bool {
     j.search = s
     give(w,j)
     return true
+}
+// Part of the history. Answer: the same, with `rows`. Gone when a newer question is there.
+fn list(w: *Worker, ask: *const history.Ask, number: i64, again: bool) -> bool {
+    @atomic_store(&w.newest_list,number,release)
+    if !w.runs { return false }
+    let j = job(What.List,ask.words,""[..])
+    if j == null { return false }
+    j.ask = *ask
+    j.number = number
+    j.again = again
+    give(w,j)
+    return true
+}
+// Answer: the same, when it is done. `from` is the visit for Row.
+fn forget(w: *Worker, gone: Gone, address: []const u8, from: i64, until: i64) {
+    let j = job(What.Forget,address,""[..])
+    if j != null { j.gone = gone; j.time = from; j.until = until }
+    give(w,j)
 }
 // The bytes go to the thread, and `bytes` is empty after it.
 fn save(w: *Worker, bytes: *room.Bytes) {
@@ -156,8 +184,41 @@ fn run(w: *Worker, j: *Job) -> bool {
             tell(w,j)
             return true
         }
+        What.List => {
+            if @atomic_load(&w.newest_list,acquire) != j.number { return false }
+            j.ask.words = text
+            j.rows = rows(h,j)
+            tell(w,j)
+            return true
+        }
+        What.Forget => {
+            match j.gone {
+                Gone.Row => { let _ = history.forget_row(h,j.time) }
+                Gone.Page => { let _ = history.forget_page(h,text) }
+                Gone.Site => { let _ = history.forget_site(h,text) }
+                Gone.Time => { if j.time == 0 && j.until == 1<<62 { let _ = history.forget_all(h) } else { let _ = history.forget_time(h,j.time,j.until) } }
+            }
+            if history.damaged(h) { w.opened = history.replace(h) }
+            tell(w,j)
+            return true
+        }
         What.Save => { let _ = session.save(w.keeper,&j.text) }
         What.Steady => { session.steady(w.keeper) }
     }
     return false
+}
+// As many as asked for, which may be more than the history gives at once.
+fn rows(h: *history.History, j: *Job) -> []history.Row {
+    let all = room.many[history.Row](&j.room,j.ask.limit)
+    var ask = j.ask
+    var n: i64
+    while n < all.len {
+        ask.limit = min_i64(history.PAGE,all.len-n)
+        let some = history.list(h,&j.room,&ask)
+        for r in some { all[n] = r; n += 1 }
+        if some.len < ask.limit { break }
+        ask.before = all[n-1].time
+        ask.before_visit = all[n-1].visit
+    }
+    return all[..n]
 }

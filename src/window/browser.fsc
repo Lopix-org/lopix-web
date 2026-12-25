@@ -28,6 +28,7 @@ import window.keep as keep
 import window.frame as frame
 import window.own_pages as own_pages
 import window.page as page
+import window.page_history as page_history
 import window.side as side
 import window.suggestions as suggestions
 import window.top as top
@@ -69,7 +70,7 @@ struct Frame {
     // The page: the one on the screen, which may be the one before for a moment.
     placed: *Page, wait_until: i64,
     // The page of ours that has the place of a website, and the control of it that comes first.
-    own: own_pages.Kind, own_first: i64,
+    own: own_pages.Kind, own_first: i64, history: page_history.State,
     page_box: Box, percent: i64, link: room.Bytes,
     // The address of the link below the pointer, and that the pointer is where it would stand.
     hover: room.Bytes, aside: bool,
@@ -88,7 +89,7 @@ struct Browser {
     // Folders, each ending in zero.
     data: [PATH]u8, config: [PATH]u8, engine: [PATH]u8, home: [PATH]u8,
     settings: settings.Settings, bookmarks: bookmarks.Bookmarks, icons: pictures.Icons, worker: worker.Worker,
-    keep: keep.Keep, asks: asks.Asks, mark: own_pages.Mark,
+    keep: keep.Keep, asks: asks.Asks, mark: own_pages.Mark, history_asked: i64,
     // `opened`: the first window is on the screen. `armed`: the timer for the engines runs.
     // `read`: the files are open. A start that another copy took over never gets there.
     read: bool, opened: bool, armed: bool, ending: bool,
@@ -236,10 +237,12 @@ fn settle(b: *Browser) {
         if b.join_at == b.m.change_count && b.frame_at == b.m.change_count { break }
         join.follow(b)
         follow_windows(b)
-        for f in b.frames[..b.frame_count] { page.follow(f); own_pages.follow(f) }
+        for f in b.frames[..b.frame_count] { page.follow(f) }
         if b.report { report(b) }
         refresh(b)
     }
+    // Also when core has no news: after a start the tab was there before the window.
+    for f in b.frames[..b.frame_count] { own_pages.follow(f) }
     wake(b)
 }
 // The engines get what was written for them at the end of this round of the window.

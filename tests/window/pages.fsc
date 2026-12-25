@@ -1,11 +1,15 @@
 // Our own pages in a window without a display. The window and the played Hub are those of
 // window.fsc. With a folder it writes pictures: make window-look
+import std.math
 import std.mem
+import std.os
 import std.testing
 import core.commands as commands
 import core.edit as edit
 import core.model as model
 import core.text as words
+import data.history as history
+import data.sqlite as sqlite
 import engine.events as ev
 import lopix.app.kit as kit
 import lopix.app.trial as trial
@@ -14,8 +18,11 @@ import sandbox
 import window.browser as browser
 import window.commands as own_commands
 import window.frame as frame
+import window.icons as pictures
 import window.join as join
+import window.lines as lines
 import window.own_pages as own_pages
+import window.page_history as page_history
 import window.window as play
 
 const SITE = "https://northridge.example/"
@@ -80,8 +87,9 @@ fn frame_of_pages() {
     test_expect(play.count() == tabs,"nor a new tab")
     play.log_len = 0
     // One tab for each.
-    trial.key(w,'h',play.CTRL)
-    shows(own_pages.Kind.History,"Ctrl+H")
+    // A website hears Ctrl+H first, so here it comes from the menu.
+    own_commands.run(front(),commands.Do.History,0)
+    shows(own_pages.Kind.History,"History in the menu")
     test_expect(play.count() == tabs+1,"a tab of its own beside the website")
     let first = browser.tab_of(front()).node.id
     trial.key(w,'j',play.CTRL)
@@ -99,17 +107,152 @@ fn frame_of_pages() {
     shows(own_pages.Kind.History,"without an engine")
     // And after the next start, where the engine's history of the tab still fits.
     let secret = b.mark
+    own_pages.show(front(),own_pages.Kind.Downloads)
+    browser.settle(b)
     play.close()
     let _ = play.open()
     play.pump()
     test_expect(mem_cmp_bytes(&secret.text[0],&play.b.mark.text[0],own_pages.SECRET) == 0,"the same secret after the next start")
+    // Downloads is not ready any more, because the table is as it was.
     shows(own_pages.Kind.None,"a page that is not ready stays closed")
+    own_pages.show(front(),own_pages.Kind.History)
+    browser.settle(play.b)
+    shows(own_pages.Kind.History,"the other one is there")
+    play.close()
+}
+// Until the thread has answered. The test ends by itself when it never does.
+fn wait_history(count: i64) -> bool {
+    for i in 0..200 {
+        play.pump()
+        frame.found(play.b)
+        let s = &front().history
+        if s.there && !s.waits && (count < 0 || s.count == count) { play.pump(); return true }
+        os_sleep_ms(1)
+    }
+    return false
+}
+fn visit(h: *history.History, address: *const u8, title: *const u8, time: i64) {
+    let v = history.Visit { address:address[..str_len(address)],title:title[..str_len(title)],time:time,how:history.How.Link }
+    if !history.add_now(h,&v) { test_expect(false,"a visit") }
+}
+fn day_start() -> i64 { let now = browser.now(); return now-history.minute_of(now)*60000-now%60000 }
+// What stands in design/screens/web-history.png.
+fn some_visits(h: *history.History) {
+    let today = day_start()
+    let was = today-history.DAY
+    let minute = 60000
+    visit(h,"https://paper.example/","Morning paper",was+510*minute)
+    visit(h,"https://outpost.example/","Boots and packs",was+1023*minute)
+    visit(h,"https://northridge.example/huts/forest","Forest hut",was+1099*minute)
+    visit(h,"https://huts.example/","Lookout hut bookings",was+1102*minute)
+    visit(h,"https://recipes.example/","Camp stove recipes",was+1300*minute)
+    visit(h,"https://mail.tidewater.example/","Tidewater Mail",today+552*minute)
+    visit(h,"https://weather.example/ridge","Weather for the ridge",today+597*minute)
+    visit(h,"https://board.example/trail-map/128","Tile cache is slow after sleep",today+621*minute)
+    visit(h,"https://ficshscript.example/manual","Functions – FicshScript manual",today+638*minute)
+    visit(h,"https://northridge.example/","North Ridge Trails",today+641*minute)
+}
+fn icon(address: *const u8, rgb: u32) { pictures.note(&play.b.icons,address[..str_len(address)],play.dots(rgb)) }
+fn icons_of_design() {
+    icon("https://paper.example/",0x4a5568); icon("https://outpost.example/",0x8a5636); icon("https://northridge.example/huts/forest",0x2f7f5f)
+    icon("https://huts.example/",0x5b6b34); icon("https://recipes.example/",0xb83f5a); icon("https://mail.tidewater.example/",0x3a78d8)
+    icon("https://weather.example/ridge",0xd98a12); icon("https://board.example/trail-map/128",0x6a4fb0); icon("https://ficshscript.example/manual",0x2f4f7f)
+    icon("https://northridge.example/",0x2f7f5f)
+}
+fn history_page() {
+    let _ = play.open()
+    play.pump()
+    some_visits(&play.b.worker.history)
+    icons_of_design()
+    trial.key(front().w,'h',play.CTRL)
+    test_expect(wait_history(10),"ten visits")
+    let w = front().w
+    let s = &front().history
+    test_expect(kit.focused(w) == page_history.Id.Search,"the search has the keyboard")
+    test_expect(page_history.count_of(front()) == 12 && lines.is_head(page_history.heads(s),6),"two days")
+    s.lines.hot = 3
+    play.picture("web-history")
+    trial.click(w,page_history.Id.Delete as i64,1)
+    play.picture("web-history-delete")
+    trial.key(w,play.ESCAPE,0)
+    kit.focus(w,page_history.Id.List as i64)
+    play.pump()
+    trial.key(w,0xff54,0)
+    trial.key(w,0xff67,0)
+    play.picture("web-history-menu")
+    trial.key(w,play.ESCAPE,0)
+    kit.focus(w,page_history.Id.Search as i64)
+    play.pump()
+    trial.type_text(w,"trails ridge"[..])
+    test_expect(wait_history(1),"a search with two words")
+    play.picture("web-history-search")
+    trial.key(w,play.ESCAPE,0)
+    test_expect(wait_history(10),"Escape empties it")
+    // Deleting: one line, a day, all.
+    s.lines.chosen = 2
+    page_history.entry(front(),page_history.Entry.Row)
+    test_expect(wait_history(9),"one line is gone")
+    s.lines.chosen = 6
+    page_history.do(front(),lines.Do.Delete,5,0,0)
+    play.pump()
+    let asked = trial.question(w)
+    test_expect(asked != null && str_equal(asked,"Delete the history of this day: Yesterday?"),"a question before a day goes")
+    play.picture("web-history-day")
+    test_expect(trial.answer(w,1) && wait_history(4),"only today is left")
+    page_history.span(front(),page_history.Span.All)
+    play.pump()
+    test_expect(trial.answer(w,1) && wait_history(0),"nothing is left")
+    play.picture("web-history-empty")
+    play.close()
+}
+// A hundred thousand visits. Nothing may take longer than a few pictures of the screen.
+fn long_history() {
+    let _ = play.open()
+    play.pump()
+    let h = &play.b.worker.history
+    let now = browser.now()
+    let _ = sqlite.run(&h.data,"BEGIN")
+    let address = "https://site0000000.example/"
+    var text: [32]u8
+    mem_copy_bytes(&text[0],address,str_len(address)+1)
+    for i in 0..100000 {
+        var n = i
+        for k in 0..7 { text[18-k] = ('0' as i64+n%10) as u8; n = n/10 }
+        visit(h,&text[0],"A page",now-i*300000)
+    }
+    let _ = sqlite.run(&h.data,"COMMIT")
+    trial.key(front().w,'h',play.CTRL)
+    test_expect(wait_history(-1),"the first lines")
+    let w = front().w
+    let s = &front().history
+    test_expect(s.count >= 200,"some of them")
+    kit.focus(w,page_history.Id.List as i64)
+    play.pump()
+    // To the end of what is there, again and again: it goes on.
+    var longest: i64
+    for i in 0..30 {
+        let from = os_clock_ns()
+        trial.key(w,0xff57,0)
+        longest = max_i64(longest,os_clock_ns()-from)
+        let _ = wait_history(-1)
+    }
+    test_expect(s.count >= 6000,"the end moves on")
+    test_expect(longest < 50000000,"the window never waits")
+    test_expect(s.lines.chosen > 5000,"the keyboard is far down")
     play.close()
 }
 fn main(argc: i64, argv: **u8) -> i64 {
     sandbox.only()
     play.scale = 100
-    test_expect(resolve(Appearance { scale:100,reduced_motion:true },&play.style.theme),"theme")
-    frame_of_pages()
+    var light = false
+    if argc > 3 {
+        play.out = argv[1]
+        if str_equal(argv[2],"200") { play.scale = 200 }
+        light = str_equal(argv[3],"light")
+    }
+    test_expect(resolve(Appearance { scale:play.scale,light:light,reduced_motion:true },&play.style.theme),"theme")
+    if play.out == null { frame_of_pages() }
+    history_page()
+    if play.out == null { long_history() }
     return test_finish()
 }

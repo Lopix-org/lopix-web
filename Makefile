@@ -27,7 +27,7 @@ ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind 
 	--ro-bind $(abspath $(BUILD)) /suite
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-crash window-look site-window
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-crash window-look look-pages window-pages site-window
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
@@ -152,6 +152,12 @@ window-look: $(BUILD)/tests/window/window
 	rm -rf build/look
 	for way in '100 dark' '100 light' '200 dark'; do set -- $$way; mkdir -p build/look/$$1-$$2; \
 		$(ISOLATE) --bind $(abspath build/look) /look /suite/tests/window/window /look/$$1-$$2 $$1 $$2 || exit 1; done
+# The same for our own pages, in build/look-pages.
+LOOKS := 100-dark 100-light 200-dark 200-light
+look-pages: $(LOOKS:%=look-pages/%)
+look-pages/%: $(BUILD)/tests/window/pages
+	mkdir -p build/look-pages/$*
+	$(ISOLATE) --bind $(abspath build/look-pages) /look /suite/tests/window/pages /look/$* $(subst -, ,$*)
 # The browser as a person uses it, on an isolated software server with a window manager:
 SERVER ?= $(SIBLINGS)lopix-server/build/lopix-server
 WM ?= $(SIBLINGS)lopix-desktop/build/lopix-wm
@@ -166,6 +172,10 @@ window: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 window-crash: $(BUILD)/tests/window/crash $(BUILD)/lopix-web
 	mkdir -p build/crash
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/crash) /output /usr/bin/timeout -k 3 100 /suite/tests/window/crash
+# Only our own pages and a website that wants to open them: make window-pages
+window-pages: $(BUILD)/tests/window/live $(BUILD)/lopix-web
+	mkdir -p build/window
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/window) /output /usr/bin/timeout -k 3 60 /suite/tests/window/live --pages
 # A website in the window by hand, with network: make site-window ADDRESS=https://ladybird.org/ NETWORK=--share-net
 site-window: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 	mkdir -p build/window
