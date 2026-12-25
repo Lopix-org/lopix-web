@@ -4,6 +4,7 @@ import std.mem
 import std.os
 import std.process
 import engine.hub as hub
+import link.link as link
 import protocol.stamp as stamp
 
 fn write(path: *const u8, text: *const u8, mode: i64) -> bool {
@@ -19,10 +20,14 @@ fn next_file() -> i64 {
     if f >= 0 { os_close(f) }
     return f
 }
-fn expect(h: *hub.Hub, script: *const u8, want: hub.Begin) -> bool {
+fn ended(h: *hub.Hub) -> bool {
+    for i in 0..500 { if h.link.broken != null { return true }; if !link.receive(&h.link) { link.wait(&h.link,true,10) } }
+    return false
+}
+fn expect(h: *hub.Hub, script: *const u8, want: hub.End) -> bool {
     if !write("libexec/ladybird-hub",script,493) { return false }
     let s = hub.Setup { engine:".",profile:"/p/a" }
-    let ok = hub.start(h,&s) && !hub.start(h,&s) && hub.begin(h) == want
+    let ok = hub.start(h,&s) && !hub.start(h,&s) && ended(h) && hub.why(h) == want
     hub.stop(h)
     if !ok { io_print("not as expected: "); io_println(script) }
     return ok && h.process == null && h.link.socket == 0
@@ -44,12 +49,12 @@ fn main() -> i64 {
     os_close(f)
     hub.stop(&one)
     if bad || !hub.right_engine(".") { return 13 }
-    if !expect(&one,"#!/bin/sh\nexit 0\n",hub.Begin.InUse) { return 2 }
-    if !expect(&one,"#!/bin/sh\nexit 86\n",hub.Begin.Stuck) { return 3 }
-    if !expect(&one,"#!/bin/sh\nexit 1\n",hub.Begin.Failed) { return 4 }
-    if !expect(&one,"#!/bin/sh\nkill -9 $$\n",hub.Begin.Failed) { return 5 }
+    if !expect(&one,"#!/bin/sh\nexit 0\n",hub.End.InUse) { return 2 }
+    if !expect(&one,"#!/bin/sh\nexit 86\n",hub.End.Stuck) { return 3 }
+    if !expect(&one,"#!/bin/sh\nexit 1\n",hub.End.Failed) { return 4 }
+    if !expect(&one,"#!/bin/sh\nkill -9 $$\n",hub.End.Failed) { return 5 }
     // The arguments and the environment, as the engine wants them.
-    if !expect(&one,"#!/bin/sh\n[ $# = 3 ] && [ $2 = --ui-pid=$PPID ] && [ $3 = --profile-path=/p/a ] && [ $INHERITED_HANDLES = ipc:socket:0 ] && [ -S /dev/stdin ] && exit 86\n",hub.Begin.Stuck) { return 6 }
+    if !expect(&one,"#!/bin/sh\n[ $# = 3 ] && [ $2 = --ui-pid=$PPID ] && [ $3 = --profile-path=/p/a ] && [ $INHERITED_HANDLES = ipc:socket:0 ] && [ -S /dev/stdin ] && exit 86\n",hub.End.Stuck) { return 6 }
     // Two at once: the end of one does not touch the other.
     if !write("libexec/ladybird-hub","#!/bin/sh\nread nothing\n",493) { return 7 }
     let a = hub.Setup { engine:".",profile:"/p/a" }

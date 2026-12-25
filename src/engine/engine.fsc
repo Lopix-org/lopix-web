@@ -1,0 +1,345 @@
+// One engine with its views, as the window sees it. 
+// Here: start, rounds, stop, our own numbers, answers that come later, and engine settings.
+// Never waits, except that `stop` gives the engine a moment to save.
+import std.mem
+import std.os
+import engine.desktop as desktop
+import engine.downloads as downloads
+import engine.events as ev
+import engine.extensions as extensions
+import engine.hub as hub
+import engine.input as input
+import engine.menu as menu
+import engine.pictures as pictures
+import engine.questions as questions
+import engine.text as text
+import engine.view as view
+import engine.windows as windows
+import link.link as link
+import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
+import protocol.types as t
+import wire.wire as wire
+
+const VIEWS = 1024
+const ANSWERS = 1024
+
+// The engine creates a view in up to 200 ms. Until then `id` is 0 and calls wait in `early`.
+enum Kind { Tab, Popup }
+struct View {
+    number: u64, id: u64, kind: Kind, owner: u64, closing: bool, gone: bool, focused: bool, early: *wire.Writer,
+    page: ev.Page, address: u64, title: u64, site: [256]u8, site_len: i64, close: u64,
+    pictures: pictures.Set,
+    moved: bool, move: ev.Mouse,
+}
+// An answer that has to come, in the order of the questions.
+struct Waiting { number: i32, view: u64, extra: i64 }
+struct Engine {
+    h: hub.Hub, on: ev.Events, stage: ev.Stage, inside: bool, ending: bool, gone: i64,
+    views: [VIEWS]*View, next: u64, used: i64,
+    waiting: [ANSWERS]Waiting, first: i64, count: i64,
+    card: bool, dark: bool, rate: f64,
+    // Seen in the engine's own settings: it does not look for new versions of itself.
+    updates_off: bool, changes: u64,
+    // The way to a new page that an event is just offering.
+    start: []const u8, followed: bool,
+    asked: [questions.MOST]questions.Asked, programs: i64,
+    menu: menu.Last,
+    sent: [input.SENT]input.Sent, inputs: u64, pictures: u64,
+    reports: [windows.MOST]windows.Report, pastes: [desktop.PASTES]desktop.Paste, paste: u64,
+}
+
+// ---- Start and end ----
+// False when the program does not run. The first answer comes as `stage`. Views can be opened
+// before it. Colours: hub.ROLES numbers 0xAARRGGBB for the engine's own pages and form fields.
+fn start(e: *Engine, s: *const hub.Setup, colours: *const u32, on: *const ev.Events) -> bool {
+    if e.stage != ev.Stage.Off { return false }
+    if !hub.set_theme(&e.h,colours) || !hub.start(&e.h,s) { hub.stop(&e.h); return false }
+    begin(e,s,on)
+    return true
+}
+// The first messages, when the connection is there.
+fn begin(e: *Engine, s: *const hub.Setup, on: *const ev.Events) {
+    e.on = *on
+    e.card = s.card
+    e.dark = s.dark
+    if e.rate < 1.0 { e.rate = 60.0 }
+    if e.next == 0 { e.next = 1 }
+    e.h.link.to = e as *void
+    e.h.link.late = answer
+    let heard = &e.h.link.heard
+    view.hear(heard)
+    pictures.hear(heard)
+    input.hear(heard)
+    questions.hear(heard)
+    menu.hear(heard)
+    downloads.hear(heard)
+    extensions.hear(heard)
+    windows.hear(heard)
+    desktop.hear(heard)
+    heard.settings_changed = on_settings
+    e.stage = ev.Stage.Starting
+    e.first = 0
+    e.count = 0
+    to_hub.initialize(&e.h.link.out)
+    wait_for(e,to_hub.INITIALIZE_ANSWER,0,0)
+    // Before anything else: it would look for new versions of Ladybird at its second start.
+    change(e,"{\"backgroundNetworking\":{\"features\":{\"updateChecks\":false}}}"[..])
+    to_hub.ui_did_start(&e.h.link.out)
+}
+// From inside an event it happens at the end of the round.
+fn stop(e: *Engine) {
+    if e.inside { e.ending = true; link.fail(&e.h.link,"stopped"); return }
+    hub.stop(&e.h)
+    for &slot in e.views { if *slot != null { free_view(*slot); *slot = null } }
+    menu.forget(e)
+    windows.forget(e)
+    for &a in e.asked { a.number = 0 }
+    e.programs = 0
+    e.used = 0
+    e.gone = 0
+    e.ending = false
+    e.updates_off = false
+    e.stage = ev.Stage.Off
+}
+
+// ---- Rounds ----
+// For the loop of the window: call `round` when the file can be read, or written while
+// wants_write says so. -1 when nothing runs.
+fn fd(e: *const Engine) -> i64 {
+    if e.stage != ev.Stage.Starting && e.stage != ev.Stage.Ready { return -1 }
+    return e.h.link.socket
+}
+fn wants_write(e: *const Engine) -> bool {
+    if e.ending { return true }
+    for v in e.views[..e.used] { if v != null && v.moved { return true } }
+    return e.h.link.out.first < e.h.link.out.len
+}
+// A bounded amount of work. True when more is there already: come back after other work.
+fn round(e: *Engine) -> bool {
+    if e.inside || fd(e) < 0 { return false }
+    input.flush(e)
+    let l = &e.h.link
+    link.flush(l)
+    e.inside = true
+    let more = link.receive(l)
+    if l.broken != null && !e.ending { ended(e) }
+    e.inside = false
+    if e.gone > 0 {
+        for &slot in e.views { if *slot != null && (*slot).gone { free_view(*slot); *slot = null } }
+        e.gone = 0
+    }
+    if e.ending { stop(e); return false }
+    link.flush(l)
+    return more
+}
+fn ended(e: *Engine) {
+    var s = ev.Stage.Ended
+    if e.stage == ev.Stage.Starting {
+        s = ev.Stage.Failed
+        match hub.why(&e.h) {
+        hub.End.InUse => { s = ev.Stage.InUse }
+        hub.End.Stuck => { s = ev.Stage.Stuck }
+        _ => {}
+        }
+    }
+    e.stage = s
+    if e.on.stage != null { e.on.stage(e.on.to,s) }
+}
+// For the log: why the connection ended, or null.
+fn trouble(e: *const Engine) -> *const u8 { return e.h.link.broken }
+
+// ---- Views ----
+// The place of a view is the lower part of its number, so that a number is never used again.
+fn find(e: *const Engine, number: u64) -> *View {
+    let v = e.views[number as i64&(VIEWS-1)]
+    if v == null || v.number != number || v.gone { return null }
+    return v
+}
+// By the number of the engine.
+fn seen(e: *const Engine, id: u64) -> *View {
+    if id == 0 { return null }
+    for v in e.views[..e.used] { if v != null && v.id == id && !v.gone { return v } }
+    return null
+}
+fn new_view(e: *Engine, id: u64, kind: Kind) -> *View {
+    if id != 0 && seen(e,id) != null { return null }
+    for i in 0..VIEWS {
+        if e.views[i] != null { continue }
+        let v = heap_alloc_zeroed(sizeof(View)) as *View
+        if v == null { return null }
+        v.number = e.next*VIEWS as u64+i as u64
+        v.id = id
+        v.kind = kind
+        v.page.zoom = 1.0
+        e.next += 1
+        e.views[i] = v
+        if i >= e.used { e.used = i+1 }
+        return v
+    }
+    return null
+}
+// Its memory stays until the end of the round, because a function up the stack may hold it.
+// False when an event of this same close asks for it again.
+fn drop_view(e: *Engine, v: *View) -> bool {
+    if v.closing { return false }
+    v.closing = true
+    // The end of a question is an event, also outside a round.
+    let inside = e.inside
+    e.inside = true
+    questions.drop_all(e,v)
+    e.inside = inside
+    v.gone = true
+    if e.inside { e.gone += 1; return true }
+    e.views[v.number as i64&(VIEWS-1)] = null
+    free_view(v)
+    return true
+}
+fn free_view(v: *View) {
+    if v.early != null { wire.writer_free(v.early); heap_free(v.early as *u8) }
+    heap_free(v as *u8)
+}
+// Where messages for this view go.
+fn out(e: *Engine, v: *View) -> *wire.Writer {
+    if v.early != null { return v.early }
+    return &e.h.link.out
+}
+// Tells the window about a change, unless it has closed the view in the meantime.
+fn tell(e: *Engine, v: *View, what: ev.Change, s: []const u8) {
+    if !v.gone && !e.ending && e.on.page != null { e.on.page(e.on.to,v.number,what,&v.page,s) }
+}
+
+// ---- Answers that come later ----
+fn wait_for(e: *Engine, number: i32, v: u64, extra: i64) {
+    // So many open questions mean that nobody answers.
+    if e.count == ANSWERS { link.fail(&e.h.link,"the engine does not answer"); return }
+    e.waiting[(e.first+e.count)&(ANSWERS-1)] = Waiting { number:number,view:v,extra:extra }
+    e.count += 1
+}
+// For a question about a view that was just written. While the view waits, so does this.
+fn ask(e: *Engine, v: *View, number: i32, extra: i64) { if v.early == null { wait_for(e,number,v.number,extra) } }
+fn answer(to: *void, number: i32, rd: *wire.Reader) {
+    let e = to as *Engine
+    let l = &e.h.link
+    if e.count == 0 || e.waiting[e.first].number != number { link.fail(l,"an answer without a question"); return }
+    let w = e.waiting[e.first]
+    e.first = (e.first+1)&(ANSWERS-1)
+    e.count -= 1
+    var good = true
+    match number {
+    to_hub.INITIALIZE_ANSWER => { good = started(e,rd) }
+    to_hub.CREATE_VIEW_ANSWER => { good = created(e,rd,w.view) }
+    to_hub.EXTENSION_BUTTON_MENU_ITEMS_ANSWER => { good = extensions.button_menu(e,rd,w.view) }
+    _ => { good = view.answer(e,rd,&w) }
+    }
+    if !good { link.fail(l,"an answer of the engine is not what we expect") }
+}
+fn started(e: *Engine, rd: *wire.Reader) -> bool {
+    var a: to_hub.InitializeAnswer
+    if !to_hub.read_initialize_answer(rd,&a) { return false }
+    e.stage = ev.Stage.Ready
+    look_for_updates(e,a.state.settings_json)
+    if e.on.stage != null { e.on.stage(e.on.to,ev.Stage.Ready) }
+    for &d in a.state.downloads { downloads.tell(e,rd,d) }
+    return true
+}
+fn created(e: *Engine, rd: *wire.Reader, number: u64) -> bool {
+    var a: to_hub.CreateViewAnswer
+    if !to_hub.read_create_view_answer(rd,&a) || a.view_id == 0 { return false }
+    let v = find(e,number)
+    // Closed before it was there.
+    if v == null { to_hub.destroy_view(&e.h.link.out,a.view_id); return true }
+    if seen(e,a.view_id) != null { return false }
+    v.id = a.view_id
+    let early = v.early
+    v.early = null
+    for i in early.first..early.len { if !send_early(e,v,early.frames+i) { return false } }
+    wire.writer_free(early)
+    heap_free(early as *u8)
+    if v.focused { to_hub.active_view_changed(&e.h.link.out,wire.some(v.id)) }
+    windows.again(e,v)
+    view.state(e,v,rd,&a.state)
+    return true
+}
+// Sends a message that waited, now with the number of its view, which is always its first field.
+fn send_early(e: *Engine, v: *View, f: *wire.Frame) -> bool {
+    var head: [3]u32
+    mem_copy_bytes((&head[0]) as *u8,f.data,wire.HEAD)
+    let size = head[1] as i64
+    let w = &e.h.link.out
+    w.body.len = 0
+    w.count = 0
+    w.bad = false
+    var own = f.count
+    var files: [wire.FILES_OUT]i32
+    mem_copy_bytes((&files[0]) as *u8,f.data+f.len,f.count*4)
+    if (head[0]&255) == 2 {
+        // A large one, in the last file.
+        own -= 1
+        let p = wire.grab(size)
+        if p == null { return false }
+        defer heap_free(p)
+        if !link.read_shared(files[own] as i64,p,size) { return false }
+        wire.put_bytes(w,p,size)
+    }
+    else { wire.put_bytes(w,f.data+wire.HEAD,size) }
+    if size < 16 || w.bad { return false }
+    mem_copy_bytes(w.body.data+8,(&v.id) as *const u8,8)
+    for i in 0..own { wire.put_file(w,files[i] as i64) }
+    var number: i32
+    var extra: i32
+    mem_copy_bytes((&number) as *u8,w.body.data+4,4)
+    if size >= 20 { mem_copy_bytes((&extra) as *u8,w.body.data+16,4) }
+    if !wire.end(w) { return false }
+    if view.has_answer(number+1) { wait_for(e,number+1,v.number,extra as i64) }
+    return true
+}
+
+// ---- Settings ----
+enum Switch { Scripts, PopUps, PrivacySignal, MiddleClickScroll, MiddleClickPaste, ForceDark }
+// The engine keeps them in the profile. `Scripts` and `PopUps` last until it ends.
+fn set(e: *Engine, what: Switch, on: bool) {
+    let o = &e.h.link.out
+    match what {
+    Switch.Scripts => { to_hub.set_scripting_enabled(o,on) }
+    Switch.PopUps => { to_hub.set_blocks_pop_ups(o,!on) }
+    Switch.PrivacySignal => { set_named(e,"{\"globalPrivacyControl\":",on,"}") }
+    Switch.MiddleClickScroll => { set_named(e,"{\"browsingBehavior\":{\"enableAutoscroll\":",on,"}}") }
+    Switch.MiddleClickPaste => { set_named(e,"{\"browsingBehavior\":{\"enablePrimaryPaste\":",on,"}}") }
+    Switch.ForceDark => { set_named(e,"{\"content\":{\"enableForceDark\":",on,"}}") }
+    }
+}
+fn set_named(e: *Engine, before: *const u8, on: bool, after: *const u8) {
+    var room: [128]u8
+    var w = hub.Words { data:&room[0],cap:128 }
+    hub.add(&w,before)
+    if on { hub.add(&w,"true") } else { hub.add(&w,"false") }
+    hub.add(&w,after)
+    if !w.bad { change(e,room[..w.len]) }
+}
+// Zoom of sites without a zoom of their own, in percent.
+fn set_zoom(e: *Engine, percent: i64) {
+    if percent < 30 || percent > 500 { return }
+    var room: [128]u8
+    var w = hub.Words { data:&room[0],cap:128 }
+    hub.add(&w,"{\"content\":{\"defaultZoomLevelFactor\":")
+    hub.add_number(&w,percent/100)
+    hub.add(&w,".")
+    hub.add_number(&w,percent/10%10)
+    hub.add_number(&w,percent%10)
+    hub.add(&w,"}}")
+    if !w.bad { change(e,room[..w.len]) }
+}
+fn change(e: *Engine, json: []const u8) {
+    e.changes += 1
+    to_hub.update_settings(&e.h.link.out,e.changes,json)
+}
+fn on_settings(to: *void, rd: *wire.Reader, m: *const from_hub.SettingsChanged) {
+    let e = to as *Engine
+    look_for_updates(e,m.settings_json)
+}
+fn look_for_updates(e: *Engine, json: []const u8) {
+    let want = "\"updateChecks\":false"[..]
+    e.updates_off = false
+    for i in 0..json.len-want.len+1 { if text.starts(json[i..],want) { e.updates_off = true; break } }
+}

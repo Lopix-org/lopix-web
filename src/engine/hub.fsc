@@ -1,4 +1,4 @@
-// The engine's Hub as a running program: start, first answer, a new page, the end.
+// The engine's Hub as a running program: start, why it ended, stop.
 // Everything about one is in its Hub, so several run side by side, each with its own profile.
 // After stop the same Hub can start again. What it reports to (link.heard, link.to) stays.
 import std.mem
@@ -6,13 +6,9 @@ import std.os
 import std.process
 import link.link as link
 import protocol.stamp as stamp
-import protocol.to_hub as to_hub
 import protocol.types as t
 import wire.wire as wire
 
-const PATIENCE_MS = 20000
-// A new Hub waits up to 30 seconds for another one that has just started on the same profile.
-const FIRST_PATIENCE_MS = 40000
 // Colours that pages can ask for, as the engine numbers them, and two switches.
 const ROLES = 37
 const THEME_BYTES = 152
@@ -21,16 +17,14 @@ struct Setup {
     // Folder of the engine, and of everything that it stores.
     engine: *const u8, profile: *const u8,
     languages: []const []const u8, dark: bool, less_motion: bool, more_contrast: bool,
-    // The graphics card of the screen, when pictures shall come in its memory.
-    card: wire.Optional[t.DrmRenderNode], layouts: []const u64,
+    // Pictures in the memory of the graphics card with these numbers, in one of these layouts.
+    // Leave it off: only the way through main memory is tested.
+    card: bool, card_major: u32, card_minor: u32, layouts: []const u64,
 }
-struct Hub {
-    link: link.Link, process: *Process, theme: i64,
-    pages_processor: bool, scripts: bool,
-}
-// How the first question ended. InUse: another browser has this profile and was asked to
-// open a window, so there is nothing left to do. Stuck: it has the profile and does not answer.
-enum Begin { Ready, InUse, Stuck, Failed }
+struct Hub { link: link.Link, process: *Process, theme: i64 }
+// Why a Hub ended before its first answer. InUse: another browser has this profile and was asked
+// to open a window, so there is nothing left to do. Stuck: it has the profile and does not answer.
+enum End { InUse, Stuck, Failed }
 const STUCK_STATUS = 86
 // One argument of a program can be 128 KiB, and each byte of the description takes two.
 const INFO_LIMIT = 60000
@@ -96,8 +90,10 @@ fn start(h: *Hub, s: *const Setup) -> bool {
     info.supports_private_browsing_windows = true
     info.prefers_reduced_motion = s.less_motion
     info.prefers_more_contrast = s.more_contrast
-    info.presentation_render_node = s.card
-    info.presentation_drm_format_modifiers = s.layouts as []u64
+    if s.card {
+        info.presentation_render_node = wire.some(t.DrmRenderNode { major:s.card_major,minor:s.card_minor })
+        info.presentation_drm_format_modifiers = s.layouts as []u64
+    }
     var w: wire.Writer
     defer wire.writer_free(&w)
     t.write_UIInfo(&w,&info)
@@ -138,14 +134,13 @@ fn start(h: *Hub, s: *const Setup) -> bool {
     return h.process != null
 }
 fn none[T]() -> []T { var a: []T; return a }
-// The first question. Without an answer the Hub has ended, and its status says why.
-fn begin(h: *Hub) -> Begin {
-    if to_hub.initialize(&h.link.out) && link.ask(&h.link,to_hub.INITIALIZE_ANSWER,read_state,h as *void,FIRST_PATIENCE_MS) { return Begin.Ready }
+// After the connection broke before the first answer. The program is at its end then.
+fn why(h: *Hub) -> End {
     var s: ProcStatus
-    if !ended(h,2000,&s) || !s.exited { return Begin.Failed }
-    if s.exit_code == 0 { return Begin.InUse }
-    if s.exit_code == STUCK_STATUS { return Begin.Stuck }
-    return Begin.Failed
+    if !ended(h,2000,&s) || !s.exited { return End.Failed }
+    if s.exit_code == 0 { return End.InUse }
+    if s.exit_code == STUCK_STATUS { return End.Stuck }
+    return End.Failed
 }
 // Has the program ended, within this time? Looks again every few milliseconds, only for the
 // first answer and the end: a running Hub that ends closes its socket.
@@ -157,14 +152,6 @@ fn ended(h: *Hub, patience_ms: i64, s: *ProcStatus) -> bool {
         if os_clock_ns() >= end { return false }
         os_sleep_ms(5)
     }
-}
-fn read_state(to: *void, rd: *wire.Reader) -> bool {
-    let h = to as *Hub
-    var a: to_hub.InitializeAnswer
-    if !to_hub.read_initialize_answer(rd,&a) { return false }
-    h.pages_processor = !a.state.gpu_painting_enabled
-    h.scripts = a.state.scripting_enabled
-    return true
 }
 // Blue, green, red and alpha for each colour that the engine asks for.
 fn set_theme(h: *Hub, colors: *const u32) -> bool {
@@ -178,22 +165,6 @@ fn set_theme(h: *Hub, colors: *const u32) -> bool {
 }
 fn theme_of(h: *const Hub) -> wire.Optional[t.SharedBytes] {
     return wire.some(t.SharedBytes { size:THEME_BYTES as u64,file:h.theme })
-}
-struct NewView { id: u64 }
-// Zero when the engine is gone.
-fn new_view(h: *Hub, scale: f64, rate: f64, private: bool, dark: bool) -> u64 {
-    var q = t.NewViewRequest { device_pixel_ratio:scale,maximum_frames_per_second:rate,system_theme:theme_of(h),websites_prefer_dark:dark,is_tab:true }
-    if private { q.is_private = t.IsPrivate.Yes }
-    if !to_hub.create_view(&h.link.out,&q) { return 0 }
-    var v: NewView
-    if !link.ask(&h.link,to_hub.CREATE_VIEW_ANSWER,read_view,(&v) as *void,PATIENCE_MS) { return 0 }
-    return v.id
-}
-fn read_view(to: *void, rd: *wire.Reader) -> bool {
-    var a: to_hub.CreateViewAnswer
-    if !to_hub.read_create_view_answer(rd,&a) { return false }
-    (to as *NewView).id = a.view_id
-    return true
 }
 // Closing the socket ends the Hub, and with it its helpers. It gets a moment to save.
 fn stop(h: *Hub) {

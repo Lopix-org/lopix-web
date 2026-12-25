@@ -1,0 +1,56 @@
+// Files that the engine fetches. It names them, writes them and keeps the list of old ones.
+import engine.engine as engine
+import engine.events as ev
+import engine.text as text
+import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
+import protocol.types as t
+import wire.wire as wire
+
+enum Act { Pause, Resume, Cancel, Retry, Forget }
+// `number` is that of the event. The file stays when its line is forgotten.
+fn act(e: *engine.Engine, number: u64, what: Act) {
+    let o = &e.h.link.out
+    match what {
+    Act.Pause => { to_hub.pause_download(o,number) }
+    Act.Resume => { to_hub.resume_download(o,number) }
+    Act.Cancel => { to_hub.cancel_download(o,number) }
+    Act.Retry => { to_hub.retry_download(o,number) }
+    Act.Forget => { to_hub.remove_inactive_download(o,number) }
+    }
+}
+fn forget_all(e: *engine.Engine, private: bool) {
+    var p = t.IsPrivate.No
+    if private { p = t.IsPrivate.Yes }
+    to_hub.prune_inactive_downloads(&e.h.link.out,p)
+}
+fn hear(h: *from_hub.Heard) {
+    h.download_added = on_new
+    h.download_updated = on_change
+    h.download_removed = on_gone
+}
+fn on_new(to: *void, rd: *wire.Reader, m: *const from_hub.DownloadAdded) { tell(to as *engine.Engine,rd,&m.download) }
+fn on_change(to: *void, rd: *wire.Reader, m: *const from_hub.DownloadUpdated) { tell(to as *engine.Engine,rd,&m.download) }
+fn on_gone(to: *void, rd: *wire.Reader, m: *const from_hub.DownloadRemoved) {
+    let e = to as *engine.Engine
+    let d = ev.Download { number:m.id,state:ev.Load.Gone,total:-1 }
+    if e.on.download != null { e.on.download(e.on.to,&d) }
+}
+fn amount(n: u64) -> i64 { if n > 0x7fffffffffffffffu64 { return 0x7fffffffffffffff }; return n as i64 }
+fn tell(e: *engine.Engine, rd: *wire.Reader, m: *const t.DownloadState) {
+    if e.on.download == null || e.ending { return }
+    var d = ev.Download { number:m.id,done:amount(m.downloaded_size),total:-1,can_resume:m.can_resume,can_retry:m.can_retry,private:m.is_private == t.IsPrivate.Yes }
+    d.address = text.tidy(rd.room,m.url.text,text.LONG)
+    d.file = m.destination
+    d.error = text.tidy(rd.room,m.error.value,text.SHORT)
+    if m.total_size.has { d.total = amount(m.total_size.value) }
+    d.speed = amount(m.bytes_per_second.value)
+    match m.status {
+    t.DownloadStatus.Paused => { d.state = ev.Load.Paused }
+    t.DownloadStatus.Completed => { d.state = ev.Load.Done }
+    t.DownloadStatus.Canceled => { d.state = ev.Load.Cancelled }
+    t.DownloadStatus.Failed => { d.state = ev.Load.Failed }
+    _ => {}
+    }
+    e.on.download(e.on.to,&d)
+}

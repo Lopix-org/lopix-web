@@ -1,0 +1,383 @@
+// What pages and extensions ask the user. Every question has a number of ours, reaches the
+// window once and is answered exactly once. Closing the view, another page, a crash and a full
+// table all count as "no". When a question ends by itself the window hears `question_gone`.
+import std.mem
+import std.os
+import engine.engine as engine
+import engine.events as ev
+import engine.text as text
+import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
+import protocol.types as t
+import wire.wire as wire
+
+const MOST = 64
+const ITEMS = 20000
+const FILES = 100
+// key: the number that the engine gave it, if any.
+struct Asked { number: u64, view: u64, ask: ev.Ask, key: u64 }
+
+// ---- Calls ----
+// False when the question is gone or was answered already.
+fn answer(e: *engine.Engine, number: u64, a: *const ev.Answer) -> bool {
+    if number == 0 { return false }
+    for &q in e.asked {
+        if q.number != number { continue }
+        let mine = *q
+        q.number = 0
+        return reply(e,&mine,a)
+    }
+    return false
+}
+fn reply(e: *engine.Engine, q: *const Asked, a: *const ev.Answer) -> bool {
+    let o = &e.h.link.out
+    var id: u64
+    if q.view != 0 {
+        let v = engine.find(e,q.view)
+        if v == null { return false }
+        id = v.id
+    }
+    var words: wire.Optional[[]const u8]
+    if a.yes { words = wire.some(a.text) }
+    match q.ask {
+    ev.Ask.Alert => { return to_hub.view_alert_closed(o,id) }
+    ev.Ask.Confirm => { return to_hub.view_confirm_closed(o,id,a.yes) }
+    ev.Ask.Text => { return to_hub.view_prompt_closed(o,id,words) }
+    ev.Ask.Login => {
+        var secret = ""[..]
+        if a.yes { secret = a.secret }
+        return to_hub.view_authentication_closed(o,id,q.key,words,secret)
+    }
+    ev.Ask.Files => { return send_files(e,id,a) }
+    ev.Ask.Colour => {
+        var c: wire.Optional[u32]
+        if a.yes { c = wire.some(a.colour|0xff000000) }
+        return to_hub.view_color_picker_update(o,id,c,t.ColorPickerUpdateState.Closed)
+    }
+    ev.Ask.Choice => {
+        var c: wire.Optional[u32]
+        if a.yes { c = wire.some(a.choice as u32) }
+        return to_hub.view_select_dropdown_closed(o,id,q.key,c)
+    }
+    ev.Ask.Install => { return to_hub.answer_extension_install(o,q.key,a.yes) }
+    ev.Ask.Allow => { return to_hub.answer_extension_permission_prompt(o,q.key,a.yes) }
+    ev.Ask.SaveAs => {
+        if a.yes && (a.text.len < 2 || a.text[0] != '/' || !text.is_utf8(a.text)) { words.has = false }
+        return to_hub.answer_download_path(o,q.key,words)
+    }
+    ev.Ask.Program => { if a.yes { e.programs += 1 }; return to_hub.view_answer(o,id,q.key,a.yes) }
+    ev.Ask.Leave => { return to_hub.view_answer(o,id,q.key,a.yes) }
+    ev.Ask.Paste => { return to_hub.view_answer(o,id,q.key,a.yes) }
+    _ => {} // The permissions
+    }
+    var end = t.PromptOutcome.Dismissed
+    if a.yes { end = t.PromptOutcome.AllowOnce; if a.always { end = t.PromptOutcome.AllowAlways } }
+    else if a.always { end = t.PromptOutcome.Block }
+    return to_hub.view_answer_permission_request(o,id,q.key,end)
+}
+// Only plain files, with their name and without their folder.
+fn send_files(e: *engine.Engine, id: u64, a: *const ev.Answer) -> bool {
+    var list: [FILES]t.SelectedFile
+    var n: i64
+    if a.yes {
+        for path in a.files {
+            if n == FILES || path.len < 2 || path.len > 4095 || !text.is_utf8(path) { continue }
+            var name: [4096]u8
+            mem_copy_bytes(&name[0],path.ptr,path.len)
+            let f = @syscall(2,&name[0],0x80800,0) // CLOEXEC, and NONBLOCK: a pipe would hold us
+            if f < 0 { continue }
+            var about: [18]u64
+            if @syscall(5,f,&about[0]) < 0 || (about[3]&0xF000) != 0x8000 { os_close(f); continue }
+            var from = path.len
+            while from > 0 && path[from-1] != '/' { from -= 1 }
+            list[n] = t.SelectedFile { name:path[from..],content:t.FileOrContents { which:0,file:f } }
+            n += 1
+        }
+    }
+    let ok = to_hub.view_file_picker_closed(&e.h.link.out,id,list[..n])
+    for s in list[..n] { os_close(s.content.file) }
+    return ok
+}
+
+// ---- Asking and ending ----
+fn put(e: *engine.Engine, v: *engine.View, q: *ev.Question, key: u64) {
+    var mine = Asked { ask:q.ask,key:key }
+    if v != null { mine.view = v.number }
+    var free: *Asked
+    for &a in e.asked {
+        if a.number == 0 { free = a; continue }
+        if a.view != mine.view || a.ask != mine.ask || a.key != key { continue }
+        if q.ask != ev.Ask.Choice { return } // The same question twice. The first one is still open.
+        // The list of an open choice changed.
+        q.number = a.number
+        q.view = a.view
+        q.again = true
+        if e.on.question != null { e.on.question(e.on.to,q) }
+        return
+    }
+    if free == null || e.on.question == null || e.ending { let no = ev.Answer { yes:false }; reply(e,&mine,&no); return }
+    e.next += 1
+    mine.number = e.next
+    *free = mine
+    q.number = mine.number
+    q.view = mine.view
+    e.on.question(e.on.to,q)
+}
+fn end(e: *engine.Engine, a: *Asked, say_no: bool) {
+    let mine = *a
+    a.number = 0
+    if say_no { let no = ev.Answer { yes:false }; reply(e,&mine,&no) }
+    if !e.ending && e.on.question_gone != null { e.on.question_gone(e.on.to,mine.number) }
+}
+// The view closes or crashed.
+fn drop_all(e: *engine.Engine, v: *engine.View) { for &a in e.asked { if a.number != 0 && a.view == v.number { end(e,a,v.id != 0) } } }
+// Another page is there. A "no" without a key would hit a question of that page.
+fn drop_old(e: *engine.Engine, v: *engine.View) { for &a in e.asked { if a.number != 0 && a.view == v.number { end(e,a,a.key != 0) } } }
+fn is_dialog(a: ev.Ask) -> bool { return a == ev.Ask.Alert || a == ev.Ask.Confirm || a == ev.Ask.Text }
+fn drop_dialogs(to: *void, id: u64) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,id)
+    if v != null { for &a in e.asked { if a.number != 0 && a.view == v.number && is_dialog(a.ask) { end(e,a,true) } } }
+}
+// The engine took it back.
+fn taken_back(to: *void, id: u64, ask: ev.Ask, key: u64) {
+    let e = to as *engine.Engine
+    var number: u64
+    if id != 0 { let v = engine.seen(e,id); if v == null { return }; number = v.number }
+    for &a in e.asked { if a.number != 0 && a.view == number && a.ask == ask && (key == 0 || a.key == key) { end(e,a,false) } }
+}
+
+// ---- Events ----
+fn hear(h: *from_hub.Heard) {
+    h.view_request_alert = on_alert
+    h.view_request_confirm = on_confirm
+    h.view_request_prompt = on_text
+    h.view_request_accept_dialog = on_accept
+    h.view_request_dismiss_dialog = on_dismiss
+    h.view_before_browser_initiated_navigation = on_before
+    h.view_request_authentication = on_login
+    h.view_cancel_authentication_request = on_no_login
+    h.view_request_permission = on_permission
+    h.view_cancel_permission_prompt = on_no_permission
+    h.view_request_file_picker = on_files
+    h.view_request_color_picker = on_colour
+    h.view_request_select_dropdown = on_choice
+    h.view_close_select_dropdown = on_no_choice
+    h.view_request_before_unload = on_leave
+    h.view_request_paste_confirmation = on_paste
+    h.view_cancel_paste_confirmation = on_no_paste
+    h.view_request_external_url_confirmation = on_program
+    h.external_url_resolve_handler = on_resolve
+    h.external_url_launch = on_launch
+    h.extension_install_prompt = on_install
+    h.extension_permission_prompt = on_allow
+    h.extension_permission_prompt_close = on_no_allow
+    h.app_ask_user_for_download_path = on_save
+}
+fn site(v: *const engine.View) -> []const u8 { return ((&v.site[0]) as *const u8)[0..v.site_len] }
+fn dialog(to: *void, rd: *wire.Reader, id: u64, ask: ev.Ask, message: []const u8, value: []const u8) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,id)
+    if v == null {
+        // Nobody could see it, and the page would wait for ever.
+        if ask == ev.Ask.Alert { to_hub.view_alert_closed(&e.h.link.out,id) }
+        else if ask == ev.Ask.Confirm { to_hub.view_confirm_closed(&e.h.link.out,id,false) }
+        else { var none: wire.Optional[[]const u8]; to_hub.view_prompt_closed(&e.h.link.out,id,none) }
+        return
+    }
+    var q = ev.Question { ask:ask,site:site(v),text:text.tidy(rd.room,message,text.LONG),detail:text.tidy(rd.room,value,text.LONG) }
+    put(e,v,&q,0)
+}
+fn on_alert(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestAlert) { dialog(to,rd,m.view_id,ev.Ask.Alert,m.message,""[..]) }
+fn on_confirm(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestConfirm) { dialog(to,rd,m.view_id,ev.Ask.Confirm,m.message,""[..]) }
+fn on_text(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestPrompt) { dialog(to,rd,m.view_id,ev.Ask.Text,m.message,m.default_value) }
+// Only the user says yes.
+fn on_accept(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestAcceptDialog) { drop_dialogs(to,m.view_id) }
+fn on_dismiss(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestDismissDialog) { drop_dialogs(to,m.view_id) }
+fn on_before(to: *void, rd: *wire.Reader, m: *const from_hub.ViewBeforeBrowserInitiatedNavigation) { drop_dialogs(to,m.view_id) }
+fn on_login(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestAuthentication) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v == null { var none: wire.Optional[[]const u8]; to_hub.view_authentication_closed(&e.h.link.out,m.view_id,m.request_id,none,""[..]); return }
+    var q = ev.Question { ask:ev.Ask.Login,site:text.site(rd.room,m.url.text) }
+    put(e,v,&q,m.request_id)
+}
+fn on_no_login(to: *void, rd: *wire.Reader, m: *const from_hub.ViewCancelAuthenticationRequest) { taken_back(to,m.view_id,ev.Ask.Login,m.request_id) }
+fn permission(n: t.PermissionName) -> ev.Ask {
+    match n {
+    t.PermissionName.Camera => { return ev.Ask.Camera }
+    t.PermissionName.Geolocation => { return ev.Ask.Place }
+    t.PermissionName.Microphone => { return ev.Ask.Microphone }
+    _ => { return ev.Ask.Notifications }
+    }
+}
+fn on_permission(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestPermission) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    let r = &m.request
+    let name = r.name as i64
+    if v == null || name < 0 || name > 3 || r.kind != t.PermissionPromptKind.Question {
+        to_hub.view_answer_permission_request(&e.h.link.out,m.view_id,m.answer_id,t.PromptOutcome.Dismissed)
+        return
+    }
+    var q = ev.Question { ask:permission(r.name),site:text.origin(rd.room,&r.top_level_origin) }
+    to_hub.view_did_show_permission_prompt(&e.h.link.out,m.view_id,r)
+    put(e,v,&q,m.answer_id)
+}
+fn on_no_permission(to: *void, rd: *wire.Reader, m: *const from_hub.ViewCancelPermissionPrompt) { taken_back(to,m.view_id,permission(m.request.name),0) }
+fn on_files(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestFilePicker) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v == null { return }
+    let filters = m.accepted_file_types.filters
+    var q = ev.Question { ask:ev.Ask.Files,site:site(v),many:m.allow_multiple_files == t.AllowMultipleFiles.Yes }
+    let list = items(rd,filters.len)
+    if list.len == filters.len {
+        for i, &f in filters {
+            var s = f.mime.value
+            if f.which == 2 { s = f.extension.value }
+            if f.which == 0 {
+                s = "video/*"[..]
+                if f.type_ == t.FileType.Audio { s = "audio/*"[..] }
+                if f.type_ == t.FileType.Image { s = "image/*"[..] }
+            }
+            list[i].text = text.tidy(rd.room,s,text.SHORT)
+        }
+        q.items = list
+    }
+    put(e,v,&q,0)
+}
+fn items(rd: *wire.Reader, count: i64) -> []ev.Item {
+    var none: []ev.Item
+    if count < 1 || count > ITEMS { return none }
+    let p = wire.room_take(rd.room,count*sizeof(ev.Item)) as *ev.Item
+    if p == null { return none }
+    return p[0..count]
+}
+fn on_colour(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestColorPicker) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v == null { return }
+    var q = ev.Question { ask:ev.Ask.Colour,site:site(v),colour:m.current_color }
+    put(e,v,&q,0)
+}
+fn on_choice(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestSelectDropdown) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v == null { return }
+    var count: i64
+    for &s in m.items { count += 1; if s.which == 1 { count += s.group.items.len } }
+    let list = items(rd,count)
+    if list.len != count || count == 0 {
+        var none: wire.Optional[u32]
+        to_hub.view_select_dropdown_closed(&e.h.link.out,m.view_id,m.request_id,none)
+        return
+    }
+    var n: i64
+    for &s in m.items {
+        match s.which {
+        0 => { list[n] = option(rd,&s.option) }
+        1 => {
+            list[n] = ev.Item { head:true,off:true,text:text.tidy(rd.room,s.group.label,text.SHORT) }
+            for &o in s.group.items { n += 1; list[n] = option(rd,o) }
+        }
+        3 => {
+            var label = s.suggestion.label
+            if label.len == 0 { label = s.suggestion.value }
+            list[n] = ev.Item { id:s.suggestion.id as i64,text:text.tidy(rd.room,label,text.SHORT),chosen:s.suggestion.highlighted }
+        }
+        _ => { list[n] = ev.Item { off:true } } // A line between them
+        }
+        n += 1
+    }
+    let r = m.select_rect
+    var q = ev.Question { ask:ev.Ask.Choice,items:list,spot:ev.Rect { x:r.x,y:r.y,width:r.width,height:r.height } }
+    put(e,v,&q,m.request_id)
+}
+fn option(rd: *wire.Reader, o: *const t.SelectItemOption) -> ev.Item {
+    return ev.Item { id:o.id as i64,text:text.tidy(rd.room,o.label,text.SHORT),chosen:o.selected,off:o.disabled }
+}
+fn on_no_choice(to: *void, rd: *wire.Reader, m: *const from_hub.ViewCloseSelectDropdown) { taken_back(to,m.view_id,ev.Ask.Choice,0) }
+fn on_leave(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestBeforeUnload) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v == null { to_hub.view_answer(&e.h.link.out,m.view_id,m.answer_id,true); return }
+    var q = ev.Question { ask:ev.Ask.Leave,site:site(v) }
+    put(e,v,&q,m.answer_id)
+}
+fn on_paste(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestPasteConfirmation) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v == null { to_hub.view_answer(&e.h.link.out,m.view_id,m.answer_id,false); return }
+    var q = ev.Question { ask:ev.Ask.Paste,site:site(v) }
+    put(e,v,&q,m.answer_id)
+}
+fn on_no_paste(to: *void, rd: *wire.Reader, m: *const from_hub.ViewCancelPasteConfirmation) { taken_back(to,m.view_id,ev.Ask.Paste,0) }
+
+// ---- Other programs, for addresses such as mailto: ----
+// First the engine asks whether there is one, then we ask the user, then it wants it started.
+const HANDLER = 1u64
+fn on_resolve(to: *void, rd: *wire.Reader, m: *const from_hub.ExternalUrlResolveHandler) {
+    to_hub.external_url_handler_resolved(&(to as *engine.Engine).h.link.out,m.request_id,wire.some(HANDLER),""[..],false)
+}
+fn on_program(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestExternalUrlConfirmation) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v == null { to_hub.view_answer(&e.h.link.out,m.view_id,m.answer_id,false); return }
+    var q = ev.Question { ask:ev.Ask.Program,site:text.origin(rd.room,&m.initiator_origin),text:text.tidy(rd.room,m.url.text,text.LONG) }
+    put(e,v,&q,m.answer_id)
+}
+// The engine does not ask when the user clicked a mail link. Everything else needs a yes.
+fn on_launch(to: *void, rd: *wire.Reader, m: *const from_hub.ExternalUrlLaunch) {
+    let e = to as *engine.Engine
+    let mail = text.starts(m.url.text,"mailto:"[..])
+    let good = (mail || e.programs > 0) && e.on.program != null && m.handler_id == HANDLER
+    if !mail && e.programs > 0 { e.programs -= 1 }
+    to_hub.external_url_launched(&e.h.link.out,m.request_id,good)
+    if good { e.on.program(e.on.to,text.tidy(rd.room,m.url.text,text.LONG)) }
+}
+
+// ---- Extensions and downloads. These belong to no view ----
+fn groups(rd: *wire.Reader, a: []const t.ExtensionPermissionGroup, kept: []const u8, b: []const t.ExtensionPermissionGroup) -> []const ev.Item {
+    var count: i64 = 1
+    for &g in a { count += 1+g.lines.len }
+    for &g in b { count += 1+g.lines.len }
+    let list = items(rd,count)
+    if list.len == 0 { return list }
+    var n: i64
+    for &g in a { n = group(rd,list,n,g) }
+    if b.len > 0 { list[n] = ev.Item { head:true,text:text.tidy(rd.room,kept,text.LONG) }; n += 1 }
+    for &g in b { n = group(rd,list,n,g) }
+    return list[..n]
+}
+fn group(rd: *wire.Reader, list: []ev.Item, from: i64, g: *const t.ExtensionPermissionGroup) -> i64 {
+    var n = from
+    list[n] = ev.Item { head:true,text:text.tidy(rd.room,g.heading,text.LONG) }
+    for s in g.lines { n += 1; list[n] = ev.Item { text:text.tidy(rd.room,s,text.LONG) } }
+    return n+1
+}
+fn on_install(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionInstallPrompt) {
+    let e = to as *engine.Engine
+    let p = &m.prompt
+    let list = groups(rd,p.groups,p.kept_intro.value,p.kept_groups)
+    // The user has to see everything that it may do.
+    if list.len == 0 && (p.groups.len > 0 || p.kept_groups.len > 0) { to_hub.answer_extension_install(&e.h.link.out,p.request_id,false); return }
+    let nl = "\n"[..]
+    let parts = [p.version_line,nl,p.intro,nl,p.notice]
+    var q = ev.Question { ask:ev.Ask.Install,text:text.tidy(rd.room,p.title,text.LONG),detail:text.tidy(rd.room,text.join(rd.room,parts[..]),text.LONG),items:list,signed:p.is_signed }
+    put(e,null,&q,p.request_id)
+}
+fn on_allow(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionPermissionPrompt) {
+    let e = to as *engine.Engine
+    let p = &m.prompt
+    var none: []const t.ExtensionPermissionGroup
+    let list = groups(rd,p.groups,""[..],none)
+    if list.len == 0 && p.groups.len > 0 { to_hub.answer_extension_permission_prompt(&e.h.link.out,p.request_id,false); return }
+    var q = ev.Question { ask:ev.Ask.Allow,text:text.tidy(rd.room,p.title,text.LONG),detail:text.tidy(rd.room,p.intro,text.LONG),items:list }
+    put(e,null,&q,p.request_id)
+}
+fn on_no_allow(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionPermissionPromptClose) { taken_back(to,0,ev.Ask.Allow,m.request_id) }
+fn on_save(to: *void, rd: *wire.Reader, m: *const from_hub.AppAskUserForDownloadPath) {
+    var q = ev.Question { ask:ev.Ask.SaveAs,text:text.tidy(rd.room,m.file,text.LONG) }
+    put(to as *engine.Engine,null,&q,m.request_id)
+}

@@ -1,0 +1,515 @@
+// One page: opening, loading, moving through its history, showing it, and what it says about
+// itself. A view can be used at once after `open`. Calls for a view that is gone do nothing.
+import std.mem
+import engine.address as address
+import engine.engine as engine
+import engine.events as ev
+import engine.hub as hub
+import engine.menu as menu
+import engine.pictures as pictures
+import engine.questions as questions
+import engine.text as text
+import protocol.from_hub as from_hub
+import protocol.stamp as stamp
+import protocol.to_hub as to_hub
+import protocol.types as t
+import wire.wire as wire
+
+const HISTORY_LIMIT = 16777216
+
+struct Open { width: i32, height: i32, scale: f64, private: bool }
+enum Act {
+    Reload, ReloadAll, Stop, Back, Forward, // ReloadAll: nothing from the cache
+    ZoomIn, ZoomOut, ZoomReset, ToggleMute, Source, // Source opens another view
+    SelectAll, Copy, Cut, Paste, PastePlain, Undo, Redo, Selection, // Selection: ends with `selected`
+    FindNext, FindPrevious, FindEnd,
+    AskClose, // The page may ask about unsaved text. Ends with MayClose or Stays
+}
+
+// ---- Calls ----
+// Our number of the new view, or 0. It is hidden until `show`.
+fn open(e: *engine.Engine, o: *const Open) -> u64 {
+    if engine.fd(e) < 0 { return 0 }
+    let v = engine.new_view(e,0,engine.Kind.Tab)
+    if v == null { return 0 }
+    v.early = heap_alloc_zeroed(sizeof(wire.Writer)) as *wire.Writer
+    var scale = o.scale
+    if !(scale >= 0.25 && scale <= 16.0) { scale = 1.0 }
+    var q = t.NewViewRequest { device_pixel_ratio:scale,maximum_frames_per_second:e.rate,websites_prefer_dark:e.dark,is_tab:true }
+    q.system_theme = hub.theme_of(&e.h)
+    if o.private { q.is_private = t.IsPrivate.Yes; v.page.private = true }
+    if v.early == null || !to_hub.create_view(&e.h.link.out,&q) { engine.drop_view(e,v); return 0 }
+    engine.wait_for(e,to_hub.CREATE_VIEW_ANSWER,v.number,0)
+    begin(e,v)
+    resize(e,v.number,o.width,o.height,scale)
+    show(e,v.number,false)
+    return v.number
+}
+fn begin(e: *engine.Engine, v: *engine.View) {
+    if !e.card { to_hub.view_set_presents_from_cpu_memory(engine.out(e,v),v.id,true) }
+}
+// A view that the engine made for a page, or null when there is no room for it.
+fn adopt(e: *engine.Engine, id: u64, kind: engine.Kind, private: bool) -> *engine.View {
+    let v = engine.new_view(e,id,kind)
+    if v == null { to_hub.destroy_view(&e.h.link.out,id); return null }
+    v.page.private = private
+    begin(e,v)
+    return v
+}
+// Questions of the page are answered with no. No events come any more.
+fn close(e: *engine.Engine, view: u64) {
+    let v = engine.find(e,view)
+    if v == null { return }
+    let id = v.id
+    let popup = v.kind == engine.Kind.Popup
+    if !engine.drop_view(e,v) || id == 0 { return } // Without an id its answer ends it.
+    if popup { to_hub.extension_popup_dismissed(&e.h.link.out,id) } else { to_hub.destroy_view(&e.h.link.out,id) }
+}
+// False for an address that no page can have, such as javascript: or mailto:.
+fn load(e: *engine.Engine, view: u64, to: []const u8) -> bool {
+    var room: wire.Room
+    defer wire.room_free(&room)
+    let r = address.ready(&room,to)
+    return go(e,view,&r)
+}
+// From the address bar. `search` is the address of a search engine with %s for the words.
+fn load_typed(e: *engine.Engine, view: u64, line: []const u8, search: []const u8) -> bool {
+    var room: wire.Room
+    defer wire.room_free(&room)
+    let r = address.typed(&room,line,search)
+    return go(e,view,&r)
+}
+fn go(e: *engine.Engine, view: u64, r: *const address.Ready) -> bool {
+    let v = engine.find(e,view)
+    if v == null || r.way == address.Way.Bad { return false }
+    if r.way == address.Way.Page { return to_hub.view_load_html(engine.out(e,v),v.id,r.text) }
+    let url = wire.some(t.URL { text:r.text })
+    return to_hub.view_load(engine.out(e,v),v.id,&url,t.NavigationHistoryBehavior.Auto)
+}
+// Loads what `Opened.start` describes, inside that event.
+fn follow(e: *engine.Engine, view: u64, start: []const u8) {
+    let v = engine.find(e,view)
+    if v == null || start.len == 0 || !text.same(start,e.start) { return }
+    let n = t.PreparedNavigationDescriptor { raw:start }
+    e.followed = to_hub.view_load_navigation(engine.out(e,v),v.id,&n)
+}
+fn act(e: *engine.Engine, view: u64, what: Act) {
+    let v = engine.find(e,view)
+    if v == null { return }
+    let o = engine.out(e,v)
+    match what {
+    Act.Reload => { to_hub.view_reload(o,v.id,t.BypassCache.No) }
+    Act.ReloadAll => { to_hub.view_reload(o,v.id,t.BypassCache.Yes) }
+    Act.Stop => { to_hub.view_stop_loading(o,v.id) }
+    Act.Back => { to_hub.view_traverse_the_history_by_delta(o,v.id,-1) }
+    Act.Forward => { to_hub.view_traverse_the_history_by_delta(o,v.id,1) }
+    Act.ZoomIn => { to_hub.view_zoom_in(o,v.id) }
+    Act.ZoomOut => { to_hub.view_zoom_out(o,v.id) }
+    Act.ZoomReset => { to_hub.view_reset_zoom(o,v.id) }
+    Act.ToggleMute => { to_hub.view_toggle_page_mute_state(o,v.id) }
+    Act.Source => { to_hub.view_get_source(o,v.id) }
+    Act.SelectAll => { to_hub.view_select_all(o,v.id) }
+    Act.Copy => { to_hub.view_copy_selection(o,v.id) }
+    Act.Cut => { to_hub.view_cut_selection(o,v.id) }
+    Act.Paste => { to_hub.view_paste(o,v.id,t.PasteMode.AllMimeTypes) }
+    Act.PastePlain => { to_hub.view_paste(o,v.id,t.PasteMode.PlainTextOnly) }
+    Act.Undo => { to_hub.view_undo(o,v.id) }
+    Act.Redo => { to_hub.view_redo(o,v.id) }
+    Act.Selection => { to_hub.view_request_selected_text(o,v.id,v.number) }
+    Act.FindNext => { to_hub.view_find_in_page_next_match(o,v.id) }
+    Act.FindPrevious => { to_hub.view_find_in_page_previous_match(o,v.id) }
+    Act.FindEnd => { to_hub.view_find_in_page_end(o,v.id) }
+    Act.AskClose => { v.close += 1; to_hub.view_request_close_preflight(o,v.id,v.close) }
+    }
+}
+fn find(e: *engine.Engine, view: u64, what: []const u8, exact_case: bool) {
+    let v = engine.find(e,view)
+    if v == null { return }
+    var how = t.CaseSensitivity.CaseInsensitive
+    if exact_case { how = t.CaseSensitivity.CaseSensitive }
+    to_hub.view_find_in_page(engine.out(e,v),v.id,what,how)
+}
+// Pixels of the screen, and how many of them one pixel of a page is.
+fn resize(e: *engine.Engine, view: u64, width: i32, height: i32, scale: f64) {
+    let v = engine.find(e,view)
+    if v == null || width < 1 || height < 1 || width > pictures.SIDE || height > pictures.SIDE || !(scale >= 0.25 && scale <= 16.0) { return }
+    let size = t.DevicePixelSize { width:width,height:height }
+    to_hub.view_set_viewport(engine.out(e,v),v.id,&size,scale)
+}
+// A hidden page draws nothing. The window keeps its last picture for the way back.
+fn show(e: *engine.Engine, view: u64, on: bool) {
+    let v = engine.find(e,view)
+    if v == null { return }
+    var state = t.VisibilityState.Hidden
+    if on { state = t.VisibilityState.Visible }
+    to_hub.view_set_system_visibility_state(engine.out(e,v),v.id,state)
+    to_hub.view_set_current_tab_of_window(engine.out(e,v),v.id,on)
+}
+fn focus(e: *engine.Engine, view: u64, on: bool) {
+    let v = engine.find(e,view)
+    if v == null { return }
+    v.focused = on
+    to_hub.view_set_has_system_focus(engine.out(e,v),v.id,on)
+    if on && v.id != 0 { to_hub.active_view_changed(&e.h.link.out,wire.some(v.id)) }
+}
+// After Change.FullScreen: did the window do it? Also to end it.
+fn full(e: *engine.Engine, view: u64, on: bool) {
+    let v = engine.find(e,view)
+    if v == null { return }
+    let o = engine.out(e,v)
+    if on { to_hub.view_set_is_fullscreen(o,v.id,t.ViewportIsFullscreen.Yes); return }
+    if v.page.full { to_hub.view_exit_fullscreen(o,v.id); v.page.full = false }
+    to_hub.view_set_is_fullscreen(o,v.id,t.ViewportIsFullscreen.No)
+}
+// The pages before (-1) or after (1) this one. Ends with `entries`, whose step is for go_to.
+fn entries(e: *engine.Engine, view: u64, direction: i32) {
+    let v = engine.find(e,view)
+    if v == null || (direction != 1 && direction != -1) { return }
+    if to_hub.view_session_history_traversal_items(engine.out(e,v),v.id,direction) { engine.ask(e,v,to_hub.VIEW_SESSION_HISTORY_TRAVERSAL_ITEMS_ANSWER,direction as i64) }
+}
+fn go_to(e: *engine.Engine, view: u64, step: i32) {
+    let v = engine.find(e,view)
+    if v != null { to_hub.view_traverse_the_history_to_step(engine.out(e,v),v.id,step) }
+}
+// Everything that `restore` needs, as bytes. Ends with `history`.
+fn save(e: *engine.Engine, view: u64) {
+    let v = engine.find(e,view)
+    if v != null && to_hub.view_session_history_snapshot(engine.out(e,v),v.id) { engine.ask(e,v,to_hub.VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER,0) }
+}
+// Into a new view. False when the bytes are damaged or come from another version of the engine:
+// then load the address instead.
+fn restore(e: *engine.Engine, view: u64, bytes: []const u8) -> bool {
+    let v = engine.find(e,view)
+    if v == null || bytes.len < 9 || bytes.len > HISTORY_LIMIT { return false }
+    var mark: u64
+    mem_copy_bytes((&mark) as *u8,bytes.ptr,8)
+    if mark != history_mark(bytes[8..]) { return false }
+    let s = t.SessionHistorySnapshot { raw:bytes[8..] }
+    if !to_hub.view_restore_session_history_from_snapshot(engine.out(e,v),v.id,&s) { return false }
+    engine.ask(e,v,to_hub.VIEW_RESTORE_SESSION_HISTORY_FROM_SNAPSHOT_ANSWER,0)
+    return true
+}
+// The engine would end over a damaged one. This is no protection against a person: the file is ours.
+fn history_mark(raw: []const u8) -> u64 { return text.sum(text.sum(0,stamp.FINGERPRINT[..str_len(stamp.FINGERPRINT)]),raw) }
+
+// ---- Answers ----
+fn has_answer(number: i32) -> bool {
+    return number == to_hub.VIEW_SESSION_HISTORY_TRAVERSAL_ITEMS_ANSWER || number == to_hub.VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER || number == to_hub.VIEW_RESTORE_SESSION_HISTORY_FROM_SNAPSHOT_ANSWER
+        || number == to_hub.EXTENSION_BUTTON_MENU_ITEMS_ANSWER
+}
+fn answer(e: *engine.Engine, rd: *wire.Reader, w: *const engine.Waiting) -> bool {
+    let v = engine.find(e,w.view)
+    match w.number {
+    to_hub.VIEW_SESSION_HISTORY_TRAVERSAL_ITEMS_ANSWER => {
+        var a: to_hub.ViewSessionHistoryTraversalItemsAnswer
+        if !to_hub.read_view_session_history_traversal_items_answer(rd,&a) { return false }
+        if v == null || e.on.entries == null { return true }
+        let list = wire.room_take(rd.room,a.items.len*sizeof(ev.Entry)) as *ev.Entry
+        if list == null { return true }
+        for i, &m in a.items { list[i] = ev.Entry { step:m.step,address:text.tidy(rd.room,m.url.text,text.LONG) } }
+        e.on.entries(e.on.to,v.number,list[0..a.items.len])
+    }
+    to_hub.VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER => {
+        var a: to_hub.ViewSessionHistorySnapshotAnswer
+        if !to_hub.read_view_session_history_snapshot_answer(rd,&a) { return false }
+        if v == null || e.on.history == null { return true }
+        var bytes = ""[..]
+        if a.snapshot.has && a.snapshot.value.raw.len <= HISTORY_LIMIT-8 {
+            let raw = a.snapshot.value.raw
+            let mark = history_mark(raw)
+            bytes = text.join(rd.room,[((&mark) as *const u8)[0..8],raw][..])
+        }
+        e.on.history(e.on.to,v.number,bytes)
+    }
+    to_hub.VIEW_RESTORE_SESSION_HISTORY_FROM_SNAPSHOT_ANSWER => {
+        var a: to_hub.ViewRestoreSessionHistoryFromSnapshotAnswer
+        return to_hub.read_view_restore_session_history_from_snapshot_answer(rd,&a)
+    }
+    _ => { return false }
+    }
+    return true
+}
+
+// ---- Events ----
+fn hear(h: *from_hub.Heard) {
+    h.view_state_changed = on_state
+    h.view_top_level_navigation_commit = on_commit
+    h.view_web_content_crashed = on_crash
+    h.view_favicon_change = on_icon
+    h.view_link_hover = on_link
+    h.view_link_unhover = on_no_link
+    h.view_enter_tooltip_area = on_tooltip
+    h.view_leave_tooltip_area = on_no_tooltip
+    h.view_show_validation_message = on_hint
+    h.view_cursor_change = on_pointer
+    h.view_find_in_page = on_found
+    h.view_selected_text = on_selected
+    h.view_close = on_close
+    h.view_close_preflight_finished = on_may_close
+    h.view_discard = on_discard
+    h.view_activate_tab = on_raise
+    h.view_activate_tab_and_window = on_raise_window
+    h.app_focus_view_from_notification = on_raise_notice
+    h.view_fullscreen_window = on_full
+    h.view_exit_fullscreen_window = on_not_full
+    h.view_pointer_lock_change = on_lock
+    h.view_screen_wake_lock_state_changed = on_awake
+    h.view_visited_page = on_visited
+    h.view_visited_page_title_change = on_visited_title
+    h.view_open_new_view = on_new_view
+    h.app_open_view_in_new_tab = on_view_in_tab
+    h.app_open_url_in_new_tab = on_url_in_tab
+    h.app_open_url_in_new_window = on_url_in_window
+    h.app_open_url_in_new_tab_from_notification = on_url_from_notice
+    h.app_open_navigation_in_new_tab = on_navigation_in_tab
+    h.app_open_navigation_in_new_window = on_navigation_in_window
+    h.app_open_new_tab = on_new_tab
+    h.app_open_new_window = on_new_window
+    h.app_open_urls_in_new_tabs = on_urls
+}
+fn on_state(to: *void, rd: *wire.Reader, m: *const from_hub.ViewStateChanged) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v != null { state(e,v,rd,&m.state) }
+}
+// The engine sends its whole view of a page before most of its messages. We tell what differs.
+fn state(e: *engine.Engine, v: *engine.View, rd: *wire.Reader, s: *const t.ViewState) {
+    let old = v.page
+    let p = &v.page
+    p.back = s.can_navigate_back
+    p.forward = s.can_navigate_forward
+    p.undo = s.can_undo
+    p.redo = s.can_redo
+    p.source = s.can_view_source
+    p.sound = s.plays_audio_indicator_visible
+    p.muted = s.page_mute_state == t.MuteState.Muted
+    p.camera = s.uses_camera_indicator_visible
+    p.microphone = s.uses_microphone_indicator_visible
+    p.place = s.uses_location_indicator_visible
+    p.zoom = s.zoom_level
+    p.background = s.page_background_color
+    p.crashed = s.crash_overlay_active
+    let i = &s.input_method_state
+    p.typing = i.is_enabled
+    p.secret = i.is_sensitive
+    if i.caret_rect.has { p.caret = rect(i.caret_rect.value.x,i.caret_rect.value.y,i.caret_rect.value.width,i.caret_rect.value.height) }
+    p.loading = s.is_loading
+    if p.loading && !old.loading { p.progress = 10 }
+    if !p.loading && old.loading { p.progress = 100 }
+    // Questions show where the page really comes from. The address may already show the next one.
+    let site = text.site(rd.room,s.url.text)
+    v.site_len = 0
+    if site.len > 0 && site.len <= 256 { mem_copy_bytes(&v.site[0],site.ptr,site.len); v.site_len = site.len }
+    let address = text.sum(1,s.displayed_url.text)
+    if address != v.address {
+        v.address = address
+        p.safety = safety(s.displayed_url.text)
+        engine.tell(e,v,ev.Change.Address,text.tidy(rd.room,s.displayed_url.text,text.LONG))
+    }
+    let title = text.sum(1,s.title)
+    if title != v.title { v.title = title; engine.tell(e,v,ev.Change.Title,text.tidy(rd.room,s.title,text.SHORT)) }
+    let none = ""[..]
+    if p.loading != old.loading { engine.tell(e,v,ev.Change.Loading,none) }
+    if p.back != old.back || p.forward != old.forward { engine.tell(e,v,ev.Change.Moves,none) }
+    if p.undo != old.undo || p.redo != old.redo { engine.tell(e,v,ev.Change.Edits,none) }
+    if p.sound != old.sound || p.muted != old.muted { engine.tell(e,v,ev.Change.Sound,none) }
+    if p.camera != old.camera || p.microphone != old.microphone || p.place != old.place { engine.tell(e,v,ev.Change.Uses,none) }
+    if p.zoom != old.zoom { engine.tell(e,v,ev.Change.Zoom,none) }
+    if p.background != old.background { engine.tell(e,v,ev.Change.Background,none) }
+    if p.crashed != old.crashed { engine.tell(e,v,ev.Change.Crashed,none) }
+    if p.typing != old.typing || p.secret != old.secret || p.caret.x != old.caret.x || p.caret.y != old.caret.y || p.caret.height != old.caret.height { engine.tell(e,v,ev.Change.Typing,none) }
+}
+fn rect(x: i32, y: i32, width: i32, height: i32) -> ev.Rect { return ev.Rect { x:x,y:y,width:width,height:height } }
+fn safety(s: []const u8) -> ev.Safety {
+    if text.starts(s,"https:"[..]) { return ev.Safety.Safe }
+    if text.starts(s,"about:certificate"[..]) { return ev.Safety.Broken }
+    if text.starts(s,"about:"[..]) || text.starts(s,"file:"[..]) || text.starts(s,"data:"[..]) { return ev.Safety.Local }
+    return ev.Safety.Open
+}
+fn on_commit(to: *void, rd: *wire.Reader, m: *const from_hub.ViewTopLevelNavigationCommit) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v == null { return }
+    questions.drop_old(e,v)
+    if e.menu.view == v.number { menu.forget(e) }
+    if v.page.loading && v.page.progress < 60 { v.page.progress = 60; engine.tell(e,v,ev.Change.Loading,""[..]) }
+    engine.tell(e,v,ev.Change.Committed,""[..])
+}
+fn on_crash(to: *void, rd: *wire.Reader, m: *const from_hub.ViewWebContentCrashed) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v == null { return }
+    questions.drop_all(e,v)
+    if v.page.crashed { return }
+    v.page.crashed = true
+    engine.tell(e,v,ev.Change.Crashed,""[..])
+}
+fn on_icon(to: *void, rd: *wire.Reader, m: *const from_hub.ViewFaviconChange) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v == null || e.on.icon == null { return }
+    let i = text.image(rd,&m.favicon)
+    e.on.icon(e.on.to,v.number,&i)
+}
+fn say(to: *void, rd: *wire.Reader, id: u64, what: ev.Change, s: []const u8) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,id)
+    if v != null { engine.tell(e,v,what,text.tidy(rd.room,s,text.LONG)) }
+}
+fn on_link(to: *void, rd: *wire.Reader, m: *const from_hub.ViewLinkHover) { say(to,rd,m.view_id,ev.Change.Link,m.url.text) }
+fn on_no_link(to: *void, rd: *wire.Reader, m: *const from_hub.ViewLinkUnhover) { say(to,rd,m.view_id,ev.Change.Link,""[..]) }
+fn on_tooltip(to: *void, rd: *wire.Reader, m: *const from_hub.ViewEnterTooltipArea) { say(to,rd,m.view_id,ev.Change.Tooltip,m.tooltip) }
+fn on_no_tooltip(to: *void, rd: *wire.Reader, m: *const from_hub.ViewLeaveTooltipArea) { say(to,rd,m.view_id,ev.Change.Tooltip,""[..]) }
+fn on_hint(to: *void, rd: *wire.Reader, m: *const from_hub.ViewShowValidationMessage) {
+    let v = engine.seen(to as *engine.Engine,m.view_id)
+    if v != null { v.page.spot = rect(m.position.x,m.position.y,0,0); say(to,rd,m.view_id,ev.Change.Hint,m.message) }
+}
+// In the order of the engine: None, Hidden, Arrow, Crosshair and so on.
+const POINTERS: [24]ev.Pointer = [
+    ev.Pointer.Hidden,ev.Pointer.Hidden,ev.Pointer.Arrow,ev.Pointer.Cross,ev.Pointer.Text,ev.Pointer.Horizontal,ev.Pointer.Vertical,ev.Pointer.Falling,
+    ev.Pointer.Rising,ev.Pointer.Column,ev.Pointer.Row,ev.Pointer.Hand,ev.Pointer.Help,ev.Pointer.OpenHand,ev.Pointer.Drag,ev.Pointer.Copy,
+    ev.Pointer.Alias,ev.Pointer.Move,ev.Pointer.Wait,ev.Pointer.Progress,ev.Pointer.Forbidden,ev.Pointer.Cross,ev.Pointer.ZoomIn,ev.Pointer.ZoomOut,
+]
+// A pointer that the page drew itself becomes the arrow.
+fn on_pointer(to: *void, rd: *wire.Reader, m: *const from_hub.ViewCursorChange) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v == null { return }
+    var p = ev.Pointer.Arrow
+    let k = m.cursor.standard as i64
+    if m.cursor.which == 0 && k >= 0 && k < 24 { p = POINTERS[k] }
+    if p == v.page.pointer { return }
+    v.page.pointer = p
+    engine.tell(e,v,ev.Change.Pointer,""[..])
+}
+fn on_found(to: *void, rd: *wire.Reader, m: *const from_hub.ViewFindInPage) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v == null || e.on.found == null { return }
+    var total: i64 = -1
+    if m.total_match_count.has { total = (m.total_match_count.value&0x7fffffff) as i64 }
+    var one = (m.current_match_index&0x7fffffff) as i64+1
+    if total == 0 { one = 0 }
+    e.on.found(e.on.to,v.number,one,total)
+}
+fn on_selected(to: *void, rd: *wire.Reader, m: *const from_hub.ViewSelectedText) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v != null && e.on.selected != null { e.on.selected(e.on.to,v.number,m.text.value) }
+}
+fn on_close(to: *void, rd: *wire.Reader, m: *const from_hub.ViewClose) { say(to,rd,m.view_id,ev.Change.Close,""[..]) }
+fn on_may_close(to: *void, rd: *wire.Reader, m: *const from_hub.ViewClosePreflightFinished) {
+    let v = engine.seen(to as *engine.Engine,m.view_id)
+    if v == null || v.close != m.request_id { return }
+    v.close += 1
+    if m.may_close { say(to,rd,m.view_id,ev.Change.MayClose,""[..]) } else { say(to,rd,m.view_id,ev.Change.Stays,""[..]) }
+}
+// The engine may give up hidden pages to save memory. Which page sleeps is for the window to say.
+fn on_discard(to: *void, rd: *wire.Reader, m: *const from_hub.ViewDiscard) { to_hub.view_decline_discard(&(to as *engine.Engine).h.link.out,m.view_id) }
+fn on_raise(to: *void, rd: *wire.Reader, m: *const from_hub.ViewActivateTab) { say(to,rd,m.view_id,ev.Change.Raise,""[..]) }
+fn on_raise_window(to: *void, rd: *wire.Reader, m: *const from_hub.ViewActivateTabAndWindow) { say(to,rd,m.view_id,ev.Change.Raise,""[..]) }
+fn on_raise_notice(to: *void, rd: *wire.Reader, m: *const from_hub.AppFocusViewFromNotification) { say(to,rd,m.view_id,ev.Change.Raise,""[..]) }
+fn on_full(to: *void, rd: *wire.Reader, m: *const from_hub.ViewFullscreenWindow) { set_full(to,rd,m.view_id,true) }
+fn on_not_full(to: *void, rd: *wire.Reader, m: *const from_hub.ViewExitFullscreenWindow) { set_full(to,rd,m.view_id,false) }
+fn set_full(to: *void, rd: *wire.Reader, id: u64, on: bool) {
+    let v = engine.seen(to as *engine.Engine,id)
+    if v != null && v.page.full != on { v.page.full = on; say(to,rd,id,ev.Change.FullScreen,""[..]) }
+}
+// The kit cannot hold the pointer in one place yet.
+fn on_lock(to: *void, rd: *wire.Reader, m: *const from_hub.ViewPointerLockChange) { if m.locked { to_hub.view_exit_pointer_lock(&(to as *engine.Engine).h.link.out,m.view_id) } }
+fn on_awake(to: *void, rd: *wire.Reader, m: *const from_hub.ViewScreenWakeLockStateChanged) {
+    let v = engine.seen(to as *engine.Engine,m.view_id)
+    if v != null { v.page.awake = m.state == t.ScreenWakeLockState.Acquired; say(to,rd,m.view_id,ev.Change.Awake,""[..]) }
+}
+fn on_visited(to: *void, rd: *wire.Reader, m: *const from_hub.ViewVisitedPage) {
+    // Neither a reload nor a page that came back with the session is a new visit.
+    if m.transition != t.HistoryVisitTransition.Reload && m.transition != t.HistoryVisitTransition.Restore { visited(to,rd,m.view_id,m.url.text,m.title.value,false) }
+}
+fn on_visited_title(to: *void, rd: *wire.Reader, m: *const from_hub.ViewVisitedPageTitleChange) { visited(to,rd,m.view_id,m.url.text,m.title,true) }
+fn visited(to: *void, rd: *wire.Reader, id: u64, where: []const u8, title: []const u8, only_title: bool) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,id)
+    if v != null && e.on.visited != null { e.on.visited(e.on.to,v.number,text.tidy(rd.room,where,text.LONG),text.tidy(rd.room,title,text.SHORT),only_title) }
+}
+
+// ---- New tabs and windows ----
+fn number_of(e: *engine.Engine, id: *const wire.Optional[u64]) -> u64 {
+    if !id.has { return 0 }
+    let v = engine.seen(e,id.value)
+    if v == null { return 0 }
+    return v.number
+}
+fn offer(e: *engine.Engine, o: *const ev.Opened) { if !e.ending && e.on.opened != null { e.on.opened(e.on.to,o) } }
+fn offer_view(e: *engine.Engine, id: u64, o: *ev.Opened) {
+    if engine.seen(e,id) != null { return }
+    if e.on.opened == null { to_hub.destroy_view(&e.h.link.out,id); return }
+    let v = adopt(e,id,engine.Kind.Tab,o.private)
+    if v == null { return }
+    o.view = v.number
+    offer(e,o)
+}
+fn on_new_view(to: *void, rd: *wire.Reader, m: *const from_hub.ViewOpenNewView) {
+    let e = to as *engine.Engine
+    let from = engine.seen(e,m.view_id)
+    if from == null { to_hub.destroy_view(&e.h.link.out,m.new_view_id); return }
+    var o = ev.Opened { from:from.number,popup:m.hints.popup,window:m.hints.popup,front:m.activate_tab == t.ActivateTab.Yes,private:from.page.private }
+    o.width = side(m.hints.width)
+    o.height = side(m.hints.height)
+    offer_view(e,m.new_view_id,&o)
+    let v = engine.seen(e,m.new_view_id)
+    if v != null { state(e,v,rd,&m.new_view_state) }
+}
+fn side(n: wire.Optional[i32]) -> i32 { if n.has && n.value > 0 && n.value <= pictures.SIDE { return n.value }; return 0 }
+fn on_view_in_tab(to: *void, rd: *wire.Reader, m: *const from_hub.AppOpenViewInNewTab) {
+    let e = to as *engine.Engine
+    var o = ev.Opened { from:number_of(e,&m.source_view_id),front:m.activate_tab == t.ActivateTab.Yes,private:m.is_private == t.IsPrivate.Yes }
+    offer_view(e,m.view_id,&o)
+}
+fn on_url_in_tab(to: *void, rd: *wire.Reader, m: *const from_hub.AppOpenUrlInNewTab) {
+    let e = to as *engine.Engine
+    let o = ev.Opened { from:number_of(e,&m.source_view_id),address:text.tidy(rd.room,m.url.text,text.LONG),front:m.activate_tab == t.ActivateTab.Yes,private:m.is_private == t.IsPrivate.Yes }
+    offer(e,&o)
+}
+fn on_url_from_notice(to: *void, rd: *wire.Reader, m: *const from_hub.AppOpenUrlInNewTabFromNotification) {
+    let e = to as *engine.Engine
+    let o = ev.Opened { from:number_of(e,&m.view_id),address:text.tidy(rd.room,m.url.text,text.LONG),front:true,private:m.is_private == t.IsPrivate.Yes }
+    offer(e,&o)
+}
+fn on_url_in_window(to: *void, rd: *wire.Reader, m: *const from_hub.AppOpenUrlInNewWindow) {
+    let o = ev.Opened { address:text.tidy(rd.room,m.url.text,text.LONG),window:true,front:true,private:m.is_private == t.IsPrivate.Yes }
+    offer(to as *engine.Engine,&o)
+}
+fn on_navigation_in_tab(to: *void, rd: *wire.Reader, m: *const from_hub.AppOpenNavigationInNewTab) {
+    let e = to as *engine.Engine
+    var o = ev.Opened { from:number_of(e,&m.source_view_id),front:m.activate_tab == t.ActivateTab.Yes,private:m.is_private == t.IsPrivate.Yes }
+    offer_start(e,rd,&m.navigation,&o)
+}
+fn on_navigation_in_window(to: *void, rd: *wire.Reader, m: *const from_hub.AppOpenNavigationInNewWindow) {
+    var o = ev.Opened { window:true,front:true,private:m.is_private == t.IsPrivate.Yes }
+    offer_start(to as *engine.Engine,rd,&m.navigation,&o)
+}
+fn offer_start(e: *engine.Engine, rd: *wire.Reader, n: *const t.PreparedNavigationDescriptor, o: *ev.Opened) {
+    o.address = text.tidy(rd.room,n.url.text,text.LONG)
+    o.start = n.raw
+    e.start = n.raw
+    e.followed = false
+    offer(e,o)
+    // The engine keeps the page that it came from until somebody loads it.
+    if !e.followed { to_hub.release_held_source_of_navigation(&e.h.link.out,n.navigation_id) }
+    e.start = ""[..]
+}
+fn on_new_tab(to: *void, rd: *wire.Reader, m: *const from_hub.AppOpenNewTab) { wanted(to,rd,m.urls,false,false) }
+fn on_urls(to: *void, rd: *wire.Reader, m: *const from_hub.AppOpenUrlsInNewTabs) { wanted(to,rd,m.urls,false,false) }
+fn on_new_window(to: *void, rd: *wire.Reader, m: *const from_hub.AppOpenNewWindow) { wanted(to,rd,m.urls,true,m.is_private == t.IsPrivate.Yes) }
+fn wanted(to: *void, rd: *wire.Reader, urls: []const t.URL, window: bool, private: bool) {
+    let e = to as *engine.Engine
+    if e.on.wanted != null { e.on.wanted(e.on.to,addresses(rd,urls),window,private) }
+}
+fn addresses(rd: *wire.Reader, urls: []const t.URL) -> []const []const u8 {
+    var none: []const []const u8
+    if urls.len == 0 || urls.len > 1000 { return none }
+    let list = wire.room_take(rd.room,urls.len*sizeof([]const u8)) as *[]const u8
+    if list == null { return none }
+    for i, &u in urls { list[i] = text.tidy(rd.room,u.text,text.LONG) }
+    return list[0..urls.len]
+}

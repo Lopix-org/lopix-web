@@ -1,0 +1,111 @@
+// What extensions know of our windows and tabs, and what they want done with them.
+import std.mem
+import engine.engine as engine
+import engine.events as ev
+import engine.text as text
+import engine.view as view
+import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
+import protocol.types as t
+import wire.wire as wire
+
+const MOST = 32
+const TABS = 10000
+// `views` in the order of the tabs. 0 is a tab without a page. `key` is any number but 0.
+struct Window { key: u64, views: []const u64, current: i64, focused: bool, private: bool, popup: bool, full: bool, closing: bool, bounds: ev.Rect }
+// The last report of a window, to send it again when one of its views has come to life.
+struct Report { window: Window, list: *u64 }
+
+// After every change of the tabs or of the window. Extensions do nothing in a tab that is in
+// no report.
+fn report(e: *engine.Engine, w: *const Window) {
+    if w.key == 0 || w.views.len > TABS { return }
+    var free: *Report
+    for &r in e.reports {
+        if r.window.key == w.key { free = r; break }
+        if r.window.key == 0 && free == null { free = r }
+    }
+    if free == null { return }
+    if free.list != null { heap_free(free.list as *u8) }
+    *free = Report { window:*w }
+    let size = w.views.len*sizeof(u64)
+    if size > 0 {
+        free.list = wire.grab(size) as *u64
+        if free.list == null { *free = Report { list:null }; return }
+        mem_copy_bytes(free.list as *u8,w.views.ptr as *const u8,size)
+        free.window.views = (free.list as *const u64)[0..w.views.len]
+    }
+    send(e,&free.window)
+    if w.closing { if free.list != null { heap_free(free.list as *u8) }; *free = Report { list:null } }
+}
+fn again(e: *engine.Engine, v: *engine.View) {
+    for &r in e.reports { for number in r.window.views { if number == v.number { send(e,&r.window) } } }
+}
+fn send(e: *engine.Engine, w: *const Window) {
+    var room: wire.Room
+    defer wire.room_free(&room)
+    let ids = wire.room_take(&room,w.views.len*sizeof(wire.Optional[u64])) as *wire.Optional[u64]
+    if ids == null { return }
+    for i, number in w.views {
+        let v = engine.find(e,number)
+        if v != null && v.id != 0 { ids[i] = wire.some(v.id) }
+    }
+    let b = w.bounds
+    var m = t.WindowReport { window_key:w.key,is_popup:w.popup,is_focused:w.focused,is_closing:w.closing,is_private:w.private,bounds:t.IntRect { x:b.x,y:b.y,width:b.width,height:b.height } }
+    m.view_ids = ids[0..w.views.len]
+    if w.full { m.state = t.WindowState.Fullscreen }
+    if w.current >= 0 && w.current < w.views.len { m.current_index = wire.some(w.current as u32) }
+    to_hub.window_did_report(&e.h.link.out,&m)
+}
+fn forget(e: *engine.Engine) {
+    for &r in e.reports { if r.list != null { heap_free(r.list as *u8) }; *r = Report { list:null } }
+}
+// The end of a `window` event. No text: it was done. `key`: the window that was made.
+fn done(e: *engine.Engine, number: u64, why_not: []const u8, key: u64) {
+    var error: wire.Optional[[]const u8]
+    if why_not.len > 0 && text.is_utf8(why_not) { error = wire.some(why_not) }
+    var made: wire.Optional[u64]
+    if key != 0 { made = wire.some(key) }
+    to_hub.window_request_done(&e.h.link.out,number,error,made)
+}
+
+// ---- Events ----
+fn hear(h: *from_hub.Heard) {
+    h.window_request = on_wish
+    h.extension_sessions_request = on_sessions
+}
+const NO = "This browser does not do that."
+fn on_wish(to: *void, rd: *wire.Reader, m: *const from_hub.WindowRequest) {
+    let e = to as *engine.Engine
+    let r = &m.request
+    let id = view.number_of(e,&r.view_id)
+    if e.on.window == null || (r.view_id.has && id == 0) || r.moves.len > TABS { done(e,r.id,NO[..],0); return }
+    var w = ev.WindowWish { number:r.id,view:id,window:r.window_key,private:r.is_private,popup:r.is_popup,focus:r.focused.has && r.focused.value }
+    match r.kind {
+    t.WindowRequestKind.MoveTabs => { w.wish = ev.Wish.Move }
+    t.WindowRequestKind.ActivateTab => { w.wish = ev.Wish.Activate }
+    t.WindowRequestKind.SetTabPinned => { w.wish = ev.Wish.Unpin; if r.pinned { w.wish = ev.Wish.Pin } }
+    t.WindowRequestKind.OpenWindow => { w.wish = ev.Wish.NewWindow }
+    t.WindowRequestKind.ChangeWindow => { w.wish = ev.Wish.ChangeWindow }
+    t.WindowRequestKind.RemoveWindow => { w.wish = ev.Wish.CloseWindow }
+    _ => { done(e,r.id,NO[..],0); return }
+    }
+    let list = wire.room_take(rd.room,r.moves.len*sizeof(ev.Place)) as *ev.Place
+    if list == null { done(e,r.id,NO[..],0); return }
+    for i, &p in r.moves {
+        let v = engine.seen(e,p.view_id)
+        if v == null { done(e,r.id,NO[..],0); return }
+        list[i] = ev.Place { view:v.number,window:p.window_key,index:p.index as i64 }
+    }
+    w.places = list[0..r.moves.len]
+    w.addresses = view.addresses(rd,r.urls)
+    w.extension = text.tidy(rd.room,r.extension_name,text.SHORT)
+    w.bounds = ev.Rect { x:r.left.value,y:r.top.value,width:view.side(r.width),height:view.side(r.height) }
+    e.on.window(e.on.to,&w)
+}
+// Closed tabs are not shown to extensions yet.
+fn on_sessions(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionSessionsRequest) {
+    let o = &(to as *engine.Engine).h.link.out
+    if m.restore { to_hub.extension_closed_tab_restored(o,m.request_id,wire.some(NO[..]),0) }
+    else { to_hub.extension_closed_tabs_read(o,m.request_id,"[]"[..]) }
+}

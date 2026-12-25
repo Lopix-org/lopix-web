@@ -1,0 +1,168 @@
+// Finished pictures of pages. The engine draws into a set of buffers and wants each one back
+// before it draws into it again. Two sides hold a buffer: it is the newest picture (`front`), or
+// the window still reads it (`given`). It goes back when neither is true.
+// A set that is replaced needs nothing back. The window keeps showing its last picture of it,
+// so also a hidden page has one for a quick tab switch.
+import std.os
+import engine.engine as engine
+import engine.events as ev
+import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
+import protocol.types as t
+import wire.wire as wire
+
+const MOST = 32
+const SIDE = 16384
+struct Buffer { number: u64, id: i32, page: u64, width: i32, height: i32, front: bool, given: bool }
+// refused: the last set was unusable, so its other messages mean nothing.
+struct Set { list: [MOST]Buffer, count: i64, refused: bool, page: u64, waits: bool, next: ev.Picture }
+
+// The window does not read this buffer any more.
+fn free(e: *engine.Engine, view: u64, number: u64) {
+    let v = engine.find(e,view)
+    if v == null { return }
+    for &b in v.pictures.list[..v.pictures.count] {
+        if b.number != number || !b.given { continue }
+        b.given = false
+        if !b.front { release(e,b.page,b.id) }
+    }
+}
+fn release(e: *engine.Engine, page: u64, id: i32) { to_hub.release_backing_store(&e.h.link.out,page,id) }
+
+fn hear(h: *from_hub.Heard) {
+    h.view_install_backing_stores = on_set
+    h.view_add_backing_stores = on_more
+    h.view_retire_backing_stores = on_fewer
+    h.view_clear_backing_stores = on_clear
+    h.view_present_backing_store = on_present
+    h.view_accept_presented_backing_store = on_accept
+}
+fn on_set(to: *void, rd: *wire.Reader, m: *const from_hub.ViewInstallBackingStores) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v != null {
+        clear(e,v)
+        v.pictures.page = m.page_id
+        v.pictures.refused = !add(e,v,rd,m.bitmap_ids,m.backing_stores,true)
+        if !v.pictures.refused || v.gone { return }
+    }
+    // The engine counts the first one as shown and would wait for it.
+    if m.bitmap_ids.len > 0 { release(e,m.page_id,m.bitmap_ids[0]) }
+}
+fn on_more(to: *void, rd: *wire.Reader, m: *const from_hub.ViewAddBackingStores) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v != null && !v.pictures.refused { add(e,v,rd,m.bitmap_ids,m.backing_stores,false) }
+}
+fn on_fewer(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRetireBackingStores) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v == null { return }
+    for id in m.bitmap_ids {
+        let s = &v.pictures
+        for i in 0..s.count {
+            if s.list[i].id != id { continue }
+            let number = s.list[i].number
+            s.count -= 1
+            s.list[i] = s.list[s.count]
+            gone(e,v,number)
+            break
+        }
+    }
+}
+fn on_clear(to: *void, rd: *wire.Reader, m: *const from_hub.ViewClearBackingStores) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v != null { clear(e,v) }
+}
+fn clear(e: *engine.Engine, v: *engine.View) {
+    let s = &v.pictures
+    s.waits = false
+    while s.count > 0 { s.count -= 1; gone(e,v,s.list[s.count].number) }
+}
+fn gone(e: *engine.Engine, v: *engine.View, number: u64) {
+    if !v.gone && !e.ending && e.on.buffer_gone != null { e.on.buffer_gone(e.on.to,v.number,number) }
+}
+// All of them are looked at before the window hears of the first.
+fn add(e: *engine.Engine, v: *engine.View, rd: *wire.Reader, ids: []const i32, images: []const t.SharedImage, first: bool) -> bool {
+    let s = &v.pictures
+    if ids.len != images.len || ids.len < 1 || ids.len > MOST-s.count { return false }
+    var list: [MOST]ev.Buffer
+    for i, &m in images {
+        for b in s.list[..s.count] { if b.id == ids[i] { return false } }
+        for k in 0..i { if ids[k] == ids[i] { return false } }
+        if !look(e,m,&list[i]) { return false }
+    }
+    let from = s.count
+    for i in 0..ids.len {
+        e.pictures += 1
+        list[i].number = e.pictures
+        s.list[from+i] = Buffer { number:e.pictures,id:ids[i],page:s.page,width:list[i].width,height:list[i].height,front:first && i == 0 }
+    }
+    s.count += ids.len
+    for i in 0..ids.len { if !v.gone && !e.ending && e.on.buffer != null { e.on.buffer(e.on.to,v.number,&list[i]) } }
+    return true
+}
+fn look(e: *engine.Engine, m: *const t.SharedImage, b: *ev.Buffer) -> bool {
+    if m.which == 0 && m.bitmap.has {
+        let p = &m.bitmap.value
+        *b = ev.Buffer { width:p.size.width,height:p.size.height,stride:p.size.width*4,file:p.file,see_through:p.format == t.BitmapFormat.BGRA8888 }
+        if !right_size(b) || (!b.see_through && p.format != t.BitmapFormat.BGRx8888) { return false }
+        // Too short, or able to shrink: reading it would end us.
+        return file_size(p.file) >= b.stride as i64*b.height as i64 && (@syscall(72,p.file,1034)&2) != 0 // F_GET_SEALS, SHRINK
+    }
+    if m.which != 1 || !e.card { return false }
+    let d = &m.dma_buf
+    *b = ev.Buffer { width:d.size.width,height:d.size.height,file:-1,card:true,format:d.drm_format,layout:d.modifier,plane_count:d.planes.len }
+    if !right_size(b) || d.planes.len < 1 || d.planes.len > 4 { return false }
+    for i, p in d.planes {
+        if p.object_index as i64 >= d.objects.len { return false }
+        b.planes[i] = ev.Plane { file:d.objects[p.object_index as i64],offset:p.offset,stride:p.pitch }
+    }
+    return true
+}
+fn file_size(file: i64) -> i64 { return @syscall(8,file,0,2) } // lseek to the end
+fn right_size(b: *const ev.Buffer) -> bool { return b.width > 0 && b.height > 0 && b.width <= SIDE && b.height <= SIDE }
+
+fn on_present(to: *void, rd: *wire.Reader, m: *const from_hub.ViewPresentBackingStore) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    var next: *Buffer
+    if v != null {
+        for &b in v.pictures.list[..v.pictures.count] { if b.id == m.bitmap_id && b.page == m.page_id { next = b } }
+    }
+    if next == null || m.size.width < 1 || m.size.height < 1 || m.size.width > next.width || m.size.height > next.height {
+        // Nobody will show it.
+        release(e,m.page_id,m.bitmap_id)
+        return
+    }
+    for &b in v.pictures.list[..v.pictures.count] {
+        if !b.front || b.number == next.number { continue }
+        b.front = false
+        if !b.given { release(e,b.page,b.id) }
+    }
+    next.front = true
+    v.pictures.waits = true
+    v.pictures.next = ev.Picture { number:next.number,width:m.size.width,height:m.size.height,scale:m.device_pixel_ratio }
+}
+// Follows at once and says which part is new.
+fn on_accept(to: *void, rd: *wire.Reader, m: *const from_hub.ViewAcceptPresentedBackingStore) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v == null || !v.pictures.waits { return }
+    let s = &v.pictures
+    s.waits = false
+    for &b in s.list[..s.count] {
+        if b.number != s.next.number || b.id != m.bitmap_id { continue }
+        let d = m.damage_rect
+        var x = clamp(d.x,s.next.width)
+        var y = clamp(d.y,s.next.height)
+        s.next.damage = ev.Rect { x:x,y:y,width:clamp(d.width,s.next.width-x),height:clamp(d.height,s.next.height-y) }
+        if e.on.picture == null || e.ending { return }
+        b.given = true
+        let p = s.next
+        e.on.picture(e.on.to,v.number,&p)
+        return
+    }
+}
+fn clamp(n: i32, most: i32) -> i32 { if n < 0 { return 0 }; if n > most { return most }; return n }

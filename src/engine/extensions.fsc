@@ -1,0 +1,159 @@
+// Extensions: their buttons, popups, menus and shortcuts. Their questions are in questions.fsc,
+// what they want from tabs in windows.fsc.
+import engine.engine as engine
+import engine.events as ev
+import engine.text as text
+import engine.view as view
+import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
+import protocol.types as t
+import wire.wire as wire
+
+const MENU = 2000
+const LIST = 1000
+
+// ---- Calls. `view` is the tab in front ----
+// Works only in a tab that a window reported. A click right after an install, before the
+// extension has started, does nothing, and the engine tells nobody.
+fn click(e: *engine.Engine, view: u64, extension: []const u8) {
+    let v = engine.find(e,view)
+    if v != null && text.is_utf8(extension) { to_hub.extension_action_clicked(engine.out(e,v),v.id,extension,false) }
+}
+// `keys` is one of the texts of the `shortcuts` event.
+fn shortcut(e: *engine.Engine, view: u64, keys: []const u8) {
+    let v = engine.find(e,view)
+    if v != null && text.is_utf8(keys) { to_hub.extension_command_activated(engine.out(e,v),v.id,keys) }
+}
+// The extension's own lines for the menu of its button. Ends with `button_menu`, then menu.choose.
+fn ask_menu(e: *engine.Engine, view: u64, extension: []const u8) {
+    let v = engine.find(e,view)
+    if v == null || !text.is_utf8(extension) { return }
+    if to_hub.extension_button_menu_items(engine.out(e,v),v.id,extension) { engine.ask(e,v,to_hub.EXTENSION_BUTTON_MENU_ITEMS_ANSWER,0) }
+}
+fn options(e: *engine.Engine, view: u64, extension: []const u8) {
+    let v = engine.find(e,view)
+    if v != null && text.is_utf8(extension) { to_hub.open_extension_options_page(engine.out(e,v),v.id,extension) }
+}
+fn pin(e: *engine.Engine, extension: []const u8, on: bool) { if text.is_utf8(extension) { to_hub.set_extension_pinned(&e.h.link.out,extension,on) } }
+// The engine checks the signature and then asks (Ask.Install), or says why not (`message`).
+fn install(e: *engine.Engine, path: []const u8) -> bool { return text.is_utf8(path) && to_hub.install_extension_from_file(&e.h.link.out,path) }
+
+// ---- Events ----
+fn hear(h: *from_hub.Heard) {
+    h.extension_actions_changed = on_buttons
+    h.extension_shortcuts_changed = on_shortcuts
+    h.extension_popup_open = on_popup
+    h.extension_popup_resize = on_size
+    h.extension_popup_show = on_show
+    h.extension_popup_close = on_close
+    h.extension_sidebar_open = on_sidebar
+}
+fn on_buttons(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionActionsChanged) {
+    let e = to as *engine.Engine
+    if e.on.buttons == null || m.actions.len > LIST { return }
+    let list = wire.room_take(rd.room,m.actions.len*sizeof(ev.Button)) as *ev.Button
+    if list == null { return }
+    var n: i64
+    for &a in m.actions {
+        // The first version has no place for sidebars.
+        if a.is_sidebar { continue }
+        let b = list+n
+        n += 1
+        b.extension = a.extension_id
+        b.name = text.tidy(rd.room,a.display_name,text.SHORT)
+        b.pinned = a.pinned
+        b.options = a.has_options_page
+        b.private = a.runs_in_private_windows
+        b.face = face(rd,&a.state)
+        let faces = wire.room_take(rd.room,a.tabs.len*sizeof(ev.Face)) as *ev.Face
+        if faces == null { continue }
+        var k: i64
+        for &s in a.tabs {
+            let v = engine.seen(e,s.tab_id)
+            if v == null { continue }
+            faces[k] = face(rd,&s.state)
+            faces[k].view = v.number
+            k += 1
+        }
+        b.tabs = faces[0..k]
+    }
+    e.on.buttons(e.on.to,list[0..n])
+}
+fn face(rd: *wire.Reader, s: *const t.ExtensionActionState) -> ev.Face {
+    var f = ev.Face { title:text.tidy(rd.room,s.title,text.SHORT),badge:text.tidy(rd.room,s.badge_text,64),enabled:s.enabled,icon:text.image(rd,&s.icon) }
+    f.badge_colour = 0xff5b5b66
+    f.badge_text = 0xffffffff
+    if s.badge_background_color.has { f.badge_colour = s.badge_background_color.value }
+    if s.badge_text_color.has { f.badge_text = s.badge_text_color.value }
+    return f
+}
+fn on_shortcuts(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionShortcutsChanged) {
+    let e = to as *engine.Engine
+    if e.on.shortcuts != null { e.on.shortcuts(e.on.to,m.shortcuts) }
+}
+fn menu_items(rd: *wire.Reader, menus: []const t.ExtensionMenu) -> []const ev.MenuItem {
+    var none: []const ev.MenuItem
+    var count: i64
+    for &m in menus { count += m.items.len }
+    if count == 0 || count > MENU { return none }
+    let list = wire.room_take(rd.room,count*sizeof(ev.MenuItem)) as *ev.MenuItem
+    if list == null { return none }
+    var n: i64
+    for &m in menus {
+        for &i in m.items {
+            list[n] = ev.MenuItem { extension:text.tidy(rd.room,m.extension_name,text.SHORT),id:i.id,parent:i.parent_id.value,text:text.tidy(rd.room,i.title,text.SHORT) }
+            list[n].line = text.same(i.type_,"separator"[..])
+            list[n].off = !i.enabled
+            list[n].checked = i.checked
+            n += 1
+        }
+    }
+    return list[0..n]
+}
+fn button_menu(e: *engine.Engine, rd: *wire.Reader, number: u64) -> bool {
+    var a: to_hub.ExtensionButtonMenuItemsAnswer
+    if !to_hub.read_extension_button_menu_items_answer(rd,&a) { return false }
+    if engine.find(e,number) != null && e.on.button_menu != null { e.on.button_menu(e.on.to,number,menu_items(rd,a.menus)) }
+    return true
+}
+
+// ---- Popups: views that belong to a tab. view.close ends one ----
+fn on_popup(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionPopupOpen) {
+    let e = to as *engine.Engine
+    let owner = engine.seen(e,m.owner_view_id)
+    if engine.seen(e,m.view_id) != null { return }
+    if owner == null || e.on.popup == null { to_hub.extension_popup_dismissed(&e.h.link.out,m.view_id); return }
+    let v = view.adopt(e,m.view_id,engine.Kind.Popup,owner.page.private)
+    if v == null { return }
+    v.owner = owner.number
+    popup(e,v,ev.Popup.Open,m.size.width,m.size.height)
+}
+fn popup(e: *engine.Engine, v: *engine.View, what: ev.Popup, width: i32, height: i32) { if !e.ending { e.on.popup(e.on.to,v.number,v.owner,what,width,height) } }
+fn one(e: *engine.Engine, id: u64) -> *engine.View {
+    let v = engine.seen(e,id)
+    if v == null || v.kind != engine.Kind.Popup { return null }
+    return v
+}
+fn on_size(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionPopupResize) {
+    let e = to as *engine.Engine
+    let v = one(e,m.view_id)
+    if v != null { popup(e,v,ev.Popup.Size,m.size.width,m.size.height) }
+}
+fn on_show(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionPopupShow) {
+    let e = to as *engine.Engine
+    let v = one(e,m.view_id)
+    if v == null { return }
+    // It takes no input before it knows this.
+    to_hub.extension_popup_did_show(&e.h.link.out,m.view_id)
+    popup(e,v,ev.Popup.Show,0,0)
+}
+fn on_close(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionPopupClose) {
+    let e = to as *engine.Engine
+    let v = one(e,m.view_id)
+    if v == null { return }
+    let number = v.number
+    let owner = v.owner
+    engine.drop_view(e,v)
+    if !e.ending { e.on.popup(e.on.to,number,owner,ev.Popup.Close,0,0) }
+}
+fn on_sidebar(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionSidebarOpen) { to_hub.destroy_view(&(to as *engine.Engine).h.link.out,m.view_id) }

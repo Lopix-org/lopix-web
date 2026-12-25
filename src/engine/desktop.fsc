@@ -1,0 +1,140 @@
+// Between pages and the desktop: clipboard, sound and video that play, notifications, messages.
+import engine.engine as engine
+import engine.events as ev
+import engine.text as text
+import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
+import protocol.types as t
+import wire.wire as wire
+
+const PASTES = 16
+struct Paste { number: u64, key: u64, item: bool }
+
+// ---- Calls ----
+// The answer to `paste`, now or later. Empty text when there is none.
+fn clipboard(e: *engine.Engine, number: u64, s: []const u8) {
+    for &p in e.pastes {
+        if number == 0 || p.number != number { continue }
+        p.number = 0
+        give(e,p.key,p.item,s)
+        return
+    }
+}
+fn give(e: *engine.Engine, key: u64, item: bool, s: []const u8) {
+    if !item { to_hub.answer_clipboard_text(&e.h.link.out,key,s); return }
+    var parts = [t.SystemClipboardRepresentation { name:"text/plain"[..],data_:t.Data { which:0,bytes:s } }]
+    var i: t.SystemClipboardItem
+    if s.len > 0 && text.is_utf8(s) { i.representations = parts[..] }
+    to_hub.answer_clipboard_item(&e.h.link.out,key,&i)
+}
+enum Play { Play, Pause, Next, Previous, Stop, Seek }
+// For the media keys. `at` in seconds, for Seek.
+fn media(e: *engine.Engine, what: Play, at: f64) {
+    var a = t.MediaSessionAction.Play
+    var time: wire.Optional[f64]
+    match what {
+    Play.Pause => { a = t.MediaSessionAction.Pause }
+    Play.Next => { a = t.MediaSessionAction.Nexttrack }
+    Play.Previous => { a = t.MediaSessionAction.Previoustrack }
+    Play.Stop => { a = t.MediaSessionAction.Stop }
+    Play.Seek => { a = t.MediaSessionAction.Seekto; time = wire.some(at) }
+    _ => {}
+    }
+    var none: wire.Optional[f64]
+    var slow: wire.Optional[bool]
+    to_hub.media_session_action(&e.h.link.out,a,none,time,slow)
+}
+enum Fate { Shown, Failed, Clicked, Closed, ClosedByUser }
+fn notice(e: *engine.Engine, number: u64, what: Fate) {
+    let o = &e.h.link.out
+    match what {
+    Fate.Shown => { to_hub.notification_shown(o,number) }
+    Fate.Failed => { to_hub.notification_failed(o,number) }
+    Fate.Clicked => { to_hub.notification_clicked(o,number) }
+    Fate.Closed => { to_hub.notification_closed(o,number,false) }
+    Fate.ClosedByUser => { to_hub.notification_closed(o,number,true) }
+    }
+}
+
+// ---- Events ----
+fn hear(h: *from_hub.Heard) {
+    h.app_set_clipboard_text = on_copy
+    h.app_insert_clipboard_item = on_copy_item
+    h.app_read_clipboard_text = on_paste
+    h.app_read_clipboard_item = on_paste_item
+    h.media_session_update = on_media
+    h.notification_show = on_notice
+    h.notification_close = on_notice_gone
+    h.extension_notice = on_message
+    h.app_display_error_dialog = on_error
+}
+fn on_copy(to: *void, rd: *wire.Reader, m: *const from_hub.AppSetClipboardText) {
+    let e = to as *engine.Engine
+    if e.on.copied != null { e.on.copied(e.on.to,m.text,m.type_ == t.ClipboardType.Selection) }
+}
+fn on_copy_item(to: *void, rd: *wire.Reader, m: *const from_hub.AppInsertClipboardItem) {
+    let e = to as *engine.Engine
+    for &p in m.item.representations {
+        if p.data_.which != 0 { continue }
+        if text.same(p.name,"text/plain"[..]) { if e.on.copied != null { e.on.copied(e.on.to,p.data_.bytes,false) } }
+        else if e.on.copied_data != null { e.on.copied_data(e.on.to,p.name,p.data_.bytes) }
+    }
+}
+fn paste(to: *void, key: u64, item: bool, selection: bool) {
+    let e = to as *engine.Engine
+    e.paste += 1
+    let p = &e.pastes[e.paste as i64&(PASTES-1)]
+    // So many without an answer: the oldest one gets an empty one.
+    if p.number != 0 { give(e,p.key,p.item,""[..]) }
+    if e.on.paste == null { p.number = 0; give(e,key,item,""[..]); return }
+    *p = Paste { number:e.paste,key:key,item:item }
+    e.on.paste(e.on.to,e.paste,selection)
+}
+fn on_paste(to: *void, rd: *wire.Reader, m: *const from_hub.AppReadClipboardText) { paste(to,m.request_id,false,m.type_ == t.ClipboardType.Selection) }
+fn on_paste_item(to: *void, rd: *wire.Reader, m: *const from_hub.AppReadClipboardItem) { paste(to,m.request_id,true,false) }
+fn on_media(to: *void, rd: *wire.Reader, m: *const from_hub.MediaSessionUpdate) {
+    let e = to as *engine.Engine
+    if e.on.media == null { return }
+    var p = ev.Playing { any:m.state.has }
+    if m.state.has {
+        let s = &m.state.value
+        p.title = text.tidy(rd.room,s.title,text.SHORT)
+        p.artist = text.tidy(rd.room,s.artist,text.SHORT)
+        p.album = text.tidy(rd.room,s.album,text.SHORT)
+        p.playing = s.playback_state == t.MediaSessionPlaybackState.Playing
+        p.length = s.position.value.duration
+        p.at = s.position.value.position
+        p.picture = text.image(rd,&s.artwork)
+        for a in s.supported_actions {
+            match a {
+            t.MediaSessionAction.Play => { p.play = true }
+            t.MediaSessionAction.Pause => { p.pause = true }
+            t.MediaSessionAction.Nexttrack => { p.next = true }
+            t.MediaSessionAction.Previoustrack => { p.previous = true }
+            t.MediaSessionAction.Seekto => { p.seek = true }
+            _ => {}
+            }
+        }
+    }
+    e.on.media(e.on.to,&p)
+}
+fn on_notice(to: *void, rd: *wire.Reader, m: *const from_hub.NotificationShow) {
+    let e = to as *engine.Engine
+    if e.on.notice == null { to_hub.notification_failed(&e.h.link.out,m.id); return }
+    let d = &m.data_
+    var n = ev.Notice { number:m.id,title:text.tidy(rd.room,d.title,text.SHORT),text:text.tidy(rd.room,d.body,text.LONG),site:text.tidy(rd.room,m.attribution,text.SHORT),silent:d.silent.value,stays:d.require_interaction,icon:text.image(rd,&m.icon) }
+    let v = engine.seen(e,m.page_id)
+    if v != null { n.view = v.number }
+    if m.replaces.has && e.on.notice_gone != null { e.on.notice_gone(e.on.to,m.replaces.value) }
+    e.on.notice(e.on.to,&n)
+}
+fn on_notice_gone(to: *void, rd: *wire.Reader, m: *const from_hub.NotificationClose) {
+    let e = to as *engine.Engine
+    if e.on.notice_gone != null { e.on.notice_gone(e.on.to,m.id) }
+}
+fn message(to: *void, rd: *wire.Reader, title: []const u8, s: []const u8) {
+    let e = to as *engine.Engine
+    if e.on.message != null { e.on.message(e.on.to,text.tidy(rd.room,title,text.SHORT),text.tidy(rd.room,s,text.LONG)) }
+}
+fn on_message(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionNotice) { message(to,rd,m.title,m.text) }
+fn on_error(to: *void, rd: *wire.Reader, m: *const from_hub.AppDisplayErrorDialog) { message(to,rd,""[..],m.message) }

@@ -19,6 +19,8 @@ struct Link {
     socket: i64, pid: i64, out: wire.Writer,
     into: *u8, len: i64, files: [FILES]i64, count: i64,
     heard: from_hub.Heard, to: *void,
+    // Hears every answer that no `ask` waits for.
+    late: fn(*void, i32, *wire.Reader),
     // Why the connection ended, for the log. Null while it is there.
     broken: *const u8,
     // What `ask` waits for, the oldest question first.
@@ -176,8 +178,9 @@ fn hand_over(l: *Link, data: []const u8, files: []i64, room: *wire.Room) {
             q.done = true
             q.good = q.read(q.to,&rd)
             if !q.good { fail(l,"an answer of the engine is not what we expect") }
-            break
+            return
         }
+        if l.late != null { l.late(l.to,number,&rd) }
         return
     }
     if side != from_hub.SIDE { fail(l,"a message of somebody else"); return }

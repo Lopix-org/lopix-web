@@ -1,0 +1,137 @@
+// Addresses for the engine. One that it cannot read ends the whole connection, so only those
+// that are surely right are sent as an address. All other addresses of websites go through a
+// tiny page that leads there: then the page fails and not the engine.
+import std.mem
+import engine.hub as hub
+import engine.text as text
+import wire.wire as wire
+
+const MOST = 2097152
+
+// way: Bad is not sent at all.
+enum Way { Bad, Address, Page }
+struct Ready { way: Way, text: []const u8 }
+
+fn small(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { return c+32 }; return c }
+fn has_scheme(s: []const u8, scheme: []const u8) -> bool {
+    if s.len < scheme.len { return false }
+    for i in 0..scheme.len { if small(s[i]) != scheme[i] { return false } }
+    return true
+}
+fn digit(c: u8) -> bool { return c >= '0' && c <= '9' }
+fn letter(c: u8) -> bool { return small(c) >= 'a' && small(c) <= 'z' }
+// Where the name of the site ends.
+fn host_end(s: []const u8, from: i64) -> i64 {
+    var i = from
+    while i < s.len && s[i] != '/' && s[i] != '?' && s[i] != '#' { i += 1 }
+    return i
+}
+fn number(s: []const u8, most: i64) -> bool {
+    if s.len < 1 || s.len > 5 || (s[0] == '0' && s.len > 1) { return false }
+    var n: i64
+    for c in s { if !digit(c) { return false }; n = n*10+(c-'0') as i64 }
+    return n <= most
+}
+// Four numbers with dots.
+fn is_ipv4(host: []const u8) -> bool {
+    var parts: i64
+    var from: i64
+    for i in 0..host.len+1 {
+        if i < host.len && host[i] != '.' { continue }
+        if !number(host[from..i],255) { return false }
+        parts += 1
+        from = i+1
+    }
+    return parts == 4
+}
+fn last_label(host: []const u8) -> []const u8 {
+    var from = host.len
+    while from > 0 && host[from-1] != '.' { from -= 1 }
+    return host[from..]
+}
+fn sure_host(s: []const u8) -> bool {
+    var host = s
+    for i in 0..s.len { if s[i] == ':' { if !number(s[i+1..],65535) { return false }; host = s[..i]; break } }
+    if host.len < 1 || host.len > 253 { return false }
+    var from: i64
+    for i in 0..host.len+1 {
+        if i < host.len && host[i] != '.' {
+            if !letter(host[i]) && !digit(host[i]) && host[i] != '-' && host[i] != '_' { return false }
+            continue
+        }
+        let label = host[from..i]
+        if label.len < 1 || label.len > 63 || has_scheme(label,"xn--"[..]) { return false }
+        from = i+1
+    }
+    let last = last_label(host)
+    return !digit(last[0]) || is_ipv4(host)
+}
+fn plain(c: u8) -> bool { return c > 32 && c < 127 && c != '"' && c != '\'' && c != '<' && c != '>' && c != '`' && c != '\\' }
+fn add_encoded(w: *hub.Words, c: u8) {
+    hub.add_byte(w,'%')
+    hub.add_byte(w,"0123456789ABCDEF"[c>>4])
+    hub.add_byte(w,"0123456789ABCDEF"[c&15])
+}
+fn done(w: *const hub.Words, way: Way) -> Ready {
+    if w.bad { return Ready { way:Way.Bad } }
+    return Ready { way:way,text:(w.data as *const u8)[0..w.len] }
+}
+fn words(room: *wire.Room, cap: i64) -> hub.Words { return hub.Words { data:wire.room_take(room,cap),cap:cap } }
+
+fn ready(room: *wire.Room, s: []const u8) -> Ready {
+    let bad = Ready { way:Way.Bad }
+    if s.len < 1 || s.len > MOST { return bad }
+    let web = has_scheme(s,"http://"[..]) || has_scheme(s,"https://"[..])
+    if !web && !has_scheme(s,"about:"[..]) && !has_scheme(s,"data:"[..]) && !has_scheme(s,"file:///"[..]) { return bad }
+    var way = Way.Address
+    var from: i64
+    if web {
+        from = 7
+        if small(s[4]) == 's' { from = 8 }
+        let end = host_end(s,from)
+        if end == from { return bad }
+        if !sure_host(s[from..end]) { way = Way.Page }
+    }
+    var w = words(room,s.len*8+128)
+    if way == Way.Page { hub.add(&w,"<meta http-equiv=refresh content=\"0;url='") }
+    for c in s {
+        if !plain(c) { add_encoded(&w,c) }
+        else if c == '&' && way == Way.Page { hub.add(&w,"&amp;") }
+        else { hub.add_byte(&w,c) }
+    }
+    if way == Way.Page { hub.add(&w,"'\">") }
+    return done(&w,way)
+}
+// What was typed into the address bar: an address, or words for `search`, where %s stands for them.
+fn typed(room: *wire.Room, line: []const u8, search: []const u8) -> Ready {
+    var s = line
+    while s.len > 0 && s[0] <= ' ' { s = s[1..] }
+    while s.len > 0 && s[s.len-1] <= ' ' { s = s[..s.len-1] }
+    if s.len < 1 || s.len > MOST { return Ready { way:Way.Bad } }
+    let whole = ready(room,s)
+    if whole.way != Way.Bad { return whole }
+    if s[0] == '/' { return ready(room,text.join(room,["file://"[..],s][..])) }
+    let host = s[..host_end(s,0)]
+    var name = host
+    var port = true
+    for i in 0..host.len { if host[i] == ':' { name = host[..i]; port = number(host[i+1..],65535); break } }
+    var spaces = false
+    for c in host { if c <= ' ' || c == '@' { spaces = true } }
+    if name.len > 0 && port && !spaces {
+        if is_ipv4(name) || (name.len == 9 && has_scheme(name,"localhost"[..])) { return ready(room,text.join(room,["http://"[..],s][..])) }
+        let last = last_label(name)
+        var word = last.len > 1 && last.len < name.len-1
+        for c in last { if !letter(c) && c < 128 && c != '-' { word = false } }
+        if word { return ready(room,text.join(room,["https://"[..],s][..])) }
+    }
+    for i in 0..search.len-1 {
+        if search[i] != '%' || search[i+1] != 's' { continue }
+        var w = words(room,search.len+s.len*3)
+        for c in search[..i] { hub.add_byte(&w,c) }
+        for c in s { if letter(c) || digit(c) || c == '-' || c == '_' || c == '.' { hub.add_byte(&w,c) } else { add_encoded(&w,c) } }
+        for c in search[i+2..] { hub.add_byte(&w,c) }
+        if w.bad { return Ready { way:Way.Bad } }
+        return ready(room,(w.data as *const u8)[0..w.len])
+    }
+    return Ready { way:Way.Bad }
+}

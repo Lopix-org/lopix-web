@@ -24,10 +24,10 @@ var ours: link.Link
 var engine: link.Link
 var memory: i64
 
-fn on_title(to: *void, rd: *wire.Reader, v: *const from_hub.ViewTitleChange) {
+fn on_title(to: *void, rd: *wire.Reader, v: *const from_hub.ViewRequestAlert) {
     seen.titles += 1
-    seen.last = v.title.len
-    seen.plain = same(v.title,"Local page"[..])
+    seen.last = v.message.len
+    seen.plain = same(v.message,"Local page"[..])
 }
 fn on_stores(to: *void, rd: *wire.Reader, v: *const from_hub.ViewInstallBackingStores) {
     seen.stores = v.backing_stores.len
@@ -62,7 +62,7 @@ fn start() {
     engine.pid = 0
     engine.socket = theirs
     @syscall(72,theirs,4,0x800)
-    ours.heard.view_title_change = on_title
+    ours.heard.view_request_alert = on_title
     ours.heard.view_install_backing_stores = on_stores
 }
 fn stop() { link.close(&ours); link.close(&engine) }
@@ -96,7 +96,7 @@ fn renewed(bytes: []const u8, name: *const u8, out: *u8) {
 }
 fn title() {
     var b: [39]u8
-    renewed(TITLE[..],"view_title_change",&b[0])
+    renewed(TITLE[..],"view_request_alert",&b[0])
     frame(0,TITLE_SIZE as u32,0,b[..TITLE_SIZE],0)
 }
 // Afterwards the connection is over, says why, and holds nothing.
@@ -137,7 +137,7 @@ fn damaged_messages() {
     let before = open_files()
     start()
     var b: [39]u8
-    renewed(TITLE[..],"view_title_change",&b[0])
+    renewed(TITLE[..],"view_request_alert",&b[0])
     for n in 8..TITLE_SIZE { frame(0,n as u32,0,b[..n],0) }
     frame(0,(TITLE_SIZE+1) as u32,0,b[..TITLE_SIZE+1],0)
     var s: [84]u8
@@ -161,7 +161,7 @@ fn whole_messages() {
     start()
     // In pieces of one byte.
     var b: [39]u8
-    renewed(TITLE[..],"view_title_change",&b[0])
+    renewed(TITLE[..],"view_request_alert",&b[0])
     let head = [0u32,TITLE_SIZE as u32,0]
     for i in 0..12 { let p = (&head[0]) as *const u8; send(p[i..i+1],0); hear() }
     for i in 0..TITLE_SIZE { test_eq_i64(seen.titles,0,"not before it is whole"); send(b[i..i+1],0); hear() }
@@ -185,7 +185,7 @@ fn whole_messages() {
     test_eq_i64(open_files(),with,"files of an ignored message are closed")
     // Above 64 KiB, from the engine.
     let w = &engine.out
-    wire.begin(w,from_hub.SIDE,number_of("view_title_change"))
+    wire.begin(w,from_hub.SIDE,number_of("view_request_alert"))
     wire.put(w,1u64)
     wire.put_bool(w,true)
     wire.put(w,LARGE as u32)
@@ -271,7 +271,7 @@ fn read_id(to: *void, rd: *wire.Reader) -> bool {
     *(to as *u64) = wire.get[u64](rd)
     return !rd.bad
 }
-fn ask_more(to: *void, rd: *wire.Reader, v: *const from_hub.ViewTitleChange) {
+fn ask_more(to: *void, rd: *wire.Reader, v: *const from_hub.ViewRequestAlert) {
     test_expect(link.ask(&ours,to_hub.CREATE_VIEW_ANSWER,read_id,(&seen.inner) as *void,1000),"the inner question is answered")
 }
 fn answer(id: u64) {
@@ -286,7 +286,7 @@ fn answer(id: u64) {
 fn asking() {
     let before = open_files()
     start()
-    ours.heard.view_title_change = ask_more
+    ours.heard.view_request_alert = ask_more
     title()
     answer(7)
     answer(8)

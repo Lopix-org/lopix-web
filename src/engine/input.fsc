@@ -1,0 +1,232 @@
+// Mouse, wheel and keys for a page, from the numbers of X11 to those of the engine.
+import std.mem
+import engine.engine as engine
+import engine.events as ev
+import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
+import protocol.types as t
+import wire.wire as wire
+
+// The last inputs, to give back what the page did not use.
+const SENT = 256
+const TEXT = 32
+enum What { Nothing, Key, Wheel }
+struct Sent { id: u64, view: u64, what: What, key: ev.Key, text: [TEXT]u8, wheel: ev.Wheel }
+
+const SHIFT = 1u32
+const CONTROL = 4u32
+const ALT = 8u32
+const SUPER = 64u32
+
+// ---- Calls ----
+// Moves are kept until the next other input or the end of the round: only the last one counts.
+fn mouse(e: *engine.Engine, number: u64, m: *const ev.Mouse) {
+    let v = engine.find(e,number)
+    if v == null { return }
+    if m.press == ev.Press.Move { v.moved = true; v.move = *m; return }
+    flush_view(e,v)
+    send_mouse(e,v,m)
+}
+fn flush(e: *engine.Engine) { for v in e.views[..e.used] { if v != null && !v.gone { flush_view(e,v) } } }
+fn flush_view(e: *engine.Engine, v: *engine.View) {
+    if !v.moved { return }
+    v.moved = false
+    send_mouse(e,v,&v.move)
+}
+fn send_mouse(e: *engine.Engine, v: *engine.View, m: *const ev.Mouse) {
+    var w = t.MouseEvent { type_:t.MouseEventType.MouseMove,position:point(m.x,m.y),screen_position:point(m.screen_x,m.screen_y),modifiers:modifiers(m.state),click_count:m.clicks }
+    var held = (m.state>>8&1) | (m.state>>9&1)<<2 | (m.state>>10&1)<<1
+    var button = 0u32
+    match m.button {
+    1 => { button = 1 }
+    2 => { button = 4 }
+    3 => { button = 2 }
+    8 => { button = 8 }
+    9 => { button = 16 }
+    _ => {}
+    }
+    match m.press {
+    ev.Press.Down => { w.type_ = t.MouseEventType.MouseDown; held |= button }
+    ev.Press.Up => { w.type_ = t.MouseEventType.MouseUp; held &= ~button }
+    ev.Press.Leave => { w.type_ = t.MouseEventType.MouseLeave }
+    ev.Press.Cancel => { w.type_ = t.MouseEventType.MouseCancel }
+    _ => {}
+    }
+    let pressed = m.press == ev.Press.Down || m.press == ev.Press.Up
+    // The engine ends over a press without a button.
+    if pressed && button == 0 { return }
+    if pressed { w.button = button as u8 as t.MouseButton }
+    w.buttons = held as u8 as t.MouseButton
+    to_hub.view_enqueue_mouse_event(engine.out(e,v),v.id,next(e,v.number,What.Nothing).id,&w)
+}
+fn wheel(e: *engine.Engine, number: u64, m: *const ev.Wheel) {
+    let v = engine.find(e,number)
+    if v == null { return }
+    flush_view(e,v)
+    var w = t.MouseEvent { type_:t.MouseEventType.MouseWheel,position:point(m.x,m.y),screen_position:point(m.screen_x,m.screen_y),modifiers:modifiers(m.state) }
+    var right = m.right
+    var down = m.down
+    if (m.state&SHIFT) != 0 && right == 0.0 { right = down; down = 0.0 }
+    // One step is three lines of 40 pixels. The engine counts a fine step in lines.
+    var tick = 120.0
+    if m.fine { tick = 360.0; w.wheel_delta_precision = t.WheelDeltaPrecision.Precise }
+    w.wheel_delta_x = right*120.0
+    w.wheel_delta_y = down*120.0
+    w.wheel_tick_120ths_x = right*tick
+    w.wheel_tick_120ths_y = down*tick
+    match m.glide {
+    ev.Glide.Going => { w.scroll_gesture_phase = t.ScrollGesturePhase.Ongoing }
+    ev.Glide.Coasting => { w.scroll_gesture_phase = t.ScrollGesturePhase.Momentum }
+    ev.Glide.Ended => { w.scroll_gesture_phase = t.ScrollGesturePhase.Ended }
+    _ => {}
+    }
+    let s = next(e,v.number,What.Wheel)
+    s.wheel = *m
+    to_hub.view_enqueue_mouse_event(engine.out(e,v),v.id,s.id,&w)
+}
+fn key(e: *engine.Engine, number: u64, k: *const ev.Key) {
+    let v = engine.find(e,number)
+    if v == null { return }
+    flush_view(e,v)
+    let s = next(e,v.number,What.Key)
+    s.key = *k
+    var n = k.text.len
+    if n > TEXT { n = 0 }
+    if n > 0 { mem_copy_bytes(&s.text[0],k.text.ptr,n) }
+    s.key.text = ((&s.text[0]) as *const u8)[0..n]
+    var w = t.KeyEvent { key:code(k.keysym),repeat:k.repeat,should_insert_text:!k.up && n > 0,physical_key:place(k.code),unmodified_key:code(k.plain) }
+    if k.up { w.type_ = t.KeyEventType.KeyUp }
+    var mask = modifiers(k.state) as u32
+    if k.keysym >= 0xFF80 && k.keysym <= 0xFFBD { mask |= t.KeyModifier.Mod_Keypad as u32 }
+    w.modifiers = mask as t.KeyModifier
+    var at: i64
+    if n > 0 { w.code_point = wire.letter(s.key.text,&at) }
+    else { w.code_point = letter(k.keysym) }
+    if w.key == t.KeyCode.Key_Return { w.code_point = '\n' }
+    if w.key == t.KeyCode.Key_Tab { w.code_point = '\t'; w.should_insert_text = w.should_insert_text && (k.state&SHIFT) == 0 }
+    to_hub.view_enqueue_key_event(engine.out(e,v),v.id,s.id,&w)
+}
+// Text of an input method that is not finished. Empty text ends it.
+fn compose(e: *engine.Engine, number: u64, s: []const u8) {
+    let v = engine.find(e,number)
+    if v != null { to_hub.view_set_marked_text_from_input_method(engine.out(e,v),v.id,s) }
+}
+fn commit(e: *engine.Engine, number: u64, s: []const u8) {
+    let v = engine.find(e,number)
+    if v != null { to_hub.view_commit_text_from_input_method(engine.out(e,v),v.id,s,0,0) }
+}
+
+fn next(e: *engine.Engine, number: u64, what: What) -> *Sent {
+    e.inputs += 1
+    let s = &e.sent[e.inputs as i64&(SENT-1)]
+    s.id = e.inputs
+    s.view = number
+    s.what = what
+    return s
+}
+fn point(x: i32, y: i32) -> t.DevicePixelPoint { return t.DevicePixelPoint { x:x,y:y } }
+fn modifiers(state: u32) -> t.KeyModifier {
+    var m: u32
+    if (state&SHIFT) != 0 { m |= t.KeyModifier.Mod_Shift as u32 }
+    if (state&CONTROL) != 0 { m |= t.KeyModifier.Mod_Ctrl as u32 }
+    if (state&ALT) != 0 { m |= t.KeyModifier.Mod_Alt as u32 }
+    if (state&SUPER) != 0 { m |= t.KeyModifier.Mod_Super as u32 }
+    return m as t.KeyModifier
+}
+
+// ---- Keys ----
+// The letter of a keysym, or 0.
+fn letter(k: u32) -> u32 {
+    if (k >= 32 && k < 127) || (k >= 160 && k < 256) { return k }
+    if k > 0x1000000 && k <= 0x110FFFF { return k-0x1000000 }
+    return 0
+}
+struct Pair { keysym: u32, code: t.KeyCode }
+const SIGNS: [95]Pair = [
+    Pair { keysym:'!',code:t.KeyCode.Key_ExclamationPoint },Pair { keysym:'"',code:t.KeyCode.Key_DoubleQuote },Pair { keysym:'#',code:t.KeyCode.Key_Hashtag },
+    Pair { keysym:'$',code:t.KeyCode.Key_Dollar },Pair { keysym:'%',code:t.KeyCode.Key_Percent },Pair { keysym:'&',code:t.KeyCode.Key_Ampersand },
+    Pair { keysym:'\'',code:t.KeyCode.Key_Apostrophe },Pair { keysym:'(',code:t.KeyCode.Key_LeftParen },Pair { keysym:')',code:t.KeyCode.Key_RightParen },
+    Pair { keysym:'*',code:t.KeyCode.Key_Asterisk },Pair { keysym:'+',code:t.KeyCode.Key_Plus },Pair { keysym:',',code:t.KeyCode.Key_Comma },
+    Pair { keysym:'-',code:t.KeyCode.Key_Minus },Pair { keysym:'.',code:t.KeyCode.Key_Period },Pair { keysym:'/',code:t.KeyCode.Key_Slash },
+    Pair { keysym:':',code:t.KeyCode.Key_Colon },Pair { keysym:';',code:t.KeyCode.Key_Semicolon },Pair { keysym:'<',code:t.KeyCode.Key_LessThan },
+    Pair { keysym:'=',code:t.KeyCode.Key_Equal },Pair { keysym:'>',code:t.KeyCode.Key_GreaterThan },Pair { keysym:'?',code:t.KeyCode.Key_QuestionMark },
+    Pair { keysym:'@',code:t.KeyCode.Key_AtSign },Pair { keysym:'[',code:t.KeyCode.Key_LeftBracket },Pair { keysym:'\\',code:t.KeyCode.Key_Backslash },
+    Pair { keysym:']',code:t.KeyCode.Key_RightBracket },Pair { keysym:'^',code:t.KeyCode.Key_Circumflex },Pair { keysym:'_',code:t.KeyCode.Key_Underscore },
+    Pair { keysym:'`',code:t.KeyCode.Key_Backtick },Pair { keysym:'{',code:t.KeyCode.Key_LeftBrace },Pair { keysym:'|',code:t.KeyCode.Key_Pipe },
+    Pair { keysym:'}',code:t.KeyCode.Key_RightBrace },Pair { keysym:'~',code:t.KeyCode.Key_Tilde },
+    // Dead keys, before their letter
+    Pair { keysym:0xFE50,code:t.KeyCode.Key_Backtick },Pair { keysym:0xFE51,code:t.KeyCode.Key_Apostrophe },Pair { keysym:0xFE52,code:t.KeyCode.Key_Circumflex },
+    Pair { keysym:0xFE53,code:t.KeyCode.Key_Tilde },
+    Pair { keysym:0xFF08,code:t.KeyCode.Key_Backspace },Pair { keysym:0xFF09,code:t.KeyCode.Key_Tab },Pair { keysym:0xFE20,code:t.KeyCode.Key_Tab },
+    Pair { keysym:0xFF0D,code:t.KeyCode.Key_Return },Pair { keysym:0xFF13,code:t.KeyCode.Key_PauseBreak },Pair { keysym:0xFF14,code:t.KeyCode.Key_ScrollLock },
+    Pair { keysym:0xFF15,code:t.KeyCode.Key_SysRq },Pair { keysym:0xFF1B,code:t.KeyCode.Key_Escape },Pair { keysym:0xFF50,code:t.KeyCode.Key_Home },
+    Pair { keysym:0xFF51,code:t.KeyCode.Key_Left },Pair { keysym:0xFF52,code:t.KeyCode.Key_Up },Pair { keysym:0xFF53,code:t.KeyCode.Key_Right },
+    Pair { keysym:0xFF54,code:t.KeyCode.Key_Down },Pair { keysym:0xFF55,code:t.KeyCode.Key_PageUp },Pair { keysym:0xFF56,code:t.KeyCode.Key_PageDown },
+    Pair { keysym:0xFF57,code:t.KeyCode.Key_End },Pair { keysym:0xFF61,code:t.KeyCode.Key_PrintScreen },Pair { keysym:0xFF63,code:t.KeyCode.Key_Insert },
+    Pair { keysym:0xFF67,code:t.KeyCode.Key_Menu },Pair { keysym:0xFF7F,code:t.KeyCode.Key_NumLock },
+    // The number block
+    Pair { keysym:0xFF80,code:t.KeyCode.Key_Space },Pair { keysym:0xFF8D,code:t.KeyCode.Key_Return },Pair { keysym:0xFF95,code:t.KeyCode.Key_Home },
+    Pair { keysym:0xFF96,code:t.KeyCode.Key_Left },Pair { keysym:0xFF97,code:t.KeyCode.Key_Up },Pair { keysym:0xFF98,code:t.KeyCode.Key_Right },
+    Pair { keysym:0xFF99,code:t.KeyCode.Key_Down },Pair { keysym:0xFF9A,code:t.KeyCode.Key_PageUp },Pair { keysym:0xFF9B,code:t.KeyCode.Key_PageDown },
+    Pair { keysym:0xFF9C,code:t.KeyCode.Key_End },Pair { keysym:0xFF9E,code:t.KeyCode.Key_Insert },Pair { keysym:0xFF9F,code:t.KeyCode.Key_Delete },
+    Pair { keysym:0xFFAA,code:t.KeyCode.Key_Asterisk },Pair { keysym:0xFFAB,code:t.KeyCode.Key_Plus },Pair { keysym:0xFFAC,code:t.KeyCode.Key_Comma },
+    Pair { keysym:0xFFAD,code:t.KeyCode.Key_Minus },Pair { keysym:0xFFAE,code:t.KeyCode.Key_Period },Pair { keysym:0xFFAF,code:t.KeyCode.Key_Slash },
+    Pair { keysym:0xFFBD,code:t.KeyCode.Key_Equal },
+    Pair { keysym:0xFFE1,code:t.KeyCode.Key_LeftShift },Pair { keysym:0xFFE2,code:t.KeyCode.Key_RightShift },Pair { keysym:0xFFE3,code:t.KeyCode.Key_LeftControl },
+    Pair { keysym:0xFFE4,code:t.KeyCode.Key_RightControl },Pair { keysym:0xFFE5,code:t.KeyCode.Key_CapsLock },Pair { keysym:0xFFE7,code:t.KeyCode.Key_LeftSuper },
+    Pair { keysym:0xFFE8,code:t.KeyCode.Key_RightSuper },Pair { keysym:0xFFE9,code:t.KeyCode.Key_LeftAlt },Pair { keysym:0xFFEA,code:t.KeyCode.Key_RightAlt },
+    Pair { keysym:0xFFEB,code:t.KeyCode.Key_LeftSuper },Pair { keysym:0xFFEC,code:t.KeyCode.Key_RightSuper },Pair { keysym:0xFE03,code:t.KeyCode.Key_AltGr },
+    Pair { keysym:0xFFFF,code:t.KeyCode.Key_Delete },
+    // Keys of notebooks and large keyboards
+    Pair { keysym:0x1008FF26,code:t.KeyCode.Key_BrowserBack },Pair { keysym:0x1008FF27,code:t.KeyCode.Key_BrowserForward },Pair { keysym:0x1008FF29,code:t.KeyCode.Key_BrowserRefresh },
+    Pair { keysym:0x1008FF57,code:t.KeyCode.Key_Copy },Pair { keysym:0x1008FF58,code:t.KeyCode.Key_Cut },Pair { keysym:0x1008FF6D,code:t.KeyCode.Key_Paste },
+]
+fn code(k: u32) -> t.KeyCode {
+    if (k >= '0' && k <= '9') || (k >= 'A' && k <= 'Z') || k == 32 { return k as u8 as t.KeyCode }
+    if k >= 'a' && k <= 'z' { return (k-32) as u8 as t.KeyCode }
+    if k >= 0xFFB0 && k <= 0xFFB9 { return (k-0xFFB0+'0' as u32) as u8 as t.KeyCode }
+    if k >= 0xFFBE && k <= 0xFFC9 { return (k-0xFFBE+112) as u8 as t.KeyCode } // F1 to F12
+    if k >= 0xFFCA && k <= 0xFFD0 { return (k-0xFFCA+182) as u8 as t.KeyCode } // F13 to F19
+    for &p in SIGNS { if p.keysym == k { return p.code } }
+    return t.KeyCode.Key_Invalid
+}
+// The key at this place of an American keyboard. X11 counts eight more than the kernel.
+const ROWS = "1234567890-=\x01\x01QWERTYUIOP[]\x01\x01ASDFGHJKL;'`\x01\\ZXCVBNM,./"
+fn place(x_code: i64) -> t.KeyCode {
+    let i = x_code-10
+    if i < 0 || i >= str_len(ROWS) || ROWS[i] == 1 { return t.KeyCode.Key_Invalid }
+    return code(ROWS[i] as u32)
+}
+
+// ---- What the page did not use ----
+fn hear(h: *from_hub.Heard) {
+    h.view_finish_handling_key_event = on_key
+    h.view_finish_handling_mouse_event = on_mouse
+    h.view_release_input = on_used
+}
+fn take(e: *engine.Engine, id: u64, number: u64) -> *Sent {
+    let v = engine.seen(e,id)
+    let s = &e.sent[number as i64&(SENT-1)]
+    if v == null || s.id != number || s.view != v.number || e.ending { return null }
+    s.id = 0
+    return s
+}
+fn on_key(to: *void, rd: *wire.Reader, m: *const from_hub.ViewFinishHandlingKeyEvent) {
+    let e = to as *engine.Engine
+    let s = take(e,m.view_id,m.input_id)
+    if s == null || s.what != What.Key || e.on.unused_key == null { return }
+    // The place may be used again during the call.
+    let mine = *s
+    var k = mine.key
+    k.text = ((&mine.text[0]) as *const u8)[0..k.text.len]
+    e.on.unused_key(e.on.to,mine.view,&k)
+}
+fn on_mouse(to: *void, rd: *wire.Reader, m: *const from_hub.ViewFinishHandlingMouseEvent) {
+    let e = to as *engine.Engine
+    let s = take(e,m.view_id,m.input_id)
+    if s == null || s.what != What.Wheel || e.on.unused_wheel == null { return }
+    if m.result == t.EventResult.Handled || m.result == t.EventResult.Cancelled { return }
+    let w = s.wheel
+    e.on.unused_wheel(e.on.to,s.view,&w)
+}
+fn on_used(to: *void, rd: *wire.Reader, m: *const from_hub.ViewReleaseInput) { take(to as *engine.Engine,m.view_id,m.input_id) }

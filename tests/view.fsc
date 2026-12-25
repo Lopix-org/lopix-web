@@ -1,0 +1,578 @@
+// The engine layer against a Hub played by this test, on the other end of a socket pair.
+// What the layer sends and what it tells the window are both written down as text, for example
+// "view_load 7; " and "title 1 Hello; ". Views are named by their order: 1 is the first.
+import std.io
+import std.mem
+import std.os
+import std.testing
+import engine.address as address
+import engine.engine as engine
+import engine.events as ev
+import engine.hub as hub
+import engine.input as input
+import engine.pictures as pictures
+import engine.questions as questions
+import engine.view as view
+import engine.windows as windows
+import link.link as link
+import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
+import protocol.types as t
+import wire.wire as wire
+
+const ROOM = 8192
+struct Log { data: [ROOM]u8, len: i64 }
+var sent: Log // What the layer sent
+var told: Log // What the window heard
+var e: engine.Engine
+var fake: link.Link
+var names: [8]u64
+var close_on: ev.Change
+var closes: bool
+var stops: bool
+var saved: [4096]u8
+var saved_len: i64
+
+fn put(l: *Log, s: []const u8) { if s.len > 0 && s.len < ROOM-l.len { mem_copy_bytes(&l.data[l.len],s.ptr,s.len); l.len += s.len } }
+fn word(l: *Log, s: *const u8) { put(l,s[..str_len(s)]); put(l," "[..]) }
+fn num(l: *Log, n: i64) {
+    var d: [24]u8
+    var at: i64 = 24
+    var rest = n
+    if n < 0 { rest = -n }
+    loop { at -= 1; d[at] = (rest%10+48) as u8; rest = rest/10; if rest == 0 { break } }
+    if n < 0 { at -= 1; d[at] = '-' }
+    put(l,d[at..]); put(l," "[..])
+}
+fn done(l: *Log) { if l.len > 0 { l.len -= 1 }; put(l,"; "[..]) }
+fn holds(l: *const Log, s: *const u8) -> bool {
+    let n = str_len(s)
+    for i in 0..l.len-n+1 { if mem_cmp_bytes(&l.data[i],s,n) == 0 { return true } }
+    return false
+}
+// Compares, and starts again with nothing.
+fn is(l: *Log, want: *const u8, what: *const u8) {
+    let ok = l.len == str_len(want) && mem_cmp_bytes(&l.data[0],want,l.len) == 0
+    if !ok { io_print("  got: "); let _ = io_write_all(1,&l.data[0],l.len); io_println(""); io_print("  not: "); io_println(want) }
+    test_expect(ok,what)
+    l.len = 0
+}
+
+// ---- The window ----
+fn name(v: u64) -> i64 {
+    for i in 0..8 { if names[i] == v { return i+1 }; if names[i] == 0 { names[i] = v; return i+1 } }
+    return -1
+}
+fn on_stage(to: *void, s: ev.Stage) { word(&told,"stage"); num(&told,s as i64); done(&told) }
+fn on_page(to: *void, v: u64, what: ev.Change, p: *const ev.Page, s: []const u8) {
+    let words = ["address","title","loading","moves","edits","sound","uses","zoom","background","crashed","typing","full","awake","pointer","link","tooltip","hint","committed","raise","close","may-close","stays"]
+    word(&told,words[what as i64]); num(&told,name(v))
+    if what == ev.Change.Loading { num(&told,p.progress as i64) }
+    if s.len > 0 { put(&told,s); put(&told," "[..]) }
+    done(&told)
+    if closes && what == close_on { closes = false; view.close(&e,v) }
+    if stops && what == close_on { stops = false; engine.stop(&e) }
+}
+fn on_opened(to: *void, o: *const ev.Opened) { word(&told,"opened"); num(&told,name(o.view)); num(&told,name(o.from)); done(&told) }
+fn on_entries(to: *void, v: u64, list: []const ev.Entry) { word(&told,"entries"); num(&told,name(v)); num(&told,list.len); for &x in list { num(&told,x.step as i64); put(&told,x.address) ; put(&told," "[..]) }; done(&told) }
+fn on_history(to: *void, v: u64, s: []const u8) {
+    word(&told,"history"); num(&told,s.len); done(&told)
+    if s.len <= 4096 { mem_copy_bytes(&saved[0],s.ptr,s.len); saved_len = s.len }
+}
+var buffers: [16]u64
+var buffer_count: i64
+fn slot(n: u64) -> i64 { for i in 0..buffer_count { if buffers[i] == n { return i+1 } }; return 0 }
+fn on_buffer(to: *void, v: u64, b: *const ev.Buffer) {
+    if buffer_count < 16 { buffers[buffer_count] = b.number; buffer_count += 1 }
+    word(&told,"buffer"); num(&told,slot(b.number)); num(&told,b.width as i64); num(&told,b.stride as i64); done(&told)
+}
+fn on_gone(to: *void, v: u64, n: u64) { word(&told,"gone"); num(&told,slot(n)); done(&told) }
+fn on_picture(to: *void, v: u64, p: *const ev.Picture) { word(&told,"picture"); num(&told,slot(p.number)); num(&told,p.width as i64); num(&told,p.damage.width as i64); done(&told) }
+fn on_key(to: *void, v: u64, k: *const ev.Key) { word(&told,"key"); num(&told,k.keysym as i64); put(&told,k.text); put(&told," "[..]); done(&told) }
+fn on_wheel(to: *void, v: u64, w: *const ev.Wheel) { word(&told,"wheel"); num(&told,w.down as i64); done(&told) }
+var question: u64
+fn on_question(to: *void, q: *const ev.Question) {
+    question = q.number
+    word(&told,"ask"); num(&told,q.ask as i64); put(&told,q.site); put(&told," "[..]); put(&told,q.text); put(&told," "[..])
+    for &i in q.items { num(&told,i.id) }
+    if q.again { word(&told,"again") }
+    done(&told)
+}
+var again: u64
+fn on_question_gone(to: *void, n: u64) {
+    if again != 0 { let v = again; again = 0; view.close(&e,v); engine.stop(&e) }
+    word(&told,"ask-gone")
+    if n == question { word(&told,"it") }
+    done(&told)
+}
+
+// ---- The Hub ----
+// The first number after the view tells which picture, answer or request is meant.
+fn on_call(to: *void, number: i32, rd: *wire.Reader) {
+    word(&sent,to_hub.name_of(number))
+    if number == to_hub.INITIALIZE_ANSWER-1 || number == to_hub.CREATE_VIEW_ANSWER-1 { done(&sent); return }
+    num(&sent,wire.get[u64](rd) as i64)
+    if rd.data.len >= 20 { num(&sent,wire.get[i32](rd) as i64) }
+    done(&sent)
+}
+fn number_of(what: *const u8) -> i32 {
+    for i in 1..1000 { if str_equal(from_hub.name_of(i as i32),what) { return i as i32 } }
+    test_expect(false,what)
+    return 0
+}
+// Begins a message of the Hub about a view.
+fn say(what: *const u8, id: u64) -> *wire.Writer {
+    let w = &fake.out
+    wire.begin(w,from_hub.SIDE,number_of(what))
+    wire.put(w,id)
+    return w
+}
+fn end() { test_expect(wire.end(&fake.out),"a message of the Hub") }
+fn reply(number: i32) -> *wire.Writer { wire.begin(&fake.out,to_hub.SIDE,number); return &fake.out }
+fn pump() { for i in 0..4 { engine.round(&e); link.flush(&fake); while link.receive(&fake) {} } }
+fn simple(what: *const u8, id: u64) { say(what,id); end() }
+fn state(id: u64, where: *const u8, title: *const u8, loading: bool) {
+    let s = t.ViewState { url:t.URL { text:where[..str_len(where)] },displayed_url:t.URL { text:where[..str_len(where)] },title:title[..str_len(title)],is_loading:loading,zoom_level:1.0 }
+    t.write_ViewState(say("view_state_changed",id),&s)
+    end()
+}
+fn created(id: u64) {
+    let w = reply(to_hub.CREATE_VIEW_ANSWER)
+    wire.put(w,id)
+    let s = t.ViewState { zoom_level:1.0,page_mute_state:t.MuteState.Unmuted }
+    t.write_ViewState(w,&s)
+    end()
+}
+fn files() -> i64 { var n: i64; for i in 0..1024 { if @syscall(72,i,1) >= 0 { n += 1 } }; return n }
+fn start() {
+    names = names_none()
+    buffer_count = 0
+    sent.len = 0
+    told.len = 0
+    fake = link.Link { late:on_call }
+    var theirs: i64
+    var other: i64
+    test_expect(link.open(&e.h.link,&theirs) && link.open(&fake,&other),"a pair of sockets")
+    os_close(other); os_close(fake.socket)
+    fake.socket = theirs
+    @syscall(72,theirs,4,0x800)
+    let on = ev.Events { stage:on_stage,page:on_page,opened:on_opened,entries:on_entries,history:on_history,buffer:on_buffer,buffer_gone:on_gone,picture:on_picture,unused_key:on_key,unused_wheel:on_wheel,question:on_question,question_gone:on_question_gone }
+    let s = hub.Setup { dark:false }
+    var colours: [hub.ROLES]u32
+    test_expect(hub.set_theme(&e.h,&colours[0]),"the colours")
+    engine.begin(&e,&s,&on)
+    let i = t.InitialState { scripting_enabled:true }
+    t.write_InitialState(reply(to_hub.INITIALIZE_ANSWER),&i)
+    end()
+}
+fn names_none() -> [8]u64 { var a: [8]u64; return a }
+fn stop() { engine.stop(&e); link.close(&fake) }
+fn open() -> u64 { let o = view.Open { width:100,height:50,scale:1.0 }; return view.open(&e,&o) }
+// An engine with one view that the Hub calls 7.
+fn one() -> u64 {
+    start()
+    let v = open()
+    name(v)
+    created(7)
+    pump()
+    sent.len = 0
+    told.len = 0
+    return v
+}
+
+// Calls before the first answer wait and keep their order.
+fn early() {
+    let before = files()
+    start()
+    let v = open()
+    name(v)
+    test_expect(v != 0 && view.load(&e,v,"https://a.example/x"[..]),"a view at once")
+    view.act(&e,v,view.Act.Back)
+    // Large ones travel in shared memory, which cannot be changed any more.
+    let large = heap_alloc(100000)
+    mem_set_bytes(large,'a',100000)
+    mem_copy_bytes(large,"data:,",6)
+    test_expect(view.load(&e,v,(large as *const u8)[0..100000]),"a long address")
+    heap_free(large)
+    view.entries(&e,v,-1)
+    pump()
+    is(&sent,"initialize; update_settings 1 60; ui_did_start 0; create_view; ","nothing goes to a view without a number")
+    sent.len = 0
+    created(7)
+    pump()
+    is(&sent,"view_set_presents_from_cpu_memory 7; view_set_viewport 7 100; view_set_system_visibility_state 7; view_set_current_tab_of_window 7; view_load 7 4865; view_traverse_the_history_by_delta 7 -1; view_load 7 25600001; view_session_history_traversal_items 7 -1; ","then all, with the right number")
+    told.len = 0
+    let w = reply(to_hub.VIEW_SESSION_HISTORY_TRAVERSAL_ITEMS_ANSWER)
+    wire.put(w,1u32); wire.put(w,3i32); wire.put_text(w,"https://b.example/"[..]); wire.put_bool(w,false)
+    end()
+    pump()
+    is(&told,"entries 1 1 3 https://b.example/; ","an answer finds its view")
+    stop()
+    test_expect(files() == before,"no file stays open")
+}
+// Closed before it was there, and answers without a question.
+fn closed() {
+    start()
+    let v = open()
+    view.close(&e,v)
+    pump()
+    sent.len = 0
+    created(7)
+    pump()
+    is(&sent,"destroy_view 7; ","the engine's view ends")
+    test_expect(!view.load(&e,v,"https://a.example/"[..]),"calls for it do nothing")
+    created(8)
+    pump()
+    test_expect(engine.fd(&e) == -1 && engine.trouble(&e) != null,"a repeated answer ends the connection")
+    stop()
+}
+// State becomes changes, and pages cannot fake the address.
+fn states() {
+    one()
+    state(7,"https://a.example/","Hello",true)
+    wire.put_bool(say("view_top_level_navigation_commit",7),true); end()
+    pump()
+    test_expect(holds(&told,"address 1 https://a.example/; title 1 Hello; loading 1 10; "),"address, title and loading")
+    told.len = 0
+    state(7,"https://a.example/","Hi\xe2\x80\xae there",false)
+    pump()
+    is(&told,"title 1 Hi there; loading 1 100; ","only what is new, without the letter that turns the direction")
+    state(99,"https://b.example/","Nobody",true)
+    simple("view_close",99)
+    pump()
+    is(&told,"","an unknown view")
+    stop()
+}
+fn store(id: i32, page: u64, file: i64, width: i32) -> t.SharedImage {
+    return t.SharedImage { bitmap:wire.some(t.Pixels { file:file,size:t.IntSize { width:width,height:10 },format:t.BitmapFormat.BGRx8888 }) }
+}
+fn set(ids: []const i32, file: i64, width: i32) {
+    let w = say("view_install_backing_stores",7)
+    wire.put(w,3u64)
+    wire.put(w,ids.len as u32)
+    for id in ids { wire.put(w,id) }
+    wire.put(w,ids.len as u32)
+    for id in ids { let s = store(id,3,file,width); t.write_SharedImage(w,&s) }
+    end()
+}
+fn present(id: i32, width: i32) {
+    let w = say("view_present_backing_store",7)
+    wire.put(w,3u64); wire.put(w,id); wire.put(w,width); wire.put(w,10i32); wire.put(w,1.0)
+    end()
+    let a = say("view_accept_presented_backing_store",7)
+    wire.put(a,id); wire.put(a,-5i32); wire.put(a,0i32); wire.put(a,1000i32); wire.put(a,10i32)
+    end()
+}
+fn memory(size: i64, seals: i64) -> i64 {
+    let p = heap_alloc(size)
+    mem_set_bytes(p,0,size)
+    let f = wire.sealed("picture",(p as *const u8)[0..size],seals)
+    heap_free(p)
+    return f
+}
+// Pictures go back exactly when nobody needs them.
+fn ownership() {
+    let before = files()
+    let v = one()
+    let good = memory(20*10*4,wire.BUFFER_SEALS)
+    set([1i32,2,3][..],good,20)
+    pump()
+    is(&told,"buffer 1 20 80; buffer 2 20 80; buffer 3 20 80; ","a set")
+    present(2,16)
+    pump()
+    is(&told,"picture 2 16 16; ","a smaller picture, with the damage cut to it")
+    is(&sent,"release_backing_store 3 1; ","the first of a set counts as shown")
+    present(3,20)
+    pump()
+    is(&sent,"","the window still reads the old one")
+    pictures.free(&e,v,buffers[1])
+    pictures.free(&e,v,buffers[1])
+    pictures.free(&e,v,12345)
+    pump()
+    is(&sent,"release_backing_store 3 2; ","given back once")
+    // The newest one is needed until the next.
+    pictures.free(&e,v,buffers[2])
+    pump()
+    is(&sent,"","in front")
+    told.len = 0
+    // Unknown ones go straight back, or the page would freeze.
+    present(9,20)
+    present(1,21)
+    pump()
+    is(&sent,"release_backing_store 3 9; release_backing_store 3 1; ","unknown or too large")
+    is(&told,"","the window hears nothing of it")
+    // The next set, while a picture of the old one is on the screen.
+    set([1i32,2][..],good,20)
+    pump()
+    is(&told,"gone 3; gone 2; gone 1; buffer 4 20 80; buffer 5 20 80; ","a new set")
+    is(&sent,"","nothing of the old set goes back")
+    os_close(good)
+    stop()
+    test_expect(files() == before,"no file stays open")
+}
+// Memory that lies about its size is refused.
+fn lies() {
+    one()
+    let short = memory(100,wire.BUFFER_SEALS)
+    let loose = memory(800,4) // May still shrink
+    set([1i32,2][..],short,20)
+    pump()
+    is(&sent,"release_backing_store 3 1; ","too short")
+    present(2,20)
+    pump()
+    is(&sent,"release_backing_store 3 2; ","its pictures go back")
+    set([1i32,2][..],loose,20)
+    set([1i32,1][..],loose,20)
+    set([1i32][..],loose,2000000000)
+    pump()
+    is(&sent,"release_backing_store 3 1; release_backing_store 3 1; release_backing_store 3 1; ","shrinking, twice the same, huge")
+    is(&told,"","the window saw none")
+    os_close(short); os_close(loose)
+    stop()
+}
+fn dialog(what: *const u8, s: *const u8) { wire.put_wide(say(what,7),s[..str_len(s)]); end() }
+fn with_key(what: *const u8, key: u64) { wire.put(say(what,7),key) }
+// Questions are answered once, and with no when the page goes.
+fn asking() {
+    let v = one()
+    state(7,"https://a.example/x","",false)
+    dialog("view_request_confirm","Sure?")
+    pump()
+    test_expect(holds(&told,"ask 1 https://a.example Sure?; "),"it says who asks")
+    let yes = ev.Answer { yes:true }
+    test_expect(questions.answer(&e,question,&yes) && !questions.answer(&e,question,&yes) && !questions.answer(&e,0,&yes),"one answer")
+    pump()
+    is(&sent,"view_confirm_closed 7; ","sent once")
+    told.len = 0
+    dialog("view_request_alert","one")
+    dialog("view_request_alert","two")
+    with_key("view_request_before_unload",5); wire.put_text(&fake.out,""[..]); end()
+    pump()
+    is(&told,"ask 0 https://a.example one; ask 14 https://a.example ; ","an open one is not asked twice")
+    // Another page: only what has a number is answered, the rest could hit the new page.
+    wire.put_bool(say("view_top_level_navigation_commit",7),true); end()
+    pump()
+    is(&sent,"view_answer 7 5; ","no")
+    is(&told,"ask-gone it; ask-gone; committed 1; ","and the window knows")
+    test_expect(!questions.answer(&e,question,&yes),"too late")
+    dialog("view_request_alert","three")
+    pump()
+    told.len = 0
+    view.close(&e,v)
+    pump()
+    is(&sent,"view_alert_closed 7; destroy_view 7; ","closing says no first")
+    dialog("view_request_confirm","ghost")
+    pump()
+    is(&sent,"view_confirm_closed 7; ","nobody could see this one")
+    stop()
+}
+fn list(key: u64, ids: []const u32) {
+    with_key("view_request_select_dropdown",key)
+    let w = &fake.out
+    for i in 0..4 { wire.put(w,1i32) }
+    wire.put(w,12.0 as f32)
+    wire.put(w,ids.len as u32)
+    for id in ids { let s = t.SelectItem { option:t.SelectItemOption { id:id,label:"x"[..] } }; t.write_SelectItem(w,&s) }
+    end()
+}
+// A choice list may change while it is open.
+fn choices() {
+    one()
+    list(4,[1u32,2][..])
+    pump()
+    let first = question
+    list(4,[1u32,2,3][..])
+    pump()
+    test_expect(first == question,"it stays the same question")
+    is(&told,"ask 10   1 2; ask 10   1 2 3 again; ","with other lines")
+    simple("view_close_select_dropdown",7)
+    pump()
+    is(&told,"ask-gone it; ","taken back")
+    is(&sent,"","which needs no answer")
+    // More questions than we keep: the last ones get a no at once.
+    for i in 0..questions.MOST+1 { list(100+i as u64,[1u32][..]) }
+    pump()
+    is(&sent,"view_select_dropdown_closed 7 164; ","a full table")
+    stop()
+}
+fn move(v: u64, m: ev.Mouse) { input.mouse(&e,v,&m) }
+fn unused(key: bool, id: u64) {
+    if key {
+        with_key("view_finish_handling_key_event",id)
+        let k = t.KeyEvent { repeat:false }
+        t.write_KeyEvent(&fake.out,&k)
+    }
+    else {
+        with_key("view_finish_handling_mouse_event",id)
+        let m = t.MouseEvent { click_count:1 }
+        t.write_MouseEvent(&fake.out,&m)
+        wire.put(&fake.out,t.EventResult.Accepted as i32)
+    }
+    end()
+}
+// Input: moves are merged, unused keys and wheels come back once.
+fn inputs() {
+    let v = one()
+    move(v,ev.Mouse { x:1 })
+    move(v,ev.Mouse { x:2 })
+    test_expect(engine.wants_write(&e),"a move waits")
+    move(v,ev.Mouse { press:ev.Press.Down,button:1,x:2 })
+    move(v,ev.Mouse { press:ev.Press.Down,button:7,x:2 })
+    let k = ev.Key { keysym:'a',code:38,text:"a"[..] }
+    let step = ev.Wheel { down:1.0 }
+    input.key(&e,v,&k)
+    input.wheel(&e,v,&step)
+    pump()
+    is(&sent,"view_enqueue_mouse_event 7 1; view_enqueue_mouse_event 7 2; view_enqueue_key_event 7 3; view_enqueue_mouse_event 7 4; ","one move, one press, no unknown button")
+    unused(true,3)
+    unused(true,3)
+    unused(false,4)
+    unused(true,4000000000000)
+    pump()
+    is(&told,"key 97 a; wheel 1; ","each once")
+    test_expect(input.code('!') == t.KeyCode.Key_ExclamationPoint && input.code('q') == t.KeyCode.Key_Q && input.code(0xFFC9) == t.KeyCode.Key_F12 && input.code(0xFFD0) == t.KeyCode.Key_F19 && input.code(0x6c1) == t.KeyCode.Key_Invalid,"key names")
+    test_expect(input.place(10) == t.KeyCode.Key_1 && input.place(24) == t.KeyCode.Key_Q && input.place(38) == t.KeyCode.Key_A && input.place(49) == t.KeyCode.Key_Backtick && input.place(51) == t.KeyCode.Key_Backslash && input.place(61) == t.KeyCode.Key_Slash && input.place(36) == t.KeyCode.Key_Invalid && input.place(-5) == t.KeyCode.Key_Invalid,"key places")
+    stop()
+}
+// History bytes: ours come back, damaged ones never reach the engine.
+fn histories() {
+    let v = one()
+    view.save(&e,v)
+    let w = reply(to_hub.VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER)
+    // No pages, no steps, at 0, no files
+    wire.put_bool(w,true); wire.put(w,0u32); wire.put(w,0u32); wire.put(w,0u64); wire.put(w,0u32)
+    end()
+    pump()
+    is(&told,"history 28; ","a mark and the bytes")
+    sent.len = 0
+    test_expect(view.restore(&e,v,saved[..saved_len]),"restored")
+    pump()
+    is(&sent,"view_restore_session_history_from_snapshot 7 0; ","sent")
+    saved[20] ^= 1
+    test_expect(!view.restore(&e,v,saved[..saved_len]) && !view.restore(&e,v,saved[..5]),"one changed bit, or cut off")
+    stop()
+}
+// A page may be closed, and the engine stopped, inside an event.
+fn inside() {
+    one()
+    closes = true
+    close_on = ev.Change.Address
+    state(7,"https://a.example/","Hello",true)
+    simple("view_close",7)
+    pump()
+    is(&told,"address 1 https://a.example/; ","nothing after the close")
+    is(&sent,"destroy_view 7; ","one end")
+    stop()
+    one()
+    stops = true
+    state(7,"https://b.example/","Hello",true)
+    simple("view_close",7)
+    pump()
+    is(&told,"address 1 https://b.example/; ","nothing after the stop")
+    test_expect(engine.fd(&e) == -1 && e.stage == ev.Stage.Off,"stopped at the end of the round")
+    link.close(&fake)
+    // Closing a view ends its question, which is an event too, outside a round.
+    again = one()
+    dialog("view_request_alert","one")
+    pump()
+    view.close(&e,again)
+    test_expect(e.stage != ev.Stage.Off && engine.wants_write(&e),"the stop waits")
+    engine.round(&e)
+    test_expect(e.stage == ev.Stage.Off,"for the next round")
+    link.close(&fake)
+}
+// New tabs, windows and reports.
+fn tabs() {
+    let v = one()
+    var tabs = [v,0u64]
+    let report = windows.Window { key:5,views:tabs[..] }
+    windows.report(&e,&report)
+    let w = open()
+    tabs[1] = w
+    windows.report(&e,&report)
+    pump()
+    sent.len = 0
+    created(8)
+    pump()
+    test_expect(holds(&sent,"window_did_report 5"),"the report goes again when a view of it is there")
+    told.len = 0
+    let n = say("view_open_new_view",7)
+    wire.put(n,9u64)
+    let s = t.ViewState { zoom_level:1.0 }
+    t.write_ViewState(n,&s)
+    wire.put(n,0i32)
+    let h = t.WebViewHints { popup:false }
+    t.write_WebViewHints(n,&h)
+    end()
+    pump()
+    test_expect(holds(&told,"opened 3 1; "),"a new view with its opener")
+    stop()
+}
+// Every message with nothing but zeros in it, for a view that is there and for one that is not.
+fn zeros() {
+    var body: [600]u8
+    var heard: i64
+    for id in [7u8,0,99] {
+        for number in 1..400 {
+            one()
+            body[0] = id
+            for size in 0..600 {
+                var room: wire.Room
+                var none: []i64
+                var rd = wire.Reader { data:((&body[0]) as *const u8)[0..size],files:none,room:&room }
+                let end = from_hub.deliver(&rd,&e.h.link.out,number as i32,&e.h.link.heard,(&e) as *void)
+                wire.room_free(&room)
+                if end == from_hub.Outcome.Done { heard += 1 }
+                if end != from_hub.Outcome.Damaged { break }
+            }
+            pump()
+            stop()
+        }
+    }
+    test_expect(heard > 200,"most of them say something with zeros")
+}
+fn ready(s: *const u8, want: *const u8) -> bool {
+    var room: wire.Room
+    defer wire.room_free(&room)
+    let r = address.typed(&room,s[..str_len(s)],"https://find.example/?q=%s"[..])
+    var got: Log
+    num(&got,r.way as i64)
+    put(&got,r.text)
+    if got.len == str_len(want) && mem_cmp_bytes(&got.data[0],want,got.len) == 0 { return true }
+    io_print("  "); io_print(s); io_print(" became "); let _ = io_write_all(1,&got.data[0],got.len); io_println("")
+    return false
+}
+// What is typed.
+fn typing() {
+    test_expect(ready("example.com","1 https://example.com"),"a name")
+    test_expect(ready(" example.com:8080/a b?c#d ","1 https://example.com:8080/a%20b?c#d"),"a port and a space")
+    test_expect(ready("localhost:3000","1 http://localhost:3000"),"this computer")
+    test_expect(ready("127.0.0.1/x","1 http://127.0.0.1/x"),"a number")
+    test_expect(ready("/tmp/a.html","1 file:///tmp/a.html"),"a file")
+    test_expect(ready("two words","1 https://find.example/?q=two%20words"),"words")
+    test_expect(ready("3.14","1 https://find.example/?q=3.14"),"a number that is no address")
+    test_expect(ready("javascript:alert(1)","1 https://find.example/?q=javascript%3Aalert%281%29"),"no program")
+    // The engine would end over these, so they are not sent as addresses.
+    test_expect(ready("http://1.2.3.999/","2 <meta http-equiv=refresh content=\"0;url='http://1.2.3.999/'\">"),"a bad number")
+    test_expect(ready("http://xn--a/\"'&","2 <meta http-equiv=refresh content=\"0;url='http://xn--a/%22%27&amp;'\">"),"a bad name")
+    test_expect(ready("http://a:99999/","2 <meta http-equiv=refresh content=\"0;url='http://a:99999/'\">"),"a bad port")
+    test_expect(ready("m\xc3\xbcnchen.de","2 <meta http-equiv=refresh content=\"0;url='https://m%C3%BCnchen.de'\">"),"other letters")
+    test_expect(ready("   ","0 "),"nothing")
+}
+fn main() -> i64 {
+    early()
+    closed()
+    states()
+    ownership()
+    lies()
+    asking()
+    choices()
+    inputs()
+    histories()
+    inside()
+    tabs()
+    typing()
+    zeros()
+    return test_finish()
+}
+

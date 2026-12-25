@@ -1,0 +1,158 @@
+// What the engine tells the window: plain values, and one table of functions that hear them.
+// A list of functions and not a queue: nothing has to be copied or counted, and text, lists,
+// pixels and files are valid only during the call. A function that is null is not called.
+// Every function may call the engine again, also `close` and `stop`.
+
+// What changed in `Page`. Some changes come with a text of their own.
+enum Change {
+    Address, Title, // text: the new one
+    Loading, Moves, Edits, Sound, Uses, Zoom, Background, Crashed, Typing, FullScreen, Awake,
+    Pointer,
+    Link, Tooltip, Hint, // text: the address below the pointer, the tooltip, what is wrong in a form (at `spot`). Empty when it ends
+    Committed, // Another page is there. Its questions and menus are gone
+    Raise, // The page wants to be in front
+    Close, // The page closes itself
+    MayClose, Stays, // The end of `Act.AskClose`
+}
+// Open: http and the like, which anybody on the way can read. Broken: the certificate is wrong.
+enum Safety { Local, Safe, Open, Broken }
+enum Pointer {
+    Arrow, Hidden, Cross, Text, Horizontal, Vertical, Falling, Rising, Column, Row, Hand, Help, OpenHand, Drag,
+    Copy, Alias, Move, Wait, Progress, Forbidden, ZoomIn, ZoomOut,
+}
+struct Rect { x: i32, y: i32, width: i32, height: i32 }
+struct Page {
+    safety: Safety,
+    // The engine tells three steps and no share: 10 asked, 60 the page begins, 100 done.
+    loading: bool, progress: i32,
+    back: bool, forward: bool, undo: bool, redo: bool, source: bool,
+    sound: bool, muted: bool, camera: bool, microphone: bool, place: bool,
+    zoom: f64, background: u32, pointer: Pointer, private: bool,
+    // A page that crashed shows it. Loading again helps.
+    crashed: bool,
+    // A text field has the keyboard, a secret one, and where its caret is.
+    typing: bool, secret: bool, caret: Rect,
+    full: bool, awake: bool, spot: Rect,
+}
+// Premultiplied blue, green, red, alpha. No pixels: no icon.
+struct Image { width: i32, height: i32, pixels: *const u32 }
+
+// ---- Pictures ----
+struct Plane { file: i64, offset: u32, stride: u32 }
+// Memory for pictures. Map or duplicate the file during the call. `card` only after `Setup.card`.
+struct Buffer {
+    number: u64, width: i32, height: i32, stride: i32, file: i64, see_through: bool,
+    card: bool, format: u32, layout: u64, planes: [4]Plane, plane_count: i64,
+}
+// The picture is at the top left of the buffer, which may be larger.
+struct Picture { number: u64, width: i32, height: i32, scale: f64, damage: Rect }
+
+// ---- Input ----
+// `state` is the mask of X11 before the event, `x` and `y` are pixels of the page.
+enum Press { Move, Down, Up, Leave, Cancel }
+struct Mouse { press: Press, x: i32, y: i32, screen_x: i32, screen_y: i32, button: i32, clicks: i32, state: u32 }
+// Steps to the right and down. Fine: from a touchpad, any part of a step.
+enum Glide { None, Going, Coasting, Ended }
+struct Wheel { x: i32, y: i32, screen_x: i32, screen_y: i32, right: f64, down: f64, fine: bool, glide: Glide, state: u32 }
+// `plain` is the keysym of the same key without Shift and the like, or 0.
+struct Key { up: bool, repeat: bool, keysym: u32, plain: u32, code: i64, state: u32, text: []const u8 }
+
+// ---- Questions ----
+enum Ask {
+    Alert, Confirm, Text, // text: the message, detail: what is in the field already
+    Login, // site: who wants it
+    Camera, Place, Microphone, Notifications,
+    Files, // items: the kinds of files. many: more than one may be chosen
+    Colour, // colour
+    Choice, // items, spot: the field. again: the list of the same question changed
+    Install, Allow, // text: the title, detail: version and other lines, items: heads and lines
+    Program, // text: the address
+    Leave, // What was typed is lost
+    Paste,
+    SaveAs, // text: the name. Answer with a path
+}
+struct Item { id: i64, text: []const u8, head: bool, chosen: bool, off: bool }
+struct Question {
+    number: u64, view: u64, ask: Ask, site: []const u8, text: []const u8, detail: []const u8,
+    items: []const Item, many: bool, again: bool, signed: bool, colour: u32, spot: Rect,
+}
+// All zero is "no". always: do not ask this site again.
+struct Answer { yes: bool, always: bool, text: []const u8, secret: []const u8, choice: i64, colour: u32, files: []const []const u8 }
+
+// ---- The rest ----
+// view: a new tab or window that the page opened. It exists and wants to be shown, or closed.
+// Without a view: open one and load `address`, or give `start` to view.follow, whatever is there.
+struct Opened {
+    view: u64, from: u64, address: []const u8, start: []const u8, window: bool, popup: bool,
+    front: bool, private: bool, width: i32, height: i32,
+}
+struct MenuItem { extension: []const u8, id: u64, parent: u64, text: []const u8, line: bool, off: bool, checked: bool }
+struct Menu {
+    view: u64, x: i32, y: i32, link: []const u8, picture: []const u8, media: []const u8, selected: []const u8,
+    editable: bool, video: bool, playing: bool, muted: bool, looping: bool, controls: bool, can_copy_picture: bool,
+    items: []const MenuItem,
+}
+enum Load { Running, Paused, Done, Cancelled, Failed, Gone }
+// total is -1 when the server does not say it.
+struct Download {
+    number: u64, state: Load, address: []const u8, file: []const u8, error: []const u8, done: i64, total: i64,
+    speed: i64, can_resume: bool, can_retry: bool, private: bool,
+}
+struct Face { view: u64, title: []const u8, badge: []const u8, badge_colour: u32, badge_text: u32, enabled: bool, icon: Image }
+// `face` counts for every tab that is not in `tabs`.
+struct Button { extension: []const u8, name: []const u8, face: Face, tabs: []const Face, pinned: bool, options: bool, private: bool }
+enum Stage { Off, Starting, Ready, InUse, Stuck, Failed, Ended }
+// A small page below a button. It is a view: give it a size and `show` when it has come.
+enum Popup { Open, Size, Show, Close }
+struct Playing {
+    any: bool, title: []const u8, artist: []const u8, album: []const u8, playing: bool, length: f64, at: f64, picture: Image,
+    play: bool, pause: bool, next: bool, previous: bool, seek: bool,
+}
+struct Notice { number: u64, view: u64, title: []const u8, text: []const u8, site: []const u8, silent: bool, stays: bool, icon: Image }
+struct Entry { step: i32, address: []const u8 }
+// What an extension wants from the tabs and windows. Answer each with windows.done.
+enum Wish { Move, Activate, Pin, Unpin, NewWindow, ChangeWindow, CloseWindow }
+struct Place { view: u64, window: u64, index: i64 }
+struct WindowWish {
+    number: u64, wish: Wish, view: u64, window: u64, places: []const Place, addresses: []const []const u8, private: bool,
+    popup: bool, focus: bool, extension: []const u8, bounds: Rect,
+}
+
+struct Events {
+    to: *void,
+    // Ready, or why not. InUse: another window has this profile and was asked to open. After
+    // any other than Ready nothing more comes: call stop.
+    stage: fn(*void, Stage),
+    page: fn(*void, u64, Change, *const Page, []const u8),
+    icon: fn(*void, u64, *const Image),
+    opened: fn(*void, *const Opened),
+    // An address or a new empty page is wanted from outside, as by a second start.
+    wanted: fn(*void, []const []const u8, bool, bool), // addresses, a new window, private
+    found: fn(*void, u64, i64, i64), // which one counted from 1, how many or -1
+    selected: fn(*void, u64, []const u8),
+    entries: fn(*void, u64, []const Entry), // after view.entries, the nearest first
+    history: fn(*void, u64, []const u8), // after view.save
+    visited: fn(*void, u64, []const u8, []const u8, bool), // address, title, and only the title is new
+    buffer: fn(*void, u64, *const Buffer),
+    buffer_gone: fn(*void, u64, u64),
+    picture: fn(*void, u64, *const Picture),
+    unused_key: fn(*void, u64, *const Key),
+    unused_wheel: fn(*void, u64, *const Wheel),
+    question: fn(*void, *const Question),
+    question_gone: fn(*void, u64),
+    menu: fn(*void, *const Menu),
+    download: fn(*void, *const Download),
+    buttons: fn(*void, []const Button),
+    button_menu: fn(*void, u64, []const MenuItem),
+    shortcuts: fn(*void, []const []const u8),
+    popup: fn(*void, u64, u64, Popup, i32, i32), // its view, the tab, width and height
+    window: fn(*void, *const WindowWish),
+    copied: fn(*void, []const u8, bool), // text for the clipboard, or for the selection of X11
+    copied_data: fn(*void, []const u8, []const u8), // type such as image/png, and the bytes
+    paste: fn(*void, u64, bool), // Answer with desktop.clipboard. True: the selection of X11
+    media: fn(*void, *const Playing),
+    notice: fn(*void, *const Notice),
+    notice_gone: fn(*void, u64),
+    message: fn(*void, []const u8, []const u8), // title and text for the user
+    program: fn(*void, []const u8), // Open this address with another program. The user said yes, or clicked a mail link
+}
