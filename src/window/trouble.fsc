@@ -1,0 +1,127 @@
+// When the engine or the browser itself has ended: the bar above the page that says so, and the
+// way back. A page that crashed has its words in own.
+import std.math
+import core.edit as edit
+import core.pages as pages
+import engine.events as ev
+import lopix.access.bridge as at
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.ui.layout
+import lopix.ui.paint
+import lopix.ui.push_button
+import window.browser as browser
+import window.frame as frame
+import window.join as join
+
+const HIGH = 52
+const GAP = 8
+const SYMBOL = 20
+// Two ends within this time have a reason that will come again.
+const SOON_MS = 60000
+
+struct Bar { title: *const u8, text: *const u8, button: *const u8, bad: bool }
+
+fn seat_of(f: *browser.Frame) -> *browser.Seat {
+    let s = browser.space_of(f)
+    if s == null { return null }
+    return join.seat(f.of,s.engine)
+}
+// The engine of this window does not run, and will not without a person.
+fn down(f: *browser.Frame) -> bool {
+    let s = seat_of(f)
+    if s == null || join.runs(s) { return false }
+    match s.stage {
+        ev.Stage.InUse,ev.Stage.Stuck,ev.Stage.Failed,ev.Stage.Ended => { return true }
+        _ => { return false }
+    }
+}
+// No page can be there, because it crashed or its engine did.
+fn gone(f: *browser.Frame) -> bool { return down(f) || (f.placed != null && f.placed.about.crashed) }
+// Called by join when an engine has ended by itself.
+fn count(s: *browser.Seat) {
+    let now = browser.now()
+    s.again = s.ends > 0 && now-s.ended_at < SOON_MS
+    s.ends += 1
+    s.ended_at = now
+}
+fn what(f: *browser.Frame, out: *Bar) -> bool {
+    if down(f) {
+        let s = seat_of(f)
+        *out = Bar { title:"The web engine has stopped",text:"Your tabs are safe and will load again. Downloads that were running need a new start.",button:"Start it again",bad:true }
+        if s.again { out.title = "The web engine has stopped twice within a minute"; out.text = "One of the open pages may be the reason. After this start a page loads only when you choose it."; out.button = "Start without pages" }
+        match s.stage {
+            ev.Stage.Failed => { out.title = "The web engine does not start"; out.text = "It may not be installed completely. Your tabs are safe."; out.button = "Try again" }
+            ev.Stage.Stuck => { out.title = "The web engine is stuck"; out.text = "An earlier one still holds its files. Try again in a moment, or log out and in again."; out.button = "Try again" }
+            ev.Stage.InUse => { out.title = "These tabs are open elsewhere"; out.text = "Another copy of Lopix Web uses this profile."; out.button = "Try again" }
+            _ => {}
+        }
+        return true
+    }
+    if !f.back { return false }
+    let start = &f.of.keep.start
+    *out = Bar { title:"Lopix Web ended unexpectedly",text:"Your spaces and tabs are back. Pages load when you open them." }
+    if !start.load_pages { out.title = "Lopix Web ended unexpectedly twice in a row"; out.text = "Your spaces and tabs are back, and nothing is loaded. Choose a tab to open it." }
+    if start.older { out.text = "The newest list of tabs could not be read. These are the tabs of the time before." }
+    return true
+}
+// Takes its room from the page.
+fn place(f: *browser.Frame, page: *Box) {
+    var s: Bar
+    if page.h < 3*HIGH || !what(f,&s) { return }
+    let w = f.w
+    var box = kit.cut_top(w,page,HIGH)
+    if f.beside { kit.cut_top(w,page,GAP) }
+    kit.drawing(w,box,draw_ground,null)
+    let whole = box
+    kit.cut_start(w,&box,16)
+    kit.cut_end(w,&box,10)
+    var ink = layouts.Ink.Key
+    var icon = icons.Icon.Restart
+    if s.bad { ink = layouts.Ink.Bad; icon = icons.Icon.Warning }
+    var b = kit.cut_start(w,&box,SYMBOL)
+    layouts.mark(w,Box { x:b.x,y:b.y+(HIGH-SYMBOL)/2,w:SYMBOL,h:SYMBOL },layouts.Mark { icon:icon as i64,ink:ink,tone:layouts.Tone.Face })
+    kit.cut_start(w,&box,12)
+    if s.button != null {
+        let main = PushButton { name:s.button,primary:true }
+        b = kit.cut_end(w,&box,kit.button_width(w,main))
+        kit.button(w,frame.Id.Again as i64,Box { x:b.x,y:b.y+(HIGH-32)/2,w:b.w,h:32 },main,null)
+    } else {
+        b = kit.cut_end(w,&box,34)
+        kit.button(w,frame.Id.Told as i64,Box { x:b.x,y:b.y+(HIGH-34)/2,w:34,h:34 },PushButton { name:"Close this message",icon:icons.Icon.Close as i64,plain:true,symbol:true },null)
+    }
+    kit.cut_end(w,&box,12)
+    layouts.mark(w,Box { x:box.x,y:box.y+7,w:box.w,h:19 },layouts.Mark { name:s.title,style:TypeRole.Body,tone:layouts.Tone.Face })
+    layouts.mark(w,Box { x:box.x,y:box.y+27,w:box.w,h:17 },layouts.Mark { name:s.text,style:TypeRole.Auxiliary,ink:layouts.Ink.Sub,tone:layouts.Tone.Face })
+    layouts.speak(w,frame.Id.Trouble as i64,1,at.NativeRole.Alert,layouts.join(w,layouts.join(w,s.title,". "),s.text),whole)
+}
+fn draw_ground(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let t = v.theme
+    edge_fill(c,v.box,v.percent,t.radius,1,wash(t,t.face,Wash.Line),t.face)
+}
+// The button of the bar.
+fn start(f: *browser.Frame) {
+    let s = seat_of(f)
+    if s == null || join.runs(s) { return }
+    let b = f.of
+    if s.again {
+        // An empty tab in front, so that the page that may be the reason stays asleep.
+        for g in b.frames[..b.frame_count] {
+            let t = browser.tab_of(g)
+            if !g.closed && seat_of(g) == s && t != null && t.face.address.len > 0 { let _ = edit.open_tab(&b.m,edit.Open { window:g.window,address:""[..] }) }
+        }
+        // Core gave the shown tabs a new page when the old one was lost. Now only the empty ones get one.
+        pages.engine_lost(&b.m,s.number)
+    }
+    let _ = join.start(b,s.number)
+}
+// Every window that came back says so, until a person closes the message in one of them.
+fn came_back(b: *browser.Browser) {
+    if !b.keep.start.crashed || b.keep.last.tabs.len == 0 { return }
+    for f in b.frames[..b.frame_count] { f.back = true }
+}
+fn told(b: *browser.Browser) { for f in b.frames[..b.frame_count] { f.back = false } }

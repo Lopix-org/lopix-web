@@ -23,6 +23,9 @@ import window.own_pages as own_pages
 import window.top as top
 
 const WIDTH = 268
+// The session keeps nothing outside of these.
+const LEAST = 200
+const MOST = 420
 // Two rows that core does not count. Core stays below 2^53.
 const LINE = 1152921504606846977
 const NEW = 1152921504606846978
@@ -34,9 +37,10 @@ fn place(f: *browser.Frame, box: Box) {
     var room = box
     var name = kit.text(w,words.read(&s.name))
     var icon = s.icon
-    if s.private { name = "Private window"; icon = icons.Icon.EyeOff as i64 }
+    if s.private { name = "Private window"; icon = icons.Icon.Mask as i64 }
     let more = kit_side.title(w,frame.Id.Title as i64,&room,icon,name)
-    kit.button(w,frame.Id.TitleMenu as i64,more,PushButton { name:"More for these tabs",icon:icons.Icon.Dots as i64,plain:true,symbol:true,quiet:true },null)
+    // Nothing in this menu is for a private window.
+    if !s.private { kit.button(w,frame.Id.TitleMenu as i64,more,PushButton { name:"More for these tabs",icon:icons.Icon.Dots as i64,plain:true,symbol:true,quiet:true },null) }
     if s.private { kit.cut_bottom(w,&room,8) } else { spaces(f,s,kit_side.foot(w,&room)) }
     let spec = TabSpec { name:"Tabs",rows:rows_of(f,s),chosen:s.chosen as i64 }
     kit.tab_list(w,frame.Id.Tabs as i64,room,&spec,&f.tabs)
@@ -71,7 +75,7 @@ fn rows_of(f: *browser.Frame, s: *model.Space) -> []const SideRow {
         } else { out[n] = row(f,d as *model.Tab,false); n += 1 }
         d = d.next
     }
-    if !s.private && n < out.len {
+    if lined(s) && n < out.len {
         out[n] = SideRow { kind:TabKind.Line,row:LINE }
         if s.open.count > 0 { out[n].tail = "Clear" }
         n += 1
@@ -81,12 +85,14 @@ fn rows_of(f: *browser.Frame, s: *model.Space) -> []const SideRow {
     while d != null && n < out.len { out[n] = row(f,d as *model.Tab,false); n += 1; d = d.next }
     return out[..n]
 }
+// One tab alone needs no line above it.
+fn lined(s: *const model.Space) -> bool { return !s.private && (s.pinned.count > 0 || s.open.count > 1) }
 fn row(f: *browser.Frame, t: *model.Tab, inside: bool) -> SideRow {
     let b = f.of
     let q = t.face
     var r = SideRow { kind:TabKind.Tab,row:t.node.id as i64,name:kit.text(f.w,top.title_of(t)),inside:inside,
         asleep:q.node.id == 0,busy:q.loading,calls:q.attention,icon:frame.SITE_ICON }
-    if q.address.len == 0 { r.icon = icons.Icon.Plus as i64; r.asleep = false }
+    if q.address.len == 0 { r.icon = icons.Icon.File as i64; r.asleep = false }
     let own = own_pages.of_tab(t)
     if own != own_pages.Kind.None { r.icon = own_pages.of(own).icon as i64; return r }
     r.picture = pictures.find(&b.icons,q.icon)
@@ -112,8 +118,8 @@ fn context(f: *browser.Frame, row: i64) {
 fn move(f: *browser.Frame, to: *const TabMove) {
     let s = browser.space_of(f)
     if s == null || !to.ok { return }
-    // Without a line above it the row stays with the pinned ones. A private window has only open tabs.
-    var p = edit.Place { into:s.node.id,pinned:to.line == 0 && !s.private,before:edit.LAST }
+    // Above the line are the pinned ones. Without a line all are open tabs.
+    var p = edit.Place { into:s.node.id,pinned:to.line == 0 && lined(s),before:edit.LAST }
     if to.folder != 0 { p.into = to.folder as u64 }
     if to.before != 0 && to.before != LINE && to.before != NEW { p.before = to.before as u64 }
     let _ = edit.move(&f.of.m,to.row as u64,p)

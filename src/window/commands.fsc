@@ -164,7 +164,12 @@ fn outside(f: *browser.Frame, act: commands.Do, target: u64) {
 fn reload(f: *browser.Frame, t: *model.Tab, p: *browser.Page) {
     if own_pages.of_tab(t) != own_pages.Kind.None { own_pages.again(f); return }
     if p == null || t == null { return }
-    if t.face.loading { join.act(p,view.Act.Stop) } else { join.act(p,view.Act.Reload) }
+    if t.face.loading { join.act(p,view.Act.Stop) } else {
+        let crashed = p.about.crashed
+        join.act(p,view.Act.Reload)
+        // The keyboard had to leave the page when it was gone.
+        if crashed { frame.to_page(f) }
+    }
 }
 fn bookmark(f: *browser.Frame, t: *model.Tab) {
     let b = f.of
@@ -224,6 +229,7 @@ fn find(f: *browser.Frame) {
     f.found_of = 0
     let _ = edits.edit_select_all(&f.find.edit)
     kit.focus(f.w,frame.Id.Find as i64)
+    kit.refresh(f.w)
     look_for(f)
 }
 fn look_for(f: *browser.Frame) {

@@ -11,6 +11,7 @@ import core.edit as edit
 import core.model as model
 import core.pages as pages
 import core.text as words
+import data.room as room
 import data.bookmarks as bookmarks
 import engine.engine as engine
 import engine.events as ev
@@ -25,9 +26,11 @@ import lopix.ui.paint
 import protocol.from_hub as from_hub
 import protocol.to_hub as to_hub
 import protocol.types as t
+import sandbox
 import window.browser as browser
 import window.commands as own_commands
 import window.frame as frame
+import window.trouble as trouble
 import window.icons as pictures
 import window.join as join
 import window.keep as keep
@@ -225,7 +228,7 @@ fn tabs() {
     browser.settle(b)
     told("","after too many changes nothing opens twice")
 }
-fn trouble() {
+fn page_ends() {
     let w = front().w
     let p = front().placed
     p.about.crashed = true
@@ -237,9 +240,10 @@ fn trouble() {
     trial.click(w,frame.Id.Again,1)
     told("view_reload 1; ","and loads again")
     // A question of a page is answered with no, so nothing waits for ever.
-    trial.key(w,'f',CTRL)
+    // The page has the keyboard and is asked first, so not by the key.
+    own_commands.run(front(),commands.Do.Find,0)
     pump()
-    test_expect(kit.focused(w) == frame.Id.Find,"Ctrl+F")
+    test_expect(kit.focused(w) == frame.Id.Find,"finding has the keyboard")
     trial.key(w,ESCAPE,0)
     pump()
     test_expect(!front().finding,"Escape ends finding")
@@ -267,7 +271,7 @@ fn design() {
     let m = &b.m
     let s = browser.space_of(front())
     let _ = edit.rename(m,s.node.id,"Trail map"[..])
-    let _ = edit.set_space_icon(m,s.node.id,icons.Icon.Leaf as i64)
+    let _ = edit.set_space_icon(m,s.node.id,icons.Icon.Mountain as i64)
     tab(s.node.id,"https://tiles.example/issues/1","Tile cache is slow after sleep",0x6a4fb0,true,0)
     tab(s.node.id,"https://ficshscript.example/manual/functions","Functions – FicshScript manual",0x2f4f7f,true,0)
     let d = edit.new_folder(m,s.node.id,"Planning"[..])
@@ -281,7 +285,7 @@ fn design() {
     let _ = bookmarks.add(&b.bookmarks,trips,0,"Boots"[..],"https://outpost.example/boots"[..],1)
     let first = s.node.id
     let _ = edit.new_space(m,front().window,"Home"[..],frame.HOME_ICON,false)
-    let _ = edit.new_space(m,front().window,"Work"[..],icons.Icon.Files as i64,false)
+    let _ = edit.new_space(m,front().window,"Work"[..],icons.Icon.Briefcase as i64,false)
     let _ = edit.switch_space(m,front().window,first)
     browser.settle(b)
     pump()
@@ -295,6 +299,7 @@ fn design() {
     trial.key(w,ESCAPE,0)
     trial.key(w,'l',CTRL)
     trial.settle(w)
+    test_expect(front().ask.count == 3 && front().list.chosen == 1,"the address shows what can be done with the page")
     picture("web-address")
     trial.type_text(w,"weather"[..])
     pump()
@@ -316,9 +321,24 @@ fn design() {
     kit.refresh(w)
     picture("web-find")
     trial.key(w,ESCAPE,0)
-    trial.key(w,'b',CTRL)
+    // Not Ctrl+B: a page has the keyboard and is asked first.
+    trial.click(w,frame.id_of(commands.Do.Sidebar),1)
     picture("web-page-only")
-    trial.key(w,'b',CTRL)
+    trial.click(w,frame.id_of(commands.Do.Sidebar),1)
+    // Another tab comes by itself while somebody types.
+    let shown = browser.tab_of(front()).node.id
+    act(kit.ActionKind.Press,frame.Id.Address,0)
+    pump()
+    test_expect(front().editing,"the address is open")
+    browser.begin(b)
+    let _ = edit.choose(m,front().window,model.first_tab(&browser.space_of(front()).node).node.id)
+    browser.settle(b)
+    pump()
+    test_expect(!front().editing && browser.tab_of(front()).node.id != shown,"it shows the address of the new tab")
+    browser.begin(b)
+    let _ = edit.choose(m,front().window,shown)
+    browser.settle(b)
+    pump()
     // A second window without a display is made here and not by the kit.
     b.opened = false
     let _ = commands.run(m,commands.Do.NewPrivate,front().window,0)
@@ -342,9 +362,13 @@ fn again() {
     let tabs_before = count()
     let shown = browser.tab_of(front()).node.id
     let spaces = b.m.spaces.count
+    front().side_width = 320
+    kit.refresh(front().w)
+    pump()
     close()
     open()
     pump()
+    test_expect(front().side_width == 320,"the side is as wide as before")
     // All but the empty one.
     test_expect(count() == tabs_before-1 && b.m.spaces.count == spaces,"tabs and spaces come back")
     let now = browser.tab_of(front())
@@ -353,7 +377,51 @@ fn again() {
     told("open 1; view_load 1; ","and only this one loads")
     test_expect(bookmarks.has(&b.bookmarks,"https://hut.example/"[..]) != null,"bookmarks come back")
 }
+// Last, because the played Hub does not come back.
+fn lost() {
+    let w = front().w
+    state(1,"https://northridge.example/trails/upper-path","North Ridge Trails",false,true)
+    pump()
+    frame.to_page(front())
+    room.add(&front().hover,"northridge.example"[..])
+    pump()
+    test_expect(kit.focused(w) == frame.Id.Page,"the page has the keyboard")
+    link.close(&fake)
+    pump()
+    test_expect(!front().editing && front().hover.len == 0,"no list of the address and no link above the message")
+    test_expect(trouble.down(front()) && kit.has(w,frame.Id.Again) && b.pages == null,"an engine that ended says so")
+    picture("web-engine-stopped")
+    // Without a program in its folder it cannot start.
+    trial.click(w,frame.Id.Again,1)
+    pump()
+    test_expect(b.seats[0].stage == ev.Stage.Failed && kit.has(w,frame.Id.Again),"and that it does not start")
+    let s = &b.seats[0]
+    s.stage = ev.Stage.Ended
+    trouble.count(s)
+    test_expect(s.again,"twice within a minute")
+    s.ended_at -= 60001
+    trouble.count(s)
+    test_expect(!s.again,"but not later")
+    s.again = true
+    let tabs_before = count()
+    let reason = browser.tab_of(front())
+    trial.click(w,frame.Id.Again,1)
+    test_expect(count() == tabs_before+1 && browser.tab_of(front()).face.address.len == 0,"then an empty tab is in front")
+    test_expect(reason.face.address.len > 0 && reason.face.node.id == 0,"and the page that may be the reason does not load")
+    s.stage = ev.Stage.Ready
+    // As after a crash of the browser itself.
+    b.keep.start.crashed = true
+    b.keep.start.load_pages = true
+    trouble.came_back(b)
+    kit.refresh(w)
+    picture("web-restored")
+    test_expect(kit.has(w,frame.Id.Told),"the start after a crash says so")
+    trial.click(w,frame.Id.Told,1)
+    pump()
+    test_expect(!kit.has(w,frame.Id.Told),"until somebody closes it")
+}
 fn main(argc: i64, argv: **u8) -> i64 {
+    sandbox.only()
     scale = 100
     var light = false
     if argc > 3 {
@@ -365,9 +433,10 @@ fn main(argc: i64, argv: **u8) -> i64 {
     test_expect(resolve(Appearance { scale:scale,light:light,reduced_motion:true },&style.theme),"theme")
     first_start()
     tabs()
-    trouble()
+    page_ends()
     design()
     again()
+    lost()
     close()
     return test_finish()
 }

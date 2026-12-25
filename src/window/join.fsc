@@ -22,6 +22,7 @@ import window.keep as keep
 import window.menus as menus
 import window.own_pages as own_pages
 import window.page as page
+import window.trouble as trouble
 import window.worker as worker
 
 const NOTHING = "about:blank"
@@ -90,8 +91,9 @@ fn tidy(s: *browser.Seat) {
     engine.stop(s.e)
     drop_pages(s)
     pages.engine_lost(&b.m,s.number)
-    s.ends += 1
-    s.ended_at = browser.now()
+    trouble.count(s)
+    // Nobody could leave the full screen of a page that is gone.
+    for f in b.frames[..b.frame_count] { if f.w != null && trouble.seat_of(f) == s { let _ = kit.full_screen(f.w,false) } }
     browser.watch(b)
     if s.stage == ev.Stage.InUse && s.number == 0 {
         // The other copy was asked to open a window. This one says nothing and writes nothing.
@@ -245,12 +247,19 @@ fn drop(p: *browser.Page) {
 fn load(p: *browser.Page, address: []const u8) -> bool {
     var room: [96]u8
     if p == null || !runs(p.seat) || !view.load(p.seat.e,p.view,own_pages.outside(p.seat.of,address,room[..])) { return false }
+    p.about.crashed = false
     // Only an empty tab says at once where it goes. Elsewhere the old page is still there, and
     // its address must not be another one.
     if p.blank { p.blank = false; let _ = pages.set_address(&p.seat.of.m,p.id,address); if own_pages.named(address) == own_pages.Kind.None { let _ = pages.set_loading(&p.seat.of.m,p.id,true,5) } }
     return true
 }
-fn act(p: *browser.Page, what: view.Act) { if p != null && runs(p.seat) { view.act(p.seat.e,p.view,what); browser.wake(p.seat.of) } }
+fn act(p: *browser.Page, what: view.Act) {
+    if p == null || !runs(p.seat) { return }
+    // The engine tells it only when the page is there again.
+    if what == view.Act.Reload { p.about.crashed = false }
+    view.act(p.seat.e,p.view,what)
+    browser.wake(p.seat.of)
+}
 
 // ---- What the engine tells ----
 
@@ -284,10 +293,11 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
         ev.Change.Moves => { let _ = pages.set_history(m,p.id,about.back,about.forward) }
         ev.Change.Sound => { let _ = pages.set_sound(m,p.id,about.sound) }
         ev.Change.Zoom => { let _ = edit.set_zoom(m,p.tab,(about.zoom*100.0+0.5) as i64) }
-        ev.Change.Crashed => { if about.crashed { let _ = pages.set_crashed(m,p.id) } }
+        ev.Change.Crashed => { if about.crashed { let _ = pages.set_crashed(m,p.id) }; page.heard(p,what) }
         ev.Change.Raise => { let _ = pages.set_attention(m,p.id,true) }
         ev.Change.Committed => { if !p.private { view.save(own.e,p.view) } }
         ev.Change.Close => { let t = model.tab(m,p.tab); if t != null && t.face.node.id == p.id { let _ = edit.close_tab(m,p.tab) } }
+        ev.Change.Link => { page.over_link(p,s) }
         _ => { page.heard(p,what) }
     }
 }
