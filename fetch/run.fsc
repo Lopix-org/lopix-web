@@ -1,0 +1,324 @@
+// The helper itself. `Place` says where it may fetch from: the tests build a program of
+// their own that names a server on this computer, so nothing in the real one can be switched.
+import std.fs
+import std.math
+import std.mem
+import std.os
+import data.room as room
+import fetch.curl as curl
+import store.parcel as parcel
+import store.sha256 as sha256
+
+struct Place { start: *const u8, protocols: *const u8, idle_ms: i64 }
+
+const REDIRECTS = 5
+const CONNECT_MS = 15000
+const PROGRESS_MS = 100
+const PATIENCE_MOST = 1800000
+const OLD_SECONDS = 86400
+
+struct Job {
+    number: i64, easy: *void, address: [parcel.ADDRESS_LIMIT]u8, redirects: i64, end: i64,
+    // An answer collects in `body`, a file goes to the disk at once.
+    save: bool, most: i64, got: i64, body: room.Bytes, sum: sha256.Sum, want: [32]u8,
+    file: i64, name: [64]u8, told: i64, status: i64, stop: parcel.Reason, stopped: bool,
+    // What is left to say when it is over.
+    over: bool, said: i64, last: parcel.Head,
+}
+struct Helper {
+    place: *const Place, socket: i64, folder: i64, folder_name: []const u8, multi: *void,
+    proxy: [1024]u8, proxied: bool, jobs: [parcel.JOBS]Job, count: i64,
+    leaving: bool, gone: bool,
+}
+var h: Helper
+var heard: parcel.Parcel
+
+fn run(argc: i64, argv: **u8, place: *const Place) -> i64 {
+    if argc != 2 { return 2 }
+    h.place = place
+    let folder = argv[1]
+    h.folder_name = folder[..str_len(folder)]
+    h.folder = @syscall(257,-100,folder,0xB0000,0) // openat: DIRECTORY, NOFOLLOW, CLOEXEC
+    if h.folder < 0 || !private(h.folder) { return 3 }
+    // Nothing that we write is for others, and nobody reads our memory.
+    @syscall(95,63) // umask 077
+    @syscall(157,4,0,0,0,0) // PR_SET_DUMPABLE
+    tidy(folder)
+    if curl.curl_global_init(curl.GLOBAL_DEFAULT) != 0 { return 4 }
+    h.multi = curl.curl_multi_init()
+    if h.multi == null { return 4 }
+    var idle_since = os_clock_ns()
+    while !h.gone {
+        while !h.gone && !h.leaving && hear() {}
+        if h.gone { break }
+        work()
+        for &j in h.jobs { if j.over { tell(j) } }
+        if h.count > 0 { idle_since = os_clock_ns(); wait(1000); continue }
+        // From here on the other side cannot send. What it sent before is still done.
+        if h.leaving { break }
+        let left = place.idle_ms-(os_clock_ns()-idle_since)/1000000
+        if left <= 0 { @syscall(48,h.socket,0); while !h.gone && hear() {}; h.gone = false; h.leaving = true; continue }
+        wait(left)
+    }
+    for &j in h.jobs { if j.number != 0 { drop(j) } }
+    return 0
+}
+fn private(folder: i64) -> bool {
+    var st: [36]u32 // struct stat: mode at 24, owner at 28
+    if @syscall(5,folder,&st[0]) != 0 { return false }
+    return (st[6]&63) == 0 && st[7] as i64 == @syscall(107)
+}
+// Files that a crash left behind. A day, because another profile may be using the folder.
+fn tidy(folder: *const u8) {
+    let d = fs_dir_open(folder)
+    if d == null { return }
+    defer fs_dir_close(d)
+    var now: [2]i64
+    @syscall(228,0,&now[0])
+    var e: FsDirEntry
+    while fs_dir_next(d,&e) {
+        if !room.ends(e.name[..e.name_len],".xpi"[..]) { continue }
+        var st: [18]i64 // the time of the last change at 88
+        if @syscall(262,h.folder,&e.name[0],&st[0],0x100) != 0 { continue } // SYMLINK_NOFOLLOW
+        if st[11] < now[0]-OLD_SECONDS { @syscall(263,h.folder,&e.name[0],0) }
+    }
+}
+fn wait(ms: i64) {
+    var w = curl.Wait { fd:h.socket as i32 }
+    // After `leaving` it is always readable.
+    if !h.leaving { w.events = 1 }
+    for &j in h.jobs { if j.over { w.events |= 4 } }
+    var count = 1u32
+    if w.events == 0 { count = 0 }
+    curl.curl_multi_poll(h.multi,&w,count,ms as i32,null)
+}
+
+// ---- Requests ----
+fn hear() -> bool {
+    match parcel.receive(h.socket,&heard) {
+        parcel.Got.Nothing => { return false }
+        parcel.Got.Gone => { h.gone = true; return false }
+        parcel.Got.Parcel => {}
+    }
+    let text = heard.text[..heard.len]
+    match heard.head.word as parcel.Word {
+        parcel.Word.Proxy => { set_proxy(text) }
+        parcel.Word.Cancel => { for &j in h.jobs { if j.number == heard.head.number && j.number != 0 { drop(j) } } }
+        parcel.Word.Get, parcel.Word.Save => { begin(&heard.head,text) }
+        _ => { h.gone = true }
+    }
+    return true
+}
+fn set_proxy(text: []const u8) {
+    h.proxied = false
+    if text.len >= 1024 { return }
+    for c in text { if c <= ' ' || c > '~' { return } }
+    if text.len > 0 {
+        let ways = ["http://","https://","socks5://","socks5h://"]
+        var known = false
+        for w in ways { if room.starts(text,w[..str_len(w)]) { known = true } }
+        if !known { return }
+        mem_copy_bytes(&h.proxy[0],text.ptr,text.len)
+    }
+    h.proxy[text.len] = 0
+    h.proxied = true
+}
+fn begin(q: *const parcel.Head, address: []const u8) {
+    var j: *Job
+    for &o in h.jobs { if o.number == 0 { j = o; break } }
+    // The other side knows how many there may be.
+    if j == null || q.number <= 0 { h.gone = true; return }
+    *j = Job { number:q.number,file:-1,save:q.word == parcel.Word.Save,most:q.a,want:q.sum }
+    h.count += 1
+    j.end = os_clock_ns()+clamp(q.b,1,PATIENCE_MOST)*1000000
+    sha256.begin(&j.sum)
+    var limit = parcel.BODY_LIMIT
+    if j.save { limit = parcel.FILE_LIMIT }
+    if j.most < 1 || j.most > limit { finish(j,parcel.Reason.Large); return }
+    if !h.proxied { finish(j,parcel.Reason.Proxy); return }
+    if !allowed(h.place,address) { finish(j,parcel.Reason.Address); return }
+    if j.save && !open_file(j) { finish(j,parcel.Reason.Disk); return }
+    mem_copy_bytes(&j.address[0],address.ptr,address.len)
+    go(j)
+}
+fn clamp(v: i64, least: i64, most: i64) -> i64 { return max_i64(least,min_i64(v,most)) }
+// The start names the protocol, the whole host and the slash behind it.
+fn allowed(place: *const Place, address: []const u8) -> bool {
+    if address.len >= parcel.ADDRESS_LIMIT { return false }
+    for c in address { if c <= ' ' || c > '~' || c == '\\' { return false } }
+    return room.starts(address,place.start[..str_len(place.start)])
+}
+fn open_file(j: *Job) -> bool {
+    for i in 0..100 {
+        var b: room.Bytes
+        defer room.drop(&b)
+        room.add_number(&b,@syscall(39)); room.add_byte(&b,'-')
+        room.add_number(&b,j.number); room.add_byte(&b,'-')
+        room.add_number(&b,i); room.add(&b,".xpi"[..]); room.add_byte(&b,0)
+        if b.bad || b.len > 64 { return false }
+        mem_copy_bytes(&j.name[0],b.data,b.len)
+        let f = @syscall(257,h.folder,&j.name[0],0xA00C1,0x180) // WRONLY, CREAT, EXCL, NOFOLLOW, CLOEXEC. 0600
+        if f >= 0 { j.file = f; return true }
+        if f != -17 { break }
+    }
+    j.name[0] = 0
+    return false
+}
+
+// ---- Fetching ----
+// Starts, and starts again for each redirect.
+fn go(j: *Job) {
+    let left = (j.end-os_clock_ns())/1000000
+    if left <= 0 { finish(j,parcel.Reason.Time); return }
+    if j.easy == null { j.easy = curl.curl_easy_init() }
+    if j.easy == null { finish(j,parcel.Reason.Network); return }
+    let e = j.easy
+    let write: extern fn(*const u8, i64, i64, *void) -> i64 = arrived
+    var bad = curl.curl_easy_setopt(e,curl.PROTOCOLS_STR,h.place.protocols)
+    bad |= curl.curl_easy_setopt(e,curl.URL,&j.address[0])
+    // An empty text also turns off what the environment says.
+    bad |= curl.curl_easy_setopt(e,curl.PROXY,&h.proxy[0])
+    bad |= curl.curl_easy_setopt(e,curl.NOPROXY,"")
+    bad |= curl.curl_easy_setopt(e,curl.USERAGENT,"LopixWeb")
+    bad |= curl.curl_easy_setopt(e,curl.WRITEFUNCTION,write)
+    bad |= curl.curl_easy_setopt(e,curl.WRITEDATA,j as *void)
+    bad |= curl.curl_easy_setopt(e,curl.NOSIGNAL,1)
+    bad |= curl.curl_easy_setopt(e,curl.TIMEOUT_MS,left)
+    bad |= curl.curl_easy_setopt(e,curl.CONNECTTIMEOUT_MS,CONNECT_MS)
+    bad |= curl.curl_easy_setopt(e,curl.LOW_SPEED_LIMIT,100)
+    bad |= curl.curl_easy_setopt(e,curl.LOW_SPEED_TIME,30)
+    // The size of a file is that of its bytes on the way. Answers may be packed: we count them unpacked.
+    if !j.save { bad |= curl.curl_easy_setopt(e,curl.ACCEPT_ENCODING,"gzip") }
+    if bad != 0 || curl.curl_multi_add_handle(h.multi,e) != 0 { finish(j,parcel.Reason.Network) }
+}
+// Called by libcurl. Any other number than `count` ends the transfer.
+fn arrived(data: *const u8, one: i64, count: i64, to: *void) -> i64 {
+    let j = to as *Job
+    var status: i64
+    curl.curl_easy_getinfo(j.easy,curl.RESPONSE_CODE,&status)
+    // The text of an error or a redirect is of no use.
+    if status != 200 { return count }
+    if count > j.most-j.got { return halt(j,parcel.Reason.Large) }
+    j.got += count
+    if !j.save {
+        room.add(&j.body,data[0..count])
+        if j.body.bad { return halt(j,parcel.Reason.Large) }
+        return count
+    }
+    sha256.add(&j.sum,data[0..count])
+    var at: i64
+    while at < count {
+        let n = @syscall(1,j.file,data+at,count-at)
+        if n == -4 { continue }
+        if n <= 0 { return halt(j,parcel.Reason.Disk) }
+        at += n
+    }
+    let now = os_clock_ns()
+    if now-j.told > PROGRESS_MS*1000000 {
+        j.told = now
+        let p = parcel.Head { word:parcel.Word.Progress,number:j.number,a:j.got,b:j.most }
+        // Nobody misses one that does not fit.
+        let _ = parcel.send(h.socket,&p,""[..])
+    }
+    return count
+}
+fn halt(j: *Job, why: parcel.Reason) -> i64 { j.stop = why; j.stopped = true; return -1 }
+fn work() {
+    var running: i32
+    curl.curl_multi_perform(h.multi,&running)
+    loop {
+        let m = curl.curl_multi_info_read(h.multi,&running)
+        if m == null { break }
+        if m.kind != curl.DONE { continue }
+        let result = m.result
+        for &j in h.jobs { if j.number != 0 && j.easy == m.easy { ended(j,result); break } }
+    }
+}
+fn ended(j: *Job, result: i32) {
+    curl.curl_multi_remove_handle(h.multi,j.easy)
+    curl.curl_easy_getinfo(j.easy,curl.RESPONSE_CODE,&j.status)
+    if j.stopped { finish(j,j.stop); return }
+    if result == curl.TIMED_OUT { finish(j,parcel.Reason.Time); return }
+    if result != 0 { finish(j,parcel.Reason.Network); return }
+    if j.status >= 300 && j.status < 400 {
+        var to: *const u8
+        curl.curl_easy_getinfo(j.easy,curl.REDIRECT_URL,&to)
+        j.redirects += 1
+        if to == null || j.redirects > REDIRECTS { finish(j,parcel.Reason.Refused); return }
+        let size = str_len(to)
+        if !allowed(h.place,to[..size]) { finish(j,parcel.Reason.Address); return }
+        mem_copy_bytes(&j.address[0],to,size)
+        j.address[size] = 0
+        go(j)
+        return
+    }
+    if j.status == 429 || j.status == 503 {
+        curl.curl_easy_getinfo(j.easy,curl.RETRY_AFTER,&j.last.c)
+        finish(j,parcel.Reason.Busy)
+        return
+    }
+    if j.status != 200 { finish(j,parcel.Reason.Refused); return }
+    if j.save {
+        let sum = sha256.end(&j.sum)
+        if j.got != j.most || !sha256.same(&sum[0],&j.want[0]) { finish(j,parcel.Reason.Wrong); return }
+        let closed = @syscall(3,j.file) == 0
+        j.file = -1
+        if !closed { finish(j,parcel.Reason.Disk); return }
+    }
+    j.last = parcel.Head { word:parcel.Word.Done,a:max_age(j) }
+    j.over = true
+}
+fn max_age(j: *Job) -> i64 {
+    var c: *curl.Header
+    if curl.curl_easy_header(j.easy,"cache-control",0,curl.HEADER,-1,&c) != 0 || c == null { return 0 }
+    let v = c.value[..str_len(c.value)]
+    let at = room.find(v,"max-age="[..])
+    if at < 0 { return 0 }
+    var n = at+8
+    while n < v.len && v[n] >= '0' && v[n] <= '9' { n += 1 }
+    return max_i64(0,room.number(v[at+8..n]))
+}
+fn finish(j: *Job, why: parcel.Reason) {
+    j.last = parcel.Head { word:parcel.Word.Failed,a:why,b:j.status,c:j.last.c }
+    j.over = true
+    j.body.len = 0
+    remove_file(j)
+}
+fn remove_file(j: *Job) {
+    if j.file >= 0 { @syscall(3,j.file) }
+    j.file = -1
+    if j.name[0] != 0 { @syscall(263,h.folder,&j.name[0],0) }
+    j.name[0] = 0
+}
+// As much of the answer as the socket takes.
+fn tell(j: *Job) {
+    let body = room.all(&j.body)
+    while j.said < body.len {
+        let n = min_i64(parcel.TEXT,body.len-j.said)
+        let d = parcel.Head { word:parcel.Word.Data,number:j.number }
+        if !sent(&d,body[j.said..j.said+n]) { return }
+        j.said += n
+    }
+    var b: room.Bytes
+    defer room.drop(&b)
+    if j.save && j.last.word == parcel.Word.Done {
+        room.add(&b,h.folder_name); room.add_byte(&b,'/'); room.add(&b,j.name[..str_len(&j.name[0])])
+    }
+    j.last.number = j.number
+    if !sent(&j.last,room.all(&b)) { return }
+    // The file belongs to the other side now.
+    j.name[0] = 0
+    drop(j)
+}
+fn sent(p: *const parcel.Head, text: []const u8) -> bool {
+    let s = parcel.send(h.socket,p,text)
+    if s == parcel.Sent.Gone { h.gone = true }
+    return s == parcel.Sent.Yes
+}
+fn drop(j: *Job) {
+    if j.easy != null { curl.curl_multi_remove_handle(h.multi,j.easy); curl.curl_easy_cleanup(j.easy) }
+    remove_file(j)
+    room.drop(&j.body)
+    *j = Job { number:0,file:-1 }
+    h.count -= 1
+}

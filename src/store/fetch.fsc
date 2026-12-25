@@ -1,0 +1,242 @@
+// The helper program lopix-web-fetch: started when something is wanted, and it ends by itself.
+// Nothing here waits, except `stop`. Watch `fd` and call `round` when it can be read, also
+// for writing while `waits` says so. Both change with every round.
+import std.mem
+import std.os
+import std.process
+import data.room as room
+import store.parcel as parcel
+
+// More would not start at once in the helper, so they wait here.
+const ASKS = 64
+const ROUND = 256
+const PROXY_LIMIT = 1024
+
+enum What { Progress, Body, File, Failed }
+// `body` lives until the function returns. The file at `path` belongs to whoever hears of it.
+struct Event {
+    what: What, number: i64, got: i64, total: i64, body: []const u8, path: []const u8,
+    reason: parcel.Reason, status: i64,
+    seconds: i64, // how long the answer may be kept, or how long the server wants us to wait
+}
+struct Ask {
+    number: i64, sent: bool, mute: bool, tries: i64, head: parcel.Head,
+    address: [parcel.ADDRESS_LIMIT]u8, size: i64, most: i64, body: room.Bytes,
+}
+// Zero, then the first five.
+struct Fetch {
+    program: *const u8, folder: *const u8, // private, there already
+    trace: bool, heard: fn(*void, *const Event), to: *void,
+    proxy: [PROXY_LIMIT]u8, proxy_size: i64, proxy_bad: bool, proxy_sent: bool,
+    socket: i64, process: *Process, last: *Process,
+    asks: [ASKS]Ask, next: i64, running: i64, full: bool, deaf: bool,
+    parcel: parcel.Parcel,
+}
+
+// "" for none. Forms: http, https, socks5, socks5h. With anything else every request fails:
+// going around a proxy would show what it hides.
+fn set_proxy(f: *Fetch, address: []const u8) {
+    f.proxy_sent = false
+    f.proxy_bad = address.len >= PROXY_LIMIT
+    f.proxy_size = 0
+    if f.proxy_bad || address.len == 0 { return }
+    mem_copy_bytes(&f.proxy[0],address.ptr,address.len)
+    f.proxy_size = address.len
+}
+// An answer in memory. The number, or 0 when too much is asked for already.
+fn get(f: *Fetch, address: []const u8, most: i64, patience_ms: i64) -> i64 {
+    let h = parcel.Head { word:parcel.Word.Get,a:most,b:patience_ms }
+    return ask(f,&h,address)
+}
+// A file with exactly this size and checksum.
+fn save(f: *Fetch, address: []const u8, size: i64, sum: *const u8, patience_ms: i64) -> i64 {
+    var h = parcel.Head { word:parcel.Word.Save,a:size,b:patience_ms }
+    mem_copy_bytes(&h.sum[0],sum,32)
+    return ask(f,&h,address)
+}
+fn ask(f: *Fetch, h: *const parcel.Head, address: []const u8) -> i64 {
+    if address.len < 1 || address.len >= parcel.ADDRESS_LIMIT { return 0 }
+    for &a in f.asks {
+        if a.number != 0 { continue }
+        f.next += 1
+        *a = Ask { number:f.next,head:*h,size:address.len,most:h.a }
+        a.head.number = f.next
+        mem_copy_bytes(&a.address[0],address.ptr,address.len)
+        let number = a.number
+        push(f)
+        return number
+    }
+    return 0
+}
+// No event comes for it any more.
+fn cancel(f: *Fetch, number: i64) {
+    for &a in f.asks {
+        if number == 0 || a.number != number { continue }
+        if a.sent {
+            let h = parcel.Head { word:parcel.Word.Cancel,number:number }
+            // It goes on when the helper cannot be told, and nobody hears of it.
+            if parcel.send(f.socket,&h,""[..]) != parcel.Sent.Yes { a.mute = true; continue }
+        }
+        clear(f,a)
+    }
+    // Room for one that waited.
+    push(f)
+}
+fn clear(f: *Fetch, a: *Ask) {
+    if a.sent { f.running -= 1 }
+    room.drop(&a.body)
+    a.number = 0
+    a.sent = false
+    a.mute = false
+}
+// 0 while no helper runs.
+fn fd(f: *const Fetch) -> i64 { return f.socket }
+fn waits(f: *const Fetch) -> bool { return f.full && f.socket > 0 }
+
+// ---- The program ----
+fn start(f: *Fetch) -> bool {
+    var pair: [2]i32
+    if @syscall(53,1,0x80005,0,&pair[0]) < 0 { return false } // AF_UNIX, SEQPACKET and CLOEXEC
+    let argv = [f.program,f.folder]
+    // Without the environment: it holds proxies, folders and names of the user.
+    var how = ProcOpts { clear_env:true,stdin_mode:PROC_STDIO_FD,stdin_fd:pair[1] as i64,stdout_mode:PROC_STDIO_NULL }
+    if !f.trace { how.stderr_mode = PROC_STDIO_NULL }
+    f.process = proc_spawn(argv[..],&how)
+    os_close(pair[1] as i64)
+    if f.process == null { os_close(pair[0] as i64); return false }
+    f.socket = pair[0] as i64
+    f.proxy_sent = false
+    f.deaf = false
+    f.full = false
+    return true
+}
+// After its end. One that still closes itself is asked again later, and killed when the next one ends too.
+fn let_go(f: *Fetch) {
+    if f.socket > 0 { os_close(f.socket) }
+    f.socket = 0
+    f.full = false
+    if f.last != null { proc_kill(f.last); end(f.last) }
+    f.last = f.process
+    f.process = null
+    reap(f)
+}
+fn reap(f: *Fetch) {
+    var s: ProcStatus
+    if f.last != null && proc_try_wait(f.last,&s) != 0 { proc_close(f.last); f.last = null }
+}
+fn end(@release_res("process") p: *Process) { var s: ProcStatus; let _ = proc_wait(p,&s); proc_close(p) }
+// Forgets every request without an event. Waits up to half a second, so that the helper can delete unfinished files.
+fn stop(f: *Fetch) {
+    for &a in f.asks { if a.number != 0 { clear(f,a) } }
+    if f.socket > 0 { let_go(f) }
+    for i in 0..100 { reap(f); if f.last == null { return }; os_sleep_ms(5) }
+    proc_kill(f.last)
+    end(f.last)
+    f.last = null
+}
+
+// ---- Out ----
+fn push(f: *Fetch) {
+    f.full = false
+    for &a in f.asks {
+        if a.number == 0 || a.sent || f.running == parcel.JOBS || f.full || f.deaf { continue }
+        // A failure is told by the next round, so that `get` never calls back.
+        if f.proxy_bad || (f.socket == 0 && (a.tries == 2 || !start(f))) { a.tries = 3; continue }
+        if !f.proxy_sent {
+            let p = parcel.Head { word:parcel.Word.Proxy }
+            f.proxy_sent = said(f,&p,f.proxy[..f.proxy_size])
+            if !f.proxy_sent { a.tries += 1; continue }
+        }
+        a.tries += 1
+        if said(f,&a.head,a.address[..a.size]) { a.sent = true; f.running += 1 }
+        else if f.full { a.tries -= 1 }
+    }
+}
+fn said(f: *Fetch, h: *const parcel.Head, text: []const u8) -> bool {
+    let s = parcel.send(f.socket,h,text)
+    if s == parcel.Sent.Full { f.full = true }
+    // It is about to end, after what it was asked before. The next one gets this.
+    if s == parcel.Sent.Gone { f.deaf = true }
+    return s == parcel.Sent.Yes
+}
+
+// ---- In ----
+// True when more waits: come back at once. Also after `get` and `save` it is worth a call,
+// because only this tells that the helper could not be started.
+fn round(f: *Fetch) -> bool {
+    reap(f)
+    var more = f.socket > 0
+    for i in 0..ROUND {
+        if f.socket == 0 { more = false; break }
+        let got = parcel.receive(f.socket,&f.parcel)
+        if got == parcel.Got.Nothing { more = false; break }
+        if got == parcel.Got.Gone { gone(f); more = false; break }
+        one(f)
+    }
+    push(f)
+    for &a in f.asks {
+        if a.number == 0 || a.sent || a.tries < 3 { continue }
+        if f.proxy_bad { fail(f,a,parcel.Reason.Proxy) } else { fail(f,a,parcel.Reason.Missing) }
+    }
+    return more
+}
+fn fail(f: *Fetch, a: *Ask, why: parcel.Reason) {
+    let e = Event { what:What.Failed,number:a.number,reason:why }
+    let quiet = a.mute
+    clear(f,a)
+    if !quiet { f.heard(f.to,&e) }
+}
+fn gone(f: *Fetch) {
+    let_go(f)
+    f.deaf = false
+    // A function that hears of it may ask anew. That is not sent yet.
+    for &a in f.asks { if a.number != 0 && a.sent { fail(f,a,parcel.Reason.Gone) } }
+}
+fn one(f: *Fetch) {
+    let h = &f.parcel.head
+    let text = f.parcel.text[..f.parcel.len]
+    var a: *Ask
+    for &o in f.asks { if o.number == h.number && o.sent { a = o; break } }
+    let over = h.word == parcel.Word.Done || h.word == parcel.Word.Failed
+    if a == null || a.mute {
+        // Cancelled while its last parcel was on the way.
+        if h.word == parcel.Word.Done && text.len > 0 { delete(f,text) }
+        if a != null && over { clear(f,a) }
+        return
+    }
+    match h.word as parcel.Word {
+        parcel.Word.Progress => {
+            let e = Event { what:What.Progress,number:h.number,got:h.a,total:h.b }
+            f.heard(f.to,&e)
+        }
+        parcel.Word.Data => {
+            if text.len > a.most-a.body.len { a.body.bad = true }
+            room.add(&a.body,text)
+        }
+        parcel.Word.Done => {
+            if a.body.bad { fail(f,a,parcel.Reason.Large); return }
+            var e = Event { what:What.Body,number:h.number,seconds:h.a,path:text }
+            if a.head.word == parcel.Word.Save { e.what = What.File }
+            // The function may ask for more, so this place is free before.
+            var body = a.body
+            a.body = room.Bytes { len:0 }
+            clear(f,a)
+            e.body = room.all(&body)
+            f.heard(f.to,&e)
+            room.drop(&body)
+        }
+        parcel.Word.Failed => {
+            let e = Event { what:What.Failed,number:h.number,reason:h.a as parcel.Reason,status:h.b,seconds:h.c }
+            clear(f,a)
+            f.heard(f.to,&e)
+        }
+        _ => {}
+    }
+}
+// A file that nobody wants any more.
+fn delete(f: *const Fetch, path: []const u8) {
+    var p: [4097]u8
+    if path.len > 4096 || !room.starts(path,f.folder[..str_len(f.folder)]) { return }
+    mem_copy_bytes(&p[0],path.ptr,path.len)
+    @syscall(87,&p[0]) // unlink
+}
