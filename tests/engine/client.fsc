@@ -19,7 +19,7 @@ struct Memory { number: u64, data: *const u8, size: i64, stride: i64 }
 struct Text { data: [400]u8, len: i64 }
 struct Client {
     e: engine.Engine, view: u64, stage: ev.Stage,
-    page: ev.Page, title: Text, address: Text, loaded: i64, begun: i64, windows: i64, reports: u64, opened: i64, last_opened: u64, may_close: i64, stays: i64,
+    page: ev.Page, title: Text, address: Text, loaded: i64, begun: i64, windows: i64, opened: i64, last_opened: u64, may_close: i64, stays: i64,
     // Pictures of `view`
     memory: [BUFFERS]Memory, shown: ev.Picture, frames: i64, icon: i32, visited: i64,
     found: i64, total: i64, selected: Text, steps: [16]i32, step_count: i64, history: [65536]u8, history_len: i64,
@@ -73,7 +73,7 @@ fn on_opened(to: *void, o: *const ev.Opened) {
         c.last_opened = open_one(c)
         if o.start.len > 0 { view.follow(&c.e,c.last_opened,o.start) } else { view.load(&c.e,c.last_opened,o.address) }
     }
-    tell(c,c.last_opened)
+    tell(c,c.last_opened,false)
 }
 fn on_wanted(to: *void, list: []const []const u8, window: bool, private: bool) { if window { (to as *Client).windows += 1 } }
 fn on_found(to: *void, v: u64, one: i64, total: i64) { let c = to as *Client; c.found = one; c.total = total }
@@ -174,15 +174,14 @@ fn on_window(to: *void, w: *const ev.WindowWish) {
     var v = w.view
     if v == 0 { v = open_one(c); if w.addresses.len > 0 { view.load(&c.e,v,w.addresses[0]) } }
     c.last_opened = v
-    windows.done(&c.e,w.number,""[..],tell(c,v))
+    tell(c,v,true)
+    windows.done(&c.e,w.number,""[..],v)
 }
-// A window with this page. Without a report an extension cannot do anything in a page.
-fn tell(c: *Client, v: u64) -> u64 {
+// A window with this page, called like it. Without a report an extension cannot do anything in a page.
+fn tell(c: *Client, v: u64, focus: bool) {
     let tabs = [v]
-    c.reports += 1
-    let w = windows.Window { key:c.reports,views:tabs[..],focused:true,bounds:ev.Rect { width:WIDTH,height:HEIGHT } }
+    let w = windows.Window { key:v,views:tabs[..],focused:focus,bounds:ev.Rect { width:WIDTH,height:HEIGHT } }
     windows.report(&c.e,&w)
-    return c.reports
 }
 fn on_program(to: *void, s: []const u8) { keep(&(to as *Client).program,s) }
 fn on_message(to: *void, title: []const u8, s: []const u8) {
@@ -220,7 +219,7 @@ fn open_view(c: *Client) -> bool {
     c.frames = 0
     c.view = open_one(c)
     if c.view == 0 { return false }
-    tell(c,c.view)
+    tell(c,c.view,true)
     view.show(&c.e,c.view,true)
     view.focus(&c.e,c.view,true)
     return true
@@ -237,6 +236,7 @@ fn turn(c: *Client, v: u64) {
     // Its pictures so far were given back unseen. Out of sight and in again, it paints a new one.
     view.show(&c.e,v,false)
     view.show(&c.e,v,true)
+    tell(c,v,true)
     view.focus(&c.e,v,true)
 }
 fn load(c: *Client, address: *const u8) {
