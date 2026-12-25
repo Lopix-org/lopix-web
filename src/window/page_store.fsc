@@ -1,14 +1,673 @@
-// The page Extensions.  fills it. What each function is for stands at Own in own_pages.
+// The page "Extensions": Mozilla's store in our look, and what is installed.
+// Everything in the answers is a stranger's text.
+import std.math
+import std.mem
+import data.room as room
+import extensions.shelf as shelf
+import lopix.access.bridge as at
+import lopix.app.image as images
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
-import lopix.draw.canvas
+import lopix.draw.canvas as canvas
+import lopix.draw.icons as icons
+import lopix.draw.text as drawn
+import lopix.theme.index
 import lopix.theme.metrics
+import lopix.theme.roles
+import lopix.ui.cue
+import lopix.ui.fields
+import lopix.ui.layout
+import lopix.ui.paint
+import lopix.ui.push_button
+import lopix.ui.state
+import store.fetch as fetch
+import store.line as line
+import store.parcel as parcel
+import store.queue as queue
+import store.rights as rights
+import store.shop as shop
+import store.tested as tested
+import window.addons as addons
 import window.browser as browser
-import window.own as own
+import window.page_installed as page_installed
+import window.frame as frame
+import window.own_pages as own_pages
 
-fn enter(f: *browser.Frame) -> i64 { return 0 }
-fn place(f: *browser.Frame, box: Box) {
-    kit.drawing(f.w,box,own.draw_ground,null)
-    layouts.mark(f.w,Box { x:box.x+24,y:box.y+20,w:box.w-48,h:32 },layouts.Mark { name:"Extensions",style:TypeRole.Heading,tone:layouts.Tone.Deep })
+const CARDS = 100
+const WIDE = 968
+const CARD_LEAST = 270
+const CARD_HIGH = 170
+const GAP = 12
+const BUTTON = 34
+const SIDE = 290
+// Numbers of the pictures and cards after addons.Id.Picture.
+const ENTRY_ICON = 100
+const SHOT = 101
+const SHOT_SMALL = 102
+const CARD = 200
+const PRIVACY = "Mozilla runs the store. It sees your network address, what you search here, and when Lopix Web looks for updates, which extensions from the store you have."
+
+enum Chip { Recommended, Privacy, Passwords, Appearance, Reading, Video, Installed }
+enum State { Empty, Loading, Good, Offline, Missing }
+struct Store {
+    chip: Chip, detail: bool,
+    words: FieldState, search: shop.Search, searching: bool,
+    state: State, cards: [CARDS]shop.Card, icons: [CARDS]images.ImageState, count: i64, total: i64, page: i64, more: bool, offset: i64,
+    entry_state: State, key: line.Line[256], entry: shop.Details, rights: rights.Lines, entry_icon: images.ImageState, shot: images.ImageState, entry_offset: i64,
+    list_offset: i64,
 }
-fn act(f: *browser.Frame, a: *const kit.Action) {}
+
+// ---- Open and close ----
+
+fn open(f: *browser.Frame) -> *Store {
+    if f.store == null { f.store = heap_alloc_zeroed(sizeof(Store)) as *Store }
+    return f.store
+}
+// The page comes to the screen. The search has the keyboard.
+fn enter(f: *browser.Frame) -> i64 {
+    let first_time = f.store == null
+    let s = open(f)
+    if s == null { return 0 }
+    if first_time || s.state == State.Offline { choose(f,s.chip) }
+    return addons.Id.Search as i64
+}
+fn show(f: *browser.Frame, chip: Chip) {
+    if open(f) == null { return }
+    choose(f,chip)
+    own_pages.show(f,own_pages.Kind.Store)
+}
+fn leave(f: *browser.Frame) {
+    let s = f.store
+    if s == null { return }
+    forget_all(f)
+    clear_cards(s)
+    clear_entry(s)
+    heap_free(s as *u8)
+    f.store = null
+}
+fn forget_all(f: *browser.Frame) { for w in [addons.Want.Page,addons.Want.Entry,addons.Want.Picture] { addons.stop(f.of,f,w) } }
+fn clear_cards(s: *Store) {
+    for i in 0..s.count { kit.close_image(&s.icons[i]) }
+    s.count = 0
+    s.total = 0
+    s.more = false
+}
+fn clear_entry(s: *Store) { kit.close_image(&s.entry_icon); kit.close_image(&s.shot); s.entry_state = State.Empty }
+
+// ---- Asking ----
+
+fn choose(f: *browser.Frame, chip: Chip) {
+    let s = f.store
+    s.chip = chip
+    s.detail = false
+    s.offset = 0
+    s.searching = false
+    frame.put(&s.words,""[..])
+    let _ = shop.typed(&s.search,""[..],browser.now())
+    if chip == Chip.Installed { return }
+    first(f)
+}
+// The first page of the group or search, in place of what is there.
+fn first(f: *browser.Frame) {
+    let s = f.store
+    addons.stop(f.of,f,addons.Want.Page)
+    addons.stop(f.of,f,addons.Want.Picture)
+    clear_cards(s)
+    s.offset = 0
+    ask(f,1)
+}
+fn ask(f: *browser.Frame, page: i64) {
+    let s = f.store
+    let a = &f.of.addons
+    var to: shop.Address
+    var good = false
+    if s.searching { good = shop.search(&to,line.show(&s.search.words),page,addons.user(a)) }
+    else { good = shop.group(&to,s.chip as i64 as shop.Group,page,addons.user(a)) }
+    s.state = State.Loading
+    s.page = page
+    let kept = shop.kept(&a.kept,line.show(&to),browser.now())
+    if good && kept.len > 0 { page_came(f,kept); return }
+    if !good || !a.on || !addons.get(a,addons.Want.Page,0,page,f,&to,shop.ANSWER_LIMIT) { s.state = State.Offline }
+}
+fn page_came(f: *browser.Frame, body: []const u8) {
+    let s = f.store
+    var found: shop.Found
+    let from = s.count
+    if !shop.read_list(s.cards[from..min_i64(CARDS,from+shop.PAGE)],body,addons.user(&f.of.addons),&found) { s.state = State.Offline; return }
+    s.state = State.Good
+    s.count = from+found.count
+    s.total = found.total
+    s.more = found.more && s.count+shop.PAGE <= CARDS
+    // What we have tried ourselves stands first, in the order of the store.
+    var place = from
+    for i in from..s.count {
+        if label_of(&s.cards[i]) != shop.Label.Works { continue }
+        let c = s.cards[i]
+        for k in place..i rev { s.cards[k+1] = s.cards[k] }
+        s.cards[place] = c
+        place += 1
+    }
+    for i in from..s.count { s.icons[i] = images.ImageState {}; want_picture(f,i,line.show(&s.cards[i].icon)) }
+}
+fn want_picture(f: *browser.Frame, place: i64, address: []const u8) {
+    var to: shop.Address
+    if address.len > 0 && line.set(&to,address) { let _ = addons.get(&f.of.addons,addons.Want.Picture,0,place,f,&to,addons.PICTURE_LIMIT) }
+}
+fn open_entry(f: *browser.Frame, key: []const u8) {
+    let s = f.store
+    if !line.set(&s.key,key) { return }
+    addons.stop(f.of,f,addons.Want.Entry)
+    clear_entry(s)
+    s.detail = true
+    // What had the keyboard is gone. Otherwise it would open the address field.
+    if f.w != null { kit.focus(f.w,addons.Id.Back as i64) }
+    s.entry_offset = 0
+    s.entry_state = State.Loading
+    let a = &f.of.addons
+    var to: shop.Address
+    let good = shop.details(&to,key,addons.user(a))
+    let kept = shop.kept(&a.kept,line.show(&to),browser.now())
+    if good && kept.len > 0 { entry_came(f,kept); return }
+    if !good || !a.on || !addons.get(a,addons.Want.Entry,0,0,f,&to,shop.ANSWER_LIMIT) { s.entry_state = State.Offline }
+}
+fn entry_came(f: *browser.Frame, body: []const u8) {
+    let s = f.store
+    s.entry_state = State.Offline
+    if !shop.read_details(&s.entry,body,addons.user(&f.of.addons)) { return }
+    s.entry_state = State.Good
+    var all: [shop.PERMISSIONS][]const u8
+    let n = s.entry.permission_count
+    for i in 0..n { all[i] = line.show(&s.entry.permissions[i]) }
+    rights.read(&s.rights,all[..n])
+    s.rights.more += s.entry.permissions_all-n
+    want_picture(f,ENTRY_ICON,line.show(&s.entry.card.icon))
+    if s.entry.picture_count > 0 { want_picture(f,SHOT,line.show(&s.entry.pictures[0].address)) }
+}
+// What the helper has brought for this window.
+fn came(f: *browser.Frame, want: addons.Want, place: i64, good: bool, e: *const fetch.Event) {
+    if f == null || f.store == null { return }
+    let s = f.store
+    match want {
+        addons.Want.Page => { if good { page_came(f,e.body) } else { s.state = State.Offline } }
+        addons.Want.Entry => {
+            if good { entry_came(f,e.body) } else { s.entry_state = State.Offline; if e.status == 404 || e.status == 401 { s.entry_state = State.Missing } }
+        }
+        addons.Want.Picture => {
+            // Decoded by a process of the kit without rights.
+            if good && place < s.count { kit.show_image_bytes(&s.icons[place],e.body) }
+            if good && place == ENTRY_ICON { kit.show_image_bytes(&s.entry_icon,e.body) }
+            // Too large, perhaps. The store has a small one as well.
+            if !good && place == SHOT && s.entry_state == State.Good && s.entry.picture_count > 0 && e.reason == parcel.Reason.Large { want_picture(f,SHOT_SMALL,line.show(&s.entry.pictures[0].small)) }
+            if good && (place == SHOT || place == SHOT_SMALL) { kit.show_image_bytes(&s.shot,e.body) }
+        }
+        _ => {}
+    }
+    keep_focus(f)
+    browser.refresh(f.of)
+}
+// The page without the store has no field, and a lost keyboard would open the address.
+fn keep_focus(f: *browser.Frame) {
+    let s = f.store
+    if f.w == null || own_pages.shown(f) != own_pages.Kind.Store { return }
+    let lost = (s.detail && s.entry_state == State.Offline) || (!s.detail && s.chip != Chip.Installed && s.state == State.Offline && s.count == 0)
+    let at_field = kit.focused(f.w) == addons.Id.Search || kit.focused(f.w) == addons.Id.Back
+    if lost && at_field { kit.focus(f.w,addons.Id.Retry as i64) }
+}
+
+// ---- What a person does ----
+
+fn typed(f: *browser.Frame) {
+    let s = f.store
+    if s == null { return }
+    let text = frame.field_text(&s.words)
+    let _ = shop.typed(&s.search,text,browser.now())
+    if s.search.waiting { let _ = kit.after(f.w,addons.Id.Search as i64,shop.PAUSE_MS) }
+    else if s.searching { s.searching = false; if s.chip != Chip.Installed { first(f) } }
+}
+fn paused(f: *browser.Frame, at_once: bool) {
+    let s = f.store
+    if s == null { return }
+    if at_once && s.search.waiting { s.search.due = 0 }
+    if !shop.due(&s.search,browser.now()) { return }
+    s.searching = true
+    s.detail = false
+    first(f)
+}
+fn press(f: *browser.Frame, id: i64, row: i64) {
+    let s = f.store
+    if s == null { return }
+    match id {
+        addons.Id.Chip => { choose(f,max_i64(0,min_i64(6,row-1)) as Chip) }
+        addons.Id.Add => { if row >= 1 && row <= s.count { addons.add(f.of,line.show(&s.cards[row-1].id),line.show(&s.cards[row-1].name)) } }
+        addons.Id.AddThis => { if s.entry_state == State.Good { addons.add(f.of,line.show(&s.entry.card.id),line.show(&s.entry.card.name)) } }
+        addons.Id.More => { if s.state != State.Loading { ask(f,s.page+1) } }
+        addons.Id.Back => { s.detail = false; addons.stop(f.of,f,addons.Want.Entry); clear_entry(s); kit.focus(f.w,addons.Id.Search as i64) }
+        addons.Id.Retry => { if s.detail { var key = s.key; open_entry(f,line.show(&key)) } else { first(f); kit.focus(f.w,addons.Id.Search as i64) } }
+        _ => {}
+    }
+}
+fn card_input(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
+    let k = e.data as *const Pressed
+    let f = k.frame
+    let up = e.kind == kit.AreaKind.Up && e.button == 1 && e.x >= 0 && e.y >= 0 && e.x < k.wide && e.y < k.high
+    let key = e.kind == kit.AreaKind.Key && (e.sym == 0xff0d || e.sym == 0xff8d) || (e.kind == kit.AreaKind.Text && e.text.len == 1 && e.text[0] == ' ')
+    if e.kind == kit.AreaKind.Down { return true }
+    if (!up && !key) || f.store == null || k.row >= f.store.count { return false }
+    open_entry(f,line.show(&f.store.cards[k.row].id))
+    kit.refresh(w)
+    return true
+}
+
+// ---- Drawing ----
+
+struct Pressed { frame: *browser.Frame, row: i64, wide: i64, high: i64 }
+enum Colour { Main, Sub, Key, Good, Warning, Bad }
+struct Word { text: *const u8, icon: icons.Icon, colour: Colour, style: i64, big: bool, most: i64, middle: bool }
+fn ink_of(t: *const Theme, c: Colour) -> u32 {
+    match c {
+        Colour.Main => { return t.ink }
+        Colour.Sub => { return t.sub }
+        Colour.Key => { return t.key }
+        Colour.Good => { return t.ok }
+        Colour.Warning => { return t.warning }
+        Colour.Bad => { return t.error }
+    }
+}
+// Text on the ground of the page or of a card, with a small picture before it.
+fn write(w: *kit.Window, box: Box, x: Word) {
+    let d = kit.take[Word](w)
+    *d = x
+    kit.drawing(w,box,draw_word,d as *void)
+}
+fn draw_word(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let d = v.data as *const Word
+    let t = v.theme
+    let ink = readable_ink(t.panel,ink_of(t,d.colour))
+    var b = v.box
+    if d.icon != icons.Icon.Missing {
+        let i = leading_part(w.view,b,0,b.y+(b.h-16)/2,16,16).logical
+        icons.paint_icon(c,d.icon as i64,icons.measure_icon(i.x,i.y,16,v.percent),ink,w.view.rtl)
+        b = leading_part(w.view,b,21,b.y,b.w-21,b.h).logical
+    }
+    if d.text == null || b.w < 1 { return }
+    var o = drawn.TextOptions { width:b.w,rtl:w.view.rtl,wrap:d.most > 1,most:d.most }
+    if d.middle { o.align = drawn.TextAlign.Center }
+    var style = text_style(t,d.style)
+    // The name of a page, as in the pictures. The kit has no role of this size.
+    if d.big { style.size += 9; style.weight = 700 }
+    if d.most > 1 { drawn.paint_text(c,b,b.x,b.y+drawn.measure_text(c,d.text,style,o).baseline,d.text,style,o,ink) }
+    else { drawn.paint_text_centered(c,b,b.x,d.text,style,o,ink) }
+}
+fn part(w: *kit.Window, b: Box, start: i64, y: i64, wide: i64, high: i64) -> Box { return leading_part(w.view,b,start,b.y+y,wide,high).logical }
+struct Edge { hot: bool, ring: bool }
+fn draw_card(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let t = v.theme
+    var ground = t.panel
+    let k = v.data as *const Pressed
+    if k != null && same_key(w.state.hover,kit.key(addons.Id.Picture as i64+CARD+k.row,1)) { ground = wash(t,ground,Wash.Hover) }
+    edge_fill(c,v.box,v.percent,t.radius+2,1,wash(t,ground,Wash.Line),ground)
+    if v.focused && focus_shown() { focus_outline(c,t,v.box,t.radius+2,t.deep) }
+}
+fn draw_ground(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) { canvas.fill(c,v.box,0,v.theme.deep) }
+fn draw_nothing_there(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let t = v.theme
+    let ground = wash(t,t.face,Wash.Tint)
+    canvas.fill(c,v.box,8,ground)
+    let n = v.box.w*3/5
+    icons.paint_icon(c,addons.PUZZLE as i64,icons.measure_icon(v.box.x+(v.box.w-n)/2,v.box.y+(v.box.h-n)/2,n,v.percent),indicator_ink(ground,t.key),false)
+}
+// The store's picture, or a sign that there is none.
+fn picture(w: *kit.Window, box: Box, s: *const images.ImageState) {
+    if s == null || !kit.image_info(s).there || s.whole.memory == null { kit.drawing(w,box,draw_nothing_there,null); return }
+    kit.drawing(w,box,draw_dots,s as *void)
+}
+// The kit decodes only what has a place. This one is covered by what is drawn after it, because
+// an area has a ground of its own, which would be seen in the corners of a picture.
+fn decode(w: *kit.Window, id: i64, box: Box, s: *images.ImageState) {
+    if s.source == 0 && !kit.image_info(s).there { return }
+    let spec = kit.ImageSpec { name:"Picture",preview:true }
+    kit.image_area(w,addons.Id.Picture as i64+id,box,&spec,s)
+}
+fn draw_dots(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let s = v.data as *const images.ImageState
+    let l = s.whole.levels[0]
+    let dots = Dots { dots:(s.whole.memory as *const u32)+l.at,wide:l.wide,high:l.high }
+    // Whole, and in the middle: a picture is rarely as wide as its place.
+    var b = v.box
+    if l.wide*v.box.h > l.high*v.box.w { b.h = v.box.w*l.high/max_i64(1,l.wide) } else { b.w = v.box.h*l.wide/max_i64(1,l.high) }
+    b.x += (v.box.w-b.w)/2
+    b.y += (v.box.h-b.h)/2
+    paint_dots(c,dots,b,1.0)
+}
+
+fn label_of(c: *const shop.Card) -> shop.Label { return shop.label(c,tested.of(line.show(&c.id)),tested.FIREFOX[..]) }
+fn label(w: *kit.Window, box: Box, l: shop.Label) {
+    match l {
+        shop.Label.Works => { write(w,box,Word { text:"Works",style:TypeRole.Auxiliary,icon:icons.Icon.Check,colour:Colour.Good }) }
+        shop.Label.NotTested => { write(w,box,Word { text:"Not tested",style:TypeRole.Auxiliary,colour:Colour.Sub }) }
+        shop.Label.MayNotWork => { write(w,box,Word { text:"May not work",style:TypeRole.Auxiliary,icon:icons.Icon.Warning,colour:Colour.Warning }) }
+        shop.Label.DoesNotWork => { write(w,box,Word { text:"Does not work",style:TypeRole.Auxiliary,icon:icons.Icon.Close,colour:Colour.Bad }) }
+    }
+}
+fn label_wide(w: *kit.Window, l: shop.Label) -> i64 {
+    match l {
+        shop.Label.Works => { return 21+layouts.measure(w,"Works",TypeRole.Auxiliary,200).w }
+        shop.Label.NotTested => { return layouts.measure(w,"Not tested",TypeRole.Auxiliary,200).w }
+        shop.Label.MayNotWork => { return 21+layouts.measure(w,"May not work",TypeRole.Auxiliary,200).w }
+        shop.Label.DoesNotWork => { return 21+layouts.measure(w,"Does not work",TypeRole.Auxiliary,200).w }
+    }
+}
+// "4.8", with one digit behind the point.
+fn stars(w: *kit.Window, hundredths: i64) -> *const u8 {
+    var b: [8]u8
+    let n = (hundredths+5)/10
+    b[0] = ('0' as i64+n/10) as u8; b[1] = '.'; b[2] = ('0' as i64+n%10) as u8
+    return kit.text(w,b[..3])
+}
+// "840,000"
+fn grouped(w: *kit.Window, value: i64) -> *const u8 {
+    var plain: [20]u8
+    var out: [32]u8
+    let n = frame.digits(&plain[0],value)
+    var k: i64
+    for i in 0..n { if i > 0 && (n-i)%3 == 0 { out[k] = ','; k += 1 }; out[k] = plain[i]; k += 1 }
+    return kit.text(w,out[..k])
+}
+// The button for one extension: what it says and why it cannot be pressed.
+struct Way { name: *const u8, plain: bool, reason: *const u8, none: bool, there: bool }
+fn way(b: *browser.Browser, c: *const shop.Card, long: bool) -> Way {
+    var x = Way { name:"Add" }
+    if long { x.name = "Add to Lopix Web" }
+    let i = addons.item_of(b,line.show(&c.id),line.show(&c.slug))
+    if i != null {
+        x.reason = "It is on its way"
+        x.plain = true
+        x.name = "Waits"
+        match i.stage {
+            queue.Stage.Details,queue.Stage.Fetching => { x.name = "Loading" }
+            queue.Stage.Reading,queue.Stage.Offered => { x.name = "Checking" }
+            queue.Stage.Asking,queue.Stage.Settling => { x.name = "Adding" }
+            _ => {}
+        }
+        return x
+    }
+    if addons.installed(b,line.show(&c.id)) { return Way { name:"Added",plain:true,reason:"It is installed",there:true } }
+    if label_of(c) == shop.Label.DoesNotWork { return Way { name:"Add",none:true } }
+    return x
+}
+
+// ---- The page ----
+
+fn place(f: *browser.Frame, box: Box) {
+    let w = f.w
+    let s = f.store
+    kit.drawing(w,box,draw_ground,null)
+    if s == null { return }
+    if s.detail { entry(f,box); return }
+    if s.chip != Chip.Installed && s.state == State.Offline && s.count == 0 { offline(f,box); return }
+    let wide = min_i64(WIDE,box.w-48)
+    if wide < 200 { return }
+    let columns = max_i64(1,min_i64(3,(wide+GAP)/(CARD_LEAST+GAP)))
+    var high = 34+34+16+40+16+chips(f,Box { w:wide },false)+18
+    if s.chip == Chip.Installed && !s.searching { high += page_installed.high(f,wide) }
+    else { high += 30+(s.count+columns-1)/columns*(CARD_HIGH+GAP)+16+70; if s.more || s.state == State.Loading { high += 50 } }
+    let r = kit.begin_scroll(w,addons.Id.Scroll as i64,box,"Extensions",high,&s.offset)
+    let all = Box { x:box.x+(box.w-wide)/2,y:r.y,w:wide,h:r.h }
+    var y = 34
+    let head = part(w,all,0,y,wide,34)
+    write(w,head,Word { text:"Extensions",big:true })
+    layouts.speak(w,addons.Id.Words as i64,100,at.NativeRole.Heading,"Extensions",head)
+    let file = PushButton { name:"Install from file…",plain:true,icon:icons.Icon.OpenFolder as i64 }
+    let file_wide = kit.button_width(w,file)
+    kit.button(w,addons.Id.FileButton as i64,part(w,all,wide-file_wide,y,file_wide,BUTTON),file,null)
+    y += 50
+    kit.field_as(w,part(w,all,0,y,wide,40),FieldSpec { key:kit.key(addons.Id.Search as i64,1),name:"Search extensions",placeholder:"Search the Firefox extension store",icon:icons.Icon.Search as i64 },&s.words)
+    y += 56
+    y += chips(f,part(w,all,0,y,wide,32),true)+18
+    if s.chip == Chip.Installed && !s.searching { page_installed.place(f,part(w,all,0,y,wide,high-y)) }
+    else { grid(f,all,y,columns) }
+    kit.end_scroll(w)
+}
+// Several lines when the window is small. The height.
+fn chips(f: *browser.Frame, box: Box, put: bool) -> i64 {
+    let w = f.w
+    let s = f.store
+    let names = ["Recommended","Privacy","Passwords","Appearance","Reading","Video","Installed"]
+    var x: i64
+    var y: i64
+    for i, name in names {
+        let on = s.chip as i64 == i && !s.searching
+        let b = PushButton { name:name,on:on,plain:true }
+        let wide = kit.button_width(w,b)
+        if x > 0 && x+wide > box.w { x = 0; y += 40 }
+        if put { kit.place_button(w,kit.key(addons.Id.Chip as i64,i+1),part(w,box,x,y,wide,32),b,null) }
+        x += wide+8
+    }
+    return y+32
+}
+fn heading(f: *browser.Frame) -> *const u8 {
+    let s = f.store
+    let w = f.w
+    if s.count == 0 && s.state == State.Loading { return "Looking in the store…" }
+    if s.searching {
+        if s.count == 0 { return "Nothing found" }
+        return layouts.join(w,grouped(w,s.total)," found, tested with Lopix Web first")
+    }
+    let names = ["Recommended, tested with Lopix Web first","Privacy and security, tested first","Passwords, tested first","Appearance, tested first","News and reading, tested first","Photos, music and video, tested first",""]
+    return names[s.chip as i64]
+}
+fn grid(f: *browser.Frame, all: Box, from: i64, columns: i64) {
+    let w = f.w
+    let s = f.store
+    var y = from
+    let title = part(w,all,0,y,all.w,20)
+    write(w,title,Word { text:heading(f),style:TypeRole.Emphasis })
+    layouts.speak(w,addons.Id.Words as i64,101,at.NativeRole.Heading,heading(f),title)
+    y += 30
+    let wide = (all.w-(columns-1)*GAP)/columns
+    for i in 0..s.count { card(f,i,part(w,all,i%columns*(all.w+GAP)/columns,y+i/columns*(CARD_HIGH+GAP),wide,CARD_HIGH)) }
+    y += (s.count+columns-1)/columns*(CARD_HIGH+GAP)+4
+    if s.more || (s.state == State.Loading && s.count > 0) {
+        var more = PushButton { name:"Show more" }
+        var why: *const u8
+        if s.state == State.Loading { why = "It is loading" }
+        let n = kit.button_width(w,more)
+        kit.button(w,addons.Id.More as i64,part(w,all,(all.w-n)/2,y,n,BUTTON),more,why)
+        y += 50
+    }
+    if s.state == State.Loading && s.count == 0 { return }
+    write(w,part(w,all,0,y+8,all.w,40),Word { text:PRIVACY,style:TypeRole.Auxiliary,colour:Colour.Sub,most:3 })
+}
+fn card(f: *browser.Frame, i: i64, b: Box) {
+    let w = f.w
+    let c = &f.store.cards[i]
+    let id = addons.Id.Picture as i64
+    let k = kit.take[Pressed](w)
+    *k = Pressed { frame:f,row:i,wide:b.w,high:b.h }
+    let name = kit.text(w,line.show(&c.name))
+    let place = part(w,b,14,14,44,44)
+    decode(w,i,place,&f.store.icons[i])
+    let a = kit.Area { name:name,value:kit.text(w,line.show(&c.summary)),draw:draw_card,input:card_input,keys:kit.Keys.Some,role:at.NativeRole.Command,data:k as *void }
+    kit.area(w,id+CARD+i,b,&a)
+    picture(w,place,&f.store.icons[i])
+    write(w,part(w,b,70,15,b.w-84,20),Word { text:name,style:TypeRole.Emphasis })
+    write(w,part(w,b,70,36,b.w-84,18),Word { text:kit.text(w,line.show(&c.author)),style:TypeRole.Auxiliary,colour:Colour.Sub })
+    write(w,part(w,b,14,70,b.w-28,40),Word { text:kit.text(w,line.show(&c.summary)),most:2,colour:Colour.Sub })
+    let foot = b.h-14-30
+    let said = label_of(c)
+    let end = label_wide(w,said)
+    label(w,part(w,b,14,foot,end+4,30),said)
+    if c.ratings > 0 { write(w,part(w,b,14+end+12,foot,60,30),Word { text:stars(w,c.rating),style:TypeRole.Auxiliary,icon:icons.Icon.StarFilled,colour:Colour.Sub }) }
+    let x = way(f.of,c,false)
+    if x.none { return }
+    if x.there {
+        let n = layouts.measure(w,x.name,TypeRole.Emphasis,200).w
+        write(w,part(w,b,b.w-28-n,foot,n+4,30),Word { text:x.name,style:TypeRole.Emphasis,colour:Colour.Sub })
+        return
+    }
+    let button = PushButton { name:x.name,plain:x.plain }
+    let n = kit.button_width(w,button)
+    kit.place_button(w,kit.key(addons.Id.Add as i64,i+1),part(w,b,b.w-14-n,foot,n,30),button,x.reason)
+}
+fn offline(f: *browser.Frame, box: Box) {
+    let buttons = [layouts.Button { id:addons.Id.FileButton as i64,name:"Install from file…" },layouts.Button { id:addons.Id.Retry as i64,name:"Try again",primary:true }]
+    let x = layouts.Screen { id:addons.Id.Empty as i64,icon:icons.Icon.Cloud as i64,title:"The store cannot be reached",text:"Your installed extensions keep working. You can also install one from a file.",buttons:buttons[..] }
+    layouts.screen(f.w,box,&x)
+}
+
+// ---- One extension ----
+
+fn entry(f: *browser.Frame, box: Box) {
+    let w = f.w
+    let s = f.store
+    if s.entry_state == State.Offline { offline(f,box); return }
+    let wide = min_i64(WIDE,box.w-48)
+    if wide < 200 { return }
+    let beside = wide >= 720
+    var main = wide
+    if beside { main = wide-SIDE-32 }
+    let d = &s.entry
+    let good = s.entry_state == State.Good
+    var about: *const u8 = ""
+    if good { about = kit.text(w,line.show(&d.about)); if d.about.len == 0 { about = kit.text(w,line.show(&d.card.summary)) } }
+    let about_high = drawn.measure_text(w.canvas,about,text_style(&w.theme,TypeRole.Body),drawn.TextOptions { width:main,wrap:true,rtl:w.view.rtl }).logical.h
+    var shot_high: i64
+    if good && d.picture_count > 0 { shot_high = main*300/646+24 }
+    let head_high = 24+BUTTON+14+64+24
+    var high = head_high+shot_high+30+about_high+40
+    let side_high = sidebar(f,Box { w:SIDE },false)
+    if beside { high = max_i64(high,24+BUTTON+14+side_high+40) } else { high += side_high+24 }
+    let r = kit.begin_scroll(w,addons.Id.Scroll as i64,box,"Extension",high,&s.entry_offset)
+    let all = Box { x:box.x+(box.w-wide)/2,y:r.y,w:wide,h:r.h }
+    let back = PushButton { name:"Extensions",icon:icons.Icon.Back as i64,plain:true }
+    kit.button(w,addons.Id.Back as i64,part(w,all,-8,24,kit.button_width(w,back),BUTTON),back,null)
+    if s.entry_state == State.Missing { write(w,part(w,all,0,84,wide,24),Word { text:"The store does not have this extension",style:TypeRole.Title }) }
+    if s.entry_state == State.Loading { write(w,part(w,all,0,84,wide,24),Word { text:"Looking in the store…",colour:Colour.Sub }) }
+    if !good { kit.end_scroll(w); return }
+    let c = &d.card
+    let name = kit.text(w,line.show(&c.name))
+    var y = 24+BUTTON+14
+    let icon = part(w,all,0,y,64,64)
+    decode(w,ENTRY_ICON,icon,&s.entry_icon)
+    kit.drawing(w,icon,draw_ground,null)
+    picture(w,icon,&s.entry_icon)
+    let x = way(f.of,c,true)
+    let button = PushButton { name:x.name,primary:!x.plain,plain:x.plain }
+    var n: i64
+    if !x.none { n = kit.button_width(w,button); kit.button(w,addons.Id.AddThis as i64,part(w,all,main-n,y+15,n,BUTTON),button,x.reason) }
+    let head = part(w,all,82,y+6,main-98-n,30)
+    write(w,head,Word { text:name,big:true })
+    layouts.speak(w,addons.Id.Words as i64,102,at.NativeRole.Heading,name,head)
+    write(w,part(w,all,82,y+38,main-98-n,18),Word { text:kit.text(w,line.show(&c.author)),colour:Colour.Sub })
+    let top = y
+    y += 64+24
+    if shot_high > 0 {
+        let b = part(w,all,0,y,main,shot_high-24)
+        decode(w,SHOT,b,&s.shot)
+        kit.drawing(w,b,draw_card,null)
+        if kit.image_info(&s.shot).there { picture(w,inset(b,1),&s.shot) }
+        y += shot_high
+    }
+    write(w,part(w,all,0,y,main,20),Word { text:"About",style:TypeRole.Emphasis })
+    let body = part(w,all,0,y+28,main,about_high+4)
+    write(w,body,Word { text:about,colour:Colour.Sub,most:1000 })
+    layouts.speak(w,addons.Id.Words as i64,103,at.NativeRole.Label,about,body)
+    if beside { let _ = sidebar(f,part(w,all,wide-SIDE,top,SIDE,side_high),true) }
+    else { let _ = sidebar(f,part(w,all,0,y+28+about_high+24,main,side_high),true) }
+    kit.end_scroll(w)
+}
+fn label_text(l: shop.Label) -> *const u8 {
+    match l {
+        shop.Label.Works => { return "Tested with this version of Lopix Web." }
+        shop.Label.NotTested => { return "Nobody has tried it with Lopix Web yet. Nothing speaks against it." }
+        shop.Label.MayNotWork => { return "It asks for something that the engine of Lopix Web does not have, or for a newer Firefox." }
+        shop.Label.DoesNotWork => { return "The engine of Lopix Web cannot run it." }
+    }
+}
+// What stands beside the text. Without `put` only its height.
+fn sidebar(f: *browser.Frame, box: Box, put: bool) -> i64 {
+    let w = f.w
+    let s = f.store
+    if s.entry_state != State.Good { return 0 }
+    let d = &s.entry
+    let c = &d.card
+    let inner = box.w-32
+    let l = label_of(c)
+    let text = label_text(l)
+    let n = layouts.measure(w,text,TypeRole.Auxiliary,inner).h
+    var y: i64
+    if put {
+        kit.drawing(w,part(w,box,0,0,box.w,14+22+6+n+14),draw_card,null)
+        label(w,part(w,box,16,14,inner,22),l)
+        write(w,part(w,box,16,42,inner,n+2),Word { text:text,style:TypeRole.Auxiliary,colour:Colour.Sub,most:6 })
+    }
+    y = 14+22+6+n+14+GAP
+    if put { kit.drawing(w,part(w,box,0,y,box.w,rights_high(w,s,inner)),draw_card,null) }
+    y += 14
+    if put { write(w,part(w,box,16,y,inner,20),Word { text:"It will be able to",style:TypeRole.Emphasis }) }
+    y += 28
+    for i in 0..s.rights.count {
+        let r = &s.rights.lines[i]
+        let say = kit.text(w,line.show(&r.text))
+        let high = right_high(w,r,inner)
+        if put {
+            var icon = icons.Icon.Info
+            var colour = Colour.Sub
+            if r.kind == rights.Kind.Site { icon = icons.Icon.Eye }
+            if r.kind == rights.Kind.Unknown { icon = icons.Icon.Warning; colour = Colour.Warning }
+            write(w,part(w,box,16,y,18,18),Word { icon:icon,colour:colour })
+            let b = part(w,box,44,y,inner-28,high+2)
+            write(w,b,Word { text:say,most:8 })
+            layouts.speak(w,addons.Id.Words as i64,120+i,at.NativeRole.Label,say,b)
+        }
+        y += high+10
+    }
+    if s.rights.count == 0 { if put { write(w,part(w,box,16,y,inner,18),Word { text:"Nothing special",colour:Colour.Sub }) }; y += 28 }
+    if s.rights.more > 0 { if put { write(w,part(w,box,16,y,inner,18),Word { text:layouts.join(w,grouped(w,s.rights.more)," more, shown before it is added"),colour:Colour.Sub }) }; y += 28 }
+    y += 6+GAP
+    var facts: [3]*const u8
+    facts[0] = layouts.join(w,"Version ",layouts.join(w,kit.text(w,line.show(&c.version)),layouts.join(w,", ",date(w,line.show(&c.updated)))))
+    facts[1] = layouts.join(w,grouped(w,c.users)," users")
+    if c.ratings > 0 { facts[1] = layouts.join(w,stars(w,c.rating),layouts.join(w," stars, ",facts[1])) }
+    facts[2] = "The store names no licence"
+    if c.licence.len > 0 { facts[2] = layouts.join(w,"Licence: ",kit.text(w,line.show(&c.licence))) }
+    var facts_high = 16
+    for t in facts { facts_high += layouts.measure(w,t,TypeRole.Auxiliary,inner).h+10 }
+    if put { kit.drawing(w,part(w,box,0,y,box.w,facts_high+8),draw_card,null) }
+    y += 16
+    for i, t in facts {
+        let high = layouts.measure(w,t,TypeRole.Auxiliary,inner).h
+        if put { let b = part(w,box,16,y,inner,high+2); write(w,b,Word { text:t,style:TypeRole.Auxiliary,colour:Colour.Sub,most:4 }); layouts.speak(w,addons.Id.Words as i64,150+i,at.NativeRole.Label,t,b) }
+        y += high+10
+    }
+    y += 8+GAP
+    let site = PushButton { name:"Open at addons.mozilla.org",plain:true,icon:icons.Icon.Link as i64 }
+    if put && c.page.len > 0 { kit.button(w,addons.Id.Site as i64,part(w,box,0,y,kit.button_width(w,site),BUTTON),site,null) }
+    return y+BUTTON
+}
+fn right_high(w: *kit.Window, r: *const rights.Line, inner: i64) -> i64 { return max_i64(18,layouts.measure(w,kit.text(w,line.show(&r.text)),TypeRole.Body,inner-28).h) }
+fn rights_high(w: *kit.Window, s: *Store, inner: i64) -> i64 {
+    var y = 14+28+6
+    for i in 0..s.rights.count { y += right_high(w,&s.rights.lines[i],inner)+10 }
+    if s.rights.count == 0 { y += 28 }
+    if s.rights.more > 0 { y += 28 }
+    return y
+}
+// "2026-12-03" as in the pictures: 3 December 2026.
+fn date(w: *kit.Window, text: []const u8) -> *const u8 {
+    if text.len < 10 { return kit.text(w,text) }
+    let names = ["January","February","March","April","May","June","July","August","September","October","November","December"]
+    let month = room.number(text[5..7])
+    if month < 1 || month > 12 { return kit.text(w,text) }
+    var day = text[8..10]
+    if day[0] == '0' { day = day[1..] }
+    return layouts.join(w,kit.text(w,day),layouts.join(w," ",layouts.join(w,names[month-1],layouts.join(w," ",kit.text(w,text[..4])))))
+}
+// For the question: the picture that the store page already has. Null without one.
+fn image_of(f: *browser.Frame, id: []const u8) -> *images.ImageState {
+    let s = f.store
+    if s == null || id.len == 0 { return null }
+    if s.entry_state == State.Good && room.same(line.show(&s.entry.card.id),id) && kit.image_info(&s.entry_icon).there { return &s.entry_icon }
+    for i in 0..s.count { if room.same(line.show(&s.cards[i].id),id) && kit.image_info(&s.icons[i]).there { return &s.icons[i] } }
+    return null
+}

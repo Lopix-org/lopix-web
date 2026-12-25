@@ -10,12 +10,13 @@ import data.session as session
 import data.store as store
 import data.suggest as suggest
 import lopix.app.kit as kit
+import store.manifest as manifest
 import window.frame as frame
 
 const WAITING = 4096
 const FILE_LIMIT = 67108864
 
-enum What { Visit, Title, Icon, WantIcon, Look, Save, Steady, List, Forget, File, ReadFile, WriteFile, Often }
+enum What { Visit, Title, Icon, WantIcon, Look, Save, Steady, List, Forget, File, ReadFile, WriteFile, Often, Manifest, Ledger }
 // What to forget: one line of the list, a page, a website, or a time.
 enum Gone { Row, Page, Site, Time }
 struct Job {
@@ -28,11 +29,13 @@ struct Job {
     gone: Gone, until: i64,
     // Of File. Nobody else uses it while the thread runs.
     file: *store.File,
+    // Of Manifest, which also uses `good`.
+    about: *manifest.Info,
     // Of ReadFile and WriteFile: the path in `text`, the bytes in `more`, and whether it worked.
     good: bool,
 }
 struct Worker {
-    history: history.History, opened: history.Opened, keeper: *session.Keeper, app: *kit.App,
+    history: history.History, opened: history.Opened, keeper: *session.Keeper, app: *kit.App, ledger: store.File,
     // The newest text in the address field. Older searches stop by themselves.
     newest: i64, newest_list: i64,
     runs: bool, thread: Thread,
@@ -76,6 +79,7 @@ fn free_job(@consume j: *Job) {
     room.drop(&j.more)
     room.empty(&j.room)
     if j.search != null { suggest.clear(j.search); heap_free(j.search as *u8) }
+    if j.about != null { heap_free(j.about as *u8) }
     heap_free(j as *u8)
 }
 fn give(w: *Worker, @consume j: *Job) {
@@ -157,6 +161,24 @@ fn save(w: *Worker, bytes: *room.Bytes) {
     let j = job(What.Save,""[..],""[..])
     if j != null { j.text = *bytes; *bytes = room.Bytes {} }
     give(w,j)
+}
+// The bytes of extensions.json, as save.
+fn ledger(w: *Worker, bytes: *room.Bytes) {
+    let j = job(What.Ledger,""[..],""[..])
+    if j != null { j.text = *bytes; *bytes = room.Bytes {} }
+    give(w,j)
+}
+// Answer: Id.Found and the job, with `number` in `time`. Unpacking and checksums take a while.
+fn manifest_of(w: *Worker, path: []const u8, user: []const u8, number: i64) -> bool {
+    if !w.runs { return false }
+    let j = job(What.Manifest,path,user)
+    if j == null { return false }
+    room.add_byte(&j.text,0)
+    j.about = heap_alloc_zeroed(sizeof(manifest.Info)) as *manifest.Info
+    j.time = number
+    if j.about == null || j.text.bad { free_job(j); return false }
+    give(w,j)
+    return true
 }
 fn steady(w: *Worker) { give(w,job(What.Steady,""[..],""[..])) }
 
@@ -249,6 +271,12 @@ fn run(w: *Worker, j: *Job) -> bool {
         }
         What.Save => { let _ = session.save(w.keeper,&j.text) }
         What.Steady => { session.steady(w.keeper) }
+        What.Ledger => { let _ = store.save(&w.ledger,&j.text) }
+        What.Manifest => {
+            j.good = manifest.read(&j.text.data[0],room.all(&j.more),j.about)
+            tell(w,j)
+            return true
+        }
     }
     return false
 }

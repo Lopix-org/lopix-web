@@ -76,6 +76,13 @@ fn reserved(f: *browser.Frame, sym: u32, mods: u32) -> bool {
 }
 fn is(act: commands.Do, sym: u32, mods: u32) -> bool { let k = keys(commands.command(act).keys); return k.sym == sym && k.mods == mods }
 
+// Extensions get no key that is one of ours.
+fn ours(sym: u32, mods: u32) -> bool {
+    for i in 0..commands.COMMAND_COUNT { let k = keys(commands.command(i as commands.Do).keys); if k.sym != 0 && k.sym == sym && k.mods == mods { return true } }
+    if sym == 0xffc2 || sym == 0xffc3 { return true }
+    return (sym < 0xff00 && (mods&~strip.COMMAND_SHIFT) == 0) || (mods == strip.COMMAND_CTRL && sym == '=')
+}
+
 // What is not there yet, and which task brings it. Menus show it grey.
 fn missing(act: commands.Do) -> bool {
     match act {

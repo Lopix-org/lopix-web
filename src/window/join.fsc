@@ -15,7 +15,9 @@ import engine.view as view
 import engine.windows as reports
 import lopix.app.kit as kit
 import window.asks as asks
+import window.addons as addons
 import window.browser as browser
+import window.buttons as buttons
 import window.commands as commands
 import window.downloads as downloads
 import window.frame as frame
@@ -26,6 +28,7 @@ import window.menus as menus
 import window.own_pages as own_pages
 import window.page_settings as page_settings
 import window.page as page
+import window.popup as popup
 import window.trouble as trouble
 import window.waiting as waiting
 import window.worker as worker
@@ -94,6 +97,7 @@ fn tidy(s: *browser.Seat) {
     if !s.used || s.stage == ev.Stage.Off || s.stage == ev.Stage.Starting || s.stage == ev.Stage.Ready { return }
     if s.e.stage == ev.Stage.Off { return }
     engine.stop(s.e)
+    addons.engine_ended(s)
     drop_pages(s)
     waiting.drop_seat(&b.asks.waiting,s.number)
     loads.drop_seat(&b.loads,s.number)
@@ -124,8 +128,8 @@ fn stop(b: *browser.Browser) {
 }
 fn events(s: *browser.Seat) -> ev.Events {
     return ev.Events { to:s as *void,stage:on_stage,page:on_page,icon:on_icon,opened:on_opened,wanted:on_wanted,found:on_found,
-        history:on_history,visited:on_visited,buffer:page.on_buffer,buffer_gone:page.on_buffer_gone,picture:page.on_picture,
-        unused_key:page.on_unused_key,question:asks.on_question,question_gone:asks.on_question_gone,menu:menus.on_menu,
+        history:on_history,visited:on_visited,buffer:popup.on_buffer,buffer_gone:popup.on_buffer_gone,picture:popup.on_picture,
+        unused_key:popup.on_unused_key,buttons:buttons.on_buttons,button_menu:buttons.on_button_menu,shortcuts:buttons.on_shortcuts,popup:popup.on_popup,question:asks.on_question,question_gone:asks.on_question_gone,menu:menus.on_menu,
         download:downloads.on_download,window:asks.on_window,copied:on_copied,paste:on_paste,notice:asks.on_notice,message:on_message,program:asks.on_program }
 }
 fn on_stage(to: *void, stage: ev.Stage) { let s = to as *browser.Seat; s.stage = stage; if stage == ev.Stage.Ready { page_settings.tell(s.of,s) }; browser.refresh(s.of) }
@@ -433,7 +437,7 @@ fn on_paste(to: *void, number: u64, selected: bool) {
 }
 fn on_message(to: *void, title: []const u8, s: []const u8) {
     let f = browser.any((to as *browser.Seat).of)
-    if f == null { return }
+    if f == null || addons.on_message(to as *browser.Seat,title) { return }
     var line = s
     if line.len == 0 { line = title }
     let _ = kit.notice(f.w,frame.Id.Message as i64,kit.text(f.w,line),null)

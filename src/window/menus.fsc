@@ -19,6 +19,7 @@ import lopix.draw.icons as icons
 import lopix.ui.menu as items
 import lopix.ui.state
 import window.browser as browser
+import window.buttons as buttons
 import window.commands as own
 import window.frame as frame
 import window.join as join
@@ -143,10 +144,8 @@ fn space(f: *browser.Frame) {
 
 enum Do { OpenLink = 1, OpenWindow, OpenPrivate, CopyLink, SaveLink, OpenPicture, CopyPicture, SavePicture, Undo, Redo, Cut, Copy, Paste, PastePlain, All, Search,
     Play, Mute, Loop, Controls, FullScreen, SaveMedia, Inspect }
-// What stays until the menu is closed: the selected words, and the items of extensions.
-struct Extra { id: u64, parent: u64, name: *const u8, extension: *const u8, line: bool, off: bool, checked: bool }
-struct Extras { room: room.Room, items: []Extra, words: []const u8 }
-const EXTRAS = 200
+// What stays until the menu is closed: the selected words.
+struct Extras { room: room.Room, words: []const u8 }
 // A name of a menu item shows this much of the selected words.
 const WORDS = 30
 
@@ -209,27 +208,17 @@ fn on_menu(to: *void, m: *const ev.Menu) {
         command(f,&l,commands.Do.CopyAddress,null,icons.Icon.Copy,false)
         of_page(&l,Do.All,"Select all",icons.Icon.SelectArea)
     }
-    if f.extras.items.len > 0 { line(&l); extras(f,&l,0) }
+    let _ = buttons.of_page_menu(f,&l,m)
     line(&l)
     // The engine has no tools for it that work without its own window.
     add(&l,items.MenuItem { target:kit.key(frame.Id.PageMenu as i64,Do.Inspect as i64),name:"Inspect",icon:icons.Icon.Code as i64,reason:"This comes later" })
     kit.menu(f.w,0,l.items[..l.count])
-    for i in 0..f.extras.items.len {
-        var below: List
-        extras(f,&below,f.extras.items[i].id)
-        if below.count > 0 { kit.submenu(f.w,frame.Id.PageExtra as i64,i+1,below.items[..below.count]) }
-    }
+    buttons.submenus(f)
     kit.refresh(f.w)
 }
 fn remember(x: *Extras, m: *const ev.Menu) {
     forget(x)
     x.words = room.copy(&x.room,address.trim(m.selected))
-    let all = room.many[Extra](&x.room,min_i64(EXTRAS,m.items.len))
-    for i in 0..all.len {
-        let e = &m.items[i]
-        all[i] = Extra { id:e.id,parent:e.parent,name:room.copy(&x.room,e.text).ptr,extension:room.copy(&x.room,e.extension).ptr,line:e.line,off:e.off,checked:e.checked }
-    }
-    x.items = all
 }
 fn forget(x: *Extras) { room.empty(&x.room); *x = Extras {} }
 fn search_name(f: *browser.Frame) -> *const u8 {
@@ -242,27 +231,6 @@ fn search_name(f: *browser.Frame) -> *const u8 {
 }
 fn check(l: *List, what: Do, name: *const u8, on: bool) {
     add(l,items.MenuItem { target:kit.key(frame.Id.PageMenu as i64,what as i64),role:items.MenuRole.Check,name:name,checked:on })
-}
-// The items below this one, 0 for those in the menu of the page itself.
-fn extras(f: *browser.Frame, l: *List, parent: u64) {
-    let all = f.extras.items
-    for i in 0..all.len {
-        let e = &all[i]
-        if e.parent != parent || e.id == parent { continue }
-        if e.line { if l.count > 0 && l.items[l.count-1].role != items.MenuRole.Separator { line(l) }; continue }
-        var q = items.MenuItem { target:kit.key(frame.Id.PageExtra as i64,i+1),name:e.name,icon:icons.Icon.Puzzle as i64 }
-        if e.name[0] == 0 { q.name = e.extension }
-        for &c in all { if c.parent == e.id && c.id != e.id { q.role = items.MenuRole.Submenu } }
-        if e.checked { q.role = items.MenuRole.Check; q.checked = true }
-        if e.off { q.reason = "Not possible now" }
-        add(l,q)
-    }
-}
-fn press_extra(f: *browser.Frame, row: i64) {
-    if row < 1 || row > f.extras.items.len { return }
-    let id = f.extras.items[row-1].id
-    let p = f.placed
-    if p != null && join.runs(p.seat) { page_menu.choose(p.seat.e,p.view,id); browser.wake(f.of) }
 }
 fn search(f: *browser.Frame) {
     var r: room.Room

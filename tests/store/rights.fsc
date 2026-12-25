@@ -1,0 +1,48 @@
+// What the store says about permissions: the words, their order, and what is not known.
+import std.mem
+import std.testing
+import data.check as check
+import data.room as room
+import store.line as line
+import store.rights as rights
+
+var out: rights.Lines
+fn is(at: i64, kind: rights.Kind, text: *const u8) {
+    check.ok(at < out.count,text)
+    check.ok(out.lines[at].kind == kind && room.same(line.show(&out.lines[at].text),text[..str_len(text)]),text)
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    let many = ["storage"[..],"telepathy"[..],"https://a.example/*"[..],"<all_urls>"[..],"tabs"[..],"file:///*"[..],"menus"[..],"contextMenus"[..]]
+    rights.read(&out,many[..])
+    is(0,rights.Kind.Site,"Read and change every website you visit, including what you type")
+    is(1,rights.Kind.Site,"Read and change your local files")
+    is(2,rights.Kind.Feature,"See your open tabs")
+    is(3,rights.Kind.Feature,"Add menu items")
+    is(4,rights.Kind.Feature,"Save its own data")
+    is(5,rights.Kind.Unknown,"Not recognized by Ladybird: telepathy")
+    check.ok(out.count == 6 && out.more == 0,"nothing twice, and no single website beside all of them")
+    let sites = ["*://*.a.example/*"[..],"https://b.example/*"[..],"https://c.example/x/*"[..],"*://*.d.example/x"[..],"https://e.*/*"[..]]
+    rights.read(&out,sites[..])
+    is(0,rights.Kind.Site,"Read and change all a.example sites")
+    is(1,rights.Kind.Site,"Read and change b.example")
+    is(2,rights.Kind.Site,"Read and change parts of c.example")
+    is(3,rights.Kind.Site,"Read and change parts of all d.example sites")
+    is(4,rights.Kind.Site,"Read and change pages matching https://e.*/*")
+    for p in ["<all_urls>"[..],"*://*/*"[..],"https://*/*"[..],"http://*/*"[..]] {
+        let one = [p]
+        rights.read(&out,one[..])
+        is(0,rights.Kind.Site,"Read and change every website you visit, including what you type")
+    }
+    let part = ["https://*/a/*"[..]]
+    rights.read(&out,part[..])
+    is(0,rights.Kind.Site,"Read and change pages matching https://*/a/*")
+    check.ok(!rights.known("telepathy"[..]) && rights.known("tabs"[..]) && rights.known("https://a.example/*"[..]),"known")
+    // A name too long for a line is counted, not lost.
+    var long: [600]u8
+    for i in 0..600 { long[i] = 'x' }
+    let much: []const u8 = long[..]
+    let big = [much]
+    rights.read(&out,big[..])
+    check.ok(out.count == 0 && out.more == 1,"too long is counted")
+    return test_finish()
+}

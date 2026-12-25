@@ -35,9 +35,11 @@ import lopix.ui.long_pick
 import lopix.ui.long_rows as long
 import lopix.ui.push_button
 import lopix.x11.windows as win
+import window.addons as addons
 import window.browser as browser
 import window.frame as frame
 import window.join as join
+import window.popup as popup
 import window.programs as programs
 import window.secret as secret
 import window.waiting as waiting
@@ -74,11 +76,16 @@ struct Shown {
 
 fn on_question(to: *void, q: *const ev.Question) {
     let s = to as *browser.Seat
+    if q.ask == ev.Ask.Install || q.ask == ev.Ask.Allow { addons.on_question(s,q); return }
     let b = s.of
     var a: ev.Answer
-    //  asks about extensions.
-    if q.ask == ev.Ask.Program && !known(s,q.text) {}
-    else if q.ask != ev.Ask.Install && q.ask != ev.Ask.Allow {
+    // The small page of an extension, or one that has just gone. Nothing would show it, and the
+    // engine waits for the answer.
+    if q.view != 0 && join.of_view(s,q.view) == null {
+        a.yes = q.ask == ev.Ask.Alert
+        popup.unasked(s,q.view)
+    } else if q.ask == ev.Ask.Program && !known(s,q.text) {}
+    else {
         match waiting.take(&b.asks.waiting,s.number,q,kit.now()) {
             waiting.Verdict.Wait => { arrived(s,q); browser.refresh(b); return }
             waiting.Verdict.Yes => { a.yes = true }
@@ -101,6 +108,7 @@ fn arrived(s: *browser.Seat, q: *const ev.Question) {
 }
 fn on_question_gone(to: *void, number: u64) {
     let s = to as *browser.Seat
+    addons.on_question_gone(s,number)
     waiting.drop(&s.of.asks.waiting,s.number,number)
     browser.refresh(s.of)
 }
@@ -378,7 +386,12 @@ fn place(f: *browser.Frame) -> bool {
     if f.asks.open && !kit.panel_open(w,frame.Id.AskPanel as i64) { let _ = kit.after(w,frame.Id.AskTurn as i64,0); return false }
     match form {
         waiting.Form.Middle => { middle(f,o) }
-        waiting.Form.Below => { below(f,o); return true }
+        waiting.Form.Below => {
+            // The list of the address hangs at the same place. The question comes after it.
+            if f.editing && f.list.open { waiting.hide(o); return false }
+            below(f,o)
+            return true
+        }
         waiting.Form.Field => { return choices(f,o) }
         waiting.Form.Files => {}
     }
@@ -452,7 +465,7 @@ fn draw_colour(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.Area
 }
 fn choices(f: *browser.Frame, o: *waiting.Open) -> bool {
     let w = f.w
-    let page = f.page_at
+    let page = f.page_view
     let k = w.view.percent
     let r = o.spot
     let spot = Box { x:page.x+r.x as i64*100/k,y:page.y+r.y as i64*100/k,w:max_i64(20,r.width as i64*100/k),h:max_i64(8,r.height as i64*100/k) }

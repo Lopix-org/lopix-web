@@ -35,11 +35,14 @@ import lopix.ui.layout
 import lopix.ui.paint
 import lopix.ui.splitter
 import lopix.ui.tab_rows
+import window.addons as addons
 import window.asks as asks
 import window.badge as badge
 import window.browser as browser
+import window.buttons as buttons
 import window.commands as own_commands
 import window.downloads as downloads
+import window.install as install
 import window.icons as pictures
 import window.join as join
 import window.keep as keep
@@ -51,6 +54,7 @@ import window.secret as secret
 import window.page_bookmarks as page_bookmarks
 import window.page_history as page_history
 import window.page_new as page_new
+import window.popup as popup
 import window.side as side
 import window.site as site
 import window.suggestions as suggestions
@@ -61,7 +65,7 @@ import window.worker as worker
 // Everything in the window has a number. A command of core stands at COMMANDS plus its own.
 enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Mark, Find, FindPanel, FindNext, FindBack, FindEnd,
     Name, NamePanel, NameText, Choice, Separate, Cancel, Done,
-    ZoomMenu, SpaceMenu, ToSpace, Title, TitleMenu, PageMenu, PageExtra, Tabs, Space, NewSpace, Edge, Peek, Split, Link,
+    ZoomMenu, SpaceMenu, ToSpace, Title, TitleMenu, PageMenu, Tabs, Space, NewSpace, Edge, Peek, Split, Link,
     Page, Again, Shut, Text,
     AskPanel, AskNo, AskYes, AskAlways, AskQuiet, AskName, AskSecret, AskHex, AskColour, AskText, AskScroll, AskSpot, AskList, AskFile, AskTurn, AskClose,
     Site, SitePanel, SiteCamera, SitePlace, SiteMicrophone, SiteNotices, SiteChoice,
@@ -98,6 +102,7 @@ fn view(data: *void, w: *kit.Window) {
     let t = browser.tab_of(f)
     top.retitle(f,t)
     own_commands.place(w)
+    buttons.shortcuts(f)
     var room = w.area
     kit.begin_ground(w,room)
     kit.cut_top(w,&room,4)
@@ -136,6 +141,9 @@ fn view(data: *void, w: *kit.Window) {
     downloads.place(f)
     site.place(f)
     top.name_panel(f)
+    buttons.list_panel(f)
+    popup.place(f)
+    install.place(f)
 }
 // The page with a line around it, or what stands there while there is none.
 fn content(f: *browser.Frame, t: *model.Tab, box: Box) {
@@ -167,8 +175,8 @@ fn link(f: *browser.Frame, page: Box) {
 // The first view of a page has the right size at once.
 fn measure(f: *browser.Frame, b: Box) {
     f.percent = f.w.view.percent
+    f.page_view = b
     let d = snapped(b,f.percent)
-    f.page_at = b
     f.page_box = Box { w:d.w,h:d.h }
 }
 fn draw_edge(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
@@ -186,6 +194,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
     if browser.window_of(f) == null { return }
     let m = &b.m
     browser.begin(b)
+    if addons.act(f,a) { browser.settle(b); return }
     if own_pages.act(f,a) { browser.settle(b); return }
     match a.kind {
         kit.ActionKind.Press => { press(f,a) }
@@ -283,9 +292,11 @@ fn found(b: *browser.Browser) {
         if j.what == worker.What.ReadFile || j.what == worker.What.WriteFile { page_bookmarks.came(b,j); worker.free_job(j); continue }
         if j.what == worker.What.Forget { page_history.changed(b); page_new.ask(b) }
         else if j.what == worker.What.Look { suggestions.came(b,j) }
+        else if j.what == worker.What.Manifest { addons.read(b,j) }
         else { pictures.note(&b.icons,room.all(&j.text),pictures.unpack(&b.icons,room.all(&j.more))) }
         worker.free_job(j)
     }
+    addons.round(b)
     browser.refresh(b)
 }
 fn pasted(b: *browser.Browser, s: []const u8) {
@@ -309,7 +320,6 @@ fn press(f: *browser.Frame, a: *const kit.Action) {
         Id.ToSpace => { menus.to_space(f,a.row as u64) }
         Id.TitleMenu => { menus.space(f) }
         Id.PageMenu => { menus.act(f,a.row as menus.Do) }
-        Id.PageExtra => { menus.press_extra(f,a.row) }
         Id.Links => { top.press_link(f,a.row,a.mods) }
         Id.Mark => { top.press_mark(f,a.row,a.mods) }
         Id.Tabs => { side.press(f,a.row) }

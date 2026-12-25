@@ -1,0 +1,438 @@
+// Extensions for the window: the queue of installs, the store's helper program and the engine
+// meet here. The queue decides, this file does what it says. All on the window's thread, and
+// nothing in it waits. What is drawn is in buttons, popup, install and page_store.
+import std.math
+import std.mem
+import std.os
+import data.room as room
+import data.store as store
+import engine.engine as engine
+import engine.events as ev
+import engine.extensions as extensions
+import engine.questions as questions
+import extensions.shelf as shelf
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import store.fetch as fetch
+import store.ledger as ledger
+import store.line as line
+import store.manifest as manifest
+import store.parcel as parcel
+import store.queue as queue
+import store.shop as shop
+import store.tested as tested
+import window.browser as browser
+import window.buttons as buttons
+import window.frame as frame
+import window.install as install
+import window.join as join
+import window.page_store as page_store
+import window.page_installed as page_installed
+import window.popup as popup
+import window.worker as worker
+import core.edit as edit
+import core.text as words
+import lopix.ui.layout
+
+// Every control of the extensions.
+enum Id { First = 3000, Fetch, Tick, Button, Puzzle, List, ListPanel, Pin, RowMenu, MenuLine, Options, ToPin, Look, Manage, ToStore,
+    PopupPanel, Popup, OfPage,
+    InstallPanel, InstallScroll, Yes, No, Remove, Words,
+    Search, Chip, Scroll, Card, Add, More, Back, AddThis, Site, Retry, File, FileButton, UpdateAll, Updates, Empty,
+    // The page has the same buttons as the list, which may hang over it.
+    PagePin, PageMenu, PageLook, PageManage,
+    // Key counts on for the shortcuts of extensions, and Picture for pictures and cards.
+    Key = 3900, Picture = 4000 }
+
+// What a request to the helper is for.
+enum Want { Details, Check, Package, Page, Entry, Picture }
+struct Ask { number: i64, want: Want, item: i64, place: i64, frame: *browser.Frame, address: shop.Address }
+const PATIENCE_MS = 30000
+const FILE_MS = 1800000
+const PICTURE_LIMIT = 1048576
+const COUNT = 5000
+const MOST_WAITING = 8
+const PUZZLE = icons.Icon.Puzzle
+const PIN = icons.Icon.Pin
+
+struct Addons {
+    of: *browser.Browser,
+    // The files are open and we may write them.
+    on: bool, busy: bool, again: bool,
+    ledger: ledger.Ledger, queue: queue.Queue, fetch: fetch.Fetch, kept: shop.Shelf,
+    folder: store.Path, watched: i64, asks: [fetch.ASKS]Ask,
+    // One list of buttons for each engine.
+    shelves: [browser.SEATS]shelf.Shelf,
+    open: [install.OPEN]install.Asked, lines: buttons.Lines,
+    language: [16]u8, language_size: i64,
+}
+
+fn all(b: *browser.Browser) -> *Addons { return &b.addons }
+fn user(a: *const Addons) -> []const u8 { return a.language[..a.language_size] }
+
+// ---- Start and end ----
+
+// After the files of the browser. Reads one more, small one.
+fn open(b: *browser.Browser) {
+    let a = &b.addons
+    a.of = b
+    var spoken: [8][]const u8
+    var text: [128]u8
+    let count = frame.languages(text[..],spoken[..])
+    if count > 0 && spoken[0].len <= 16 { mem_copy_bytes(&a.language[0],spoken[0].ptr,spoken[0].len); a.language_size = spoken[0].len }
+    if b.keep.off { return }
+    let data = browser.folder_of(b)
+    ledger.open(&a.ledger,data)
+    b.worker.ledger = a.ledger.file
+    a.on = store.join(&a.folder,data,"store"[..]) && store.folder(a.folder.text[..a.folder.len])
+    queue.begin(&a.queue,&a.ledger,browser.now())
+    a.fetch.program = &b.fetch[0]
+    a.fetch.folder = &a.folder.text[0]
+    a.fetch.heard = heard
+    a.fetch.to = a as *void
+}
+// Before the worker ends, which writes the ledger.
+fn leave(b: *browser.Browser) {
+    let a = &b.addons
+    if !a.on { return }
+    queue.engine_gone(&a.queue,browser.now())
+    round(b)
+    fetch.stop(&a.fetch)
+    a.on = false
+}
+fn close(b: *browser.Browser) {
+    let a = &b.addons
+    for &s in a.shelves { shelf.empty(s) }
+    for &q in a.open { install.forget(q) }
+    buttons.forget(&a.lines)
+    shop.clear(&a.kept)
+}
+
+// ---- Every round ----
+
+// What the helper says, then what the queue wants. Also by the timer.
+fn round(b: *browser.Browser) {
+    let a = &b.addons
+    if !a.on || a.busy { return }
+    a.busy = true
+    a.again = fetch.round(&a.fetch)
+    var x: queue.Action
+    // An action may bring the next one at once.
+    for i in 0..queue.ACTIONS*4 { if !queue.next(&a.queue,&x) { break }; do_one(a,&x) }
+    a.busy = false
+    watch(b)
+}
+// The window that heard the helper may be gone, and each helper has another socket.
+fn watch(b: *browser.Browser) {
+    let a = &b.addons
+    let f = browser.any(b)
+    if !a.on || f == null || b.ending { return }
+    let fd = fetch.fd(&a.fetch)
+    if fd > 0 { let _ = kit.watch(f.w,Id.Fetch as i64,fd) } else if a.watched > 0 { kit.unwatch(f.w,Id.Fetch as i64) }
+    a.watched = fd
+    var wait = queue.wait(&a.queue)
+    if fetch.waits(&a.fetch) { wait = 4 }
+    if a.again { wait = 0 }
+    let _ = kit.after(f.w,Id.Tick as i64,min_i64(3600000,max_i64(0,wait)))
+}
+fn tick(b: *browser.Browser) {
+    let a = &b.addons
+    if a.on { queue.tick(&a.queue,browser.now()) }
+    round(b)
+}
+fn do_one(a: *Addons, x: *const queue.Action) {
+    let b = a.of
+    let now = browser.now()
+    let i = queue.get(&a.queue,x.item)
+    match x.what {
+        queue.Do.Details => {
+            var to: shop.Address
+            if i == null || !shop.details(&to,line.show(&i.key),user(a)) || !get(a,Want.Details,x.item,0,null,&to,shop.ANSWER_LIMIT) { queue.on_no_details(&a.queue,x.item,true,now) }
+        }
+        queue.Do.Check => {
+            var to: shop.Address
+            if !shop.many(&to,&a.ledger,user(a)) || !get(a,Want.Check,0,0,null,&to,shop.ANSWER_LIMIT) { queue.on_no_check(&a.queue,0,now) }
+        }
+        queue.Do.Fetch => {
+            if i == null { return }
+            let n = fetch.save(&a.fetch,line.show(&i.address),i.size,&i.sum[0],FILE_MS)
+            if !note(a,n,Want.Package,x.item,0,null) { queue.on_no_file(&a.queue,x.item,parcel.Reason.Gone,0,now) }
+        }
+        queue.Do.Stop => { for &q in a.asks { if q.number != 0 && q.item == x.item && x.item != 0 { fetch.cancel(&a.fetch,q.number); q.number = 0 } } }
+        queue.Do.Read => {
+            if !worker.manifest_of(&b.worker,line.show(&x.path),user(a),x.item) { var none: manifest.Info; queue.on_manifest(&a.queue,x.item,false,&none,now) }
+        }
+        queue.Do.Offer => {
+            let s = common(b)
+            if s == null || s.stage != ev.Stage.Ready || !extensions.install(s.e,line.show(&x.path)) { queue.engine_gone(&a.queue,now) }
+            browser.wake(b)
+        }
+        queue.Do.Ask,queue.Do.AskOther => { install.ask(b,x.request,x.item) }
+        queue.Do.Answer => { answer(b,x.request,x.yes) }
+        queue.Do.Close => { install.end(b,x.request) }
+        queue.Do.Save => { save(a) }
+        queue.Do.Delete => { fetch.delete(&a.fetch,line.show(&x.path)) }
+        queue.Do.Tell => { tell(b,x) }
+    }
+    browser.refresh(b)
+}
+fn save(a: *Addons) {
+    var bytes: room.Bytes
+    ledger.pack(&a.ledger,&bytes)
+    a.ledger.changed = false
+    if a.on && !bytes.bad { worker.ledger(&a.of.worker,&bytes) }
+    room.drop(&bytes)
+}
+// Extensions of the store go to the engine that the spaces share.
+fn common(b: *browser.Browser) -> *browser.Seat {
+    let s = join.seat(b,0)
+    if !join.runs(s) { return null }
+    return s
+}
+
+// ---- The helper ----
+
+fn get(a: *Addons, want: Want, item: i64, place: i64, f: *browser.Frame, to: *const shop.Address, most: i64) -> bool {
+    let n = fetch.get(&a.fetch,line.show(to),most,PATIENCE_MS)
+    if !note(a,n,want,item,place,f) { return false }
+    for &q in a.asks { if q.number == n { q.address = *to } }
+    return true
+}
+fn note(a: *Addons, number: i64, want: Want, item: i64, place: i64, f: *browser.Frame) -> bool {
+    if number == 0 { return false }
+    for &q in a.asks {
+        if q.number != 0 { continue }
+        q.number = number; q.want = want; q.item = item; q.place = place; q.frame = f
+        q.address.len = 0
+        return true
+    }
+    fetch.cancel(&a.fetch,number)
+    return false
+}
+// Forgets what a page of a window has asked for. Page 0 is everything of it.
+fn stop(b: *browser.Browser, f: *browser.Frame, want: Want) {
+    let a = &b.addons
+    for &q in a.asks { if q.number != 0 && q.frame == f && f != null && q.want == want { fetch.cancel(&a.fetch,q.number); q.number = 0 } }
+}
+fn heard(to: *void, e: *const fetch.Event) {
+    let a = to as *Addons
+    let now = browser.now()
+    var q: *Ask
+    for &o in a.asks { if o.number == e.number { q = o; break } }
+    if q == null { return }
+    if e.what == fetch.What.Progress { if q.want == Want.Package { queue.on_progress(&a.queue,q.item,e.got,now) }; return }
+    // The place is free again before anybody asks for more.
+    q.number = 0
+    let good = e.what != fetch.What.Failed
+    match q.want {
+        Want.Package => {
+            if good { queue.on_file(&a.queue,q.item,e.path,now) } else { queue.on_no_file(&a.queue,q.item,e.reason,e.seconds,now) }
+        }
+        Want.Details => { details(a,q.item,e,now) }
+        Want.Check => {
+            if !good { queue.on_no_check(&a.queue,e.seconds,now); return }
+            let cards = heap_alloc_zeroed(shop.MANY*sizeof(shop.Card)) as *shop.Card
+            if cards == null { queue.on_no_check(&a.queue,0,now); return }
+            var found: shop.Found
+            if shop.read_list(cards[0..shop.MANY],e.body,user(a),&found) { queue.on_checked(&a.queue,cards[0..found.count],found.skipped,now) }
+            else { queue.on_no_check(&a.queue,0,now) }
+            heap_free(cards as *u8)
+        }
+        _ => {
+            if good && e.seconds > 0 && q.address.len > 0 { shop.keep(&a.kept,line.show(&q.address),e.body,e.seconds,now) }
+            page_store.came(q.frame,q.want,q.place,good,e)
+        }
+    }
+    a.again = true
+}
+fn details(a: *Addons, item: i64, e: *const fetch.Event, now: i64) {
+    let d = heap_alloc_zeroed(sizeof(shop.Details)) as *shop.Details
+    if d == null || e.what == fetch.What.Failed || !shop.read_details(d,e.body,user(a)) {
+        queue.on_no_details(&a.queue,item,e.what != fetch.What.Failed || (e.status != 404 && e.status != 401),now)
+    } else { queue.on_details(&a.queue,item,&d.card,tested.of(line.show(&d.card.id)),now) }
+    if d != null { heap_free(d as *u8) }
+}
+// The worker has read the file.
+fn read(b: *browser.Browser, j: *const worker.Job) { queue.on_manifest(&b.addons.queue,j.time,j.good,j.about,browser.now()) }
+
+// ---- The engine ----
+
+fn place_of(s: *const browser.Seat) -> i64 { for i, &o in s.of.seats { if o == s { return i } }; return 0 }
+// The numbers of two engines may be the same.
+fn request_of(s: *const browser.Seat, number: u64) -> u64 { return number|((place_of(s) as u64)<<56) }
+fn answer(b: *browser.Browser, request: u64, yes: bool) {
+    let s = &b.seats[min_i64(browser.SEATS-1,(request>>56) as i64)]
+    let a = ev.Answer { yes:yes }
+    if join.runs(s) { let _ = questions.answer(s.e,request&0xffffffffffffff,&a); browser.wake(b) }
+    install.end(b,request)
+}
+// Install and Allow. The others belong to asks.
+fn on_question(s: *browser.Seat, q: *const ev.Question) {
+    let b = s.of
+    let a = &b.addons
+    let request = request_of(s,q.number)
+    if !a.on || !install.keep(b,request,q) { answer(b,request,false); return }
+    if q.ask == ev.Ask.Allow || s.number != 0 { install.ask(b,request,0); return }
+    var w = queue.Question { request:request,title:q.text,signed:q.signed,update:q.update,again:q.allowed_before,replaces:q.replaces,added:q.added }
+    w.version_line = shelf.words(q.detail).version
+    queue.on_question(&a.queue,&w,browser.now())
+    round(b)
+}
+// The engine took it back.
+fn on_question_gone(s: *browser.Seat, number: u64) {
+    let request = request_of(s,number)
+    install.answered(s.of,request,false)
+}
+// True when it was about an install of ours, which speaks for itself.
+fn on_message(s: *browser.Seat, title: []const u8) -> bool {
+    let a = &s.of.addons
+    if !a.on || s.number != 0 || !queue.on_notice(&a.queue,title,browser.now()) { return false }
+    round(s.of)
+    return true
+}
+fn engine_ended(s: *browser.Seat) {
+    let a = &s.of.addons
+    shelf.empty(&a.shelves[place_of(s)])
+    for &q in a.open { if q.request != 0 && (q.request>>56) as i64 == place_of(s) && q.item == 0 { install.forget(q) } }
+    if a.on && s.number == 0 { queue.engine_gone(&a.queue,browser.now()); round(s.of) }
+}
+
+// ---- What a person wants ----
+
+// `name` is for what we say when it fails, "" when it is not known.
+fn add(b: *browser.Browser, key: []const u8, name: []const u8) {
+    let a = &b.addons
+    if a.on { queue.call(&a.queue,queue.install(&a.queue,key,browser.now()),name) }
+    round(b)
+}
+fn add_file(b: *browser.Browser, path: []const u8) {
+    let a = &b.addons
+    if a.on { let _ = queue.install_file(&a.queue,path,browser.now()) }
+    round(b)
+}
+// Is it on its way? Then its stage.
+fn item_of(b: *browser.Browser, id: []const u8, slug: []const u8) -> *queue.Item {
+    let q = &b.addons.queue
+    for i in 0..q.count {
+        let x = &q.items[i]
+        let key = line.show(&x.key)
+        if (id.len > 0 && (room.same(line.show(&x.id),id) || room.same(key,id))) || (slug.len > 0 && room.same(key,slug)) { return x }
+    }
+    return null
+}
+// The engine's list is the truth, but it has only those with a button. The ledger has the rest.
+fn installed(b: *browser.Browser, id: []const u8) -> bool {
+    let l = &b.addons.ledger
+    // An address of the store may have its other name.
+    for i in 0..l.count { if id.len > 0 && room.same(line.show(&l.rows[i].slug),id) { return true } }
+    return id.len > 0 && (ledger.find(&b.addons.ledger,id) != null || shelf.find(&b.addons.shelves[0],id) != null)
+}
+// Something waits for an answer, so the button of the extensions gets a mark.
+fn waiting(b: *const browser.Browser) -> bool {
+    let l = &b.addons.ledger
+    for i in 0..l.count { if l.rows[i].wants.len > 0 { return true } }
+    return false
+}
+fn tell(b: *browser.Browser, x: *const queue.Action) {
+    let f = browser.front(b)
+    if f == null { return }
+    let w = f.w
+    let name = quoted(w,line.show(&x.name))
+    var text = " could not be added"
+    match x.why {
+        queue.Why.Installed => { text = " is added" }
+        queue.Why.Updated,queue.Why.WantsMore => {
+            // Quiet: the page of extensions lists the first, a mark at the button shows the second.
+            browser.refresh(b)
+            return
+        }
+        queue.Why.Unavailable => { text = " could not be added. The store is not available right now" }
+        queue.Why.NotFound => { text = " is not in the store" }
+        queue.Why.NotForUs => { text = " is not made for a browser on a computer" }
+        queue.Why.WontWork => { text = " does not work with this browser" }
+        queue.Why.Damaged => { text = " was not added. The file is damaged or is no extension" }
+        queue.Why.Unfit => { text = " was not added. The file is not what the store describes" }
+        queue.Why.Refused => { text = " was refused by the engine. Its signature or its content is not in order" }
+        queue.Why.NoAnswer => { text = " was not added. The engine gave no answer" }
+        queue.Why.EngineGone => { text = " was not added. The engine is not running" }
+        queue.Why.Removed => { text = " is not installed any more" }
+        queue.Why.Current => { text = " is already the newest version" }
+        queue.Why.Disk => { text = " was not added. The disk is full or cannot be written" }
+    }
+    let _ = kit.notice(w,frame.Id.Message as i64,layouts.join(w,name,text),null)
+}
+fn quoted(w: *kit.Window, name: []const u8) -> *const u8 {
+    return layouts.join(w,"“",layouts.join(w,kit.text(w,name),"”"))
+}
+
+// ---- One place for every control of the extensions ----
+
+// False: the number is none of ours.
+fn act(f: *browser.Frame, a: *const kit.Action) -> bool {
+    if a.id < Id.First || a.id >= COUNT { return false }
+    let b = f.of
+    match a.kind {
+        kit.ActionKind.Ready => { round(b); browser.wake(b) }
+        kit.ActionKind.Timer => {
+            match a.id {
+                Id.Tick => { tick(b) }
+                Id.InstallPanel => { install.closed(f) }
+                Id.PopupPanel => { popup.closed(f) }
+                Id.Search => { page_store.paused(f,false) }
+                _ => {}
+            }
+        }
+        kit.ActionKind.Change => { if a.id == Id.Search { page_store.typed(f) } }
+        kit.ActionKind.Submit => { if a.id == Id.Search { page_store.paused(f,true) } }
+        kit.ActionKind.File => { if a.id == Id.File && a.value == kit.FileEnd.Picked as i64 && a.files.len > 0 { let p = a.files[0]; add_file(b,p[..str_len(p)]) } }
+        kit.ActionKind.Context => { if a.id == Id.Button { buttons.open_menu(f,a.row) } }
+        kit.ActionKind.Press => { press(f,a) }
+        _ => {}
+    }
+    kit.refresh(f.w)
+    return true
+}
+fn press(f: *browser.Frame, a: *const kit.Action) {
+    match a.id {
+        Id.Button => { buttons.click(f,a.row) }
+        Id.List => { buttons.click(f,a.row) }
+        Id.Puzzle => { buttons.open_list(f) }
+        Id.Pin,Id.ToPin,Id.PagePin => { buttons.pin(f,a.row) }
+        Id.RowMenu,Id.PageMenu => { buttons.open_menu(f,a.row) }
+        Id.MenuLine => { buttons.choose_line(f,a.row) }
+        Id.Options => { buttons.options(f,a.row) }
+        Id.Look,Id.PageLook => { buttons.look(f,a.row) }
+        Id.Manage,Id.PageManage => { kit.close_panel(f.w); if a.row == 1 { page_store.show(f,page_store.Chip.Installed) } else { manage(f) } }
+        Id.ToStore => { kit.close_panel(f.w); page_store.show(f,page_store.Chip.Recommended) }
+        Id.OfPage => { add(f.of,of_page(f),""[..]) }
+        Id.Yes,Id.No,Id.Remove => { install.press(f,a.id) }
+        Id.FileButton => { let ask = kit.FileAsk { title:"Install an extension from a file" }; let _ = kit.open_file(f.w,Id.File as i64,&ask) }
+        Id.Updates,Id.UpdateAll,Id.Site => { page_installed.press(f,a.id,a.row) }
+        _ => {
+            if a.id >= Id.Key as i64 && a.id < Id.Picture as i64 { buttons.shortcut(f,a.id-Id.Key as i64); return }
+            page_store.press(f,a.id,a.row)
+        }
+    }
+}
+// The engine's own page: only there an extension is switched off, removed or allowed in private
+// windows.
+fn manage(f: *browser.Frame) { let _ = edit.open_tab(&f.of.m,edit.Open { window:f.window,address:"about:extensions"[..],beside:true }) }
+// The extension whose page in Mozilla's store this tab shows, or "".
+fn of_page(f: *browser.Frame) -> []const u8 {
+    let t = browser.tab_of(f)
+    if t == null { return ""[..] }
+    return shop.on_page(words.read(&t.face.address))
+}
+fn leave_frame(f: *browser.Frame) {
+    install.leave(f)
+    popup.leave(f)
+    if f.of.addons.lines.frame == f { buttons.forget(&f.of.addons.lines) }
+}
+// The picture of an extension: from the engine, else from the store page.
+fn picture(f: *browser.Frame, box: Box, id: []const u8, tone: layouts.Tone) {
+    let known = shelf.find(&f.of.addons.shelves[0],id)
+    if known != null && known.face.icon.pixels != null { buttons.picture(f.w,known,box); return }
+    page_store.picture(f.w,box,page_store.image_of(f,id))
+}

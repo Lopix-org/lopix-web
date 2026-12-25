@@ -17,6 +17,7 @@ import lopix.ui.state
 import protocol.from_hub as from_hub
 import protocol.types as t
 import window.asks as asks
+import window.addons as addons
 import window.browser as browser
 import window.commands as own_commands
 import window.downloads as downloads
@@ -38,7 +39,7 @@ const SPACE = 0x20u32
 // ---- The Hub ----
 
 // Each answer with its view or number, and what was said.
-fn answers(name: *const u8, rd: *wire.Reader) {
+fn answers(name: *const u8, rd: *wire.Reader) -> bool {
     for want in ["view_alert_closed","view_confirm_closed","view_prompt_closed","view_answer","view_answer_permission_request","view_authentication_closed",
         "view_select_dropdown_closed","view_color_picker_update","view_file_picker_closed","answer_download_path","view_click_extension_menu_item","view_download_url","view_find_in_page","view_find_in_page_next_match","view_find_in_page_previous_match","view_find_in_page_end","view_set_site_permission","cancel_download","retry_download","remove_inactive_download","view_request_close_preflight","destroy_view"] {
         if !str_equal(want,name) { continue }
@@ -62,6 +63,7 @@ fn answers(name: *const u8, rd: *wire.Reader) {
         if str_equal(name,"view_prompt_closed") && wire.get_bool(rd) { played.word(" "); text(wire.get_wide(rd)) }
         played.word("; ")
     }
+    return true
 }
 fn text(s: []const u8) { for c in s { var one = [c,0]; played.word(&one[0]) } }
 fn end() { test_expect(wire.end(&played.fake.out),"a message of the Hub") }
@@ -100,6 +102,10 @@ fn press(id: frame.Id) { let _ = trial.click(w(),id as i64,1) }
 fn permissions() {
     permission(1,t.PermissionName.Camera,"chat.harbour.example")
     permission(1,t.PermissionName.Microphone,"chat.harbour.example")
+    frame.to_address(played.front())
+    played.pump()
+    test_expect(!kit.has(w(),frame.Id.AskYes),"not below the list of the address, which would cover it")
+    trial.key(w(),played.ESCAPE,0)
     played.pump()
     test_expect(kit.has(w(),frame.Id.AskYes),"the question is there")
     let o = asks.current(played.front())
@@ -322,8 +328,8 @@ fn page_menus() {
     end()
     played.pump()
     trial.settle(w())
-    test_expect(trial.choose(w(),frame.Id.PageExtra as i64,1),"an item of an extension opens")
-    test_expect(trial.choose(w(),frame.Id.PageExtra as i64,3),"items of an extension open below their parent")
+    test_expect(trial.choose(w(),addons.Id.MenuLine as i64,7),"an item of an extension opens")
+    test_expect(trial.choose(w(),addons.Id.MenuLine as i64,9),"items of an extension open below their parent")
     played.told("view_click_extension_menu_item 1 9; ","and it hears of the choice")
     played.log_len = 0
 }
@@ -519,7 +525,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     let _ = trial.submit(w(),false)
     played.state(1,PAGE,"Harbour Chat",false,false)
     played.pump()
-    played.also = answers
+    played.more = answers
     played.log_len = 0
     permissions()
     logins()

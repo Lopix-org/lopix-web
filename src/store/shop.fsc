@@ -8,6 +8,7 @@ import data.letters as letters
 import data.room as room
 import store.ledger as ledger
 import store.line as line
+import store.rights as rights
 import store.sha256 as sha256
 
 const SITE = "https://addons.mozilla.org/"
@@ -217,7 +218,7 @@ fn read_card(c: *Card, n: *const json.Node, user: []const u8) -> bool {
     var p = json.list(n,"promoted"[..],&count)
     while p != null { if room.same(json.text(p,"category"[..]),"recommended"[..]) { c.recommended = true }; p = p.next }
     p = json.list(f,"permissions"[..],&count)
-    while p != null { if !known(p.text) { c.unknown += 1 }; p = p.next }
+    while p != null { if !rights.known(p.text) { c.unknown += 1 }; p = p.next }
     return true
 }
 fn read_details(d: *Details, body: []const u8, user: []const u8) -> bool {
@@ -336,18 +337,6 @@ fn label(c: *const Card, tested: Tested, firefox: []const u8) -> Label {
     }
     return Label.NotTested
 }
-// What the engine has words for (FEATURES in permission_text.rs, 2026.52.0), and addresses.
-// To be compared at an engine update. A missing name only gives a careful label.
-fn known(p: []const u8) -> bool {
-    if room.find_byte(p,':') > 0 || room.same(p,"<all_urls>"[..]) { return true }
-    let names = ["activeTab","alarms","bookmarks","browsingData","clipboardRead","clipboardWrite","contextMenus","cookies",
-        "declarativeNetRequest","declarativeNetRequestFeedback","declarativeNetRequestWithHostAccess","dns","downloads","history",
-        "identity","idle","management","menus","nativeMessaging","notifications","privacy","proxy","scripting","search","sessions",
-        "storage","tabs","topSites","unlimitedStorage","webNavigation","webRequest","webRequestBlocking"]
-    for n in names { if room.same(p,n[..str_len(n)]) { return true } }
-    return false
-}
-
 // ---- Answers that may be used again ----
 const KEPT = 16
 const KEPT_BYTES = 4194304
