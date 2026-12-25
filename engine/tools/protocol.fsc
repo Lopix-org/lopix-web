@@ -29,6 +29,10 @@ fn work(words: []const []const u8) {
         return
     }
     check_types(words[1],"engine/types.tsv"[..],false)
+    // The messages may be read all the same, so that one run tells everything.
+    let before = complaints
+    complaints = 0
+    defer complaints += before
     var m: Model
     model_new(&m)
     defer model_free(&m)
@@ -36,8 +40,14 @@ fn work(words: []const []const u8) {
     if complaints > 0 { return }
     read_decisions(&m,"engine/messages.tsv"[..])
     need_all(&m)
-    for d in vec_slice(&m.declared) { if d.ours && !d.used { complain("$1 in types.ipc is used by no message",d.cpp,""[..]) } }
-    if complaints > 0 { return }
+    for d in vec_slice(&m.declared) { if d.ours && !d.used { complain("$1 in types.ipc is used by no message: remove it there and in types.tsv",d.cpp,""[..]) } }
+    // A type inside another one stands in the same C++. Any other needs a row, or a later change is not noticed.
+    for d in vec_slice(&m.declared) {
+        if !d.ours || has_row(d.cpp) { continue }
+        let part = last_part(d.cpp)
+        if part.len+2 >= d.cpp.len || !has_row(d.cpp[..d.cpp.len-part.len-2]) { complain("$1 in types.ipc has no row in types.tsv: name the C++ that it was copied from",d.cpp,""[..]) }
+    }
+    if complaints+before > 0 { return }
     name_types(&m)
     var o: StrBuf
     strbuf_init(&o,1<<20)
