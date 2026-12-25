@@ -28,7 +28,7 @@ ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind 
 SUITE = --ro-bind $(abspath $(BUILD)) /suite
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --setenv LOPIX_WEB_ENGINE /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-sound window-notices window-extensions window-popup window-drag window-look look-pages window-pages site-window install install-web install-engine window-installed
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-sound window-notices window-extensions window-popup window-drag window-look look-pages look-shortcuts window-keys window-pages site-window install install-web install-engine window-installed
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
@@ -182,6 +182,11 @@ look-pages: $(LOOKS:%=look-pages/%)
 look-pages/%: $(BUILD)/tests/window/pages
 	mkdir -p build/look-pages/$*
 	$(ISOLATE) --bind $(abspath build/look-pages) /look /suite/tests/window/pages /look/$* $(subst -, ,$*)
+# Shortcuts of your own in the settings: list, waiting, refused, taken. In build/look-shortcuts.
+look-shortcuts: $(LOOKS:%=look-shortcuts/%)
+look-shortcuts/%: $(BUILD)/tests/window/shortcuts
+	mkdir -p build/look-shortcuts/$*
+	$(ISOLATE) --bind $(abspath build/look-shortcuts) /look /suite/tests/window/shortcuts /look/$* $(subst -, ,$*)
 # The browser as a person uses it, on an isolated software server with a window manager:
 SERVER ?= $(SIBLINGS)lopix-server/build/lopix-server
 WM ?= $(SIBLINGS)lopix-desktop/build/lopix-wm
@@ -226,6 +231,10 @@ window-notices: $(BUILD)/tests/window/noticed $(BUILD)/lopix-web
 window-pages: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 	mkdir -p build/window
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/window) /output /usr/bin/timeout -k 3 60 /suite/tests/window/live --pages
+# Shortcuts of your own, and a website that wants to keep every key. Pictures are in build/keys.
+window-keys: $(BUILD)/tests/window/keys $(BUILD)/lopix-web
+	mkdir -p build/keys
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/keys) /output /usr/bin/timeout -k 3 60 /suite/tests/window/keys
 # A website in the window by hand, with network: make site-window ADDRESS=https://ladybird.org/ NETWORK=--share-net
 site-window: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 	mkdir -p build/window
