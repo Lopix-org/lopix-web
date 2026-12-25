@@ -15,7 +15,6 @@ import data.settings as settings
 import data.suggest as suggest
 import engine.desktop as desktop
 import engine.engine as engine
-import engine.hub as hub
 import engine.view as view_of
 import lopix.app.drops as drops
 import lopix.app.kit as kit
@@ -86,6 +85,7 @@ fn active(w: *const kit.Window) -> bool { return w.native.active }
 fn view(data: *void, w: *kit.Window) {
     let f = data as *browser.Frame
     f.w = w
+    join.follow_look(f.of)
     if browser.window_of(f) == null { own.place(f,w.area); return }
     let p = f.placed
     if kit.is_full_screen(w) && p != null && !p.blank && p.frame == f && own_pages.shown(f) == own_pages.Kind.None { measure(f,w.area); kit.stage(w,Id.Page as i64,w.area,&p.stage); return }
@@ -443,13 +443,12 @@ fn languages(buf: []u8, out: [][]const u8) -> i64 {
     for s in ["en-US","en"] { if n < out.len { out[n] = s[..str_len(s)]; n += 1 } }
     return n
 }
-// The colours for forms, menus and own pages of the engine, in its order of roles.
-fn colours(t: *const Theme, how: *hub.Setup, out: []u32) {
+// What the engine hears of a theme: colours for forms, menus and its own pages, in its order of roles.
+fn look_of(t: *const Theme) -> join.Look {
+    var l = join.Look { dark:!light_theme(t),less_motion:t.motion_ms == 0,more_contrast:t.ring >= 3 }
     let all = [0u32,t.action,t.deep,t.ink,0x000000,0x5588ff,t.control,t.ink,t.deep,t.ink,0x44c0c0,0x44b060,t.base,
         t.field_edge,tint(t.deep,t.action,60),tint(t.deep,t.action,110),t.key,0xc060c0,t.sub,t.error,t.action,
         t.sub,t.key,t.ink,t.key,t.key,t.ink,t.sub,t.ink,t.ok,t.key,t.field_edge,t.control,t.ink,0xffffff,t.face,0xe0c040]
-    for i in 0..min_i64(out.len,hub.ROLES) { out[i] = all[i]|0xff000000 }
-    how.dark = !light_theme(t)
-    how.less_motion = t.motion_ms == 0
-    how.more_contrast = t.ring >= 3
+    for i, c in all { l.colours[i] = c|0xff000000 }
+    return l
 }

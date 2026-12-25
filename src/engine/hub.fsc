@@ -9,8 +9,9 @@ import protocol.stamp as stamp
 import protocol.types as t
 import wire.wire as wire
 
-// Colours that pages can ask for, as the engine numbers them, and two switches.
+// Colours that pages can ask for, as the engine numbers them. After them the byte that says dark.
 const ROLES = 37
+const DARK = ROLES*4+1
 const THEME_BYTES = 152
 
 struct Setup {
@@ -80,20 +81,7 @@ fn start(h: *Hub, s: *const Setup) -> bool {
     var theirs: i64
     if !link.open(&h.link,&theirs) { return false }
     defer os_close(theirs)
-    var info: t.UIInfo
-    info.browser_shortcuts = none[[]const u8]()
-    info.preferred_languages = s.languages as [][]const u8
-    info.interface_color_scheme = t.PreferredColorScheme.Light
-    if s.dark { info.interface_color_scheme = t.PreferredColorScheme.Dark }
-    info.supports_selection_clipboard = true
-    info.supports_vertical_tabs = true
-    info.supports_private_browsing_windows = true
-    info.prefers_reduced_motion = s.less_motion
-    info.prefers_more_contrast = s.more_contrast
-    if s.card {
-        info.presentation_render_node = wire.some(t.DrmRenderNode { major:s.card_major,minor:s.card_minor })
-        info.presentation_drm_format_modifiers = s.layouts as []u64
-    }
+    let info = info_of(s)
     var w: wire.Writer
     defer wire.writer_free(&w)
     t.write_UIInfo(&w,&info)
@@ -135,6 +123,24 @@ fn start(h: *Hub, s: *const Setup) -> bool {
     h.process = proc_spawn(argv[..],&how)
     return h.process != null
 }
+// What the engine asks of the desktop, at its start and after every change of the look.
+fn info_of(s: *const Setup) -> t.UIInfo {
+    var info: t.UIInfo
+    info.browser_shortcuts = none[[]const u8]()
+    info.preferred_languages = s.languages as [][]const u8
+    info.interface_color_scheme = t.PreferredColorScheme.Light
+    if s.dark { info.interface_color_scheme = t.PreferredColorScheme.Dark }
+    info.supports_selection_clipboard = true
+    info.supports_vertical_tabs = true
+    info.supports_private_browsing_windows = true
+    info.prefers_reduced_motion = s.less_motion
+    info.prefers_more_contrast = s.more_contrast
+    if s.card {
+        info.presentation_render_node = wire.some(t.DrmRenderNode { major:s.card_major,minor:s.card_minor })
+        info.presentation_drm_format_modifiers = s.layouts as []u64
+    }
+    return info
+}
 fn none[T]() -> []T { var a: []T; return a }
 // After the connection broke before the first answer. The program is at its end then.
 fn why(h: *Hub) -> End {
@@ -156,9 +162,10 @@ fn ended(h: *Hub, patience_ms: i64, s: *ProcStatus) -> bool {
     }
 }
 // Blue, green, red and alpha for each colour that the engine asks for.
-fn set_theme(h: *Hub, colors: *const u32) -> bool {
+fn set_theme(h: *Hub, colors: *const u32, dark: bool) -> bool {
     var bytes: [THEME_BYTES]u8
     mem_copy_bytes(&bytes[0],colors as *const u8,ROLES*4)
+    bytes[DARK] = dark as u8
     let file = wire.sealed("theme",bytes[..],wire.BUFFER_SEALS)
     if file < 0 { return false }
     if h.theme > 0 { os_close(h.theme) }
