@@ -4,11 +4,14 @@ import data.address as address
 import data.json as json
 import data.letters as letters
 import data.room as room
+import data.shortcuts as shortcuts
 import data.store as store
 
 const FORMAT = 1
 const FILE_LIMIT = 1048576
 const TEXT = 2048
+// An object from the name of a command to its keys, for those that differ from the default.
+const SHORTCUTS = "shortcuts"
 
 enum Key {
     SearchAddress, SearchSuggestions, NewTabAddress, RestoreSession, BookmarksBar,
@@ -39,7 +42,7 @@ fn rule(k: Key) -> Rule {
         Key.LopixHistory => { return Rule { name:"lopix_history",kind:json.Kind.Flag,most:1,text:"" } }
     }
 }
-struct Settings { file: store.File, room: room.Room, root: *json.Node, numbers: [COUNT]i64, texts: [COUNT]room.Bytes, changed: bool }
+struct Settings { file: store.File, room: room.Room, root: *json.Node, numbers: [COUNT]i64, texts: [COUNT]room.Bytes, keys: shortcuts.Table, changed: bool }
 
 // Usable in any case. The state says whether the user should hear about the file.
 fn open(s: *Settings, folder: []const u8) -> store.State {
@@ -61,6 +64,7 @@ fn open(s: *Settings, folder: []const u8) -> store.State {
             _ => {}
         }
     }
+    shortcuts.load(&s.keys,json.get(s.root,SHORTCUTS[..]))
     s.changed = false
     return s.file.state
 }
@@ -129,13 +133,15 @@ fn write(s: *const Settings, out: *room.Bytes) {
             _ => { json.put_text(out,name,room.all(&s.texts[i])) }
         }
     }
+    let old = json.get(s.root,SHORTCUTS[..])
+    if old != null || shortcuts.any(&s.keys) { shortcuts.save(&s.keys,old,out,SHORTCUTS[..]) }
     if s.root != null {
         var n = s.root.first
         while n != null { if !known(n.name) { json.put_node(out,n.name,n) }; n = n.next }
     }
 }
 fn known(name: []const u8) -> bool {
-    if room.same(name,"format"[..]) { return true }
+    if room.same(name,"format"[..]) || room.same(name,SHORTCUTS[..]) { return true }
     for i in 0..COUNT { let u = rule(i as Key); if room.same(name,u.name[..length(u.name)]) { return true } }
     return false
 }

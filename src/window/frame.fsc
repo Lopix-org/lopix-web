@@ -58,6 +58,7 @@ import window.secret as secret
 import window.page_bookmarks as page_bookmarks
 import window.page_history as page_history
 import window.page_new as page_new
+import window.page_settings as page_settings
 import window.popup as popup
 import window.side as side
 import window.site as site
@@ -112,8 +113,8 @@ fn view(data: *void, w: *kit.Window) {
     // The desktop has ended it, or it has just begun. Core hears nothing of that.
     if f.full_of != 0 && f.full_seen != whole { let _ = kit.after(w,Id.Due as i64,0) }
     if whole && p != null && p.id == f.full_of && !p.blank && p.frame == f && own_pages.shown(f) == own_pages.Kind.None { f.out = false; f.over = false; measure(f,w.area); kit.stage(w,Id.Page as i64,w.area,&p.stage); drag.on_page(w); return }
-    own_commands.place(w)
-    buttons.shortcuts(f)
+    // While the settings wait for new keys, none of them may act.
+    if !page_settings.waits(f) { own_commands.place(f); buttons.shortcuts(f) }
     var room = w.area
     kit.begin_ground(w,room)
     if whole { full(f,t,&room) } else { bars(f,t,&room) }

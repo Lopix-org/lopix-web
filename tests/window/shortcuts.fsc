@@ -1,0 +1,213 @@
+// Shortcuts of your own, in a window without a display. Window and played Hub are those of window.fsc.
+// With a folder it writes pictures: make look-shortcuts
+import std.mem
+import std.testing
+import core.commands as commands
+import core.edit as edit
+import core.text as words
+import data.shortcuts as shortcuts
+import extensions.shelf as shelf
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import lopix.app.parts as parts
+import lopix.theme.index
+import sandbox
+import window.browser as browser
+import window.commands as own_commands
+import window.frame as frame
+import window.own_pages as own_pages
+import window.page_settings as page_settings
+import window.top as top
+import window.window as play
+
+const SHIFT = 1u32
+const DOWN = 0xff54u32
+fn front() -> *browser.Frame { return play.front() }
+fn row(act: commands.Do) -> i64 { return act as i64+1 }
+fn is(act: commands.Do, want: *const u8, what: *const u8) { let k = own_commands.keys_of(play.b,act); play.same(k[..str_len(k)],want,what) }
+fn waits() -> bool { return page_settings.waits(front()) && kit.focused(front().w) == page_settings.Id.Catch }
+// A click on this control, wherever the page has scrolled to: the keyboard brings it into sight.
+fn click(id: page_settings.Id, row: i64) {
+    kit.focus_key(front().w,kit.key(id as i64,row))
+    play.pump()
+    // False when the press took it away, as "Press the new keys" does.
+    let _ = trial.click(front().w,id as i64,row)
+    play.pump()
+}
+// A click on the keys of this command.
+fn ask(act: commands.Do) { click(page_settings.Id.Keys,row(act)); test_expect(waits(),"it waits for the new keys") }
+fn press(sym: u32, mods: u32) { trial.key(front().w,sym,mods); play.pump() }
+fn restore(act: commands.Do) { click(page_settings.Id.Back,row(act)) }
+fn at_row(act: commands.Do) -> bool { let k = front().w.state.focus; return k.name == page_settings.Id.Keys && k.object == kit.key(1,row(act)).object }
+fn show_settings() {
+    own_pages.show(front(),own_pages.Kind.Settings)
+    browser.settle(play.b)
+    play.pump()
+    trial.click(front().w,page_settings.Id.Part+page_settings.Part.Shortcuts as i64,1)
+    play.pump()
+}
+fn look() {
+    let w = play.open()
+    play.pump()
+    show_settings()
+    play.picture("shortcuts-list")
+    let s = &front().set
+    ask(commands.Do.Duplicate)
+    press('d',play.CTRL|SHIFT)
+    ask(commands.Do.Pin)
+    play.picture("shortcuts-waiting")
+    press('c',play.CTRL)
+    play.picture("shortcuts-refused")
+    press('w',play.CTRL)
+    play.picture("shortcuts-collision")
+    let keys = ["Ctrl+Shift+D"[..]]
+    shelf.learn_keys(&play.b.addons.shelves[0],keys[..])
+    click(page_settings.Id.Take,1)
+    play.picture("shortcuts-changed")
+    kit.focus(w,page_settings.Id.All as i64)
+    play.picture("shortcuts-end")
+    s.offset = 0
+    trial.write(w,page_settings.Id.Seek as i64,"space"[..])
+    play.picture("shortcuts-search")
+    play.close()
+}
+fn changing() {
+    var w = play.open()
+    let f = front()
+    let m = &play.b.m
+    play.pump()
+    show_settings()
+    // Changing, and what stays as it is while it waits.
+    let tabs = play.count()
+    ask(commands.Do.Duplicate)
+    press('b',0)
+    test_expect(waits() && f.set.keys.why != null,"a letter alone is refused, and it waits on")
+    test_expect(f.set.keys.end > 0 && f.set.keys.end <= f.page_view.y+f.page_view.h,"with the reason in sight")
+    press(0xffeb,0)
+    press('k',play.CTRL)
+    test_expect(waits() && !shortcuts.any(&play.b.settings.keys),"nor anything with the Super key")
+    press(0xff67,0)
+    test_expect(waits() && w.popup.kind == 0,"no menu opens")
+    press(play.ESCAPE,0)
+    test_expect(!waits() && at_row(commands.Do.Duplicate) && play.count() == tabs,"Escape gives up")
+    is(commands.Do.Duplicate,"","without a change")
+    ask(commands.Do.Duplicate)
+    kit.focus(w,page_settings.Id.Part as i64)
+    play.pump()
+    test_expect(!waits(),"nor does it wait when the keyboard goes away")
+    // Enter does the same as a click.
+    kit.focus_key(w,kit.key(page_settings.Id.Keys as i64,row(commands.Do.NewTab)))
+    play.pump()
+    press(0xff0d,0)
+    test_expect(waits(),"Enter")
+    press('y',play.CTRL|SHIFT)
+    is(commands.Do.NewTab,"Ctrl+Shift+Y","new keys")
+    test_expect(at_row(commands.Do.NewTab) && play.count() == tabs,"which do nothing at that moment")
+    press('t',play.CTRL)
+    test_expect(play.count() == tabs,"the old ones do nothing")
+    // Another window has them at once.
+    // Without a display it is made here and not by the kit.
+    play.b.opened = false
+    let _ = commands.run(m,commands.Do.NewWindow,f.window,0)
+    let other = browser.new_frame(play.b,m.windows.last.id)
+    browser.first_tab(other)
+    play.b.opened = true
+    var p = frame.program()
+    p.style = &play.style
+    trial.open(&play.app,&p,other as *void,w.native.client.w,w.native.client.h)
+    play.pump()
+    test_expect(parts.find_shortcut(other.w,'Y',play.CTRL|SHIFT,false).ok && !parts.find_shortcut(other.w,'t',play.CTRL,false).ok,"another window hears the new ones")
+    // As the kit asks before it closes one.
+    test_expect(browser.may_close(other),"it may close")
+    trial.close(other.w)
+    play.pump()
+    press('Y',play.CTRL|SHIFT)
+    test_expect(play.count() == tabs+1 && f.editing,"the new ones work")
+    // Before the page: it never sees them, and gets the old ones.
+    trial.type_text(w,"huts.example"[..])
+    trial.submit(w,false)
+    play.pump()
+    let _ = play.ask_page('t',play.CTRL)
+    let now = play.count()
+    play.asked = 0
+    press('Y',play.CTRL|SHIFT)
+    test_expect(play.count() == now+1 && play.asked == 0,"a page is not asked about the new ones")
+    show_settings()
+    // Keys that somebody has.
+    ask(commands.Do.Pin)
+    press('d',play.CTRL)
+    test_expect(!waits() && f.set.keys.for_row == row(commands.Do.Pin) && kit.focused(w) == page_settings.Id.Take,"it asks")
+    is(commands.Do.Pin,"","nothing changed yet")
+    click(page_settings.Id.Leave,1)
+    is(commands.Do.Bookmark,"Ctrl+D","Cancel leaves them")
+    test_expect(at_row(commands.Do.Pin),"with the keyboard on the row")
+    ask(commands.Do.Pin)
+    press('d',play.CTRL)
+    press(0xff0d,0)
+    is(commands.Do.Pin,"Ctrl+D","Use here")
+    is(commands.Do.Bookmark,"","takes them away")
+    play.same(words_of(own_commands.with_keys(f,"Add a bookmark",commands.Do.Bookmark)),"Add a bookmark","names show no old keys")
+    play.same(words_of(own_commands.with_keys(f,"Pin",commands.Do.Pin)),"Pin (Ctrl+D)","but the new ones")
+    // Its own default is somebody's now, so restoring asks, too.
+    restore(commands.Do.Bookmark)
+    test_expect(f.set.keys.for_row == row(commands.Do.Bookmark),"restoring asks as well")
+    click(page_settings.Id.Take,1)
+    is(commands.Do.Bookmark,"Ctrl+D","and takes them back")
+    is(commands.Do.Pin,"","from the other")
+    // Removing, and one that has a second key.
+    ask(commands.Do.Reload)
+    press(0xff08,0)
+    is(commands.Do.Reload,"","Backspace removes")
+    test_expect(!parts.find_shortcut(w,0xffc2,0,false).ok,"F5 goes with it")
+    restore(commands.Do.Reload)
+    test_expect(parts.find_shortcut(w,0xffc2,0,false).ok,"and comes back")
+    // An extension never gets ours.
+    let keys = ["Ctrl+Shift+Y"[..],"Alt+Shift+J"[..]]
+    shelf.learn_keys(&play.b.addons.shelves[0],keys[..])
+    kit.refresh(w)
+    play.pump()
+    test_expect(parts.find_shortcut(w,'j',9,false).ok && parts.find_shortcut(w,'y',play.CTRL|SHIFT,false).key.name == frame.id_of(commands.Do.NewTab),"ours win")
+    shelf.empty(&play.b.addons.shelves[0])
+    // Searching by name and by keys.
+    trial.write(w,page_settings.Id.Seek as i64,"ctrl+shift+y"[..])
+    play.pump()
+    test_expect(trial.spot(w,page_settings.Id.Keys as i64,row(commands.Do.NewTab)).w > 0 && trial.spot(w,page_settings.Id.Keys as i64,row(commands.Do.Find)).w == 0,"a search by keys")
+    trial.write(w,page_settings.Id.Seek as i64,""[..])
+    play.pump()
+    // All, with Undo.
+    click(page_settings.Id.All,1)
+    is(commands.Do.NewTab,"Ctrl+T","all are restored")
+    test_expect(!shortcuts.any(&play.b.settings.keys) && trial.undo(w),"with Undo")
+    play.pump()
+    is(commands.Do.NewTab,"Ctrl+Shift+Y","which brings them back")
+    // The next start.
+    play.close()
+    w = play.open()
+    play.pump()
+    is(commands.Do.NewTab,"Ctrl+Shift+Y","they stay after the next start")
+    let before = play.count()
+    press('Y',play.CTRL|SHIFT)
+    test_expect(play.count() == before+1,"and work")
+    // Every command is on the page, new ones by themselves.
+    show_settings()
+    for i in 0..commands.COMMAND_COUNT {
+        let act = i as commands.Do
+        test_expect((parts.of(w,kit.key(page_settings.Id.Keys as i64,i+1)) != null) == shortcuts.can(act),commands.command(act).title)
+    }
+    test_expect(!kit.picture(w).full && kit.picture(w).count < kit.PART_LIMIT*3/4,"with room for more")
+    play.close()
+}
+fn words_of(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+fn main(argc: i64, argv: **u8) -> i64 {
+    sandbox.only()
+    play.scale = 100
+    var light = false
+    if argc > 3 {
+        play.out = argv[1]
+        if str_equal(argv[2],"200") { play.scale = 200 }
+        light = str_equal(argv[3],"light")
+    }
+    test_expect(resolve(Appearance { scale:play.scale,light:light,reduced_motion:true },&play.style.theme),"theme")
+    if play.out != null { look() } else { changing() }
+    return test_finish()
+}

@@ -1,0 +1,83 @@
+// Shortcuts of your own with the real engine: changed on the page with the keyboard only, then a website
+// that keeps every key. It must not see the new keys, and gets the old ones. make window-keys
+import std.os
+import std.process
+import std.io
+import std.testing
+import sandbox
+import window.desk as desk
+
+const SUPER = 0xffebu64
+const TAB = 0xff09u64
+const PAGE = "file:///pages/pressed.html"
+var id: u32
+var bad: bool
+fn title(want: *const u8, what: *const u8) {
+    if bad { return }
+    let ok = desk.titled(id,want)
+    test_expect(ok,what)
+    if !ok { bad = true; desk.shot("fault") }
+}
+fn start() -> *Process {
+    let args = ["/suite/lopix-web",PAGE]
+    let p = proc_spawn(args[..],null)
+    if p != null { id = desk.window(1) }
+    test_expect(p != null && id != 0 && desk.active(id),"a window")
+    if !desk.place(id,130,74,1660,918) { bad = true }
+    title("nothing","the website")
+    var x: i64
+    var y: i64
+    desk.origin(id,&x,&y)
+    desk.click(x+700,y+400,1)
+    os_sleep_ms(200)
+    return p
+}
+fn main() -> i64 {
+    sandbox.only()
+    if !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
+    var p = start()
+    if p == null { return 1 }
+    desk.with(desk.CTRL,'y')
+    title("saw Cy","before the change the page gets them")
+    desk.with(desk.CTRL,'l'); os_sleep_ms(150)
+    desk.line("about:settings")
+    title("Settings","the settings")
+    os_sleep_ms(200)
+    // Up from General goes nowhere, so four times down is Shortcuts. Then the search, its first result, Enter.
+    for i in 0..4 { desk.key(0xff54); os_sleep_ms(40) }
+    desk.with(desk.CTRL,'f'); os_sleep_ms(150)
+    desk.write("new tab"); os_sleep_ms(200)
+    // The first Tab stops at the button that clears the field.
+    desk.key(TAB); os_sleep_ms(80); desk.shot("search")
+    desk.key(desk.ENTER); os_sleep_ms(150); desk.shot("waiting")
+    let more = [SUPER,desk.CTRL]
+    desk.press(more[..],'k'); os_sleep_ms(150); desk.shot("super")
+    let both = [desk.CTRL,desk.SHIFT]
+    desk.press(both[..],'y'); os_sleep_ms(200); desk.shot("changed")
+    // Ctrl+Tab goes back to the website.
+    desk.with(desk.CTRL,TAB)
+    title("saw Cy","the website again")
+    os_sleep_ms(300)
+    desk.with(desk.CTRL,'t')
+    title("saw Cy Ct","the page gets the old keys")
+    desk.press(both[..],'y'); os_sleep_ms(300)
+    desk.line("/pages/a.html")
+    title("Local page","the new ones open a tab")
+    desk.with(desk.CTRL,'w')
+    title("saw Cy Ct","and the page never saw them")
+    desk.ask_to_close(id)
+    test_expect(desk.ended(p),"it ends")
+    proc_close(p)
+    if bad { desk.close(); return test_finish() }
+    p = start()
+    desk.with(desk.CTRL,'t')
+    title("saw Ct","the same after the next start")
+    desk.press(both[..],'y'); os_sleep_ms(300)
+    desk.line("/pages/a.html")
+    title("Local page","both ways")
+    desk.ask_to_close(id)
+    test_expect(desk.ended(p),"it ends again")
+    proc_close(p)
+    desk.close()
+    return test_finish()
+}

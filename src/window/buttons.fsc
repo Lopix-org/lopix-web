@@ -3,6 +3,7 @@ import std.math
 import std.mem
 import core.commands as commands
 import data.room as room
+import data.shortcuts as key_names
 import engine.engine as engine
 import engine.events as ev
 import engine.extensions as extensions
@@ -70,28 +71,20 @@ fn on_shortcuts(to: *void, keys: []const []const u8) {
     browser.refresh(s.of)
 }
 // "Alt+Shift+D" as a key. Zero for one that we cannot hear or that is ours.
-fn key_of(text: []const u8) -> own.Keys {
-    var b: [64]u8
-    var none: own.Keys
-    if text.len < 2 || text.len > 63 { return none }
-    mem_copy_bytes(&b[0],text.ptr,text.len)
-    var k = own.keys(&b[0])
-    if k.sym == 0 {
-        let names = ["Comma","Period","Space","Home","End","PageUp","PageDown","Insert","Delete"]
-        let numbers = [',' as u32,'.',' ',0xff50,0xff57,0xff55,0xff56,0xff63,0xffff]
-        var last = text
-        loop { let at = room.find_byte(last,'+'); if at < 0 { break }; last = last[at+1..] }
-        for i, n in names { if room.same(last,n[..str_len(n)]) { k.sym = numbers[i] } }
-        if last.len >= 2 && last[0] == 'F' { let n = room.number(last[1..]); if n >= 1 && n <= 12 { k.sym = 0xffbd+n as u32 } }
-        if room.find(text,"Mac"[..]) >= 0 || room.find(text,"Media"[..]) >= 0 { return none }
-    }
-    if own.ours(k.sym,k.mods) { return none }
+fn key_of(f: *const browser.Frame, text: []const u8) -> key_names.Keys {
+    let k = key_names.read(text)
+    if own.ours(f,k) { return key_names.Keys {} }
     return k
+}
+// An extension wants these keys, too.
+fn wanted(f: *const browser.Frame, k: key_names.Keys) -> bool {
+    for &s in f.of.addons.shelves { for t in s.keys { if key_names.same(key_names.read(t),k) { return true } } }
+    return false
 }
 // In private windows none: the engine says for each extension whether it may, and that comes separately.
 fn shortcuts(f: *browser.Frame) {
     if browser.private(f) { return }
-    for i, t in shelf_of(f).keys { let k = key_of(t); if k.sym != 0 { kit.shortcut(f.w,addons.Id.Key as i64+i,k.sym,k.mods) } }
+    for i, t in shelf_of(f).keys { own.hear(f.w,addons.Id.Key as i64+i,key_of(f,t)) }
 }
 fn shortcut(f: *browser.Frame, i: i64) {
     let l = shelf_of(f)
