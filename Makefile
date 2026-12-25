@@ -19,11 +19,11 @@ unexport DISPLAY XAUTHORITY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
 ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind /usr /usr --ro-bind /etc /etc \
 	--ro-bind /lib /lib --ro-bind /lib64 /lib64 --symlink usr/bin /bin --dev /dev --proc /proc --ro-bind /sys /sys --tmpfs /tmp \
 	--dir /tmp/home --dir /tmp/run --setenv HOME /tmp/home --setenv XDG_CONFIG_HOME /tmp/home --setenv XDG_CACHE_HOME /tmp/home \
-	--setenv XDG_RUNTIME_DIR /tmp/run --setenv PATH /usr/bin --setenv LANG C.UTF-8 --setenv LOPIX_ISOLATED 1 \
+	--setenv XDG_RUNTIME_DIR /tmp/run --setenv PATH /usr/bin --setenv LANG C.UTF-8 --setenv LOPIX_ISOLATED 1 $(TRACE) \
 	--ro-bind $(abspath $(BUILD)) /suite
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site
+.PHONY: all protocol check clean site extension two
 all: $(BUILD)/tests/engine/site
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
@@ -40,6 +40,20 @@ site: $(BUILD)/tests/engine/site
 	mkdir -p build/out
 	$(ISOLATE) $(WITH_ENGINE) --bind $(abspath build/out) /out --ro-bind-try /run/systemd/resolve /run/systemd/resolve \
 		/usr/bin/timeout 90 /suite/tests/engine/site /opt/ladybird /tmp/profile $(ADDRESS) /out $(DO)
+# Signed extensions in the real engine, without network. The files come from Mozilla's store once.
+EXTENSIONS := build/extensions
+extension: $(BUILD)/tests/engine/extension $(EXTENSIONS)/.ready
+	$(ISOLATE) $(WITH_ENGINE) --ro-bind $(abspath $(EXTENSIONS)) /extensions \
+		/usr/bin/timeout 120 /suite/tests/engine/extension /opt/ladybird /extensions
+$(EXTENSIONS)/.ready: tests/engine/extensions.tsv
+	mkdir -p $(@D)
+	grep -v '^#' $< | while read -r name version licence sum address; do \
+		curl -fsSL --proto =https --max-filesize 4000000 -A Mozilla/5.0 -o $(@D)/$$name.xpi "$$address" && \
+		echo "$$sum  $(@D)/$$name.xpi" | sha256sum -c - || exit 1; done
+	touch $@
+# Two engines with a profile each in one process: logins, start, memory, crashes.
+two: $(BUILD)/tests/engine/two
+	$(ISOLATE) $(WITH_ENGINE) /usr/bin/timeout 120 /suite/tests/engine/two /opt/ladybird $(TWO)
 
 # The libraries of the commit in dependencies.lock, never of a working copy.
 $(LIBS)/.ready: dependencies.lock
@@ -49,7 +63,7 @@ $(LIBS)/.ready: dependencies.lock
 	rm $(LIBS).tar
 	touch $@
 # Programs for tests with the engine do without the strictest check of the standard library.
-$(BUILD)/tests/engine/%: tests/engine/%.fsc $(SOURCES) $(LIBS)/.ready Makefile
+$(BUILD)/tests/engine/%: tests/engine/%.fsc tests/engine/client.fsc $(SOURCES) $(LIBS)/.ready Makefile
 	mkdir -p $(@D)
 	$(COMPILE) --mem-warnings-as-errors $< -o $@.tmp
 	mv $@.tmp $@

@@ -1,0 +1,200 @@
+// Proof for : two engines with a profile each in this one process. Logins stay apart,
+// what they cost, and what happens when a profile is taken or a program is killed.
+//   two ENGINE [stuck]     stuck: only what a profile does whose engine hangs, half a minute
+import std.fs
+import std.io
+import std.mem
+import std.os
+import std.process
+import engine.client as client
+import engine.hub as hub
+
+const LOGIN = "http://127.0.0.1:8080/login.html"
+const LOGIN_ANNA = "http://127.0.0.1:8080/login.html?anna"
+const LOGIN_BERT = "http://127.0.0.1:8080/login.html?bert"
+const NOBODY = "cookie - storage - sent -"
+const ANNA = "cookie who=anna storage anna sent who=anna"
+const BERT = "cookie who=bert storage bert sent who=bert"
+const WAIT = 15000
+const MOST = 256
+struct Program { pid: i64, parent: i64, name: [32]u8, pss: i64, ours: bool }
+struct Tree { list: [MOST]Program, count: i64 }
+var a: client.Client
+var b: client.Client
+var third: client.Client
+var failed: i64
+var now: Tree
+
+fn check(ok: bool, what: *const u8) {
+    if ok { io_print("ok    ") } else { io_print("FAIL  "); failed += 1 }
+    io_println(what)
+}
+fn since(from: i64) -> i64 { return (os_clock_ns()-from)/1000000 }
+fn took(what: *const u8, from: i64) { io_print("      "); io_print(what); client.number(" ms ",since(from)); io_println("") }
+
+// ---- The programs of an engine ----
+fn proc_file(pid: i64, name: *const u8, to: []u8) -> i64 {
+    var path: [64]u8
+    var n: i64
+    client.keep(&path[0],&n,"/proc/"[..])
+    var digits: [20]u8
+    var k: i64
+    var rest = pid
+    while rest > 0 { digits[k] = (rest%10+48) as u8; k += 1; rest = rest/10 }
+    for i in 0..k rev { path[n] = digits[i]; n += 1 }
+    client.keep(&path[0],&n,name[..str_len(name)])
+    let f = os_open(&path[0],OS_O_RDONLY,0)
+    if f < 0 { return -1 }
+    defer os_close(f)
+    let got = os_read(f,to.ptr,to.len-1)
+    if got < 0 { return -1 }
+    to[got] = 0
+    return got
+}
+fn digits_at(p: *const u8) -> i64 {
+    var i: i64
+    var n: i64
+    while p[i] == ' ' { i += 1 }
+    while p[i] >= '0' && p[i] <= '9' { n = n*10+(p[i]-'0') as i64; i += 1 }
+    return n
+}
+// Every program below the Hub, with its share of memory in KiB, or -1 where we may not look.
+fn look(hub_pid: i64) {
+    now.count = 0
+    let d = fs_dir_open("/proc")
+    if d == null { return }
+    defer fs_dir_close(d)
+    var e: FsDirEntry
+    while fs_dir_next(d,&e) && now.count < MOST {
+        let pid = digits_at(&e.name[0])
+        if pid == 0 { continue }
+        var text: [2048]u8
+        if proc_file(pid,"/stat",text[..]) < 0 { continue }
+        var p = Program { pid:pid,ours:pid == hub_pid,pss:-1 }
+        var i: i64
+        while text[i] != '(' { i += 1 }
+        var n: i64
+        while text[i+1+n] != ')' && n < 31 { p.name[n] = text[i+1+n]; n += 1 }
+        i += n+2
+        if text[i+1] == 'Z' { continue }
+        p.parent = digits_at(&text[i+3])
+        if proc_file(pid,"/smaps_rollup",text[..]) > 0 {
+            for k in 0..1900 { if mem_cmp_bytes(&text[k],"\nPss:"[..].ptr,5) == 0 { p.pss = digits_at(&text[k+5]); break } }
+        }
+        now.list[now.count] = p
+        now.count += 1
+    }
+    for round in 0..8 {
+        for i in 0..now.count { for k in 0..now.count { if now.list[k].ours && now.list[k].pid == now.list[i].parent { now.list[i].ours = true } } }
+    }
+}
+fn memory(what: *const u8, c: *client.Client, list: bool) -> i64 {
+    look(proc_pid(c.h.process))
+    var total: i64
+    var programs: i64
+    var hidden: i64
+    for i in 0..now.count {
+        let p = &now.list[i]
+        if !p.ours { continue }
+        programs += 1
+        if p.pss < 0 { hidden += 1 } else { total += p.pss }
+        if list { io_print("        "); io_print(&p.name[0]); client.number(" KiB ",p.pss); io_println("") }
+    }
+    io_print("      "); io_print(what); client.number(": programs ",programs)
+    client.number(", MiB ",total/1024); client.number(", not readable ",hidden); io_println("")
+    return total
+}
+fn alive(pid: i64) -> bool {
+    var text: [512]u8
+    if proc_file(pid,"/stat",text[..]) < 0 { return false }
+    return !client.has(&text[0],") Z ")
+}
+fn start(c: *client.Client, engine: *const u8, profile: *const u8, what: *const u8) -> bool {
+    let from = os_clock_ns()
+    if client.begin(c,engine,profile) != hub.Begin.Ready { return false }
+    io_print("      "); io_print(what); client.number(": first answer ms ",since(from))
+    if !client.open_view(c) { return false }
+    client.number(", view ms ",since(from))
+    client.load(c,LOGIN)
+    let ok = client.until(c,client.is_loaded,WAIT)
+    client.number(", page ms ",since(from)); io_println("")
+    return ok
+}
+fn is_broken(c: *client.Client) -> bool { return c.h.link.broken != null }
+fn is_crashed(c: *client.Client) -> bool { return c.crashed > 0 }
+fn has_window(c: *client.Client) -> bool { return c.windows > 0 }
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    if argc < 2 { return 2 }
+    let engine = argv[1]
+    if !client.serve() { io_println("no web server"); return 1 }
+    defer { hub.stop(&a.h); hub.stop(&b.h); hub.stop(&third.h) }
+    if !start(&a,engine,"/tmp/a","first engine") { io_println("engine does not start"); return 1 }
+    if argc > 2 {
+        @syscall(62,proc_pid(a.h.process),19) // SIGSTOP
+        let from = os_clock_ns()
+        let end = client.begin(&third,engine,"/tmp/a")
+        check(end == hub.Begin.Stuck,"a profile whose engine hangs says so")
+        client.number("      result ",end as i64); io_println("")
+        took("answer after",from)
+        @syscall(62,proc_pid(a.h.process),18)
+        return failed
+    }
+    check(client.title_is(&a,LOGIN_ANNA,ANNA,WAIT),"anna is logged in with the first engine")
+    client.until(&a,client.never,1500)
+    let one = memory("one engine, one page",&a,true)
+
+    check(start(&b,engine,"/tmp/b","second engine"),"a second engine runs beside it")
+    check(client.title_is(&b,LOGIN,NOBODY,WAIT),"the second engine knows neither cookie nor storage of the first")
+    check(client.title_is(&b,LOGIN_BERT,BERT,WAIT),"bert is logged in with the second engine")
+    check(client.title_is(&a,LOGIN,ANNA,WAIT),"the first engine still has anna, and only anna")
+    client.until(&a,client.never,1500)
+    client.until(&b,client.never,100)
+    let two = memory("first of two",&a,false)+memory("second of two",&b,false)
+    client.number("      MiB for one ",one/1024); client.number(", for two ",two/1024); io_println("")
+
+    // The profile of a running engine.
+    var from = os_clock_ns()
+    check(client.begin(&third,engine,"/tmp/a") == hub.Begin.InUse,"a profile in use: the new Hub ends at once with status 0")
+    took("known after",from)
+    hub.stop(&third.h)
+    check(client.until(&a,has_window,WAIT),"and the running one is asked to open a window")
+
+    // A page process.
+    look(proc_pid(b.h.process))
+    for i in 0..now.count { if now.list[i].ours && client.has(&now.list[i].name[0],"render") { @syscall(62,now.list[i].pid,9) } }
+    check(client.until(&b,is_crashed,WAIT) && b.h.link.broken == null,"killed page process: we are told, the engine goes on")
+    check(client.title_is(&b,LOGIN,BERT,WAIT),"and the same view loads a page again")
+
+    // The Hub.
+    look(proc_pid(a.h.process))
+    from = os_clock_ns()
+    proc_kill(a.h.process)
+    check(client.until(&a,is_broken,WAIT) == true,"killed Hub: the connection ends")
+    took("seen after",from)
+    var left: i64 = 1
+    while left > 0 && since(from) < 20000 {
+        left = 0
+        for i in 0..now.count { if now.list[i].ours && alive(now.list[i].pid) { left += 1 } }
+        os_sleep_ms(5)
+    }
+    check(left == 0,"its helpers end by themselves")
+    took("all gone after",from)
+    check(client.title_is(&b,LOGIN,BERT,WAIT),"the other engine does not notice")
+    hub.stop(&a.h)
+    check(start(&a,engine,"/tmp/a","after the kill"),"the same profile starts again")
+    // The engine writes cookies every 30 seconds and at its end, so a fresh one may be gone.
+    let kept = client.title_is(&a,LOGIN,ANNA,2000)
+    if kept { io_println("      the login of a few seconds ago survived") }
+    else { io_println("      the login of a few seconds ago is lost") }
+    check(client.title_is(&a,LOGIN_ANNA,ANNA,WAIT),"anna logs in again")
+
+    from = os_clock_ns()
+    hub.stop(&a.h)
+    took("a normal end takes",from)
+    check(start(&a,engine,"/tmp/a","after a normal end") && client.title_is(&a,LOGIN,ANNA,WAIT),"after a normal end anna is still logged in")
+    check(a.h.link.damaged == 0 && b.h.link.damaged == 0,"every message was understood")
+    client.number("failed: ",failed); io_println("")
+    if failed > 0 { return 1 }
+    return 0
+}

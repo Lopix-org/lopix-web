@@ -1,0 +1,139 @@
+// Proof for : signed extensions of Mozilla's store, unmodified, installed by message.
+//   extension ENGINE FOLDER     with darkreader.xpi and behind_the_overlay.xpi in the folder
+import std.io
+import std.mem
+import std.os
+import engine.client as client
+import engine.hub as hub
+import protocol.to_hub as to_hub
+
+const PROFILE = "/tmp/profile"
+const PAGE = "http://127.0.0.1:8080/extension.html"
+const DARK = "addon@darkreader.org"
+const OVERLAY = "jid1-Y3WfE7td45aWDw@jetpack"
+const WAIT = 15000
+const LIMIT = 1048576
+var c: client.Client
+var failed: i64
+var file: [LIMIT]u8
+var changed: [LIMIT]u8
+
+fn check(ok: bool, what: *const u8) {
+    if ok { io_print("ok    ") } else { io_print("FAIL  "); failed += 1 }
+    io_println(what)
+}
+fn asked(x: *client.Client) -> bool { return x.prompts > 0 || x.notices > 0 }
+fn told(x: *client.Client) -> bool { return x.notices > 0 }
+fn dark_runs(x: *client.Client) -> bool { return client.has(&x.buttons[0],DARK) }
+fn overlay_runs(x: *client.Client) -> bool { return client.has(&x.buttons[0],OVERLAY) }
+fn is_free(x: *client.Client) -> bool { return client.has(&x.title[0],"free") }
+
+// A click before the extension's own page has started is lost without a message, so click again.
+fn button_works() -> bool {
+    for i in 1..20 {
+        to_hub.extension_action_clicked(&c.h.link.out,c.view,OVERLAY[..],false)
+        if client.until(&c,is_free,500) { client.number("  clicks needed: ",i); io_println(""); return true }
+    }
+    return false
+}
+// Offers a file. True when the engine asks, false when it refuses.
+fn offer(path: *const u8) -> bool {
+    io_print("offer "); io_println(path)
+    c.prompts = 0
+    c.notices = 0
+    to_hub.install_extension_from_file(&c.h.link.out,path[..str_len(path)])
+    client.until(&c,asked,WAIT)
+    return c.prompts == 1 && c.notices == 0
+}
+fn answer(yes: bool) { to_hub.answer_extension_install(&c.h.link.out,c.request,yes) }
+fn read_all(path: *const u8, to: *u8) -> i64 {
+    let f = os_open(path,OS_O_RDONLY,0)
+    if f < 0 { return 0 }
+    var n: i64
+    loop { let got = os_read(f,to+n,LIMIT-n); if got <= 0 { break }; n += got }
+    os_close(f)
+    return n
+}
+fn write_all(path: *const u8, data: []const u8) -> bool {
+    let f = os_open(path,OS_O_WRONLY_CREAT_TRUNC,384)
+    if f < 0 { return false }
+    let ok = io_write_all(f,data.ptr,data.len) >= 0
+    os_close(f)
+    return ok
+}
+// Changes a file name in both places where a zip file has it. Its checksums stay right.
+fn rename_in(data: []u8, from: *const u8, to: *const u8) -> i64 {
+    let n = str_len(from)
+    var count: i64
+    for i in 0..data.len-46-n {
+        if data[i] != 'P' || data[i+1] != 'K' { continue }
+        var at: i64
+        if data[i+2] == 3 && data[i+3] == 4 { at = i+30 }
+        if data[i+2] == 1 && data[i+3] == 2 { at = i+46 }
+        if at > 0 && mem_cmp_bytes(&data[at],from,n) == 0 { mem_copy_bytes(&data[at],to,n); count += 1 }
+    }
+    return count
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    if argc < 3 { return 2 }
+    let good = &file[0]
+    let bad = &changed[0]
+    var dark: [256]u8
+    var overlay: [256]u8
+    var n: i64
+    client.keep(&dark[0],&n,argv[2][..str_len(argv[2])]); client.keep(&dark[0],&n,"/darkreader.xpi"[..])
+    n = 0
+    client.keep(&overlay[0],&n,argv[2][..str_len(argv[2])]); client.keep(&overlay[0],&n,"/behind_the_overlay.xpi"[..])
+    if !client.serve() { io_println("no web server"); return 1 }
+    defer hub.stop(&c.h)
+
+    if client.begin(&c,argv[1],PROFILE) != hub.Begin.Ready || !client.open_view(&c) { io_println("engine does not start"); return 1 }
+    check(client.title_is(&c,PAGE,"white covered",WAIT),"without extensions the page is white and covered")
+
+    // Changed copies.
+    let size = read_all(&overlay[0],good)
+    check(size > 1000 && size < LIMIT,"the extension file is there")
+    mem_copy_bytes(bad,good,size)
+    bad[size/2] ^= 1
+    check(write_all("/tmp/byte.xpi",bad[0..size]) && !offer("/tmp/byte.xpi") && c.notices == 1,"one changed byte: refused without a question")
+    mem_copy_bytes(bad,good,size)
+    check(rename_in(bad[0..size],"images/.DS_Store","images/.DS_Storf") == 2,"a copy with one changed letter and right zip checksums")
+    check(write_all("/tmp/letter.xpi",bad[0..size]) && !offer("/tmp/letter.xpi") && c.notices == 1,"one changed letter: refused by the signature")
+    mem_copy_bytes(bad,good,size)
+    check(rename_in(bad[0..size],"META-INF/","META-INX/") == 10,"a copy without its signature")
+    let unsigned = write_all("/tmp/unsigned.xpi",bad[0..size]) && offer("/tmp/unsigned.xpi")
+    if unsigned {
+        check(!c.signed,"no signature: the engine asks, and says that it is unsigned")
+        answer(true)
+        check(client.until(&c,told,WAIT),"no signature: refused even after yes")
+    }
+    else { check(c.notices == 1,"no signature: refused without a question") }
+
+    // No.
+    check(offer(&dark[0]) && c.signed,"Dark Reader: the engine asks, signed")
+    answer(false)
+    // The engine handles messages in order, so the answer is done when this page is there.
+    check(client.title_is(&c,PAGE,"white covered",WAIT) && c.buttons_len == 0 && c.notices == 0,"after no the page is as before and nothing runs")
+
+    // Yes.
+    check(offer(&dark[0]),"Dark Reader: asked again")
+    answer(true)
+    check(client.until(&c,dark_runs,WAIT),"Dark Reader runs")
+    check(client.title_is(&c,PAGE,"dark covered",WAIT),"its content script makes the page dark")
+    check(offer(&overlay[0]) && c.signed,"Behind The Overlay: the engine asks, signed")
+    answer(true)
+    check(client.until(&c,overlay_runs,WAIT),"Behind The Overlay runs")
+    check(button_works(),"its button removes what covers the page")
+
+    // Again with the same profile.
+    hub.stop(&c.h)
+    check(client.begin(&c,argv[1],PROFILE) == hub.Begin.Ready && client.open_view(&c),"the engine starts again with the same profile")
+    check(client.until(&c,dark_runs,WAIT) && client.until(&c,overlay_runs,WAIT),"both extensions are still there")
+    check(client.title_is(&c,PAGE,"dark covered",WAIT),"the page is dark again")
+    check(button_works(),"the button still works")
+    check(c.h.link.damaged == 0 && c.h.link.broken == null && c.crashed == 0,"every message was understood and nothing crashed")
+    client.number("tabs that extensions opened: ",c.tabs); io_println("")
+    client.number("failed: ",failed); io_println("")
+    if failed > 0 { return 1 }
+    return 0
+}
