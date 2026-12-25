@@ -46,7 +46,7 @@ const HEAD = 30
 // The same for all windows. `job` holds the texts, null until the worker has answered once.
 struct State { job: *worker.Job, asked: bool, again: bool, answered: bool, welcome: u64 }
 // What was closed, newest first: the number of the step that brings it back.
-struct Gone { step: u64, tab: *model.Tab, count: i64 }
+struct Gone { step: u64, tab: *model.Tab, count: i64, window: bool }
 struct Thing { f: *browser.Frame, id: i64, card: bool, name: *const u8, note: *const u8, picture: Dots, icon: i64 }
 
 fn blank(f: *browser.Frame) -> bool {
@@ -84,7 +84,7 @@ fn often(b: *const browser.Browser) -> []const history.Hit {
     if b.fresh.job == null { return none }
     return b.fresh.job.often
 }
-fn closed(b: *browser.Browser, out: []Gone) -> i64 {
+fn closed(b: *browser.Browser, out: []Gone, windows: bool) -> i64 {
     let m = &b.m
     var n: i64
     for i in 0..m.step_count rev {
@@ -92,6 +92,7 @@ fn closed(b: *browser.Browser, out: []Gone) -> i64 {
         if n == out.len { break }
         if s.private != 0 { continue }
         if s.act == model.Act.Clear && s.count > 1 { out[n] = Gone { step:s.number,count:s.count }; n += 1; continue }
+        if windows && s.act == model.Act.CloseWindow && s.count > 0 { out[n] = Gone { step:s.number,count:s.count,window:true }; n += 1; continue }
         if s.act != model.Act.Close { continue }
         let k = model.find(m,s.id)
         if k == null || k.kind != model.Kind.Tab || model.alive(k) { continue }
@@ -113,7 +114,7 @@ fn place(f: *browser.Frame, box: Box) -> bool {
     if welcome(f) { greet(f,box); return true }
     var gone: [CLOSED]Gone
     let sites = often(b)
-    let n = closed(b,gone[..])
+    let n = closed(b,gone[..],false)
     if sites.len == 0 && n == 0 {
         // A moment without words is better than words that go again at once.
         if !b.fresh.answered { kit.drawing(w,box,own.draw_ground,null) }
@@ -255,7 +256,7 @@ fn act(f: *browser.Frame, a: *const kit.Action) {
     if a.kind == kit.ActionKind.Press && a.id >= Id.Card && a.id < Id.Card+sites.len { frame.go(f,sites[a.id-Id.Card].address,a.mods); return }
     if a.kind == kit.ActionKind.Press && a.id >= Id.Closed && a.id < Id.Closed+CLOSED {
         var gone: [CLOSED]Gone
-        let n = closed(b,gone[..])
+        let n = closed(b,gone[..],false)
         let i = a.id-Id.Closed
         if i < n && edit.bring_back(&b.m,f.window,gone[i].step) { frame.leave_address(f) }
         return

@@ -36,9 +36,11 @@ import lopix.ui.long_rows as long
 import lopix.ui.push_button
 import window.addons as addons
 import window.browser as browser
+import window.capture as capture
 import window.frame as frame
 import window.join as join
 import window.kinds as kinds
+import window.page as page
 import window.popup as popup
 import window.programs as programs
 import window.secret as secret
@@ -76,6 +78,7 @@ struct Shown {
 fn on_question(to: *void, q: *const ev.Question) {
     let s = to as *browser.Seat
     if q.ask == ev.Ask.Install || q.ask == ev.Ask.Allow { addons.on_question(s,q); return }
+    if capture.asked(s,q) { return }
     let b = s.of
     var a: ev.Answer
     // The small page of an extension, or one that has just gone. Nothing would show it, and the
@@ -147,8 +150,9 @@ fn follow(f: *browser.Frame) {
     s.seat = o.seat
     // A key that was on its way to the page is no answer.
     f.of.turn += 1
-    // Nothing may cover who asks, and a page draws everything in full screen.
-    if kit.is_full_screen(w) { let _ = kit.full_screen(w,false); view.full(p.seat.e,p.view,false) }
+    // Nothing may cover who asks, and a page draws everything in a full screen of its own. In that
+    // of the window the address comes out.
+    page.end_full(f)
     match waiting.form(o.ask) {
         waiting.Form.Middle => {
             if o.ask == ev.Ask.Program { let _ = programs.for_link(o.text,&s.program) }

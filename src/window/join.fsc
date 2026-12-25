@@ -5,6 +5,7 @@ import core.edit as edit
 import core.model as model
 import core.pages as pages
 import core.text as words
+import data.room as room
 import data.store as store
 import engine.desktop as desktop
 import engine.engine as engine
@@ -19,6 +20,7 @@ import window.asks as asks
 import window.addons as addons
 import window.browser as browser
 import window.buttons as buttons
+import window.capture as capture
 import window.commands as commands
 import window.downloads as downloads
 import window.frame as frame
@@ -38,6 +40,12 @@ import window.wishes as wishes
 import window.worker as worker
 
 const NOTHING = "about:blank"
+// The engine puts the text of a source into a page with this address, whatever page it is of.
+const INSIDE = "about:srcdoc"
+const SOURCE = "view-source:"
+// The address behind "view-source:", empty for all others.
+fn source_of(address: []const u8) -> []const u8 { if !room.starts(address,SOURCE[..str_len(SOURCE)]) { return ""[..] }; return address[str_len(SOURCE)..] }
+fn is_source(t: *const model.Tab) -> bool { return t != null && source_of(words.read(&t.face.address)).len > 0 }
 
 // ---- Finding ----
 
@@ -128,8 +136,6 @@ fn tidy(s: *browser.Seat) {
     extras.gone(&b.extras,s.number)
     pages.engine_lost(&b.m,s.number)
     trouble.count(s)
-    // Nobody could leave the full screen of a page that is gone.
-    for f in b.frames[..b.frame_count] { if f.w != null && trouble.seat_of(f) == s { let _ = kit.full_screen(f.w,false) } }
     browser.watch(b)
     if s.stage == ev.Stage.InUse && s.number == 0 {
         // The other copy was asked to open a window. This one says nothing and writes nothing.
@@ -155,7 +161,7 @@ fn events(s: *browser.Seat) -> ev.Events {
     return ev.Events { to:s as *void,stage:on_stage,page:on_page,icon:on_icon,opened:on_opened,wanted:on_wanted,found:on_found,
         history:on_history,visited:on_visited,buffer:popup.on_buffer,buffer_gone:popup.on_buffer_gone,picture:popup.on_picture,
         unused_key:popup.on_unused_key,buttons:buttons.on_buttons,button_menu:buttons.on_button_menu,shortcuts:buttons.on_shortcuts,popup:popup.on_popup,question:asks.on_question,question_gone:asks.on_question_gone,menu:menus.on_menu,
-        download:downloads.on_download,window:wishes.on_window,copied:on_copied,paste:on_paste,notice:notices.on_notice,notice_gone:notices.on_gone,media:outside.on_media,message:on_message,program:asks.on_program }
+        download:downloads.on_download,window:wishes.on_window,copied:on_copied,paste:on_paste,notice:notices.on_notice,notice_gone:notices.on_gone,saved:capture.saved,media:outside.on_media,message:on_message,program:asks.on_program }
 }
 fn on_stage(to: *void, stage: ev.Stage) { let s = to as *browser.Seat; s.stage = stage; if stage == ev.Stage.Ready { page_settings.tell(s.of,s) }; browser.refresh(s.of) }
 
@@ -266,7 +272,11 @@ fn open(b: *browser.Browser, tab: u64, made: u64, by: *browser.Seat) -> *browser
     b.pages = p
     if made == 0 && by == null && address.len > 0 {
         let old = keep.past_of(b,tab)
-        if old.len == 0 || !view.restore(s.e,p.view,old) { var room: [96]u8; let _ = view.load(s.e,p.view,own_pages.outside(b,address,room[..])) }
+        // The engine cannot load a source, only make it from the page. So the page itself comes back.
+        let page_of = source_of(address)
+        var space_for: [96]u8
+        if page_of.len > 0 { let _ = view.load(s.e,p.view,page_of) }
+        else if old.len == 0 || !view.restore(s.e,p.view,old) { let _ = view.load(s.e,p.view,own_pages.outside(b,address,space_for[..])) }
     }
     if t.muted { mute(b,tab) }
     return p
@@ -280,14 +290,17 @@ fn drop(p: *browser.Page) {
     let b = p.seat.of
     waiting.forgive(&b.asks.waiting,p.seat.number,p.view)
     page.unbind(p)
+    room.drop(&p.source)
     if b.pages == p { b.pages = p.next }
     else { var q = b.pages; while q != null { if q.next == p { q.next = p.next }; q = q.next } }
     heap_free(p as *u8)
 }
 // What a person typed or chose, in the tab that is shown. `address` comes from data/address.
-fn load(p: *browser.Page, address: []const u8) -> bool {
-    var room: [96]u8
-    if p == null || !runs(p.seat) || !view.load(p.seat.e,p.view,own_pages.outside(p.seat.of,address,room[..])) { return false }
+fn load(p: *browser.Page, typed: []const u8) -> bool {
+    var space_for: [96]u8
+    var address = typed
+    if source_of(typed).len > 0 { address = source_of(typed) }
+    if p == null || !runs(p.seat) || !view.load(p.seat.e,p.view,own_pages.outside(p.seat.of,address,space_for[..])) { return false }
     waiting.forgive(&p.seat.of.asks.waiting,p.seat.number,p.view)
     p.about.crashed = false
     // Only an empty tab says at once where it goes. Elsewhere the old page is still there, and
@@ -298,7 +311,7 @@ fn load(p: *browser.Page, address: []const u8) -> bool {
 fn act(p: *browser.Page, what: view.Act) {
     if p == null || !runs(p.seat) { return }
     // The engine tells it only when the page is there again.
-    if what == view.Act.Reload { p.about.crashed = false }
+    if what == view.Act.Reload || what == view.Act.ReloadAll { p.about.crashed = false }
     view.act(p.seat.e,p.view,what)
     browser.wake(p.seat.of)
 }
@@ -319,6 +332,7 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
     match what {
         ev.Change.Address => {
             p.refused = false
+            if p.source.len > 0 && (s.len == 0 || words.same(s,INSIDE[..]) || words.same(s,NOTHING[..])) { show_source(p); return }
             // A new view first tells of the empty page in it.
             if (s.len == 0 || words.same(s,NOTHING[..])) && !p.arrived { return }
             p.arrived = true
@@ -330,7 +344,7 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
             p.blank = false
             let _ = pages.set_address(m,p.id,s)
         }
-        ev.Change.Title => { if p.arrived && !own_pages.secret(b,s) && own_pages.of_page(p) == own_pages.Kind.None { let _ = pages.set_title(m,p.id,s) } }
+        ev.Change.Title => { if p.arrived && !on_source(p) && !own_pages.secret(b,s) && own_pages.of_page(p) == own_pages.Kind.None { let _ = pages.set_title(m,p.id,s) } }
         ev.Change.Loading => {
             if !p.blank { let _ = pages.set_loading(m,p.id,about.loading && own_pages.of_page(p) == own_pages.Kind.None,about.progress as i64) }
             // Another page is there now, and nothing is marked in it yet.
@@ -344,13 +358,25 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
         ev.Change.Raise => { let _ = wishes.bring(b,p.tab) }
         ev.Change.Called => { notices.bring(b,p.tab,p.id) }
         ev.Change.Grants => { notices.follow(p,s); page.heard(p,what) }
-        ev.Change.Committed => { if !p.private { view.save(own.e,p.view) } }
+        ev.Change.Committed => { if !p.private && !on_source(p) { view.save(own.e,p.view) } }
         ev.Change.MayClose => { asks.closed(p) }
         ev.Change.Stays => { p.closing = 0 }
         ev.Change.Close => { let t = model.tab(m,p.tab); if t != null && t.face.node.id == p.id { let _ = edit.close_tab(m,p.tab) } }
         ev.Change.Link => { page.over_link(p,s) }
         _ => { page.heard(p,what) }
     }
+}
+fn on_source(p: *browser.Page) -> bool { let f = model.page(&p.seat.of.m,p.id); return f != null && source_of(words.read(&f.address)).len > 0 }
+fn show_source(p: *browser.Page) {
+    let m = &p.seat.of.m
+    var name: room.Bytes
+    defer room.drop(&name)
+    room.add(&name,"Source of "[..])
+    room.add(&name,source_of(room.all(&p.source)))
+    p.blank = false
+    p.arrived = true
+    let _ = pages.set_address(m,p.id,room.all(&p.source))
+    let _ = pages.set_title(m,p.id,room.all(&name))
 }
 // The engine stands on the empty page behind one of ours.
 fn arrive(p: *browser.Page, kind: own_pages.Kind) {
@@ -397,15 +423,19 @@ fn on_history(to: *void, number: u64, bytes: []const u8) {
 fn on_visited(to: *void, number: u64, address: []const u8, title: []const u8, only_title: bool) {
     let s = to as *browser.Seat
     let p = of_view(s,number)
-    if p == null || p.private || own_pages.secret(s.of,address) { return }
+    if p == null || p.private || own_pages.secret(s.of,address) || words.same(address,INSIDE[..]) { return }
     worker.visit(&s.of.worker,address,title,browser.now(),only_title)
 }
 // A page or the engine opens a tab.
 fn on_opened(to: *void, o: *const ev.Opened) {
     let s = to as *browser.Seat
     let b = s.of
-    if own_pages.ours(b,o.address) { if o.view != 0 { view.close(s.e,o.view) }; return }
     let from = of_view(s,o.from)
+    // Only the engine makes a source, after a person asked for it. No address of a website is one.
+    var source: room.Bytes
+    defer room.drop(&source)
+    if o.source && from != null { let f = model.page(&b.m,from.id); if f != null { room.add(&source,SOURCE[..]); room.add(&source,words.read(&f.address)) } }
+    if own_pages.ours(b,o.address) || source_of(o.address).len > 0 || (o.source && source.len == 0) { if o.view != 0 { view.close(s.e,o.view) }; return }
     var window: u64
     var opener: u64
     if from != null {
@@ -431,6 +461,7 @@ fn on_opened(to: *void, o: *const ev.Opened) {
     let p = open(b,id,o.view,s)
     if p == null { if o.view != 0 { view.close(s.e,o.view) }; return }
     p.blank = false
+    if source.len > 0 { room.add(&p.source,room.all(&source)); show_source(p) }
     if o.called { notices.bring(b,id,0) }
     if o.view == 0 {
         // The way of the click itself, with its origin and form, or the plain address.
@@ -444,7 +475,7 @@ fn on_wanted(to: *void, addresses: []const []const u8, window: bool, private: bo
     var into = f.window
     if window || private || browser.private(f) { into = edit.new_window(&b.m,private) }
     if into == 0 { return }
-    for a in addresses { if own_pages.ours(b,a) { continue }; let _ = edit.open_tab(&b.m,edit.Open { window:into,address:a }) }
+    for a in addresses { if own_pages.ours(b,a) || source_of(a).len > 0 { continue }; let _ = edit.open_tab(&b.m,edit.Open { window:into,address:a }) }
     if addresses.len == 0 && !window && !private { let _ = edit.open_tab(&b.m,edit.Open { window:into,address:""[..] }) }
 }
 fn on_found(to: *void, number: u64, at: i64, count: i64) {
@@ -469,6 +500,7 @@ fn on_paste(to: *void, number: u64, selected: bool) {
     if selected { kit.paste_selected(f.w,frame.Id.Clipboard as i64) } else { kit.paste(f.w,frame.Id.Clipboard as i64) }
 }
 fn on_message(to: *void, title: []const u8, s: []const u8) {
+    capture.failed(to as *browser.Seat)
     let f = browser.any((to as *browser.Seat).of)
     if f == null || addons.on_message(to as *browser.Seat,title) { return }
     var line = s

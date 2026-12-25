@@ -16,6 +16,7 @@ import data.suggest as suggest
 import engine.desktop as desktop
 import engine.engine as engine
 import engine.view as view_of
+import lopix.access.bridge as at
 import lopix.app.drops as drops
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
@@ -39,6 +40,7 @@ import window.asks as asks
 import window.badge as badge
 import window.browser as browser
 import window.buttons as buttons
+import window.capture as capture
 import window.commands as own_commands
 import window.downloads as downloads
 import window.drag as drag
@@ -72,7 +74,8 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Bar, Mark, Find
     AskPanel, AskNo, AskYes, AskAlways, AskQuiet, AskName, AskSecret, AskHex, AskColour, AskText, AskScroll, AskSpot, AskList, AskFile, AskTurn, AskClose,
     Site, SitePanel, SiteCamera, SitePlace, SiteMicrophone, SiteNotices, SiteChoice,
     LoadsPanel, LoadsFolder, Load, LoadShow, LoadStop, LoadGo, LoadForget,
-    FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Drag, Outside, Engine }
+    FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Drag, Outside,
+    TopEdge, TopPeek, MoreMenu, ClosedMenu, Closed, Captured, Engine }
 const COMMANDS = 1000
 const WIDTH = 1280
 const HEIGHT = 800
@@ -84,6 +87,8 @@ const VERSION = "0.1"
 const BAR = 36
 // Below this height the page needs the room of the bookmarks more.
 const LOW = 480
+// The buttons above a page in full screen.
+const SHEET = 44
 
 fn id_of(act: commands.Do) -> i64 { return COMMANDS+act as i64 }
 fn program() -> kit.Program {
@@ -100,14 +105,35 @@ fn view(data: *void, w: *kit.Window) {
     f.w = w
     join.follow_look(f.of)
     if browser.window_of(f) == null { own.place(f,w.area); return }
-    let p = f.placed
-    if kit.is_full_screen(w) && p != null && !p.blank && p.frame == f && own_pages.shown(f) == own_pages.Kind.None { measure(f,w.area); kit.stage(w,Id.Page as i64,w.area,&p.stage); drag.on_page(w); return }
     let t = browser.tab_of(f)
     top.retitle(f,t)
+    let p = f.placed
+    let whole = kit.is_full_screen(w)
+    // The desktop has ended it, or it has just begun. Core hears nothing of that.
+    if f.full_of != 0 && f.full_seen != whole { let _ = kit.after(w,Id.Due as i64,0) }
+    if whole && p != null && p.id == f.full_of && !p.blank && p.frame == f && own_pages.shown(f) == own_pages.Kind.None { f.out = false; f.over = false; measure(f,w.area); kit.stage(w,Id.Page as i64,w.area,&p.stage); drag.on_page(w); return }
     own_commands.place(w)
     buttons.shortcuts(f)
     var room = w.area
     kit.begin_ground(w,room)
+    if whole { full(f,t,&room) } else { bars(f,t,&room) }
+    link(f,room)
+    // Both hang at the top, and a question of the page goes first.
+    if f.out { kit.cut_top(w,&room,SHEET+2*kit_side.AWAY) }
+    if !asks.place(f) { top.find_bar(f,room) }
+    downloads.place(f)
+    site.place(f)
+    top.name_panel(f)
+    buttons.list_panel(f)
+    popup.place(f)
+    install.place(f)
+}
+// The window as it usually is. `area` becomes the room of the page.
+fn bars(f: *browser.Frame, t: *model.Tab, area: *Box) {
+    let w = f.w
+    var room = *area
+    f.out = false
+    f.over = false
     kit.cut_top(w,&room,4)
     var bar = kit.cut_top(w,&room,BAR)
     kit.cut_start(w,&bar,8)
@@ -130,29 +156,54 @@ fn view(data: *void, w: *kit.Window) {
     kit.end_ground(w)
     content(f,t,room)
     top.loading(f,t,room)
-    if !f.beside {
-        kit_side.edge(w,Id.Edge as i64,room)
-        var sheet: Box
-        if f.peek && kit_side.peek(w,Id.Peek as i64,"Tabs",room,f.side_width,&sheet) {
-            side.place(f,sheet)
-            kit_side.end_peek(w)
-        }
+    if !f.beside { tabs_at_edge(f,room) }
+    *area = room
+}
+fn tabs_at_edge(f: *browser.Frame, page: Box) {
+    let w = f.w
+    kit_side.edge(w,Id.Edge as i64,page)
+    var sheet: Box
+    if f.peek && kit_side.peek(w,Id.Peek as i64,"Tabs",page,f.side_width,&sheet) {
+        side.place(f,sheet)
+        kit_side.end_peek(w)
     }
-    link(f,room)
-    // Both hang at the top, and a question of the page goes first.
-    if !asks.place(f) { top.find_bar(f,room) }
-    downloads.place(f)
-    site.place(f)
-    top.name_panel(f)
-    buttons.list_panel(f)
-    popup.place(f)
-    install.place(f)
+}
+// Only the page. Buttons and address come out at the upper edge, the tabs at the side.
+fn full(f: *browser.Frame, t: *model.Tab, area: *Box) {
+    let w = f.w
+    trouble.place(f,area)
+    kit.end_ground(w)
+    content(f,t,*area)
+    let page = *area
+    // The kit has one sheet for both. Who types, was asked something or opened a panel needs the address.
+    let needed = f.editing || w.panel.id != 0 || asks.below_address(f)
+    f.out = needed || (f.over && !f.peek)
+    if f.out { f.peek = false }
+    let edge = kit.Area { name:"",input:at_top,keys:kit.Keys.None }
+    kit.area(w,Id.TopEdge as i64,Box { x:w.area.x,y:w.area.y,w:w.area.w,h:kit_side.EDGE },&edge)
+    if !f.out { tabs_at_edge(f,page); return }
+    let b = place_box(w.view,Box { x:w.area.x+kit_side.AWAY,y:w.area.y+kit_side.AWAY,w:w.area.w-2*kit_side.AWAY,h:SHEET })
+    panels.enter(w,panels.Sheet.Side,Id.TopPeek as i64,b,false)
+    kit.describe(w,at.Publication { key:panels.part_key(Id.TopPeek as i64),role:at.NativeRole.Group,name:"Buttons and address",device:b.device })
+    top.place(f,t,inset(b.logical,(SHEET-BAR)/2))
+    panels.leave(w)
+    // The list hangs from the address and is a sheet of its own.
+    if f.editing { suggestions.place(f) }
+}
+fn at_top(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
+    let f = w.data as *browser.Frame
+    if e.kind != kit.AreaKind.Move || f.over { return false }
+    f.over = true
+    f.peek = false
+    f.of.turn += 1
+    kit.refresh(w)
+    return true
 }
 // The page with a line around it, or what stands there while there is none.
 fn content(f: *browser.Frame, t: *model.Tab, box: Box) {
     let w = f.w
     var b = box
-    if f.beside {
+    if f.beside && !kit.is_full_screen(w) {
         kit.drawing(w,box,draw_edge,null)
         b = inset(box,1)
     }
@@ -165,7 +216,7 @@ fn content(f: *browser.Frame, t: *model.Tab, box: Box) {
 fn link(f: *browser.Frame, page: Box) {
     let w = f.w
     if trouble.gone(f) { f.hover.len = 0 }
-    if f.hover.len == 0 || f.peek || page.w < 200 || page.h < 100 { return }
+    if f.hover.len == 0 || f.peek || f.out || page.w < 200 || page.h < 100 { return }
     let text = kit.text(w,room.all(&f.hover))
     let wide = min_i64(page.w*2/3,layouts.measure(w,text,TypeRole.Auxiliary,4000).w+22)
     var x = 8
@@ -225,6 +276,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
             // The kit closes what lies above the page when the pointer is elsewhere. The link stays until the page says so.
             if a.id == Id.Link { return }
             if a.id == Id.Peek { f.peek = false }
+            else if a.id == Id.TopPeek { f.over = false }
             else if f.finding && kit.focused(w) != Id.Address { own_commands.end_find(f) }
             else if f.editing { back_to_page(f) }
         }
@@ -244,7 +296,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         kit.ActionKind.Ready => { if a.id == Id.Outside { outside.round(b) }; if a.id >= Id.Engine { browser.pump(b); return } }
         kit.ActionKind.Timer => { timer(f,a.id); return }
         kit.ActionKind.Message => { if a.id == Id.Found { found(b) }; return }
-        kit.ActionKind.Undo => { own_commands.undo(f) }
+        kit.ActionKind.Undo => { if a.id == Id.Captured { capture.show(f) } else { own_commands.undo(f) } }
         _ => {}
     }
     browser.settle(b)
@@ -317,7 +369,10 @@ fn press(f: *browser.Frame, a: *const kit.Action) {
         var target: u64
         if a.row == menus.ABOUT { target = f.about }
         if a.id == id_of(commands.Do.Downloads) { kit.close_panel(f.w) }
-        own_commands.run(f,(a.id-COMMANDS) as commands.Do,target)
+        var what = (a.id-COMMANDS) as commands.Do
+        let t = browser.tab_of(f)
+        if what == commands.Do.Reload && t != null && !t.face.loading && own_commands.with_shift(f.w) { what = commands.Do.ReloadAll }
+        own_commands.run(f,what,target)
         return
     }
     if downloads.press(f,a) || site.press(f,a) { return }
@@ -332,7 +387,8 @@ fn press(f: *browser.Frame, a: *const kit.Action) {
         Id.Tabs => { side.press(f,a.row) }
         Id.Space => { let _ = edit.switch_space(m,f.window,a.row as u64) }
         Id.NewSpace => { f.about = 0; own_commands.run(f,commands.Do.NewSpace,0) }
-        Id.Edge => { f.peek = true; b.turn += 1 }
+        Id.Edge => { f.peek = true; f.over = false; b.turn += 1 }
+        Id.Closed => { menus.bring_back(f,a.row as u64) }
         Id.FindNext => { join.act(f.placed,view_of.Act.FindNext) }
         Id.FindBack => { join.act(f.placed,view_of.Act.FindPrevious) }
         Id.FindEnd => { own_commands.end_find(f) }
