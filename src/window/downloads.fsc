@@ -28,6 +28,7 @@ import window.commands as own_commands
 import window.frame as frame
 import window.join as join
 import window.loads as loads
+import window.programs as programs
 
 const WIDE = 348
 // More are on the page Downloads.
@@ -225,7 +226,7 @@ fn start(f: *browser.Frame, d: *loads.Load) {
         return
     }
     if d.look.folder { say(f,open_folder(f,d.file)); return }
-    match handlers.open_local(d.file.ptr,null) {
+    match programs.open_file(d.file.ptr) {
         handlers.Result.Ok => {}
         handlers.Result.Unavailable => { say(f,"No program can open this kind of file") }
         _ => { say(f,"This file cannot be opened") }
@@ -241,7 +242,7 @@ fn open_folder(f: *browser.Frame, path: []const u8) -> *const u8 {
     if path.len == 0 { return "There is no folder for downloads" }
     let p = kit.text(f.w,path)
     if !fs_exists(p) { return "This folder is not there" }
-    if handlers.open_local(p,null) != handlers.Result.Ok { return "No program for folders was found" }
+    if programs.open_file(p) != handlers.Result.Ok { return "No program for folders was found" }
     return null
 }
 fn say(f: *browser.Frame, s: *const u8) { if s != null { let _ = kit.notice(f.w,frame.Id.Message as i64,s,null) } }

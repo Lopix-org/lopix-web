@@ -25,6 +25,7 @@ import window.loads as loads
 import window.join as join
 import window.menus as menus
 import window.secret as secret
+import window.site as site
 import window.waiting as waiting
 import window.window as played
 import wire.wire as wire
@@ -39,12 +40,18 @@ const SPACE = 0x20u32
 // Each answer with its view or number, and what was said.
 fn answers(name: *const u8, rd: *wire.Reader) {
     for want in ["view_alert_closed","view_confirm_closed","view_prompt_closed","view_answer","view_answer_permission_request","view_authentication_closed",
-        "view_select_dropdown_closed","view_color_picker_update","view_file_picker_closed","answer_download_path","view_click_extension_menu_item","view_download_url","view_find_in_page","view_find_in_page_next_match","view_find_in_page_previous_match","view_find_in_page_end","cancel_download","retry_download","remove_inactive_download","view_request_close_preflight","destroy_view"] {
+        "view_select_dropdown_closed","view_color_picker_update","view_file_picker_closed","answer_download_path","view_click_extension_menu_item","view_download_url","view_find_in_page","view_find_in_page_next_match","view_find_in_page_previous_match","view_find_in_page_end","view_set_site_permission","cancel_download","retry_download","remove_inactive_download","view_request_close_preflight","destroy_view"] {
         if !str_equal(want,name) { continue }
         played.word(name)
         played.word(" ")
         played.num(wire.get[u64](rd))
         if str_equal(name,"view_click_extension_menu_item") { played.word(" "); played.num(wire.get[u64](rd)) }
+        if str_equal(name,"view_set_site_permission") {
+            var o: t.Origin
+            t.read_Origin(rd,&o)
+            played.word(" "); played.num(wire.get[u8](rd) as u64)
+            if wire.get_bool(rd) { played.word(" "); played.num(wire.get[u8](rd) as u64) }
+        }
         if str_equal(name,"view_confirm_closed") { played.word(" "); played.num(wire.get[u8](rd) as u64) }
         if str_equal(name,"view_answer") || str_equal(name,"view_answer_permission_request") { let _ = wire.get[u64](rd); played.word(" "); played.num(wire.get[u8](rd) as u64) }
         if str_equal(name,"view_select_dropdown_closed") { let _ = wire.get[u64](rd); if wire.get_bool(rd) { played.word(" "); played.num(wire.get[u32](rd) as u64) } else { played.word(" none") } }
@@ -338,18 +345,13 @@ fn download(d: *const t.DownloadState, what: *const u8) {
     end()
     played.pump()
 }
-fn a_file(path: *const u8) {
-    let fd = os_open(path,0x80241,0x180)
-    test_expect(fd >= 0,"a file of the test")
-    let _ = os_close(fd)
-}
 fn downloading() {
     let f = played.front()
     let b = played.b
     let folder = browser.zero_ended(&b.downloads[0])
     test_expect(room.same(folder,"/tmp/home/Downloads"[..]) && fs_exists(folder.ptr),"the folder is made, or the engine saves nothing")
-    a_file("/tmp/home/Downloads/second-lookout.jpg")
-    a_file("/tmp/home/Downloads/tool.sh")
+    write_file("/tmp/home/Downloads/second-lookout.jpg","\xff\xd8\xff\xe0 JFIF")
+    write_file("/tmp/home/Downloads/tool.sh","#!/bin/sh\n")
     var d = t.DownloadState { id:5,url:t.URL { text:"https://northridge.example/morning-show.flac"[..] },destination:"/tmp/home/Downloads/morning-show.flac"[..],
         status:t.DownloadStatus.Failed,error:wire.some("Unable to download file: Connection reset"[..]),can_retry:true,created_time:1000000000 }
     download(&d,"download_added")
@@ -379,10 +381,46 @@ fn downloading() {
     downloads.look(first)
     test_expect(loads.risky(first),"a script is known as one")
     played.picture("web-downloads-script")
+    opening(first.next,"/tmp/home/viewed","a picture opens with its program")
+    opening(first,"/tmp/home/foldered","a script only shows its folder")
+    test_expect(!fs_exists("/tmp/home/viewed"),"and does not run")
+    press(frame.Id.Downloads)
+    trial.settle(w())
     trial.key(w(),ESCAPE,0)
     played.pump()
     test_expect(!kit.panel_open(w(),frame.Id.LoadsPanel as i64),"Escape closes it")
     test_expect(b.loads.count == 4,"nothing is lost")
+    played.log_len = 0
+}
+fn website() {
+    let f = played.front()
+    let s = t.ViewState { url:t.URL { text:whole(PAGE) },displayed_url:t.URL { text:whole(PAGE) },title:"Harbour Chat"[..],zoom_level:1.0,page_background_color:0xfffbf9f4,
+        permission_origin:wire.some(t.Origin { which:0,tuple:t.Tuple { scheme:wire.some("https"[..]),host:t.Host { which:2,name:"chat.harbour.example"[..] } } }) }
+    var rows = [t.SitePermissionRow { name:t.PermissionName.Notifications,decision:wire.some(t.PermissionDecision.Allow) },
+        t.SitePermissionRow { name:t.PermissionName.Geolocation,requested_by_page:true },t.SitePermissionRow { name:t.PermissionName.Camera }]
+    var all = s
+    all.site_permission_rows = rows[..]
+    t.write_ViewState(played.say("view_state_changed",1),&all)
+    end()
+    played.pump()
+    site.open(f)
+    trial.settle(w())
+    played.pump()
+    test_expect(kit.has(w(),frame.Id.SiteNotices) && kit.has(w(),frame.Id.SitePlace) && !kit.has(w(),frame.Id.SiteCamera),"what was allowed or asked, and nothing else")
+    played.picture("web-site")
+    played.log_len = 0
+    press(frame.Id.SiteNotices)
+    trial.settle(w())
+    test_expect(trial.choose(w(),frame.Id.SiteChoice as i64,ev.Right.Notices as i64*10+ev.Grant.Never as i64),"it can be taken back")
+    played.told("view_set_site_permission 1 3 2; ","and the engine keeps that")
+    if kit.panel_open(w(),frame.Id.SitePanel as i64) { trial.key(w(),ESCAPE,0) }
+    own_commands.run(f,commands.Do.NewTab,0)
+    played.pump()
+    site.open(f)
+    trial.settle(w())
+    test_expect(!kit.panel_open(w(),frame.Id.SitePanel as i64),"an empty tab has no website")
+    own_commands.run(f,commands.Do.CloseTab,0)
+    played.pump()
     played.log_len = 0
 }
 fn finding() {
@@ -405,9 +443,76 @@ fn finding() {
     played.pump()
     played.log_len = 0
 }
+// Programs of a desktop that only leave a sign. The files of the real one are not in the sandbox,
+// but its programs are, so these have to be the usual ones.
+fn write_file(path: *const u8, text: *const u8) {
+    let fd = os_open(path,0x80241,0x180)
+    test_expect(fd >= 0 && os_write(fd,text,str_len(text)) == str_len(text),"a file of the test")
+    let _ = os_close(fd)
+}
+fn desktop_programs() {
+    let _ = fs_mkdir_p("/tmp/home/.local/share/applications",0x1C0)
+    write_file("/tmp/home/.local/share/applications/test-mail.desktop","[Desktop Entry]\nType=Application\nName=Mail\nIcon=mail\nExec=/usr/bin/touch /tmp/home/mailed %u\nMimeType=x-scheme-handler/mailto;x-scheme-handler/trail;\n")
+    write_file("/tmp/home/.local/share/applications/test-view.desktop","[Desktop Entry]\nType=Application\nName=Viewer\nExec=/usr/bin/touch /tmp/home/viewed %f\nMimeType=image/jpeg;application/x-shellscript;\n")
+    write_file("/tmp/home/.local/share/applications/test-files.desktop","[Desktop Entry]\nType=Application\nName=Files\nExec=/usr/bin/touch /tmp/home/foldered %f\nMimeType=inode/directory;\n")
+    write_file("/tmp/home/mimeapps.list","[Default Applications]\nx-scheme-handler/mailto=test-mail.desktop\nx-scheme-handler/trail=test-mail.desktop\nimage/jpeg=test-view.desktop\napplication/x-shellscript=test-view.desktop\ninode/directory=test-files.desktop\n[Added Associations]\nx-scheme-handler/mailto=test-mail.desktop\nx-scheme-handler/trail=test-mail.desktop\nimage/jpeg=test-view.desktop\napplication/x-shellscript=test-view.desktop\ninode/directory=test-files.desktop\n")
+}
+fn came(path: *const u8) -> bool {
+    for i in 0..300 { if fs_exists(path) { @syscall(87,path); return true }; os_sleep_ms(10) }
+    return false
+}
+fn external(address: *const u8) {
+    let q = played.say("view_request_external_url_confirmation",1)
+    key += 1
+    wire.put(q,key)
+    let u = t.URL { text:whole(address) }
+    t.write_URL(q,&u)
+    let o = t.Origin { which:0,tuple:t.Tuple { scheme:wire.some("https"[..]),host:t.Host { which:2,name:"northridge.example"[..] } } }
+    t.write_Origin(q,&o)
+    wire.put_text(q,""[..])
+    end()
+}
+fn launch(address: *const u8) {
+    let q = played.say("external_url_launch",1)
+    wire.put(q,9u64)
+    let u = t.URL { text:whole(address) }
+    t.write_URL(q,&u)
+    end()
+}
+fn other_programs() {
+    waiting.forgive(&played.b.asks.waiting,0,played.front().placed.view)
+    external("trail:upper-path")
+    ready()
+    test_expect(kit.focused(w()) == frame.Id.AskNo,"a link for a program asks, and no is the first choice")
+    played.picture("web-open-with")
+    press(frame.Id.AskYes)
+    played.told("view_answer 1 1; ","the engine hears the yes")
+    launch("trail:upper-path")
+    played.pump()
+    test_expect(came("/tmp/home/mailed"),"and the program starts")
+    external("nobody-knows:this")
+    played.told("view_answer 1 0; ","without a program nothing is asked")
+    external("file:///etc/passwd")
+    played.told("view_answer 1 0; ","files of this computer are never handed on")
+    launch("mailto:sam@northridge.example")
+    ready()
+    test_expect(kit.has(w(),frame.Id.AskYes) && !fs_exists("/tmp/home/mailed"),"a clicked mail link asks, too")
+    press(frame.Id.AskNo)
+    launch("mailto:sam@northridge.example")
+    ready()
+    press(frame.Id.AskYes)
+    test_expect(came("/tmp/home/mailed"),"and opens after a yes")
+    test_expect(!fs_exists("/tmp/home/viewed"),"one program only")
+    played.log_len = 0
+}
+fn opening(d: *loads.Load, sign: *const u8, what: *const u8) {
+    downloads.start(played.front(),d)
+    test_expect(came(sign),what)
+}
 fn has_row(id: frame.Id, row: i64) -> bool { return trial.click(w(),id as i64,row) }
 fn main(argc: i64, argv: **u8) -> i64 {
     played.look_of(argc,argv)
+    desktop_programs()
     played.open()
     played.pump()
     trial.type_text(w(),"chat.harbour.example/call"[..])
@@ -425,7 +530,9 @@ fn main(argc: i64, argv: **u8) -> i64 {
     files()
     page_menus()
     downloading()
+    other_programs()
     finding()
+    website()
     closing()
     played.state(1,PAGE,"Harbour Chat",false,false)
     searching()

@@ -5,6 +5,7 @@ import std.mem
 import core.edit as edit
 import core.model as model
 import core.pages as pages
+import core.text as words
 import data.address as address
 import data.filename as filename
 import data.room as room
@@ -19,6 +20,8 @@ import lopix.app.kit as kit
 import lopix.app.layouts as layouts
 import lopix.app.panel_rows as rows
 import lopix.app.panels as panels
+import lopix.files.handlers as handlers
+import lopix.files.looks as looks
 import lopix.draw.canvas
 import lopix.theme.index
 import lopix.theme.metrics
@@ -33,22 +36,28 @@ import lopix.ui.push_button
 import window.browser as browser
 import window.frame as frame
 import window.join as join
+import window.programs as programs
 import window.secret as secret
+import window.site as website
 import window.waiting as waiting
 
 const NO = "This browser does not do that yet."
 const WIDE = 348
 const MIDDLE = 458
 const HIGH = 34
+const PICTURE = 40
 // Taller messages scroll.
 const TEXT_MOST = 320
 // A page that says nothing about closing for so long is closed.
 const CLOSE_MS = 2000
+// Numbers of questions that are our own and not of the engine.
+const OURS = 0x4000000000000000u64
 
 struct Asks {
     waiting: waiting.Waiting,
     // The question whose file window is open.
     file_seat: u64, file: u64, choosing: bool,
+    ours: u64,
 }
 // The question that this window shows, and what is typed into it.
 struct Shown {
@@ -56,6 +65,8 @@ struct Shown {
     // Its panel was on the screen, so when it is gone the person has closed it.
     open: bool,
     name: FieldState, secret: secret.Secret, list: long.LongState, colour: u32, scroll: i64,
+    // For a link that another program opens.
+    program: programs.Program,
 }
 
 // ---- What the engine asks ----
@@ -65,7 +76,8 @@ fn on_question(to: *void, q: *const ev.Question) {
     let b = s.of
     var a: ev.Answer
     //  asks about extensions.
-    if q.ask != ev.Ask.Install && q.ask != ev.Ask.Allow {
+    if q.ask == ev.Ask.Program && !known(s,q.text) {}
+    else if q.ask != ev.Ask.Install && q.ask != ev.Ask.Allow {
         match waiting.take(&b.asks.waiting,s.number,q,kit.now()) {
             waiting.Verdict.Wait => { arrived(s,q); browser.refresh(b); return }
             waiting.Verdict.Yes => { a.yes = true }
@@ -98,6 +110,8 @@ fn current(f: *browser.Frame) -> *waiting.Open {
     if f.asks.number == 0 { return null }
     return waiting.find(&f.of.asks.waiting,f.asks.seat,f.asks.number)
 }
+// One hangs below the address and is about the website there.
+fn below_address(f: *browser.Frame) -> bool { let o = current(f); return o != null && waiting.form(o.ask) == waiting.Form.Below }
 // After every round: another tab, another question, or none.
 fn follow(f: *browser.Frame) {
     let w = f.w
@@ -123,6 +137,7 @@ fn follow(f: *browser.Frame) {
     if kit.is_full_screen(w) { let _ = kit.full_screen(w,false); view.full(p.seat.e,p.view,false) }
     match waiting.form(o.ask) {
         waiting.Form.Middle => {
+            if o.ask == ev.Ask.Program { let _ = programs.for_link(o.text,&s.program) }
             var first = frame.Id.AskYes
             if o.ask == ev.Ask.Text { first = frame.Id.AskName; frame.put(&s.name,cut(o.detail)); let _ = edits.edit_select_all(&s.name.edit) }
             if o.ask == ev.Ask.Leave || o.ask == ev.Ask.Program { first = frame.Id.AskNo }
@@ -203,8 +218,9 @@ fn file_chosen(b: *browser.Browser, a: *const kit.Action) {
 fn finish(b: *browser.Browser, o: *waiting.Open, a: *const ev.Answer) {
     let s = join.seat(b,o.seat)
     let number = o.number
+    if number >= OURS && a.yes { hand_over(b,o.text) }
     waiting.drop(&b.asks.waiting,o.seat,number)
-    if s != null && join.runs(s) { let _ = questions.answer(s.e,number,a) }
+    if number < OURS && s != null && join.runs(s) { let _ = questions.answer(s.e,number,a) }
     browser.refresh(b)
 }
 fn answer(f: *browser.Frame, yes: bool, always: bool) {
@@ -465,11 +481,15 @@ fn intersect_box(a: Box, b: Box) -> Box {
 }
 fn middle(f: *browser.Frame, o: *waiting.Open) {
     let w = f.w
-    let s = says(w,o,false)
+    var s = says(w,o,false)
+    var picture: i64
+    if o.ask == ev.Ask.Program { s = program(w,o,&f.asks.program); picture = PICTURE+14 }
     let pad = 24
     let wide = min_i64(MIDDLE,w.area.w-16)
     let inner = wide-2*pad
-    let head = max_i64(24,layouts.measure(w,s.title,TypeRole.Module,inner).h)
+    let title_high = layouts.measure(w,s.title,TypeRole.Module,inner-picture).h
+    var head = max_i64(24,title_high)
+    if picture > 0 { head = max_i64(PICTURE,title_high)+8 }
     let whole = layouts.measure(w,s.note,TypeRole.Body,inner-12).h
     let text_high = min_i64(whole,min_i64(TEXT_MOST,max_i64(40,w.area.h-260)))
     var high = pad-4+head+4+text_high+20+HIGH+pad-4
@@ -480,7 +500,14 @@ fn middle(f: *browser.Frame, o: *waiting.Open) {
     waiting.show(o,kit.now())
     let x = box.x+pad
     var y = box.y+pad-4
-    let top = Box { x:x,y:y,w:inner,h:head }
+    var top = Box { x:x,y:y,w:inner,h:head }
+    if picture > 0 {
+        let look = kit.take[looks.Look](w)
+        if look != null { *look = kit.app_look(&f.asks.program.id[0]); kit.icon(w,Box { x:kit.cut_start(w,&top,PICTURE).x,y:y,w:PICTURE,h:PICTURE },look) }
+        kit.cut_start(w,&top,14)
+        top.y += (head-8-title_high)/2
+        top.h = title_high
+    }
     layouts.mark(w,top,layouts.Mark { name:s.title,style:TypeRole.Module,tone:layouts.Tone.Face,wrap:true })
     layouts.speak(w,frame.Id.AskText as i64,1,at.NativeRole.Heading,s.title,top)
     y += head+4
@@ -509,10 +536,44 @@ fn middle(f: *browser.Frame, o: *waiting.Open) {
     kit.end_panel(w)
 }
 
+// ---- Links for other programs ----
+
+fn known(s: *browser.Seat, address: []const u8) -> bool {
+    var p: programs.Program
+    if programs.for_link(address,&p) { return true }
+    tell(s as *void,"No program was found for this link")
+    return false
+}
+// The engine asks through on_question first, but not for a mail link that was clicked. Nothing
+// from the web starts a program without a yes, so then the question is our own.
+fn on_program(to: *void, address: []const u8) {
+    let s = to as *browser.Seat
+    let b = s.of
+    if programs.scheme(address).len != 6 || !room.starts(address,"mailto:"[..]) { hand_over(b,address); return }
+    let f = browser.front(b)
+    if !known(s,address) || f == null || f.placed == null || f.placed.seat != s { return }
+    let t = browser.tab_of(f)
+    if t == null { return }
+    b.asks.ours += 1
+    let q = ev.Question { number:OURS+b.asks.ours,view:f.placed.view,ask:ev.Ask.Program,site:words.read(&t.face.address),text:address }
+    let _ = waiting.take(&b.asks.waiting,s.number,&q,kit.now())
+    browser.refresh(b)
+}
+fn hand_over(b: *browser.Browser, address: []const u8) {
+    let f = browser.any(b)
+    if f == null || programs.open_link(address) == handlers.Result.Ok { return }
+    let _ = kit.notice(f.w,frame.Id.Message as i64,"The program for this link did not start",null)
+}
+fn program(w: *kit.Window, o: *const waiting.Open, p: *const programs.Program) -> Says {
+    let name = kit.text(w,(&p.name[0] as *const u8)[..str_len(&p.name[0])])
+    let kind = kit.text(w,programs.scheme(o.text))
+    return Says { title:joined(w,joined(w,"Open this link in ",name),"?"),
+        note:joined(w,joined(w,website.host(w,o.site)," wants to open a “"),joined(w,kind,"” link in another application.")),no:"Cancel",yes:joined(w,"Open ",name) }
+}
+
 // ---- Not here yet ----
 
 fn on_notice(to: *void, n: *const ev.Notice) { desktop.notice((to as *browser.Seat).e,n.number,desktop.Fate.Failed) }
-fn on_program(to: *void, address: []const u8) { tell(to,"This link needs another program, which cannot be opened from here yet") }
 fn on_window(to: *void, w: *const ev.WindowWish) { windows.done((to as *browser.Seat).e,w.number,NO[..],0) }
 fn tell(to: *void, line: *const u8) {
     let f = browser.any((to as *browser.Seat).of)

@@ -1,0 +1,181 @@
+// The panel behind the lock: how the page came here, what the website may do, and the zoom.
+// The engine keeps the permissions. It has no call for the cookies and data of one website, so
+// the row that deletes them is missing.
+import std.mem
+import core.commands as commands
+import core.model as model
+import core.text as words
+import data.address as address
+import data.room as room
+import engine.events as ev
+import engine.sites as sites
+import lopix.access.bridge as at
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.app.panel_rows as rows
+import lopix.app.panels as panels
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.theme.roles
+import lopix.ui.layout
+import lopix.ui.menu as items
+import lopix.ui.paint
+import lopix.ui.push_button
+import lopix.ui.state
+import window.asks as asks
+import window.browser as browser
+import window.frame as frame
+import window.icons as pictures
+import window.join as join
+
+const WIDE = 348
+const BUTTON = 34
+const NUMBER = 58
+const LOCK = 28
+
+struct Lock { icon: i64, bad: bool, lit: bool }
+
+// ---- The lock ----
+
+// Above the symbol that the address has there. `field` is the box of the address.
+fn lock(f: *browser.Frame, field: Box, icon: i64, bad: bool) {
+    let w = f.w
+    let d = kit.take[Lock](w)
+    if d == null { return }
+    *d = Lock { icon:icon,bad:bad,lit:kit.panel_open(w,frame.Id.SitePanel as i64) || asks.below_address(f) }
+    let a = kit.Area { name:"About this website",draw:draw,input:use,role:at.NativeRole.Command,data:d as *void }
+    kit.area(w,frame.Id.Site as i64,leading_part(w.view,field,5,field.y+3,LOCK,LOCK).logical,&a)
+}
+fn draw(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let t = v.theme
+    let d = v.data as *const Lock
+    let hot = same_key(w.state.hover,kit.key(frame.Id.Site as i64,1))
+    var bg = t.deep
+    if hot { bg = wash(t,t.deep,Wash.Hover) }
+    if d.lit { bg = wash(t,t.deep,Wash.Tint) }
+    edge_fill(c,v.box,v.percent,t.radius,0,bg,bg)
+    var ink = readable_ink(bg,t.sub)
+    if hot { ink = t.ink }
+    if d.lit { ink = indicator_ink(bg,t.key) }
+    if d.bad { ink = readable_ink(bg,t.error) }
+    icons.paint_icon(c,d.icon,icons.measure_icon(v.box.x+6,v.box.y+6,16,v.percent),ink,w.view.rtl)
+}
+fn use(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
+    if e.kind != kit.AreaKind.Up || e.button != 1 { return e.kind == kit.AreaKind.Down }
+    if e.x >= 0 && e.y >= 0 && e.x < LOCK && e.y < LOCK { open(w.data as *browser.Frame) }
+    return true
+}
+fn open(f: *browser.Frame) {
+    let p = f.placed
+    if p == null || p.blank || asks.below_address(f) { return }
+    kit.open_panel(f.w,frame.Id.SitePanel as i64,frame.Id.Site as i64,frame.id_of(commands.Do.ZoomOut))
+}
+
+// ---- The panel ----
+
+fn right(i: i64) -> rows.PanelRow {
+    match i as ev.Right {
+        ev.Right.Camera => { return rows.PanelRow { name:"Camera",icon:icons.Icon.Camera as i64 } }
+        ev.Right.Place => { return rows.PanelRow { name:"Location",icon:icons.Icon.Network as i64 } }
+        ev.Right.Microphone => { return rows.PanelRow { name:"Microphone",icon:icons.Icon.Mic as i64 } }
+        ev.Right.Notices => { return rows.PanelRow { name:"Notifications",icon:icons.Icon.Bell as i64 } }
+    }
+}
+fn said(g: ev.Grant) -> *const u8 {
+    match g {
+        ev.Grant.Always => { return "Allowed" }
+        ev.Grant.Once => { return "Allowed for now" }
+        ev.Grant.Never => { return "Blocked" }
+        _ => { return "Ask" }
+    }
+}
+fn in_use(p: *const browser.Page, i: i64) -> bool {
+    match i as ev.Right {
+        ev.Right.Camera => { return p.about.camera }
+        ev.Right.Place => { return p.about.place }
+        ev.Right.Microphone => { return p.about.microphone }
+        ev.Right.Notices => { return false }
+    }
+}
+fn connection(s: ev.Safety) -> *const u8 {
+    match s {
+        ev.Safety.Safe => { return "The connection is encrypted" }
+        ev.Safety.Open => { return "Not encrypted: others can read along" }
+        ev.Safety.Broken => { return "The certificate is not valid" }
+        ev.Safety.Local => { return "From this computer" }
+    }
+}
+fn host(w: *kit.Window, text: []const u8) -> *const u8 {
+    var r: room.Room
+    defer room.empty(&r)
+    let s = address.show(&r,text)
+    if s.site.len == 0 { return "This page" }
+    return layouts.join(w,kit.text(w,s.before),kit.text(w,s.site))
+}
+fn place(f: *browser.Frame) {
+    let w = f.w
+    if !kit.panel_open(w,frame.Id.SitePanel as i64) { return }
+    let t = browser.tab_of(f)
+    let p = f.placed
+    // Another page has come, and this one was about the old.
+    if p == null || p.blank || t == null || t.node.id != p.tab { kit.close_panel(w); return }
+    let from = words.read(&t.face.address)
+    var list: [10]rows.PanelRow
+    list[0] = rows.PanelRow { kind:rows.PanelKind.Head,name:host(w,from),note:connection(p.about.safety),picture:pictures.of_address(&f.of.icons,&f.of.worker,from),
+        icon:frame.SITE_ICON as i64,side:30,bad:p.about.safety == ev.Safety.Broken }
+    if list[0].picture.dots != null { list[0].icon = 0 }
+    var n = 1
+    for i in 0..sites.RIGHTS {
+        let g = p.about.grants[i]
+        if g == ev.Grant.None { continue }
+        if n == 1 { list[n] = rows.PanelRow { kind:rows.PanelKind.Title,name:"Allowed here" }; n += 1 }
+        list[n] = right(i)
+        list[n].id = frame.Id.SiteCamera as i64+i
+        list[n].end = said(g)
+        list[n].menu = true
+        if in_use(p,i) { list[n].end = "In use" }
+        n += 1
+    }
+    if n > 1 { list[n] = rows.PanelRow { kind:rows.PanelKind.Line }; n += 1 }
+    let zoom = n
+    list[n] = rows.PanelRow { name:"Zoom",icon:icons.Icon.Search as i64,tail:2*BUTTON+NUMBER }
+    n += 1
+    let hang = panels.PanelAt { id:frame.Id.SitePanel as i64,name:"About this website",at:frame.Id.Address as i64,width:WIDE,height:rows.height(w,WIDE,list[..n]) }
+    var box: Box
+    if !kit.hanging_panel(w,&hang,&box) { return }
+    rows.place(w,box,list[..n])
+    var b = rows.tail(w,box,list[..n],zoom)
+    b = Box { x:b.x,y:b.y+(b.h-BUTTON)/2,w:b.w,h:BUTTON }
+    kit.button(w,frame.id_of(commands.Do.ZoomOut),kit.cut_start(w,&b,BUTTON),PushButton { name:"Smaller",icon:icons.Icon.Minus as i64,plain:true,symbol:true },null)
+    kit.button(w,frame.id_of(commands.Do.ZoomIn),kit.cut_end(w,&b,BUTTON),PushButton { name:"Larger",icon:icons.Icon.Plus as i64,plain:true,symbol:true },null)
+    layouts.mark(w,b,layouts.Mark { name:frame.number(w,(p.about.zoom*100.0+0.5) as i64," %"),style:TypeRole.Body,tone:layouts.Tone.Base,center:true })
+    kit.end_panel(w)
+}
+
+// ---- What a person does ----
+
+// True when the press was about the panel.
+fn press(f: *browser.Frame, a: *const kit.Action) -> bool {
+    if a.id == frame.Id.Site { open(f); return true }
+    if a.id >= frame.Id.SiteCamera && a.id <= frame.Id.SiteNotices { choices(f,a.id); return true }
+    if a.id != frame.Id.SiteChoice { return false }
+    let p = f.placed
+    let i = a.row/10
+    if p == null || !join.runs(p.seat) || i < 0 || i >= sites.RIGHTS { return true }
+    sites.allow(p.seat.e,p.view,i as ev.Right,(a.row%10) as ev.Grant)
+    browser.wake(f.of)
+    return true
+}
+fn choices(f: *browser.Frame, id: i64) {
+    let p = f.placed
+    if p == null { return }
+    let i = id-frame.Id.SiteCamera as i64
+    let now = p.about.grants[i]
+    let all = [ev.Grant.Ask,ev.Grant.Always,ev.Grant.Never]
+    let names = ["Ask","Allow","Block"]
+    var list: [3]items.MenuItem
+    for k, g in all { list[k] = items.MenuItem { target:kit.key(frame.Id.SiteChoice as i64,i*10+g as i64),role:items.MenuRole.Radio,name:names[k],checked:g == now } }
+    kit.menu(f.w,id,list[..])
+}
