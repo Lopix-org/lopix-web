@@ -1,0 +1,219 @@
+// What the tests with the real engine share: one Hub with one page, and a small web server.
+import std.io
+import std.mem
+import std.os
+import engine.hub as hub
+import link.link as link
+import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
+import protocol.types as t
+import wire.wire as wire
+
+const PORT = 8080
+struct Client {
+    h: hub.Hub, view: u64, shown: i32,
+    title: [400]u8, title_len: i64, loaded: i64, crashed: i64, windows: i64, tabs: i64,
+    prompts: i64, request: u64, signed: bool, notices: i64, notice: [400]u8, notice_len: i64,
+    // The buttons of extensions that run, "ID ID ".
+    buttons: [400]u8, buttons_len: i64,
+}
+
+fn say(s: []const u8) { let _ = io_write_all(1,s.ptr,s.len) }
+fn number(label: *const u8, n: i64) { io_print(label); io_print_i64(n) }
+fn keep(to: *u8, len: *i64, s: []const u8) {
+    var n = s.len
+    if n > 399-*len { n = 399-*len }
+    if n > 0 { mem_copy_bytes(to+*len,s.ptr,n); *len += n }
+    to[*len] = 0
+}
+fn has(text: *const u8, part: *const u8) -> bool {
+    let n = str_len(part)
+    for i in 0..str_len(text)-n+1 { if mem_cmp_bytes(text+i,part,n) == 0 { return true } }
+    return false
+}
+
+// Pictures have to go back even when nobody looks at them.
+fn on_stores(to: *void, rd: *wire.Reader, v: *const from_hub.ViewInstallBackingStores) {
+    let c = to as *Client
+    c.shown = -1
+    if v.bitmap_ids.len > 0 { c.shown = v.bitmap_ids[0] }
+}
+fn on_present(to: *void, rd: *wire.Reader, v: *const from_hub.ViewPresentBackingStore) {
+    let c = to as *Client
+    if c.shown >= 0 && c.shown != v.bitmap_id { to_hub.release_backing_store(&c.h.link.out,v.page_id,c.shown) }
+    c.shown = v.bitmap_id
+}
+fn on_finish(to: *void, rd: *wire.Reader, v: *const from_hub.ViewLoadFinish) {
+    let c = to as *Client
+    if v.view_id == c.view { c.loaded += 1 }
+}
+fn on_title(to: *void, rd: *wire.Reader, v: *const from_hub.ViewTitleChange) {
+    let c = to as *Client
+    if v.view_id != c.view { return }
+    c.title_len = 0
+    keep(&c.title[0],&c.title_len,v.title)
+}
+fn on_crash(to: *void, rd: *wire.Reader, v: *const from_hub.ViewWebContentCrashed) { (to as *Client).crashed += 1 }
+fn on_window(to: *void, rd: *wire.Reader, v: *const from_hub.AppOpenNewWindow) { (to as *Client).windows += 1 }
+fn on_tab(to: *void, rd: *wire.Reader, v: *const from_hub.AppOpenViewInNewTab) { (to as *Client).tabs += 1 }
+fn on_buttons(to: *void, rd: *wire.Reader, v: *const from_hub.ExtensionActionsChanged) {
+    let c = to as *Client
+    c.buttons_len = 0
+    c.buttons[0] = 0
+    for &a in v.actions { keep(&c.buttons[0],&c.buttons_len,a.extension_id); keep(&c.buttons[0],&c.buttons_len," "[..]) }
+}
+fn on_prompt(to: *void, rd: *wire.Reader, v: *const from_hub.ExtensionInstallPrompt) {
+    let c = to as *Client
+    c.prompts += 1
+    c.request = v.prompt.request_id
+    c.signed = v.prompt.is_signed
+    io_print("  asked: "); say(v.prompt.title); io_print(" | "); say(v.prompt.version_line)
+    io_print(" | "); say(v.prompt.intro); io_println("")
+    for &g in v.prompt.groups {
+        io_print("    "); say(g.heading); io_println("")
+        for line in g.lines { io_print("      "); say(line); io_println("") }
+    }
+    io_print("    "); say(v.prompt.notice); io_println("")
+}
+fn on_notice(to: *void, rd: *wire.Reader, v: *const from_hub.ExtensionNotice) {
+    let c = to as *Client
+    c.notices += 1
+    c.notice_len = 0
+    keep(&c.notice[0],&c.notice_len,v.text)
+    io_print("  notice: "); say(v.title); io_print(" | "); say(v.text); io_println("")
+}
+
+// Starts it, or starts it again.
+fn begin(c: *Client, engine: *const u8, profile: *const u8) -> hub.Begin {
+    let heard = &c.h.link.heard
+    heard.view_install_backing_stores = on_stores
+    heard.view_present_backing_store = on_present
+    heard.view_load_finish = on_finish
+    heard.view_title_change = on_title
+    heard.view_web_content_crashed = on_crash
+    heard.app_open_new_window = on_window
+    heard.app_open_view_in_new_tab = on_tab
+    heard.extension_actions_changed = on_buttons
+    heard.extension_install_prompt = on_prompt
+    heard.extension_notice = on_notice
+    c.h.link.to = c as *void
+    c.buttons_len = 0
+    c.buttons[0] = 0
+    c.view = 0
+    let languages = ["en"[..]]
+    let s = hub.Setup { engine:engine,profile:profile,languages:languages[..] }
+    if !hub.start(&c.h,&s) { return hub.Begin.Failed }
+    return hub.begin(&c.h)
+}
+fn open_view(c: *Client) -> bool {
+    var colors: [hub.ROLES]u32
+    for &k in colors { *k = 0xff303030 }
+    if !hub.set_theme(&c.h,&colors) { return false }
+    c.view = hub.new_view(&c.h,1.0,60.0,false,false)
+    if c.view == 0 { return false }
+    let o = &c.h.link.out
+    to_hub.ui_did_start(o)
+    // Extensions act only in tabs whose window we reported.
+    var views = [wire.some(c.view)]
+    let report = t.WindowReport { window_key:1,is_focused:true,bounds:t.IntRect { width:1000,height:700 },view_ids:views[..],current_index:wire.some(0u32) }
+    to_hub.window_did_report(o,&report)
+    let size = t.DevicePixelSize { width:1000,height:700 }
+    to_hub.view_set_viewport(o,c.view,&size,1.0)
+    to_hub.view_set_system_visibility_state(o,c.view,t.VisibilityState.Visible)
+    to_hub.view_set_presents_from_cpu_memory(o,c.view,true)
+    to_hub.view_set_has_system_focus(o,c.view,true)
+    to_hub.view_set_current_tab_of_window(o,c.view,true)
+    return true
+}
+fn load(c: *Client, address: *const u8) {
+    c.title_len = 0
+    c.title[0] = 0
+    c.loaded = 0
+    let url = wire.some(t.URL { text:address[..str_len(address)] })
+    to_hub.view_load(&c.h.link.out,c.view,&url,t.NavigationHistoryBehavior.Auto)
+}
+// Handles messages until the condition holds. False when it did not in time, or the engine is gone.
+fn until(c: *Client, done: fn(*Client) -> bool, ms: i64) -> bool {
+    let end = os_clock_ns()+ms*1000000
+    let l = &c.h.link
+    loop {
+        if done(c) { return true }
+        if l.broken != null { return false }
+        let sent = link.flush(l)
+        if link.receive(l) || done(c) { continue }
+        let left = (end-os_clock_ns())/1000000
+        if left <= 0 { return false }
+        link.wait(l,sent,left)
+    }
+}
+fn never(c: *Client) -> bool { return false }
+fn is_loaded(c: *Client) -> bool { return c.loaded > 0 }
+fn title_is(c: *Client, address: *const u8, title: *const u8, ms: i64) -> bool {
+    load(c,address)
+    let end = os_clock_ns()+ms*1000000
+    while os_clock_ns() < end && c.h.link.broken == null {
+        if str_equal(&c.title[0],title) { return true }
+        until(c,never,10)
+    }
+    io_print("  title: "); io_println(&c.title[0])
+    return false
+}
+
+// ---- The web server ----
+// A process of its own that ends with this one: http://127.0.0.1:8080/NAME is /pages/NAME, and
+// /cookie is the cookie of the request.
+fn serve() -> bool {
+    let s = @syscall(41,2,0x80001,0) // INET, STREAM and CLOEXEC
+    let one = 1i32
+    @syscall(54,s,1,2,&one,4) // REUSEADDR
+    let address: [16]u8 = [2,0,(PORT>>8) as u8,(PORT&255) as u8,127,0,0,1,0,0,0,0,0,0,0,0]
+    if @syscall(49,s,&address[0],16) < 0 || @syscall(50,s,64) < 0 { return false }
+    let child = @syscall(57)
+    if child != 0 { os_close(s); return child > 0 }
+    @syscall(157,1,9) // End with the parent.
+    @syscall(13,17,&IGNORE[0],0,8) // Nobody waits for the children.
+    loop {
+        let to = @syscall(43,s,0,0)
+        if to < 0 { continue }
+        // The engine opens connections ahead of time, so each one gets a process.
+        if @syscall(57) == 0 { @syscall(157,1,9); reply(to); os_exit(0) }
+        os_close(to)
+    }
+}
+const IGNORE: [4]u64 = [1,0,0,0]
+fn send(to: i64, s: []const u8) { let _ = io_write_all(to,s.ptr,s.len) }
+fn reply(to: i64) {
+    var q: [8192]u8
+    var n: i64
+    while n < 8191 && !has(&q[0],"\r\n\r\n") {
+        let got = os_read(to,&q[n],8191-n)
+        if got <= 0 { return }
+        n += got
+        q[n] = 0
+    }
+    if has(&q[0],"GET /cookie ") {
+        send(to,"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"[..])
+        for i in 0..n-8 {
+            if mem_cmp_bytes(&q[i],"\r\nCookie:"[..].ptr,9) != 0 && mem_cmp_bytes(&q[i],"\r\ncookie:"[..].ptr,9) != 0 { continue }
+            let first = i+10
+            var end = first
+            while q[end] != '\r' && end < n { end += 1 }
+            send(to,q[first..end])
+            return
+        }
+        return
+    }
+    var path: [64]u8
+    mem_copy_bytes(&path[0],"/pages/",7)
+    var at: i64
+    while at < 50 && ((q[5+at] >= 'a' && q[5+at] <= 'z') || q[5+at] == '.') { path[7+at] = q[5+at]; at += 1 }
+    let f = os_open(&path[0],OS_O_RDONLY,0)
+    if f < 0 { send(to,"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"[..]); return }
+    defer os_close(f)
+    send(to,"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"[..])
+    loop {
+        let got = os_read(f,&q[0],8192)
+        if got <= 0 { break }
+        send(to,q[..got])
+    }
+}
