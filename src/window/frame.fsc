@@ -40,6 +40,7 @@ import window.keep as keep
 import window.menus as menus
 import window.own as own
 import window.page as page
+import window.secret as secret
 import window.side as side
 import window.suggestions as suggestions
 import window.top as top
@@ -50,6 +51,7 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Mark, Find, Fin
     Name, NamePanel, NameText, Choice, Separate, Cancel, Done,
     ZoomMenu, SpaceMenu, ToSpace, Title, TitleMenu, PageMenu, Tabs, Space, NewSpace, Edge, Peek,
     Page, Again, Shut, Text,
+    AskPanel, AskNo, AskYes, AskAlways, AskQuiet, AskName, AskSecret, AskHex, AskColour, AskText, AskScroll, AskSpot, AskList, AskFile, AskTurn, AskClose,
     Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Engine }
 const COMMANDS = 1000
 const WIDTH = 1280
@@ -110,9 +112,9 @@ fn view(data: *void, w: *kit.Window) {
             kit_side.end_peek(w)
         }
     }
-    top.find_bar(f)
+    // Both hang at the top, and a question of the page goes first.
+    if !asks.place(f) { top.find_bar(f) }
     top.name_panel(f)
-    asks.place(f)
 }
 // The page with a line around it, or what stands there while there is none.
 fn content(f: *browser.Frame, t: *model.Tab, box: Box) {
@@ -130,6 +132,7 @@ fn content(f: *browser.Frame, t: *model.Tab, box: Box) {
 fn measure(f: *browser.Frame, b: Box) {
     f.percent = f.w.view.percent
     let d = snapped(b,f.percent)
+    f.page_at = b
     f.page_box = Box { w:d.w,h:d.h }
 }
 fn draw_edge(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
@@ -152,6 +155,9 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         kit.ActionKind.Change => {
             if a.id == Id.Address { typed(f) }
             if a.id == Id.Find { own_commands.look_for(f) }
+            if a.id == Id.AskHex { asks.typed_colour(f) }
+            if a.id == Id.AskColour && a.value >= 0 && a.value < asks.COLOUR_COUNT { f.asks.colour = asks.COLOURS[a.value] }
+            if a.id == Id.AskList { asks.listed(f,a) }
         }
         kit.ActionKind.Choose => { chosen(f,a.row) }
         kit.ActionKind.Pick => { suggestions.pick(f,a.row,a.mods) }
@@ -159,13 +165,15 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
             if a.id == Id.Address { submit(f,a.mods) }
             if a.id == Id.Find { join.act(f.placed,view_of.Act.FindNext) }
             if a.id == Id.Name { own_commands.named(f) }
+            if a.id == Id.AskName { if kit.has(w,Id.AskSecret as i64) { kit.focus(w,Id.AskSecret as i64) } else { asks.answer(f,true,false) } }
+            if a.id == Id.AskHex { asks.answer(f,true,false) }
         }
         kit.ActionKind.Escape => {
             if a.id == Id.Peek { f.peek = false }
             else if f.finding && kit.focused(w) != Id.Address { own_commands.end_find(f) }
             else if f.editing { back_to_page(f) }
         }
-        kit.ActionKind.Close => { let _ = edit.close_tab(m,a.row as u64) }
+        kit.ActionKind.Close => { if asks.may_close(f,a.row as u64) { let _ = edit.close_tab(m,a.row as u64) } }
         kit.ActionKind.Toggle => {
             if a.id == Id.Separate { f.separate = a.value == 1 }
             else if model.folder(m,a.row as u64) != null { let _ = commands.run(m,commands.Do.FolderToggle,f.window,a.row as u64) }
@@ -174,7 +182,8 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         kit.ActionKind.Context => { if a.id == Id.Tabs { side.context(f,a.row) } }
         kit.ActionKind.Move => { side.move(f,&a.move) }
         kit.ActionKind.Open => { top.open_word(f,a.text) }
-        kit.ActionKind.Paste => { if a.id == Id.Clipboard { pasted(b,a.text) } }
+        kit.ActionKind.Paste => { if a.id == Id.Clipboard { pasted(b,a.text) }; if a.id == Id.AskSecret { secret.pasted(w,a.id,a.text) } }
+        kit.ActionKind.File => { if a.id == Id.AskFile { asks.file_chosen(b,a) } }
         kit.ActionKind.Ready => { if a.id >= Id.Engine { browser.pump(b); return } }
         kit.ActionKind.Timer => { timer(f,a.id); return }
         kit.ActionKind.Message => { if a.id == Id.Found { found(b) }; return }
@@ -214,6 +223,8 @@ fn timer(f: *browser.Frame, id: i64) {
         Id.Pump => { browser.pump(b) }
         Id.Due,Id.Hold => { browser.settle(b) }
         Id.Save => { keep.save(b) }
+        Id.AskTurn => { asks.turned_away(f); browser.settle(b) }
+        Id.AskClose => { asks.close_late(b); browser.settle(b) }
         Id.Steady => { worker.steady(&b.worker); keep.again(b) }
         _ => {}
     }
@@ -261,6 +272,11 @@ fn press(f: *browser.Frame, a: *const kit.Action) {
         Id.Choice => { f.icon = SPACE_ICONS[min_i64(8,max_i64(0,a.row-1))] as i64 }
         Id.Cancel => { own_commands.close_name(f) }
         Id.Done => { own_commands.named(f) }
+        Id.AskNo => { asks.answer(f,false,false) }
+        Id.AskYes => { asks.answer(f,true,false) }
+        Id.AskAlways => { asks.answer(f,true,true) }
+        Id.AskQuiet => { asks.silence(f) }
+        Id.AskList => { asks.listed(f,a) }
         Id.Shut => { own_commands.run(f,commands.Do.CloseTab,0) }
         Id.Again => { own.again(f) }
         _ => {}

@@ -11,10 +11,12 @@ import engine.view as view
 import lopix.app.kit as kit
 import lopix.ui.commands as strip
 import lopix.ui.edit as edits
+import window.asks as asks
 import window.browser as browser
 import window.frame as frame
 import window.join as join
 import window.top as top
+import window.waiting as waiting
 
 const TAB = 0xff09u32
 const BACK_TAB = 0xfe20u32
@@ -100,6 +102,12 @@ fn run(f: *browser.Frame, act: commands.Do, target: u64) {
     }
     // The kit asks the window first, and the last one keeps its tabs.
     if act == commands.Do.CloseWindow { kit.close(f.w); return }
+    if act == commands.Do.CloseTab {
+        let t = browser.tab_of(f)
+        var id = target
+        if id == 0 && t != null { id = t.node.id }
+        if !asks.may_close(f,id) { browser.settle(b); return }
+    }
     match commands.run(m,act,f.window,target) {
         commands.Ran.Outside => { outside(f,act,target) }
         commands.Ran.Done => { if act == commands.Do.NewTab { frame.to_address(f) } }
@@ -148,6 +156,7 @@ fn outside(f: *browser.Frame, act: commands.Do, target: u64) {
 }
 fn reload(f: *browser.Frame, t: *model.Tab, p: *browser.Page) {
     if p == null || t == null { return }
+    waiting.forgive(&f.of.asks.waiting,p.seat.number,p.view)
     if t.face.loading { join.act(p,view.Act.Stop) } else { join.act(p,view.Act.Reload) }
 }
 fn bookmark(f: *browser.Frame, t: *model.Tab) {

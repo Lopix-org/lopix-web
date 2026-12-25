@@ -145,10 +145,11 @@ run: $(BUILD)/lopix-web $(ENGINE)/ENGINE
 	env DISPLAY='$(DISPLAY)' XAUTHORITY='$(XAUTHORITY)' DBUS_SESSION_BUS_ADDRESS='$(DBUS_SESSION_BUS_ADDRESS)' \
 		LOPIX_WEB_ENGINE='$(ENGINE)' $< $(OPEN)
 # Pictures of the window without a display and without pages, to compare with design/screens.
-window-look: $(BUILD)/tests/window/window
+window-look: $(BUILD)/tests/window/window $(BUILD)/tests/window/panels
 	rm -rf build/look
 	for way in '100 dark' '100 light' '200 dark'; do set -- $$way; mkdir -p build/look/$$1-$$2; \
-		$(ISOLATE) --bind $(abspath build/look) /look /suite/tests/window/window /look/$$1-$$2 $$1 $$2 || exit 1; done
+		$(ISOLATE) --bind $(abspath build/look) /look /usr/bin/sh -c \
+		"/suite/tests/window/window /look/$$1-$$2 $$1 $$2 && /suite/tests/window/panels /look/$$1-$$2 $$1 $$2" || exit 1; done
 # The browser as a person uses it, on an isolated software server with a window manager:
 SERVER ?= $(SIBLINGS)lopix-server/build/lopix-server
 WM ?= $(SIBLINGS)lopix-desktop/build/lopix-wm

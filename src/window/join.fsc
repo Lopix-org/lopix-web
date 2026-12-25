@@ -21,6 +21,7 @@ import window.icons as icons
 import window.keep as keep
 import window.menus as menus
 import window.page as page
+import window.waiting as waiting
 import window.worker as worker
 
 const NOTHING = "about:blank"
@@ -88,6 +89,7 @@ fn tidy(s: *browser.Seat) {
     if s.e.stage == ev.Stage.Off { return }
     engine.stop(s.e)
     drop_pages(s)
+    waiting.drop_seat(&b.asks.waiting,s.number)
     pages.engine_lost(&b.m,s.number)
     s.ends += 1
     s.ended_at = browser.now()
@@ -170,6 +172,7 @@ fn leave_engine(b: *browser.Browser, number: u64) {
     if s == null { return }
     engine.stop(s.e)
     drop_pages(s)
+    waiting.drop_seat(&b.asks.waiting,number)
     heap_free(s.e as *u8)
     *s = browser.Seat { of:b }
     browser.watch(b)
@@ -235,6 +238,7 @@ fn end(b: *browser.Browser, p: *browser.Page) {
 }
 fn drop(p: *browser.Page) {
     let b = p.seat.of
+    waiting.forgive(&b.asks.waiting,p.seat.number,p.view)
     page.unbind(p)
     if b.pages == p { b.pages = p.next }
     else { var q = b.pages; while q != null { if q.next == p { q.next = p.next }; q = q.next } }
@@ -243,6 +247,7 @@ fn drop(p: *browser.Page) {
 // What a person typed or chose, in the tab that is shown. `address` comes from data/address.
 fn load(p: *browser.Page, address: []const u8) -> bool {
     if p == null || !runs(p.seat) || !view.load(p.seat.e,p.view,address) { return false }
+    waiting.forgive(&p.seat.of.asks.waiting,p.seat.number,p.view)
     // Only an empty tab says at once where it goes. Elsewhere the old page is still there, and
     // its address must not be another one.
     if p.blank { p.blank = false; let _ = pages.set_address(&p.seat.of.m,p.id,address); let _ = pages.set_loading(&p.seat.of.m,p.id,true,5) }
@@ -275,6 +280,8 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
         ev.Change.Crashed => { if about.crashed { let _ = pages.set_crashed(m,p.id) } }
         ev.Change.Raise => { let _ = pages.set_attention(m,p.id,true) }
         ev.Change.Committed => { if !p.private { view.save(own.e,p.view) } }
+        ev.Change.MayClose => { asks.closed(p) }
+        ev.Change.Stays => { p.closing = 0 }
         ev.Change.Close => { let t = model.tab(m,p.tab); if t != null && t.face.node.id == p.id { let _ = edit.close_tab(m,p.tab) } }
         _ => { page.heard(p,what) }
     }

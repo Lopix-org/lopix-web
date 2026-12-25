@@ -23,6 +23,7 @@ import lopix.app.tab_list
 import lopix.ui.fields
 import window.asks as asks
 import window.icons as pictures
+import window.waiting as waiting
 import window.join as join
 import window.keep as keep
 import window.frame as frame
@@ -52,7 +53,9 @@ struct Page {
     arrived: bool,
     about: ev.Page,
     // It has shown something, so there is a picture to switch to.
-    painted: bool, fine_until: i64, stage: stages.Stage, frame: *Frame,
+    painted: bool, fine_until: i64,
+    // A person has clicked or typed in it. When it was asked whether it may close, else 0.
+    touched: bool, closing: i64, stage: stages.Stage, frame: *Frame,
 }
 enum Panel { None, NewSpace, RenameSpace, RenameFolder, NewFolder }
 struct Frame {
@@ -62,11 +65,12 @@ struct Frame {
     // The side.
     tabs: TabState, beside: bool, peek: bool, side_width: i64, about: u64,
     // The page: the one on the screen, which may be the one before for a moment.
-    placed: *Page, wait_until: i64, page_box: Box, percent: i64, link: room.Bytes,
+    placed: *Page, wait_until: i64, page_box: Box, page_at: Box, percent: i64, link: room.Bytes,
     finding: bool, find: FieldState, found: i64, found_of: i64,
     panel: Panel, panel_about: u64, name: FieldState, icon: i64, separate: bool,
     // The step that the message on the screen can undo.
     undo: u64,
+    asks: asks.Shown,
 }
 struct Browser {
     m: model.Model, app: *kit.App,
@@ -123,6 +127,11 @@ fn any(b: *Browser) -> *Frame {
     for f in b.frames[..b.frame_count] { if f.w != null && !f.closed { return f } }
     return null
 }
+// The one that the person works in.
+fn front(b: *Browser) -> *Frame {
+    for f in b.frames[..b.frame_count] { if f.w != null && !f.closed && frame.active(f.w) { return f } }
+    return any(b)
+}
 fn others(f: *Frame) -> *Frame {
     for g in f.of.frames[..f.of.frame_count] { if g != f && g.w != null && !g.closed { return g } }
     return null
@@ -145,6 +154,7 @@ fn new_frame(b: *Browser, window: u64) -> *Frame {
 fn drop_frame(b: *Browser, f: *Frame) {
     page.leave(f)
     suggestions.stop(f)
+    asks.leave(&f.asks)
     room.drop(&f.typed); room.drop(&f.shown); room.drop(&f.link)
     var to: i64
     for i in 0..b.frame_count { if b.frames[i] != f { b.frames[to] = b.frames[i]; to += 1 } }
@@ -227,6 +237,8 @@ fn settle(b: *Browser) {
         if b.report { report(b) }
         refresh(b)
     }
+    for f in b.frames[..b.frame_count] { asks.follow(f) }
+    asks.next_file(b)
     wake(b)
 }
 // The engines get what was written for them at the end of this round of the window.
@@ -336,6 +348,7 @@ fn stop(b: *Browser) {
         pictures.close(&b.icons)
         saved.stop(&b.m)
     }
+    waiting.empty(&b.asks.waiting)
     while b.frame_count > 0 { drop_frame(b,b.frames[0]) }
 }
 // The last window closes. Everything stays in the session, nothing is closed in core.

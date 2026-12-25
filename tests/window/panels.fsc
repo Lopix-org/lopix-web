@@ -1,0 +1,292 @@
+// Questions, downloads and the panel of a website in the window of tests/window/window.fsc,
+// without a display and against the same played Hub. With arguments it writes pictures, too.
+import std.math
+import std.mem
+import std.testing
+import core.model as model
+import engine.events as ev
+import lopix.app.input as input
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import protocol.types as t
+import window.asks as asks
+import window.browser as browser
+import window.commands as own_commands
+import window.frame as frame
+import window.join as join
+import window.secret as secret
+import window.waiting as waiting
+import window.window as played
+import wire.wire as wire
+
+const PAGE = "https://chat.harbour.example/call"
+const ENTER = 0xff0du32
+const SPACE = 0x20u32
+
+// ---- The Hub ----
+
+// Each answer with its view or number, and what was said.
+fn answers(name: *const u8, rd: *wire.Reader) {
+    for want in ["view_alert_closed","view_confirm_closed","view_prompt_closed","view_answer","view_answer_permission_request","view_authentication_closed",
+        "view_select_dropdown_closed","view_color_picker_update","view_file_picker_closed","answer_download_path","view_request_close_preflight","destroy_view"] {
+        if !str_equal(want,name) { continue }
+        played.word(name)
+        played.word(" ")
+        played.num(wire.get[u64](rd))
+        if str_equal(name,"view_confirm_closed") { played.word(" "); played.num(wire.get[u8](rd) as u64) }
+        if str_equal(name,"view_answer") || str_equal(name,"view_answer_permission_request") { let _ = wire.get[u64](rd); played.word(" "); played.num(wire.get[u8](rd) as u64) }
+        if str_equal(name,"view_select_dropdown_closed") { let _ = wire.get[u64](rd); if wire.get_bool(rd) { played.word(" "); played.num(wire.get[u32](rd) as u64) } else { played.word(" none") } }
+        if str_equal(name,"view_authentication_closed") {
+            let _ = wire.get[u64](rd)
+            if wire.get_bool(rd) { played.word(" "); text(wire.get_wide(rd)); played.word(" "); text(wire.get_wide(rd)) } else { played.word(" none") }
+        }
+        if str_equal(name,"view_prompt_closed") && wire.get_bool(rd) { played.word(" "); text(wire.get_wide(rd)) }
+        played.word("; ")
+    }
+}
+fn text(s: []const u8) { for c in s { var one = [c,0]; played.word(&one[0]) } }
+fn end() { test_expect(wire.end(&played.fake.out),"a message of the Hub") }
+fn whole(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+var key: u64
+fn dialog(what: *const u8, view: u64, words: *const u8) {
+    let w = played.say(what,view)
+    wire.put_wide(w,whole(words))
+    if str_equal(what,"view_request_prompt") { wire.put_wide(w,"sam"[..]) }
+    end()
+}
+fn permission(view: u64, name: t.PermissionName, host: *const u8) {
+    let w = played.say("view_request_permission",view)
+    key += 1
+    wire.put(w,key)
+    let r = t.PermissionPromptRequest { name:name,top_level_origin:t.Origin { which:0,tuple:t.Tuple { scheme:wire.some("https"[..]),host:t.Host { which:2,name:whole(host) } } },kind:t.PermissionPromptKind.Question }
+    t.write_PermissionPromptRequest(w,&r)
+    end()
+}
+fn login(view: u64) {
+    let w = played.say("view_request_authentication",view)
+    key += 1
+    wire.put(w,key)
+    let u = t.URL { text:"https://tiles.example/14"[..] }
+    t.write_URL(w,&u)
+    wire.put_bool(w,true)
+    end()
+}
+fn ready() { played.pump(); trial.wait_guard(w()); let o = asks.current(played.front()); if o != null { o.seen -= waiting.GUARD_MS } }
+fn w() -> *kit.Window { return played.front().w }
+// The press takes the button away, so only its answer says that it was there.
+fn press(id: frame.Id) { let _ = trial.click(w(),id as i64,1) }
+
+// ---- The tests ----
+
+fn permissions() {
+    permission(1,t.PermissionName.Camera,"chat.harbour.example")
+    permission(1,t.PermissionName.Microphone,"chat.harbour.example")
+    played.pump()
+    test_expect(kit.has(w(),frame.Id.AskYes),"the question is there")
+    let o = asks.current(played.front())
+    test_expect(o != null && str_equal(asks.says(w(),o,true).title,"chat.harbour.example wants to use your camera and microphone"),"it names the website and both")
+    played.picture("web-ask-camera")
+    o.seen = kit.now()
+    let _ = trial.click(w(),frame.Id.AskYes as i64,1)
+    played.act(kit.ActionKind.Press,frame.Id.AskYes as i64,1)
+    played.told("","a click in the first moment allows nothing")
+    ready()
+    press(frame.Id.AskYes)
+    played.told("view_answer_permission_request 1 1; view_answer_permission_request 1 1; ","then one click allows both, this time")
+    test_expect(!kit.has(w(),frame.Id.AskYes),"and it is gone")
+    permission(1,t.PermissionName.Geolocation,"chat.harbour.example")
+    ready()
+    press(frame.Id.AskAlways)
+    played.told("view_answer_permission_request 1 0; ","always")
+    permission(1,t.PermissionName.Camera,"chat.harbour.example")
+    ready()
+    press(frame.Id.AskNo)
+    played.told("view_answer_permission_request 1 3; ","no")
+}
+fn logins() {
+    login(1)
+    ready()
+    test_expect(kit.focused(w()) == frame.Id.AskName,"the name has the keyboard")
+    trial.type_text(w(),"sam"[..])
+    let _ = trial.submit(w(),false)
+    trial.settle(w())
+    test_expect(kit.focused(w()) == frame.Id.AskSecret,"Enter goes on to the password")
+    let p = secret.placed(w(),frame.Id.AskSecret as i64)
+    test_expect(p != null,"its field")
+    var e = kit.AreaEvent { kind:kit.AreaKind.Text,text:"päss word"[..],data:p as *void }
+    test_expect(secret.hear(null,w(),&e),"typing")
+    test_expect(str_equal(&played.front().asks.secret.stars.edit.line.text.bytes[0],"*********"),"the field holds only stars")
+    kit.refresh(w())
+    played.picture("web-ask-login")
+    let q = secret.placed(w(),frame.Id.AskSecret as i64)
+    e = kit.AreaEvent { kind:kit.AreaKind.Key,sym:ENTER,data:q as *void }
+    let _ = secret.hear(null,w(),&e)
+    played.told("view_authentication_closed 1 sam päss word; ","name and password arrive")
+    let s = &played.front().asks.secret
+    test_expect(s.len == 0 && s.bytes[0] == 0,"and nothing of it stays")
+    login(1)
+    ready()
+    press(frame.Id.AskNo)
+    played.told("view_authentication_closed 1 none; ","or nothing")
+}
+fn messages() {
+    dialog("view_request_confirm",1,"Your booking for the upper hut is not finished. Remove it?")
+    played.pump()
+    test_expect(kit.panel_open(w(),frame.Id.AskPanel as i64),"a message in the middle")
+    played.picture("web-page-message")
+    let o = asks.current(played.front())
+    o.seen = kit.now()
+    trial.key(w(),ENTER,0)
+    trial.key(w(),SPACE,0)
+    played.told("","Enter in the first moment does nothing")
+    ready()
+    trial.key(w(),ENTER,0)
+    played.told("view_confirm_closed 1 1; ","later it is a yes")
+    dialog("view_request_confirm",1,"Really?")
+    ready()
+    trial.key(w(),played.ESCAPE,0)
+    played.pump()
+    kit.refresh(w())
+    turn()
+    played.told("view_confirm_closed 1 0; ","Escape is a no")
+    dialog("view_request_prompt",1,"Your name?")
+    ready()
+    test_expect(played.front().asks.name.edit.line.text.len == 3,"what the page proposes")
+    trial.type_text(w(),"anna"[..])
+    test_expect(asks.current(played.front()).loud,"the third in a row offers silence")
+    played.picture("message-loud")
+    press(frame.Id.AskYes)
+    played.told("view_prompt_closed 1 anna; ","an answer in words")
+    dialog("view_request_alert",1,"Again")
+    ready()
+    press(frame.Id.AskQuiet)
+    for i in 0..5 { dialog("view_request_alert",1,"Again") }
+    played.pump()
+    played.told("view_alert_closed 1; view_alert_closed 1; view_alert_closed 1; view_alert_closed 1; view_alert_closed 1; view_alert_closed 1; ","then nothing more is shown")
+    test_expect(!kit.panel_open(w(),frame.Id.AskPanel as i64),"and the window is free")
+}
+// The timer that `view` has set.
+fn turn() {
+    trial.settle(w())
+    let _ = trial.ring(w(),frame.Id.AskTurn as i64)
+    played.pump()
+}
+// Questions of a hidden tab wait there.
+fn hidden() {
+    let f = played.front()
+    // The page was told to be quiet before.
+    waiting.forgive(&played.b.asks.waiting,0,f.placed.view)
+    let first = browser.tab_of(f).node.id
+    trial.key(w(),'t',played.CTRL)
+    played.pump()
+    permission(1,t.PermissionName.Camera,"chat.harbour.example")
+    dialog("view_request_confirm",1,"Hidden?")
+    played.pump()
+    test_expect(asks.current(f) == null && !kit.has(w(),frame.Id.AskYes),"a hidden page shows no question")
+    test_expect(model.tab(&played.b.m,first).face.attention,"but its tab has a dot")
+    played.act(kit.ActionKind.Press,frame.Id.Tabs as i64,first as i64)
+    ready()
+    test_expect(kit.has(w(),frame.Id.AskAlways),"it comes with the tab")
+    // The engine takes it back, and the next one is there.
+    let c = played.say("view_cancel_permission_prompt",1)
+    let r = t.PermissionPromptRequest { name:t.PermissionName.Camera,kind:t.PermissionPromptKind.Question }
+    t.write_PermissionPromptRequest(c,&r)
+    end()
+    ready()
+    test_expect(asks.current(f) != null && asks.current(f).ask == ev.Ask.Confirm,"what the engine takes back makes room for the next")
+    press(frame.Id.AskNo)
+    played.told("open 2; view_confirm_closed 1 0; ","and both are done")
+}
+fn lists() {
+    let w1 = played.say("view_request_select_dropdown",1)
+    key += 1
+    wire.put(w1,key)
+    let k = played.scale as i32
+    wire.put(w1,40*k/100); wire.put(w1,120*k/100); wire.put(w1,240*k/100); wire.put(w1,34*k/100); wire.put(w1,16.0f32)
+    let names = ["Upper hut","Lake hut","Lookout","Valley camp"]
+    wire.put(w1,4u32)
+    for i, n in names { let s = t.SelectItem { which:0,option:t.SelectItemOption { id:i as u32+10,label:whole(n),selected:i == 1,disabled:i == 2 } }; t.write_SelectItem(w1,&s) }
+    end()
+    ready()
+    test_expect(kit.focused(w()) == frame.Id.AskList,"the list has the keyboard")
+    played.picture("choice")
+    trial.key(w(),0xff54,0)
+    played.told("","an arrow only moves, from the chosen row")
+    trial.key(w(),0xff54,0)
+    trial.key(w(),ENTER,0)
+    played.told("view_select_dropdown_closed 1 13; ","Enter takes the row")
+}
+fn colours() {
+    let c = played.say("view_request_color_picker",1)
+    wire.put(c,0xffd92b2bu32)
+    end()
+    ready()
+    played.picture("colour")
+    test_expect(trial.write(w(),frame.Id.AskHex as i64,"#12aB3f"[..]) && played.front().asks.colour == 0x12ab3f,"a color by its number")
+    press(frame.Id.AskNo)
+    played.told("view_color_picker_update 1; ","no color")
+}
+fn files() {
+    let c = played.say("app_ask_user_for_download_path",77)
+    wire.put_text(c,"../../.bashrc"[..])
+    end()
+    played.pump()
+    test_expect(played.b.asks.choosing,"the file window is open")
+    let to = ["/tmp/home/bashrc"]
+    test_expect(trial.answer_file(w(),kit.FileEnd.Picked,to[..]),"a place")
+    played.told("answer_download_path 77; ","the engine hears it")
+    test_expect(!played.b.asks.choosing,"and the next one may ask")
+}
+// A tab with something typed is asked before it closes.
+fn closing() {
+    let f = played.front()
+    let p = f.placed
+    let n = played.count()
+    trial.key(w(),'t',played.CTRL)
+    trial.key(w(),'w',played.CTRL)
+    played.pump()
+    test_expect(played.count() == n,"an untouched tab closes at once")
+    played.log_len = 0
+    p.touched = true
+    trial.key(w(),'w',played.CTRL)
+    played.told("view_request_close_preflight 1; ","the page is asked")
+    test_expect(played.count() == n,"and still there")
+    let q = played.say("view_request_before_unload",1)
+    key += 1
+    wire.put(q,key)
+    wire.put_text(q,""[..])
+    end()
+    ready()
+    test_expect(kit.focused(w()) == frame.Id.AskNo,"staying is the first choice")
+    played.picture("leave")
+    press(frame.Id.AskNo)
+    played.told("view_answer 1 0; ","it stays")
+    test_expect(played.count() == n,"with its tab")
+    p.closing = 0
+    trial.key(w(),'w',played.CTRL)
+    asks.closed(p)
+    browser.settle(played.b)
+    played.pump()
+    test_expect(played.count() == n-1,"a page that agrees closes")
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    played.look_of(argc,argv)
+    played.open()
+    played.pump()
+    trial.type_text(w(),"chat.harbour.example/call"[..])
+    let _ = trial.submit(w(),false)
+    played.state(1,PAGE,"Harbour Chat",false,false)
+    played.pump()
+    played.also = answers
+    played.log_len = 0
+    permissions()
+    logins()
+    messages()
+    hidden()
+    lists()
+    colours()
+    files()
+    closing()
+    played.close()
+    return test_finish()
+}

@@ -1,25 +1,516 @@
-// What a website or the engine asks for, and has no panel yet. Everything is answered with no,
-// in this one place.  puts questions, downloads, notices and other programs here.
+// What a website asks for: the panel below the address, messages of a page in the middle, lists
+// at their field and the file window. Which question it is and when a yes counts is in waiting.fsc.
+import std.math
 import std.mem
+import core.edit as edit
+import core.model as model
+import core.pages as pages
+import data.address as address
+import data.filename as filename
+import data.room as room
+import data.settings as settings
 import engine.desktop as desktop
 import engine.events as ev
 import engine.questions as questions
+import engine.view as view
 import engine.windows as windows
+import lopix.access.bridge as at
 import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.app.panel_rows as rows
+import lopix.app.panels as panels
+import lopix.draw.canvas
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.theme.roles
+import lopix.ui.choice
+import lopix.ui.edit as edits
+import lopix.ui.fields
+import lopix.ui.layout
+import lopix.ui.long_pick
+import lopix.ui.long_rows as long
+import lopix.ui.push_button
 import window.browser as browser
 import window.frame as frame
+import window.join as join
+import window.secret as secret
+import window.waiting as waiting
 
 const NO = "This browser does not do that yet."
-// The state of the open questions goes here.
-struct Asks { count: i64 }
+const WIDE = 348
+const MIDDLE = 458
+const HIGH = 34
+// Taller messages scroll.
+const TEXT_MOST = 320
+// A page that says nothing about closing for so long is closed.
+const CLOSE_MS = 2000
+
+struct Asks {
+    waiting: waiting.Waiting,
+    // The question whose file window is open.
+    file_seat: u64, file: u64, choosing: bool,
+}
+// The question that this window shows, and what is typed into it.
+struct Shown {
+    seat: u64, number: u64,
+    // Its panel was on the screen, so when it is gone the person has closed it.
+    open: bool,
+    name: FieldState, secret: secret.Secret, list: long.LongState, colour: u32, scroll: i64,
+}
+
+// ---- What the engine asks ----
 
 fn on_question(to: *void, q: *const ev.Question) {
     let s = to as *browser.Seat
-    // An alert has only one answer. All others: all zero is no.
-    let a = ev.Answer { yes:q.ask == ev.Ask.Alert }
+    let b = s.of
+    var a: ev.Answer
+    //  asks about extensions.
+    if q.ask != ev.Ask.Install && q.ask != ev.Ask.Allow {
+        match waiting.take(&b.asks.waiting,s.number,q,kit.now()) {
+            waiting.Verdict.Wait => { arrived(s,q); browser.refresh(b); return }
+            waiting.Verdict.Yes => { a.yes = true }
+            waiting.Verdict.No => {}
+        }
+    }
     let _ = questions.answer(s.e,q.number,&a)
 }
-fn on_question_gone(to: *void, number: u64) {}
+fn arrived(s: *browser.Seat, q: *const ev.Question) {
+    let b = s.of
+    let p = join.of_view(s,q.view)
+    if p == null { return }
+    // The person closes this tab and has to see why it stays.
+    if q.ask == ev.Ask.Leave && p.closing != 0 {
+        let t = model.tab(&b.m,p.tab)
+        if t != null { let w = model.window_of(&b.m,model.space_id(&t.node)); if w != null { let _ = edit.choose(&b.m,w.node.id,p.tab) } }
+    }
+    // A question of a hidden page waits at its tab.
+    if p.frame == null || browser.page_of(p.frame) != p { let _ = pages.set_attention(&b.m,p.id,true) }
+}
+fn on_question_gone(to: *void, number: u64) {
+    let s = to as *browser.Seat
+    waiting.drop(&s.of.asks.waiting,s.number,number)
+    browser.refresh(s.of)
+}
+
+// ---- Whose turn it is ----
+
+fn current(f: *browser.Frame) -> *waiting.Open {
+    if f.asks.number == 0 { return null }
+    return waiting.find(&f.of.asks.waiting,f.asks.seat,f.asks.number)
+}
+// After every round: another tab, another question, or none.
+fn follow(f: *browser.Frame) {
+    let w = f.w
+    if w == null || f.closed { return }
+    let all = &f.of.asks.waiting
+    let s = &f.asks
+    let p = f.placed
+    var o: *waiting.Open
+    if p != null && browser.page_of(f) == p { o = waiting.front(all,p.seat.number,p.view) }
+    if o != null && s.number == o.number && s.seat == o.seat { return }
+    let old = current(f)
+    if old != null { waiting.hide(old) }
+    if s.number != 0 {
+        if s.open { kit.close_panel(w) }
+        leave(s)
+        kit.refresh(w)
+    }
+    // Something that the person opened stays. The question comes after it.
+    if o == null || w.panel.id != 0 { return }
+    s.number = o.number
+    s.seat = o.seat
+    // Nothing may cover who asks, and a page draws everything in full screen.
+    if kit.is_full_screen(w) { let _ = kit.full_screen(w,false); view.full(p.seat.e,p.view,false) }
+    match waiting.form(o.ask) {
+        waiting.Form.Middle => {
+            var first = frame.Id.AskYes
+            if o.ask == ev.Ask.Text { first = frame.Id.AskName; frame.put(&s.name,cut(o.detail)); let _ = edits.edit_select_all(&s.name.edit) }
+            if o.ask == ev.Ask.Leave || o.ask == ev.Ask.Program { first = frame.Id.AskNo }
+            kit.open_panel(w,frame.Id.AskPanel as i64,frame.Id.Address as i64,first as i64)
+        }
+        waiting.Form.Below => {
+            s.colour = o.colour&0xffffff
+            // Only from the page, not out of the address that somebody types.
+            if o.ask == ev.Ask.Login && !f.editing { kit.focus(w,frame.Id.AskName as i64) }
+        }
+        waiting.Form.Field => {
+            if !o.typed { kit.open_panel(w,frame.Id.AskPanel as i64,frame.Id.AskSpot as i64,frame.Id.AskList as i64) }
+        }
+        waiting.Form.Files => {}
+    }
+    kit.refresh(w)
+}
+fn cut(s: []const u8) -> []const u8 {
+    var n = min_i64(s.len,edits.EDIT_LIMIT)
+    for i in 0..n { if s[i] == '\n' { n = i; break } }
+    while n > 0 && n < s.len && (s[n]&0xc0) == 0x80 { n -= 1 }
+    return s[..n]
+}
+fn leave(s: *Shown) {
+    secret.wipe(&s.secret)
+    s.name = FieldState { scroll:0 }
+    long.long_close(&s.list)
+    s.number = 0
+    s.open = false
+    s.scroll = 0
+}
+// One file window at a time. Without a page it is a download that wants its place.
+fn next_file(b: *browser.Browser) {
+    let k = &b.asks
+    if k.choosing { return }
+    var o: *waiting.Open
+    for &s in b.seats { if s.used && o == null { o = waiting.front(&k.waiting,s.number,0) } }
+    var f = browser.front(b)
+    for g in b.frames[..b.frame_count] {
+        let c = current(g)
+        if o == null && c != null && c.ask == ev.Ask.Files && g.w != null && !g.closed { o = c; f = g }
+    }
+    if o == null || f == null { return }
+    var ask = kit.FileAsk { title:joined(f.w,site_of(f.w,o)," asks for a file"),many:o.many }
+    if o.many { ask.title = joined(f.w,site_of(f.w,o)," asks for files") }
+    var started = false
+    if o.ask == ev.Ask.SaveAs {
+        var name: room.Bytes
+        defer room.drop(&name)
+        filename.clean(&name,o.text)
+        ask.title = "Save as"
+        ask.name = kit.text(f.w,room.all(&name))
+        let folder = settings.text(&b.settings,settings.Key.DownloadFolder)
+        if folder.len > 0 { ask.folder = kit.text(f.w,folder) }
+        started = kit.save_file(f.w,frame.Id.AskFile as i64,&ask)
+    } else { started = kit.open_file(f.w,frame.Id.AskFile as i64,&ask) }
+    if !started { return }
+    k.choosing = true
+    k.file = o.number
+    k.file_seat = o.seat
+}
+fn file_chosen(b: *browser.Browser, a: *const kit.Action) {
+    let k = &b.asks
+    k.choosing = false
+    // The page may be gone by now.
+    let o = waiting.find(&k.waiting,k.file_seat,k.file)
+    if o == null { return }
+    var r: ev.Answer
+    var paths: [questions.FILES][]const u8
+    var n: i64
+    for p in a.files { if n < questions.FILES { paths[n] = p[..str_len(p)]; n += 1 } }
+    if a.value == kit.FileEnd.Picked as i64 && n > 0 { r.yes = true; r.files = paths[..n]; r.text = paths[0] }
+    finish(b,o,&r)
+}
+
+// ---- What the person answers ----
+
+fn finish(b: *browser.Browser, o: *waiting.Open, a: *const ev.Answer) {
+    let s = join.seat(b,o.seat)
+    let number = o.number
+    waiting.drop(&b.asks.waiting,o.seat,number)
+    if s != null && join.runs(s) { let _ = questions.answer(s.e,number,a) }
+    browser.refresh(b)
+}
+fn answer(f: *browser.Frame, yes: bool, always: bool) {
+    let o = current(f)
+    if o == null || !waiting.ready(o,kit.now()) { return }
+    let s = &f.asks
+    var a = ev.Answer { yes:yes,always:always && !browser.private(f) }
+    if yes {
+        a.text = frame.field_text(&s.name)
+        a.secret = secret.text(&s.secret)
+        a.colour = s.colour
+    }
+    let two = waiting.partner(&f.of.asks.waiting,o)
+    if two != null { finish(f.of,two,&a) }
+    finish(f.of,o,&a)
+}
+fn entered(data: *void, w: *kit.Window) {
+    let f = data as *browser.Frame
+    browser.begin(f.of)
+    answer(f,true,false)
+    browser.settle(f.of)
+}
+fn silence(f: *browser.Frame) {
+    let o = current(f)
+    if o == null || !waiting.ready(o,kit.now()) { return }
+    waiting.quiet(&f.of.asks.waiting,o)
+    answer(f,o.ask == ev.Ask.Alert,false)
+}
+// The panel is gone and nobody pressed a button: that is a no.
+fn turned_away(f: *browser.Frame) {
+    let o = current(f)
+    if o == null || !f.asks.open || kit.panel_open(f.w,frame.Id.AskPanel as i64) { return }
+    let a = ev.Answer { yes:o.ask == ev.Ask.Alert }
+    finish(f.of,o,&a)
+}
+// A row was chosen. The arrows only move, a click or Enter takes it.
+fn listed(f: *browser.Frame, a: *const kit.Action) {
+    let o = current(f)
+    if o == null || o.ask != ev.Ask.Choice || a.row < 1 || a.row > o.items.len { return }
+    if a.kind == kit.ActionKind.Change && f.asks.list.view.drag != long.LongDrag.Row { return }
+    let i = &o.items[a.row-1]
+    if i.off || i.head { return }
+    let r = ev.Answer { yes:true,choice:i.id }
+    finish(f.of,o,&r)
+}
+fn typed_colour(f: *browser.Frame) {
+    let t = frame.field_text(&f.asks.name)
+    var s = t
+    if s.len > 0 && s[0] == '#' { s = s[1..] }
+    if s.len != 6 { return }
+    var n: u32
+    for c in s {
+        let low = c|32
+        if address.digit(c) { n = n*16+(c-'0') as u32 } else if low >= 'a' && low <= 'f' { n = n*16+(low-'a') as u32+10 } else { return }
+    }
+    f.asks.colour = n
+}
+
+// ---- Closing a page that may have unsaved text ----
+
+// True when the tab can go at once. Else the page is asked first, and `closed` hears it.
+fn may_close(f: *browser.Frame, tab: u64) -> bool {
+    let t = model.tab(&f.of.m,tab)
+    if t == null { return true }
+    let p = join.find(f.of,t.face.node.id)
+    // Without a click or key in it the engine lets no page ask.
+    if p == null || !p.touched || p.blank || p.about.crashed || !join.runs(p.seat) { return true }
+    // The second time a person means it, unless the question is there.
+    if p.closing != 0 { return waiting.front(&f.of.asks.waiting,p.seat.number,p.view) == null }
+    p.closing = kit.now()
+    view.act(p.seat.e,p.view,view.Act.AskClose)
+    let _ = kit.after(f.w,frame.Id.AskClose as i64,CLOSE_MS)
+    return false
+}
+fn closed(p: *browser.Page) {
+    if p.closing == 0 { return }
+    p.closing = 0
+    let _ = edit.close_tab(&p.seat.of.m,p.tab)
+}
+// A page that hangs cannot answer.
+fn close_late(b: *browser.Browser) {
+    var p = b.pages
+    while p != null {
+        let next = p.next
+        if p.closing != 0 && kit.now()-p.closing >= CLOSE_MS && waiting.front(&b.asks.waiting,p.seat.number,p.view) == null { closed(p) }
+        p = next
+    }
+}
+
+// ---- Words ----
+
+fn joined(w: *kit.Window, a: *const u8, c: *const u8) -> *const u8 { return layouts.join(w,a,c) }
+// The website as the address shows it. Without encryption the scheme is part of its name.
+fn site_of(w: *kit.Window, o: *const waiting.Open) -> *const u8 { return site_text(w,o.site) }
+fn site_text(w: *kit.Window, site: []const u8) -> *const u8 {
+    if site.len == 0 { return "This page" }
+    if room.starts(site,"file:"[..]) { return "A page on this computer" }
+    var r: room.Room
+    defer room.empty(&r)
+    let s = address.show(&r,site)
+    let name = kit.text(w,s.text)
+    if s.web && !s.secure { return joined(w,"http://",name) }
+    return name
+}
+struct Says { title: *const u8, note: *const u8, no: *const u8, yes: *const u8 }
+fn says(w: *kit.Window, o: *const waiting.Open, two: bool) -> Says {
+    let site = site_of(w,o)
+    var s = Says { note:"",no:"Do not allow",yes:"Allow this time" }
+    match o.ask {
+        ev.Ask.Camera,ev.Ask.Microphone => {
+            s.title = joined(w,site," wants to use your camera")
+            if o.ask == ev.Ask.Microphone { s.title = joined(w,site," wants to use your microphone") }
+            if two { s.title = joined(w,site," wants to use your camera and microphone") }
+        }
+        ev.Ask.Place => { s.title = joined(w,site," wants to know where you are") }
+        ev.Ask.Notifications => { s.title = joined(w,site," wants to show notifications"); s.yes = "Allow" }
+        ev.Ask.Paste => { s.title = joined(w,site," wants to read your clipboard"); s.note = "It gets what you copied last, also a password." }
+        ev.Ask.Login => {
+            s = Says { title:joined(w,"Sign in to ",site),note:"The website asks for a name and password.",no:"Cancel",yes:"Sign in" }
+            if !room.starts(o.site,"https:"[..]) { s.note = "The website asks for a name and password. Others on the way can read them." }
+        }
+        ev.Ask.Colour => { s = Says { title:joined(w,site," asks for a color"),note:"",no:"Cancel",yes:"Choose" } }
+        ev.Ask.Alert => { s = Says { title:joined(w,site," says"),note:null,yes:"OK" } }
+        ev.Ask.Leave => { s = Says { title:"Leave this page?",note:joined(w,site," says that something is not saved. It will be lost."),no:"Stay",yes:"Leave" } }
+        _ => { s = Says { title:joined(w,site," asks"),note:null,no:"Cancel",yes:"OK" } }
+    }
+    if s.note == null { s.note = kit.text(w,o.text) }
+    return s
+}
+
+// ---- What is on the screen ----
+
+// The question of the page, in `view`. True while it hangs below the address, where only one
+// panel has room.
+fn place(f: *browser.Frame) -> bool {
+    let w = f.w
+    let o = current(f)
+    if o == null {
+        // It waited for a panel that has gone now.
+        let p = f.placed
+        if p != null && w.panel.id == 0 && browser.page_of(f) == p && waiting.front(&f.of.asks.waiting,p.seat.number,p.view) != null { let _ = kit.after(w,frame.Id.AskTurn as i64,0) }
+        return false
+    }
+    let form = waiting.form(o.ask)
+    if f.asks.open && !kit.panel_open(w,frame.Id.AskPanel as i64) { let _ = kit.after(w,frame.Id.AskTurn as i64,0); return false }
+    match form {
+        waiting.Form.Middle => { middle(f,o) }
+        waiting.Form.Below => { below(f,o); return true }
+        waiting.Form.Field => { return choices(f,o) }
+        waiting.Form.Files => {}
+    }
+    return false
+}
+fn below(f: *browser.Frame, o: *waiting.Open) {
+    let w = f.w
+    let two = waiting.partner(&f.of.asks.waiting,o)
+    let s = says(w,o,two != null)
+    var list: [5]rows.PanelRow
+    list[0] = rows.PanelRow { kind:rows.PanelKind.Ask,name:s.title,note:s.note }
+    var n = 1
+    if o.ask == ev.Ask.Login { list[n] = rows.PanelRow { kind:rows.PanelKind.Room,high:130,under:16 }; n += 1 }
+    if o.ask == ev.Ask.Colour { list[n] = rows.PanelRow { kind:rows.PanelKind.Room,high:78,under:16 }; n += 1 }
+    let always = !w.private && (o.ask == ev.Ask.Camera || o.ask == ev.Ask.Microphone || o.ask == ev.Ask.Place)
+    let buttons = n
+    list[n] = rows.PanelRow { kind:rows.PanelKind.Room,high:HIGH,under:16 }
+    n += 1
+    if always {
+        list[buttons].under = 7
+        list[n] = rows.PanelRow { kind:rows.PanelKind.Room,high:HIGH,under:17 }
+        n += 1
+    }
+    let all = list[..n]
+    let hang = panels.PanelAt { id:frame.Id.AskPanel as i64,name:s.title,at:frame.Id.Address as i64,width:WIDE,height:rows.height(w,WIDE,all),guard:true }
+    var box: Box
+    if !kit.asking_panel(w,&hang,&box) { return }
+    waiting.show(o,kit.now())
+    rows.place(w,box,all)
+    var none: *const u8
+    if o.ask == ev.Ask.Login { login(f,rows.tail(w,box,all,1)) }
+    if o.ask == ev.Ask.Colour { colours(f,rows.tail(w,box,all,1)) }
+    var b = rows.tail(w,box,all,buttons)
+    let half = (b.w-8)/2
+    kit.button(w,frame.Id.AskNo as i64,kit.cut_start(w,&b,half),PushButton { name:s.no },null)
+    kit.cut_start(w,&b,8)
+    // Nothing stands out, unless the person came here for it.
+    kit.button(w,frame.Id.AskYes as i64,b,PushButton { name:s.yes,primary:o.ask == ev.Ask.Login || o.ask == ev.Ask.Colour },none)
+    if always { kit.button(w,frame.Id.AskAlways as i64,rows.tail(w,box,all,buttons+1),PushButton { name:"Always allow for this site",plain:true },null) }
+    kit.end_panel(w)
+}
+fn login(f: *browser.Frame, box: Box) {
+    let w = f.w
+    label(w,Box { x:box.x,y:box.y-5,w:box.w,h:20 },"Name",layouts.Tone.Base)
+    kit.field(w,frame.Id.AskName as i64,Box { x:box.x,y:box.y+22,w:box.w,h:HIGH },"Name",&f.asks.name)
+    label(w,Box { x:box.x,y:box.y+68,w:box.w,h:20 },"Password",layouts.Tone.Base)
+    secret.place(w,frame.Id.AskSecret as i64,Box { x:box.x,y:box.y+95,w:box.w,h:HIGH },&f.asks.secret,entered)
+}
+fn label(w: *kit.Window, b: Box, s: *const u8, tone: layouts.Tone) { layouts.mark(w,b,layouts.Mark { name:s,style:TypeRole.Body,tone:tone }) }
+const COLOUR_COUNT = 9
+const COLOURS: [COLOUR_COUNT]u32 = [0x000000,0x7f7f7f,0xffffff,0xd92b2b,0xe8842c,0xf2c81f,0x3c9a4a,0x2f9fb5,0x2f62c9]
+fn colours(f: *browser.Frame, box: Box) {
+    let w = f.w
+    let now = f.asks.colour
+    let names = ["Black","Gray","White","Red","Orange","Yellow","Green","Teal","Blue"]
+    let all = kit.many[Choice](w,COLOUR_COUNT)
+    for i in 0..all.len { all[i] = Choice { key:kit.key(frame.Id.AskColour as i64,i+1),name:names[i],value:i,color:COLOURS[i],checked:COLOURS[i] == now } }
+    kit.options(w,Box { x:box.x,y:box.y,w:box.w,h:HIGH },ChoiceRole.Swatch,"Color",all)
+    // Any other one by its number, as websites write it.
+    var hex: [8]u8
+    hex[0] = '#'
+    for i in 0..6 { hex[i+1] = "0123456789abcdef"[(now>>((5-i)*4) as u32&15) as i64] }
+    let sample = kit.take[u32](w)
+    *sample = now
+    kit.drawing(w,leading_part(w.view,box,0,box.y+42,HIGH,HIGH).logical,draw_colour,sample as *void)
+    let field = FieldSpec { key:kit.key(frame.Id.AskHex as i64,1),name:"Number of the color",placeholder:kit.text(w,hex[..7]) }
+    kit.field_as(w,leading_part(w.view,box,HIGH+8,box.y+42,box.w-HIGH-8,36).logical,field,&f.asks.name)
+}
+fn draw_colour(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    edge_fill(c,v.box,v.percent,v.theme.radius,1,wash(v.theme,v.theme.base,Wash.Frame),*(v.data as *const u32))
+}
+fn choices(f: *browser.Frame, o: *waiting.Open) -> bool {
+    let w = f.w
+    let page = f.page_at
+    let k = w.view.percent
+    let r = o.spot
+    let spot = Box { x:page.x+r.x as i64*100/k,y:page.y+r.y as i64*100/k,w:max_i64(20,r.width as i64*100/k),h:max_i64(8,r.height as i64*100/k) }
+    // Only a place to hang from. It lies on the field that was pressed.
+    let a = kit.Area { name:"List",draw:draw_nothing }
+    kit.area(w,frame.Id.AskSpot as i64,intersect_box(spot,page),&a)
+    let line = kit.line(w)
+    let high = min_i64(12*line,o.items.len*line)+12
+    let hang = panels.PanelAt { id:frame.Id.AskPanel as i64,name:"List",at:frame.Id.AskSpot as i64,width:min_i64(600,max_i64(180,spot.w)),height:high }
+    var box: Box
+    if o.typed { if !kit.asking_panel(w,&hang,&box) { return false } }
+    else { if !kit.hanging_panel(w,&hang,&box) { return false }; f.asks.open = true }
+    let first = o.seen == 0
+    waiting.show(o,kit.now())
+    // The rows are drawn after `view`, when the question may be gone, so they look for it again.
+    let spec = long.LongSpec { name:"List",count:o.items.len,ask:row_of,data:f as *void,single:true }
+    kit.long_list(w,frame.Id.AskList as i64,inset(box,6),&spec,&f.asks.list)
+    // Only a list that was placed knows its rows.
+    if first { for i, &x in o.items { if x.chosen { pick_only(&f.asks.list.pick,i); let _ = long.long_reveal(&f.asks.list,i); break } } }
+    kit.end_panel(w)
+    return o.typed
+}
+fn draw_nothing(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {}
+fn row_of(data: *void, row: i64, out: *long.LongRow) {
+    let o = current(data as *browser.Frame)
+    out.name = ""
+    if o == null || row < 0 || row >= o.items.len { return }
+    let i = &o.items[row]
+    if i.text.len > 0 { out.name = i.text.ptr }
+    out.faint = i.off || i.head
+}
+fn intersect_box(a: Box, b: Box) -> Box {
+    let x = min_i64(max_i64(a.x,b.x),b.x+b.w-1)
+    let y = min_i64(max_i64(a.y,b.y),b.y+b.h-1)
+    return Box { x:x,y:y,w:max_i64(1,min_i64(a.x+a.w,b.x+b.w)-x),h:max_i64(1,min_i64(a.y+a.h,b.y+b.h)-y) }
+}
+fn middle(f: *browser.Frame, o: *waiting.Open) {
+    let w = f.w
+    let s = says(w,o,false)
+    let pad = 24
+    let wide = min_i64(MIDDLE,w.area.w-16)
+    let inner = wide-2*pad
+    let head = max_i64(24,layouts.measure(w,s.title,TypeRole.Module,inner).h)
+    let whole = layouts.measure(w,s.note,TypeRole.Body,inner-12).h
+    let text_high = min_i64(whole,min_i64(TEXT_MOST,max_i64(40,w.area.h-260)))
+    var high = pad-4+head+4+text_high+20+HIGH+pad-4
+    if o.ask == ev.Ask.Text { high += 12+HIGH }
+    let box = Box { x:w.area.x+(w.area.w-wide)/2,y:w.area.y+max_i64(0,(w.area.h-high)/2),w:wide,h:min_i64(high,w.area.h) }
+    if !kit.question_panel(w,frame.Id.AskPanel as i64,box) { return }
+    f.asks.open = true
+    waiting.show(o,kit.now())
+    let x = box.x+pad
+    var y = box.y+pad-4
+    let top = Box { x:x,y:y,w:inner,h:head }
+    layouts.mark(w,top,layouts.Mark { name:s.title,style:TypeRole.Module,tone:layouts.Tone.Face,wrap:true })
+    layouts.speak(w,frame.Id.AskText as i64,1,at.NativeRole.Heading,s.title,top)
+    y += head+4
+    var text = Box { x:x,y:y,w:inner,h:text_high }
+    let scrolls = whole > text_high
+    if scrolls { text = kit.begin_scroll(w,frame.Id.AskScroll as i64,text,"Message",whole,&f.asks.scroll) }
+    let body = Box { x:text.x,y:text.y,w:text.w,h:whole }
+    layouts.mark(w,body,layouts.Mark { name:s.note,style:TypeRole.Body,ink:layouts.Ink.Sub,tone:layouts.Tone.Face,wrap:true })
+    layouts.speak(w,frame.Id.AskText as i64,2,at.NativeRole.Label,s.note,body)
+    if scrolls { kit.end_scroll(w) }
+    y += text_high
+    if o.ask == ev.Ask.Text { kit.field(w,frame.Id.AskName as i64,Box { x:x,y:y+12,w:inner,h:HIGH },"Answer",&f.asks.name) }
+    var foot = Box { x:x,y:box.y+box.h-pad+4-HIGH,w:inner,h:HIGH }
+    if o.loud {
+        let stop = PushButton { name:"No more messages" }
+        kit.button(w,frame.Id.AskQuiet as i64,kit.cut_start(w,&foot,kit.button_width(w,stop)),stop,null)
+    }
+    let main = PushButton { name:s.yes,primary:true }
+    let last = kit.cut_end(w,&foot,kit.button_width(w,main))
+    kit.cut_end(w,&foot,10)
+    if s.no != null {
+        let other = PushButton { name:s.no }
+        kit.button(w,frame.Id.AskNo as i64,kit.cut_end(w,&foot,kit.button_width(w,other)),other,null)
+    }
+    kit.button(w,frame.Id.AskYes as i64,last,main,null)
+    kit.end_panel(w)
+}
+
+// ---- Not here yet ----
+
 fn on_download(to: *void, d: *const ev.Download) {
     if d.state != ev.Load.Done && d.state != ev.Load.Failed { return }
     var line = "A download has ended"
@@ -33,5 +524,3 @@ fn tell(to: *void, line: *const u8) {
     let f = browser.any((to as *browser.Seat).of)
     if f != null { let _ = kit.notice(f.w,frame.Id.Message as i64,line,null) }
 }
-// The panel of a question, in `view`, after the address that it hangs from.
-fn place(f: *browser.Frame) {}
