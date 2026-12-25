@@ -135,16 +135,16 @@ fn window(many: i64) -> u32 {
     }
     return 0
 }
-fn titled(id: u32, name: *const u8) -> bool {
-    var bytes: [300]u8
+var bytes: [300]u8
+fn is_titled(id: u32, name: *const u8) -> bool {
     let n = str_len(name)
-    for i in 0..800 {
-        let m = prop.get8(&d,id,prop.atom(&d,"_NET_WM_NAME"[..]),prop.atom(&d,"UTF8_STRING"[..]),bytes[..299])
-        // Without a tab only the name of the program is there.
-        if n == 0 && m == str_len("Lopix Web") { return true }
-        if m == n+str_len(" – Lopix Web") && mem_cmp_bytes(&bytes[0],name,n) == 0 { return true }
-        os_sleep_ms(10)
-    }
+    for &c in bytes { *c = 0 }
+    let m = prop.get8(&d,id,prop.atom(&d,"_NET_WM_NAME"[..]),prop.atom(&d,"UTF8_STRING"[..]),bytes[..299])
+    // Without a tab only the name of the program is there.
+    return (n == 0 && m == str_len("Lopix Web")) || (m == n+str_len(" – Lopix Web") && mem_cmp_bytes(&bytes[0],name,n) == 0)
+}
+fn titled(id: u32, name: *const u8) -> bool {
+    for i in 0..800 { if is_titled(id,name) { return true }; os_sleep_ms(10) }
     io_eprint("  title: "); io_eprintln(&bytes[0])
     return false
 }

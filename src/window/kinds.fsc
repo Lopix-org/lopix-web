@@ -1,0 +1,33 @@
+// The kinds of files that a page accepts, for the file window. The kit looks at each word and
+// leaves out what is no ending or MIME type.
+import std.mem
+import data.room as room
+import engine.events as ev
+import lopix.app.kit as kit
+import lopix.service.file_types as file_types
+
+// How many kinds there are now, 0 or 1. The website gives no name, so the words say one.
+fn of(w: *kit.Window, items: []const ev.Item, out: *file_types.FileType) -> i64 {
+    if items.len == 0 { return 0 }
+    let endings = kit.many[*const u8](w,items.len)
+    let mimes = kit.many[*const u8](w,items.len)
+    if endings.len != items.len || mimes.len != items.len { return 0 }
+    var e: i64
+    var m: i64
+    for &i in items {
+        if i.text.len == 0 { continue }
+        if i.text[0] == '.' { endings[e] = kit.text(w,i.text); e += 1 } else { mimes[m] = kit.text(w,i.text); m += 1 }
+    }
+    *out = file_types.FileType { name:name(items),endings:endings[..e],mimes:mimes[..m] }
+    return 1
+}
+fn name(items: []const ev.Item) -> *const u8 {
+    let starts = ["image/","audio/","video/"]
+    let names = ["Pictures","Sound","Videos"]
+    for k in 0..3 {
+        var all = true
+        for &i in items { if !room.starts(i.text,starts[k][..str_len(starts[k])]) { all = false } }
+        if all { return names[k] }
+    }
+    return "Files that fit"
+}

@@ -1,0 +1,29 @@
+<!doctype html><meta charset=utf-8><title>Notices</title><style>body{margin:0;background:#246;color:#fff;font:16px sans-serif}main>*{position:absolute;top:10px;width:100px;height:30px;box-sizing:border-box}</style><main></main><script>
+// tests/window/noticed.fsc presses these in this order. The title says what the page heard since the last press.
+let words = [], last
+const say = word => { words.push(word); document.title = words.join(' ') }
+const c = document.createElement('canvas')
+c.width = c.height = 32
+const d = c.getContext('2d')
+d.fillStyle = '#e80'
+d.fillRect(0, 0, 32, 32)
+const show = (title, more) => {
+    last = new Notification(title, more)
+    for (const what of ['show', 'click', 'close', 'error']) last.addEventListener(what, () => say(what))
+}
+const things = {
+    ask: async () => say('ask ' + await Notification.requestPermission()),
+    show: () => show('Soup is ready', { body: 'At the <b>hut</b>', icon: c.toDataURL() }),
+    many: () => { for (let i = 1; i < 6; i++) show('Number ' + i) },
+    same: () => show('Weather', { tag: 'weather' }),
+    end: () => last.close(),
+}
+for (const name in things) {
+    const b = document.createElement('button')
+    b.textContent = name
+    b.onclick = () => { words = []; things[name]() }
+    document.querySelector('main').append(b)
+}
+document.querySelector('main').insertAdjacentHTML('beforeend', '<input type=file accept=".odt, .tar.gz, image/png">')
+Array.from(document.querySelector('main').children).forEach((e, i) => e.style.left = 10 + i * 110 + 'px')
+</script>

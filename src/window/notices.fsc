@@ -1,0 +1,239 @@
+// Notifications of websites on the desktop. The title is always the website as the engine names
+// it, and everything that the website says stands below, so it cannot pretend to be another one.
+// The engine shows nothing without a permission, but it does not say whether the page is private.
+import std.mem
+import core.edit as edit
+import core.model as model
+import core.steps as steps
+import core.text as words
+import data.address as address
+import data.room as room
+import engine.desktop as desktop
+import engine.events as ev
+import engine.sites as sites
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import window.asks as asks
+import window.browser as browser
+import window.frame as frame
+import window.join as join
+
+// The kit keeps as many for the whole program.
+const MOST = 32
+// Of one website. The oldest one makes room.
+const EACH = 4
+const SITE = 1024
+// Longer names lose their beginning: the end says whose they are.
+const NAME = 60
+const TITLE = 200
+const BODY = 1700
+// id: its number for the kit. The oldest one has the lowest.
+struct Notice { id: i64, seat: u64, number: u64, window: u64, site: [SITE]u8, site_len: i64 }
+struct Notices { list: [MOST]Notice, last: i64 }
+
+fn site_of(n: *const Notice) -> []const u8 { return (&n.site[0] as *const u8)[..n.site_len] }
+fn find(b: *browser.Browser, seat: u64, number: u64) -> *Notice {
+    for &n in b.notices.list { if n.id != 0 && n.seat == seat && n.number == number { return n } }
+    return null
+}
+
+// ---- Whose it is ----
+
+// The engine names a website without its scheme.
+fn bare(site: []const u8) -> []const u8 {
+    for s in ["https://","http://"] { let n = str_len(s); if room.starts(site,s[..n]) { return site[n..] } }
+    return site
+}
+fn is_at(p: *const browser.Page, site: []const u8) -> bool {
+    let t = model.tab(&p.seat.of.m,p.tab)
+    if t == null || site.len == 0 { return false }
+    let a = address.split(words.read(&t.face.address))
+    if !a.web || !room.starts(site,a.host) { return false }
+    let rest = site[a.host.len..]
+    if a.port.len == 0 { return rest.len == 0 }
+    return rest.len == a.port.len+1 && rest[0] == ':' && room.same(rest[1..],a.port)
+}
+// The page that sent it. Null when it is private, or may be.
+fn page_of(s: *browser.Seat, n: *const ev.Notice) -> *browser.Page {
+    var p: *browser.Page
+    if n.view != 0 { p = join.of_view(s,n.view) }
+    else {
+        // It has not been on the screen yet. Then any private page of the same website could be it.
+        var q = s.of.pages
+        while q != null {
+            if q.seat == s && is_at(q,n.site) { if q.private { return null }; p = q }
+            q = q.next
+        }
+    }
+    if p == null || p.private { return null }
+    // Nobody can see any more what a closed tab does.
+    let t = model.tab(&s.of.m,p.tab)
+    if t == null || t.face.node.id != p.id { return null }
+    return p
+}
+fn ordinary(b: *browser.Browser) -> *browser.Frame {
+    let first = browser.front(b)
+    if first != null && !browser.private(first) { return first }
+    for f in b.frames[..b.frame_count] { if f.w != null && !f.closed && !browser.private(f) { return f } }
+    return null
+}
+// The window that has the tab, or would show it.
+fn window_of(b: *browser.Browser, tab: u64) -> *browser.Frame {
+    let t = model.tab(&b.m,tab)
+    // Closed together with others, which stay closed.
+    if t == null { return null }
+    let w = model.window_of(&b.m,model.space_id(&t.node))
+    if w != null { let f = browser.frame_of(b,w.node.id); if f != null && f.w != null && !f.closed { return f } }
+    return ordinary(b)
+}
+// `page`: the one that was clicked, or 0 for whatever is in the tab.
+fn bring(b: *browser.Browser, tab: u64, page: u64) {
+    // A closed tab keeps its page for a while, so that it can come back. That is what the click wants.
+    let t = model.tab(&b.m,tab)
+    if t == null || (page != 0 && t.face.node.id != page) {
+        for &s in b.m.steps[..b.m.step_count] { if s.act == model.Act.Close && s.id == tab { let _ = steps.undo(&b.m,s.number); break } }
+    }
+    let f = window_of(b,tab)
+    if f == null { return }
+    let _ = edit.choose(&b.m,f.window,tab)
+    frame.raise(f.w)
+}
+
+// ---- What the engine tells ----
+
+fn on_notice(to: *void, n: *const ev.Notice) {
+    let s = to as *browser.Seat
+    let p = page_of(s,n)
+    var how = desktop.Fate.Failed
+    // The kit tells no moment when it is on the screen, only when that has failed.
+    if p != null && show(s,window_of(s.of,p.tab),n) { how = desktop.Fate.Shown }
+    desktop.notice(s.e,n.number,how)
+}
+fn on_gone(to: *void, number: u64) {
+    let s = to as *browser.Seat
+    let n = find(s.of,s.number,number)
+    if n != null { withdraw(s.of,n) } else { desktop.notice(s.e,number,desktop.Fate.Closed) }
+}
+fn show(s: *browser.Seat, f: *browser.Frame, n: *const ev.Notice) -> bool {
+    if f == null || n.site.len == 0 || n.site.len > SITE { return false }
+    let b = s.of
+    var place: *Notice
+    // The engine has closed the old one already and does not know its number any more.
+    if n.replaces != 0 { place = find(b,s.number,n.replaces) }
+    if place != null && place.window != f.window { withdraw(b,place); place = null }
+    if place == null { place = room_for(b,s.number,n.site); b.notices.last += 1; place.id = b.notices.last }
+    place.seat = s.number
+    place.number = n.number
+    place.window = f.window
+    mem_copy_bytes(&place.site[0],n.site.ptr,n.site.len)
+    place.site_len = n.site.len
+    let note = kit.Notification { title:name(f.w,n.site),body:body(f.w,n),action:"Mute this website",dots:n.icon.pixels,wide:n.icon.width as i64,high:n.icon.height as i64 }
+    if kit.notify(f.w,place.id,&note) { return true }
+    kit.close_notification(f.w,place.id)
+    place.id = 0
+    return false
+}
+fn room_for(b: *browser.Browser, seat: u64, site: []const u8) -> *Notice {
+    var free: *Notice
+    var oldest: *Notice
+    var own: *Notice
+    var count: i64
+    for &n in b.notices.list {
+        if n.id == 0 { free = n; continue }
+        if oldest == null || n.id < oldest.id { oldest = n }
+        if n.seat != seat || !room.same(site_of(n),site) { continue }
+        count += 1
+        if own == null || n.id < own.id { own = n }
+    }
+    if count >= EACH { free = own } else if free == null { free = oldest }
+    if free.id != 0 { withdraw(b,free) }
+    return free
+}
+
+// ---- Words ----
+
+fn name(w: *kit.Window, site: []const u8) -> *const u8 {
+    // A page without a website, such as a file. No host has a space in it.
+    if room.find_byte(site,' ') >= 0 { return asks.site_text(w,""[..]) }
+    var all = kit.text(w,site)
+    if room.find(site,"://"[..]) < 0 { all = layouts.join(w,"https://",all) }
+    let s = asks.site_text(w,all[..str_len(all)])
+    let n = str_len(s)
+    if n <= NAME { return s }
+    var from = n-NAME
+    while from < n && (s[from]&0xc0) == 0x80 { from += 1 }
+    return layouts.join(w,"…",s+from)
+}
+fn body(w: *kit.Window, n: *const ev.Notice) -> *const u8 {
+    let title = kit.text(w,cut(n.title,TITLE))
+    if n.text.len == 0 { return title }
+    let text = kit.text(w,cut(n.text,BODY))
+    if n.title.len == 0 { return text }
+    return layouts.join(w,layouts.join(w,title,"\n"),text)
+}
+fn cut(s: []const u8, most: i64) -> []const u8 {
+    if s.len <= most { return s }
+    var n = most
+    while n > 0 && (s[n]&0xc0) == 0x80 { n -= 1 }
+    return s[..n]
+}
+
+// ---- What a person does ----
+
+fn act(f: *browser.Frame, a: *const kit.Action) {
+    let b = f.of
+    var n: *Notice
+    for &x in b.notices.list { if x.id == a.id && x.window == f.window { n = x } }
+    if n == null || a.id == 0 { return }
+    let s = join.seat(b,n.seat)
+    match a.value as kit.NotificationNews {
+        // The page hears it first. Then the engine says which tab shall come to the front, or
+        // opens the website when that tab is gone.
+        kit.NotificationNews.Clicked => { if join.runs(s) { desktop.notice(s.e,n.number,desktop.Fate.Clicked) } }
+        kit.NotificationNews.Action => { mute(f,s,n) }
+        kit.NotificationNews.Closed => { end(b,n,desktop.Fate.Closed) }
+        kit.NotificationNews.Failed => { end(b,n,desktop.Fate.Failed) }
+    }
+}
+fn mute(f: *browser.Frame, s: *browser.Seat, n: *Notice) {
+    var p = f.of.pages
+    while p != null && (p.seat != s || p.private || !is_at(p,site_of(n))) { p = p.next }
+    // The engine changes a permission only for the website of an open page.
+    if p == null || !join.runs(s) {
+        let _ = kit.notice(f.w,frame.Id.Message as i64,"Open this website to block its notifications",null)
+        return
+    }
+    sites.allow(s.e,p.view,ev.Right.Notices,ev.Grant.Never)
+}
+// The permission of this website is another one now. Every open page of it tells so.
+fn follow(p: *browser.Page, site: []const u8) {
+    if p.private || site.len == 0 || may(p) { return }
+    let from = bare(site)
+    // Another tab may only have heard of it later.
+    if p.about.grants[ev.Right.Notices as i64] != ev.Grant.Never {
+        var q = p.seat.of.pages
+        while q != null { if q != p && q.seat == p.seat && !q.private && may(q) && is_at(q,from) { return }; q = q.next }
+    }
+    for &n in p.seat.of.notices.list { if n.id != 0 && n.seat == p.seat.number && room.same(site_of(n),from) { withdraw(p.seat.of,n) } }
+}
+fn may(p: *const browser.Page) -> bool {
+    let g = p.about.grants[ev.Right.Notices as i64]
+    return g == ev.Grant.Always || g == ev.Grant.Once
+}
+
+// ---- The end ----
+
+fn end(b: *browser.Browser, n: *Notice, how: desktop.Fate) {
+    let s = join.seat(b,n.seat)
+    n.id = 0
+    if join.runs(s) { desktop.notice(s.e,n.number,how) }
+}
+fn withdraw(b: *browser.Browser, n: *Notice) {
+    let f = browser.frame_of(b,n.window)
+    if f != null && f.w != null && !f.closed { kit.close_notification(f.w,n.id) }
+    end(b,n,desktop.Fate.Closed)
+}
+// An engine is gone, so no page would hear a click.
+fn drop_seat(s: *browser.Seat) { for &n in s.of.notices.list { if n.id != 0 && n.seat == s.number { withdraw(s.of,n) } } }
+// The kit takes them away with their window.
+fn leave(f: *browser.Frame) { for &n in f.of.notices.list { if n.id != 0 && n.window == f.window { end(f.of,n,desktop.Fate.Closed) } } }

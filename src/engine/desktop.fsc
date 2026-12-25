@@ -131,9 +131,9 @@ fn on_notice(to: *void, rd: *wire.Reader, m: *const from_hub.NotificationShow) {
     if e.on.notice == null { to_hub.notification_failed(&e.h.link.out,m.id); return }
     let d = &m.data_
     var n = ev.Notice { number:m.id,title:text.tidy(rd.room,d.title,text.SHORT),text:text.tidy(rd.room,d.body,text.LONG),site:text.tidy(rd.room,m.attribution,text.SHORT),silent:d.silent.value,stays:d.require_interaction,icon:text.image(rd,&m.icon) }
-    let v = engine.seen(e,m.page_id)
-    if v != null { n.view = v.number }
-    if m.replaces.has && e.on.notice_gone != null { e.on.notice_gone(e.on.to,m.replaces.value) }
+    if m.replaces.has { n.replaces = m.replaces.value }
+    // This is a number of a page and not of a view. Only the pictures tell which view has it.
+    for v in e.views[..e.used] { if v != null && !v.gone && m.page_id != 0 && v.pictures.page == m.page_id { n.view = v.number } }
     e.on.notice(e.on.to,&n)
 }
 fn on_notice_gone(to: *void, rd: *wire.Reader, m: *const from_hub.NotificationClose) {

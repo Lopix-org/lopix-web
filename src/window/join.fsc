@@ -26,6 +26,7 @@ import window.icons as icons
 import window.keep as keep
 import window.loads as loads
 import window.menus as menus
+import window.notices as notices
 import window.outside as outside
 import window.own_pages as own_pages
 import window.page_settings as page_settings
@@ -120,6 +121,7 @@ fn tidy(s: *browser.Seat) {
     engine.stop(s.e)
     addons.engine_ended(s)
     drop_pages(s)
+    notices.drop_seat(s)
     waiting.drop_seat(&b.asks.waiting,s.number)
     loads.drop_seat(&b.loads,s.number)
     extras.gone(&b.extras,s.number)
@@ -152,7 +154,7 @@ fn events(s: *browser.Seat) -> ev.Events {
     return ev.Events { to:s as *void,stage:on_stage,page:on_page,icon:on_icon,opened:on_opened,wanted:on_wanted,found:on_found,
         history:on_history,visited:on_visited,buffer:popup.on_buffer,buffer_gone:popup.on_buffer_gone,picture:popup.on_picture,
         unused_key:popup.on_unused_key,buttons:buttons.on_buttons,button_menu:buttons.on_button_menu,shortcuts:buttons.on_shortcuts,popup:popup.on_popup,question:asks.on_question,question_gone:asks.on_question_gone,menu:menus.on_menu,
-        download:downloads.on_download,window:asks.on_window,copied:on_copied,paste:on_paste,notice:asks.on_notice,media:outside.on_media,message:on_message,program:asks.on_program }
+        download:downloads.on_download,window:asks.on_window,copied:on_copied,paste:on_paste,notice:notices.on_notice,notice_gone:notices.on_gone,media:outside.on_media,message:on_message,program:asks.on_program }
 }
 fn on_stage(to: *void, stage: ev.Stage) { let s = to as *browser.Seat; s.stage = stage; if stage == ev.Stage.Ready { page_settings.tell(s.of,s) }; browser.refresh(s.of) }
 
@@ -206,6 +208,7 @@ fn leave_engine(b: *browser.Browser, number: u64) {
     if s == null { return }
     engine.stop(s.e)
     drop_pages(s)
+    notices.drop_seat(s)
     waiting.drop_seat(&b.asks.waiting,number)
     loads.drop_seat(&b.loads,number)
     extras.gone(&b.extras,number)
@@ -337,6 +340,8 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
         ev.Change.Zoom => { let _ = edit.set_zoom(m,p.tab,(about.zoom*100.0+0.5) as i64) }
         ev.Change.Crashed => { if about.crashed { let _ = pages.set_crashed(m,p.id) }; page.heard(p,what) }
         ev.Change.Raise => { let _ = pages.set_attention(m,p.id,true) }
+        ev.Change.Called => { notices.bring(b,p.tab,p.id) }
+        ev.Change.Grants => { notices.follow(p,s); page.heard(p,what) }
         ev.Change.Committed => { if !p.private { view.save(own.e,p.view) } }
         ev.Change.MayClose => { asks.closed(p) }
         ev.Change.Stays => { p.closing = 0 }
@@ -406,7 +411,9 @@ fn on_opened(to: *void, o: *const ev.Opened) {
         let t = model.tab(&b.m,from.tab)
         if t != null { let w = model.window_of(&b.m,model.space_id(&t.node)); if w != null { window = w.node.id } }
     }
-    let first = browser.any(b)
+    var first = browser.any(b)
+    // Not into a private window, and not a new one for it either.
+    if o.called { first = notices.ordinary(b) }
     if window == 0 && first != null { window = first.window }
     let w = model.window(&b.m,window)
     if w == null || w.private != o.private || (o.window && !o.popup) {
@@ -422,6 +429,7 @@ fn on_opened(to: *void, o: *const ev.Opened) {
     let p = open(b,id,o.view,s)
     if p == null { if o.view != 0 { view.close(s.e,o.view) }; return }
     p.blank = false
+    if o.called { notices.bring(b,id,0) }
     if o.view == 0 {
         // The way of the click itself, with its origin and form, or the plain address.
         if o.start.len > 0 { view.follow(s.e,p.view,o.start) } else if !view.load(s.e,p.view,o.address) { p.blank = true }

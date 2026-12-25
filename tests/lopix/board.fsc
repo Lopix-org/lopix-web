@@ -1,0 +1,70 @@
+// A played desktop on the private bus: notifications, the file manager and the file window. It
+// writes every call into the text of a Listener, and answers only while the test calls serve.
+import std.mem
+import lopix.bus as bus
+import lopix.listen as listen
+
+extern "libsystemd.so.0" fn sd_bus_request_name(bus: *void, name: *const u8, flags: u64) -> i32
+extern "libsystemd.so.0" fn sd_bus_flush(bus: *void) -> i32
+
+const NOTES = "org.freedesktop.Notifications"
+const NOTES_PATH = "/org/freedesktop/Notifications"
+struct Board { l: listen.Listener, number: u32 }
+
+fn open(b: *Board) -> bool {
+    if !listen.open(&b.l) { return false }
+    for name in [NOTES,"org.freedesktop.FileManager1","org.freedesktop.portal.Desktop"] { if sd_bus_request_name(b.l.bus,name,4) <= 0 { return false } }
+    return true
+}
+fn serve(b: *Board) {
+    for i in 0..64 {
+        var m: *void
+        if bus.sd_bus_process(b.l.bus,&m) <= 0 { return }
+        if m == null { continue }
+        if bus.sd_bus_message_is_method_call(m,null,null) > 0 { answer(b,m) }
+        bus.sd_bus_message_unref(m)
+    }
+}
+fn answer(b: *Board, m: *void) {
+    let l = &b.l
+    let name = listen.sd_bus_message_get_member(m)
+    listen.put(l,name); listen.put(l,": "); listen.all_of(l,m)
+    var r: *void
+    if str_equal(name,"OpenFile") || bus.sd_bus_message_new_method_return(m,&r) < 0 {
+        listen.put(l,"\n")
+        let no = bus.Error { name:"org.freedesktop.DBus.Error.UnknownMethod",message:"Not played" }
+        let _ = bus.sd_bus_reply_method_error(m,&no)
+        return
+    }
+    if str_equal(name,"GetCapabilities") {
+        bus.sd_bus_message_open_container(r,'a',"s")
+        for s in ["body","actions"] { bus.word(r,s) }
+        bus.sd_bus_message_close_container(r)
+    }
+    if str_equal(name,"Notify") {
+        b.number += 1
+        bus.sd_bus_message_append_basic(r,'u',&b.number)
+        listen.put(l,"is "); listen.whole(l,b.number as i64)
+    }
+    if str_equal(name,"Get") {
+        let version = 4u32
+        bus.sd_bus_message_open_container(r,'v',"u"); bus.sd_bus_message_append_basic(r,'u',&version); bus.sd_bus_message_close_container(r)
+    }
+    listen.put(l,"\n")
+    let _ = bus.sd_bus_send(l.bus,r,null)
+    let _ = sd_bus_flush(l.bus)
+    bus.sd_bus_message_unref(r)
+}
+fn signal(b: *Board, name: *const u8, number: u32, word: *const u8) {
+    var s: *void
+    if bus.sd_bus_message_new_signal(b.l.bus,&s,NOTES_PATH,NOTES,name) < 0 { return }
+    var id = number
+    let why = 2u32
+    bus.sd_bus_message_append_basic(s,'u',&id)
+    if word != null { bus.word(s,word) } else { bus.sd_bus_message_append_basic(s,'u',&why) }
+    let _ = bus.sd_bus_send(b.l.bus,s,null)
+    let _ = sd_bus_flush(b.l.bus)
+    bus.sd_bus_message_unref(s)
+}
+// As the Shell does it: the notification goes after a click.
+fn click(b: *Board, number: u32) { signal(b,"ActionInvoked",number,"default"); signal(b,"NotificationClosed",number,null) }

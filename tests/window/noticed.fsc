@@ -1,0 +1,155 @@
+// Notifications of a website with the real engine, and a played desktop that shows them on a private
+// bus: a click that brings the tab, the limit, private windows, closed tabs, switching off, the end
+// of the engine. Then a file question and a download in its folder. make window-notices
+import std.env
+import std.io
+import std.os
+import std.process
+import std.testing
+import engine.client as client
+import lopix.board as board
+import lopix.listen as listen
+import sandbox
+import window.desk as desk
+
+const PAGE = "http://127.0.0.1:8080/notices.html"
+const PAGE_X = 269
+const PAGE_Y = 78
+const GUARD = 700
+enum Thing { Ask, Show, Many, Same, End, File }
+var b: board.Board
+var id: u32
+var left: i64
+var top: i64
+
+fn check(ok: bool, what: *const u8) {
+    test_expect(ok,what)
+    // Everything after a fault would only wait.
+    if !ok { listen.show(&b.l); desk.shot("fault"); desk.close(); os_exit(test_finish()) }
+}
+// The desktop has to answer while we wait.
+fn rest(ms: i64) { for i in 0..ms/10 { board.serve(&b); os_sleep_ms(10) } }
+fn hears(what: *const u8) -> bool {
+    for i in 0..500 { board.serve(&b); if listen.has(&b.l,what) { return true }; os_sleep_ms(10) }
+    return false
+}
+fn title(want: *const u8, what: *const u8) {
+    for i in 0..500 { board.serve(&b); if desk.is_titled(id,want) { test_expect(true,what); return }; os_sleep_ms(10) }
+    check(desk.titled(id,want),what)
+}
+fn press(n: Thing) { listen.clear(&b.l); desk.click(left+PAGE_X+60+n as i64*110,top+PAGE_Y+25,1) }
+fn address(s: *const u8) { desk.with(desk.CTRL,'l'); rest(200); desk.line(s) }
+fn origin() { check(desk.place(id,130,74,1660,918),"its place"); rest(100); desk.origin(id,&left,&top) }
+
+fn main() -> i64 {
+    sandbox.only()
+    let _ = env_set("DBUS_SESSION_BUS_ADDRESS",listen.ADDRESS)
+    let daemon = listen.start_bus()
+    if daemon == null || !board.open(&b) || !client.serve() || !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
+    let args = ["/suite/lopix-web",PAGE]
+    let p = proc_spawn(args[..],null)
+    if p == null { return 1 }
+    id = desk.window(1)
+    check(id != 0 && desk.active(id),"a window")
+    origin()
+    title("Notices","the page")
+    press(Thing.Show)
+    title("error","without permission there is none")
+    check(!listen.has(&b.l,"Notify"),"and the desktop hears nothing")
+    press(Thing.Ask); rest(GUARD); desk.shot("ask")
+    // A click in the page beside the question, which must stay above its window.
+    desk.click(left+PAGE_X+600,top+PAGE_Y+400,1); rest(300); desk.shot("ask-stays")
+    desk.click(left+414,top+130,1)
+    title("ask granted","the permission")
+
+    press(Thing.Show)
+    title("show","the page hears that it is there")
+    check(hears("Notify: Lopix Web 0 org.lopix.Web 127.0.0.1:8080 Soup is ready\nAt the <b>hut</b> default Open action Mute this website "),"the website is the title, its words are below")
+    check(listen.has(&b.l,"image-data 32 32 128 1 8 4 dots") && listen.has(&b.l,"is 1"),"with its picture")
+    listen.show(&b.l)
+    desk.with(desk.CTRL,'t'); rest(200); desk.line("127.0.0.1:8080/a.html")
+    title("Local page","another tab")
+    board.click(&b,1)
+    title("show click close","a click brings its tab, and the page hears click and close")
+    rest(300); desk.shot("clicked")
+
+    press(Thing.Same)
+    check(hears("is 2"),"one with a tag")
+    press(Thing.Same)
+    check(hears("Notify: Lopix Web 2 org.lopix.Web 127.0.0.1:8080 Weather"),"the next takes its place")
+    press(Thing.End)
+    check(hears("CloseNotification: "),"the page takes it back")
+    title("close","and hears so")
+
+    // Nothing of a private window, though the website may show them elsewhere.
+    listen.clear(&b.l)
+    let first = id
+    desk.both('p')
+    id = desk.window(2)
+    check(id != 0 && desk.active(id),"a private window")
+    origin()
+    rest(200); address("127.0.0.1:8080/notices.html")
+    for i in 0..500 { if desk.dot(left+PAGE_X+900,top+PAGE_Y+300) == 0x224466 { break }; rest(10) }
+    // There is no bar of bookmarks. The title of such a window says nothing of the page.
+    desk.click(left+PAGE_X+60,top+PAGE_Y-10,1); rest(GUARD); desk.shot("private-ask")
+    desk.click(left+PAGE_X+170,top+PAGE_Y-10,1); rest(1000); desk.shot("private")
+    check(!listen.has(&b.l,"Notify"),"nothing of a private window")
+    desk.ask_to_close(id)
+    id = desk.window(1)
+    check(id == first,"the other window")
+    desk.origin(id,&left,&top)
+
+    press(Thing.Many)
+    check(hears("Number 5") && !listen.has(&b.l,"Number 1 "),"four of five at once")
+    press(Thing.Show)
+    check(hears("Soup") && hears("CloseNotification: "),"the oldest one makes room")
+    rest(200)
+    listen.show(&b.l)
+    title("close show","the page hears both")
+    // The tab is gone, but not what it said, as the standard has it.
+    listen.clear(&b.l)
+    let last = b.number
+    desk.with(desk.CTRL,'w')
+    title("Local page","its tab is closed")
+    rest(300)
+    check(!listen.has(&b.l,"CloseNotification"),"its notifications stay")
+    board.click(&b,last)
+    title("close show click close","a click opens the tab again")
+    rest(200); desk.shot("opened-again")
+
+    press(Thing.Show); check(hears("Soup"),"still allowed")
+    listen.clear(&b.l)
+    desk.click(left+178,top+24,1); rest(300); desk.shot("site")
+    desk.click(left+400,top+176,1); rest(300); desk.shot("site-choice")
+    desk.click(left+230,top+271,1)
+    check(hears("CloseNotification: "),"switched off, they go at once")
+    listen.show(&b.l)
+    desk.key(desk.ESCAPE); rest(200)
+    press(Thing.Show); title("error","and no new one comes")
+    check(!listen.has(&b.l,"Notify"),"not even to the desktop")
+
+    press(Thing.File)
+    check(hears("OpenFile: "),"the file window")
+    listen.show(&b.l)
+    rest(300); desk.shot("no-file-window")
+    address("127.0.0.1:8080/slow"); rest(3600)
+    listen.clear(&b.l)
+    desk.click(left+1597,top+24,1); rest(300); desk.shot("downloads")
+    desk.click(left+1597,top+126,1)
+    check(hears("ShowItems: file:///tmp/home/Downloads/ridge%20map.pdf "),"a download in its folder")
+
+    // An engine that ends takes its notifications along.
+    desk.click(left+178,top+24,1); rest(300)
+    desk.click(left+400,top+176,1); rest(300)
+    desk.click(left+230,top+239,1); rest(200); desk.key(desk.ESCAPE); rest(200)
+    press(Thing.Show); title("show","allowed again")
+    listen.clear(&b.l)
+    check(desk.crash("ladybird-hub") > 0,"the engine is killed")
+    check(hears("CloseNotification: "),"and they are gone")
+    desk.ask_to_close(id)
+    check(desk.ended(p),"it ends")
+    proc_close(p)
+    desk.close()
+    proc_kill(daemon); proc_close(daemon)
+    return test_finish()
+}

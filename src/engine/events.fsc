@@ -11,8 +11,9 @@ enum Change {
     Link, Tooltip, Hint, // text: the address below the pointer, the tooltip, what is wrong in a form (at `spot`). Empty when it ends
     Committed, // Another page is there. Its questions and menus are gone
     Raise, // The page wants to be in front
+    Called, // The same, because a person has clicked on its notification
     Close, // The page closes itself
-    Grants, // The website may do more or less than before
+    Grants, // text: the website that may do more or less than before
     MayClose, Stays, // The end of `Act.AskClose`
 }
 enum Right { Camera, Place, Microphone, Notices }
@@ -92,7 +93,8 @@ struct Answer { yes: bool, always: bool, text: []const u8, secret: []const u8, c
 // Without a view: open one and load `address`, or give `start` to view.follow, whatever is there.
 struct Opened {
     view: u64, from: u64, address: []const u8, start: []const u8, window: bool, popup: bool,
-    front: bool, private: bool, width: i32, height: i32,
+    // called: a person has clicked on a notification whose page is gone.
+    front: bool, called: bool, private: bool, width: i32, height: i32,
 }
 struct MenuItem { extension: []const u8, id: u64, parent: u64, text: []const u8, line: bool, off: bool, checked: bool }
 struct Menu {
@@ -119,7 +121,9 @@ struct Playing {
     any: bool, private: bool, title: []const u8, artist: []const u8, album: []const u8, playing: bool, length: f64, at: f64, picture: Image,
     play: bool, pause: bool, next: bool, previous: bool, seek: bool,
 }
-struct Notice { number: u64, view: u64, title: []const u8, text: []const u8, site: []const u8, silent: bool, stays: bool, icon: Image }
+// view: 0 when the engine did not say enough to find it, so it may be a private one. replaces: the
+// number of an older one whose place it takes.
+struct Notice { number: u64, replaces: u64, view: u64, title: []const u8, text: []const u8, site: []const u8, silent: bool, stays: bool, icon: Image }
 struct Entry { step: i32, address: []const u8 }
 // What an extension wants from the tabs and windows. Answer each with windows.done.
 enum Wish { Move, Activate, Pin, Unpin, NewWindow, ChangeWindow, CloseWindow }

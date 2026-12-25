@@ -1,0 +1,173 @@
+// Notifications of websites without a display, against the played Hub of tests/window/window.fsc:
+// whose they are, how many, what goes back to the engine, and never one of a private page.
+import std.mem
+import std.testing
+import core.commands as commands
+import core.edit as edit
+import core.model as model
+import engine.events as ev
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import lopix.service.notifier as notifier
+import protocol.from_hub as from_hub
+import protocol.types as t
+import window.browser as browser
+import window.commands as own_commands
+import window.frame as frame
+import window.join as join
+import window.notices as notices
+import window.window as played
+import wire.wire as wire
+
+const PAGE = "https://chat.harbour.example/call"
+const SITE = "chat.harbour.example"
+
+fn heard(name: *const u8, rd: *wire.Reader) -> bool {
+    for want in ["notification_shown","notification_failed","notification_clicked","notification_closed","view_set_site_permission"] {
+        if !str_equal(want,name) { continue }
+        played.word(name); played.word(" "); played.num(wire.get[u64](rd)); played.word("; ")
+        return true
+    }
+    return false
+}
+fn send(number: u64, page: u64, replaces: u64, title: *const u8, text: *const u8, site: *const u8) {
+    let w = played.say("notification_show",number)
+    wire.put(w,page)
+    wire.put_bool(w,replaces != 0)
+    if replaces != 0 { wire.put(w,replaces) }
+    let d = t.NotificationData { title:title[..str_len(title)],body:text[..str_len(text)] }
+    t.write_NotificationData(w,&d)
+    wire.put_text(w,site[..str_len(site)])
+    wire.put_bool(w,false)
+    test_expect(wire.end(&played.fake.out),"a message of the Hub")
+}
+fn note(number: u64) -> *const notifier.Note {
+    let n = notices.find(played.b,0,number)
+    if n == null { return null }
+    return trial.notification(w(),n.id)
+}
+fn w() -> *kit.Window { return played.front().w }
+fn news(number: u64, what: kit.NotificationNews) { let n = notices.find(played.b,0,number); test_expect(n != null && trial.answer_notification(w(),n.id,what),"it is there") }
+fn grant(view: u64, how: t.PermissionDecision) {
+    var rows = [t.SitePermissionRow { name:t.PermissionName.Notifications,decision:wire.some(how) }]
+    let u = t.URL { text:PAGE[..] }
+    let s = t.ViewState { url:u,displayed_url:u,title:"Harbour Chat"[..],zoom_level:1.0,
+        permission_origin:wire.some(t.Origin { which:0,tuple:t.Tuple { scheme:wire.some("https"[..]),host:t.Host { which:2,name:SITE[..] } } }),site_permission_rows:rows[..] }
+    t.write_ViewState(played.say("view_state_changed",view),&s)
+    test_expect(wire.end(&played.fake.out),"a message of the Hub")
+    played.pump()
+}
+
+fn words() {
+    send(1,0,0,"bank.example","Mira: at 11\nsee you",SITE)
+    played.told("notification_shown 1; ","the engine hears that it is there")
+    let n = note(1)
+    test_expect(n != null && str_equal(&n.title[0],SITE),"the title is the website, whatever it says")
+    test_expect(n != null && str_equal(&n.body[0],"bank.example\nMira: at 11\nsee you"),"its words are below")
+    let long = "bank.example.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.evil.example"
+    let short = notices.name(w(),long[..str_len(long)])
+    test_expect(str_len(short) < 66 && str_equal(short+str_len(short)-13,".evil.example"),"a long name keeps its end")
+    test_expect(str_equal(notices.name(w(),"xn--mnchen-3ya.example"[..]),"münchen.example"),"names as the address shows them")
+    test_expect(str_equal(notices.name(w(),"this page"[..]),"This page"),"a page without a website")
+    send(2,0,1,"later","",SITE)
+    played.told("notification_shown 2; ","one takes the place of another")
+    test_expect(notices.find(played.b,0,1) == null && note(2) != null && str_equal(&note(2).body[0],"later"),"with new words")
+    news(2,kit.NotificationNews.Clicked)
+    played.told("notification_clicked 2; ","a click")
+    news(2,kit.NotificationNews.Closed)
+    played.told("notification_closed 2; ","and its end")
+    send(3,0,0,"x","",SITE); played.pump(); played.log_len = 0
+    news(3,kit.NotificationNews.Failed)
+    played.told("notification_failed 3; ","nobody can show it")
+    send(4,0,0,"x","",SITE); played.pump(); played.log_len = 0
+    let _ = played.say("notification_close",4)
+    test_expect(wire.end(&played.fake.out),"a message of the Hub")
+    played.told("notification_closed 4; ","the page takes it back, and hears so")
+    test_expect(note(4) == null,"it is gone")
+}
+fn limits() {
+    for i in 10..15 { send(i as u64,0,0,"x","",SITE) }
+    played.told("notification_shown 10; notification_shown 11; notification_shown 12; notification_shown 13; notification_closed 10; notification_shown 14; ","four for one website")
+    send(20,0,0,"x","","other.example")
+    played.told("notification_failed 20; ","a website without a page")
+    news(14,kit.NotificationNews.Action)
+    played.told("view_set_site_permission 1; ","Mute this website")
+    grant(1,t.PermissionDecision.Block)
+    played.told("notification_closed 13; notification_closed 12; notification_closed 11; notification_closed 14; ","switched off, all of them go")
+    grant(1,t.PermissionDecision.Allow)
+}
+fn call() {
+    let b = played.b
+    let first = browser.tab_of(played.front()).node.id
+    own_commands.run(played.front(),commands.Do.NewTab,0)
+    played.pump()
+    test_expect(browser.tab_of(played.front()).node.id != first,"another tab is in front")
+    let _ = played.say("app_focus_view_from_notification",1)
+    test_expect(wire.end(&played.fake.out),"a message of the Hub")
+    played.pump()
+    test_expect(browser.tab_of(played.front()).node.id == first,"after a click its tab is")
+    own_commands.run(played.front(),commands.Do.CloseTab,0)
+    played.pump()
+    played.log_len = 0
+    send(25,0,0,"x","",SITE)
+    played.told("notification_failed 25; ","a closed tab shows none")
+    let _ = played.say("app_focus_view_from_notification",1)
+    test_expect(wire.end(&played.fake.out),"a message of the Hub")
+    played.pump()
+    test_expect(browser.tab_of(played.front()).node.id == first,"but a click on an older one opens it again")
+    // Its page has ended, too.
+    let tabs = played.count()
+    wire.begin(&played.fake.out,from_hub.SIDE,played.number_of("app_open_url_in_new_tab_from_notification"))
+    let u = t.URL { text:"https://chat.harbour.example/"[..] }
+    t.write_URL(&played.fake.out,&u)
+    wire.put_bool(&played.fake.out,false)
+    wire.put(&played.fake.out,t.IsPrivate.No as u8)
+    test_expect(wire.end(&played.fake.out),"a message of the Hub")
+    played.pump()
+    test_expect(played.count() == tabs+1 && browser.tab_of(played.front()).node.id != first,"or the website, when the page has ended")
+    let _ = edit.choose(&b.m,played.front().window,first)
+    browser.settle(b)
+    played.pump()
+}
+// As if the same website were open in a private window, too.
+fn private() {
+    let b = played.b
+    let p = join.find(b,browser.tab_of(played.front()).face.node.id)
+    p.private = true
+    played.log_len = 0
+    send(30,0,0,"secret","",SITE)
+    played.told("notification_failed 30; ","none that may be private")
+    p.seat.e.views[0].pictures.page = 77
+    send(31,77,0,"secret","",SITE)
+    played.told("notification_failed 31; ","none of a private page")
+    p.private = false
+    send(32,77,0,"x","",SITE)
+    played.told("notification_shown 32; ","but of any other")
+    test_expect(p.seat.e.views[0].number == p.view,"found by the number of its pictures")
+    p.private = true
+    let w = played.say("view_request_permission",1)
+    wire.put(w,5u64)
+    let r = t.PermissionPromptRequest { name:t.PermissionName.Notifications,top_level_origin:t.Origin { which:0,tuple:t.Tuple { scheme:wire.some("https"[..]),host:t.Host { which:2,name:SITE[..] } } },kind:t.PermissionPromptKind.Question }
+    t.write_PermissionPromptRequest(w,&r)
+    test_expect(wire.end(&played.fake.out),"a message of the Hub")
+    played.pump()
+    test_expect(b.asks.waiting.count == 0 && !kit.has(played.front().w,frame.Id.AskYes),"and nobody is asked there")
+    p.private = false
+    played.log_len = 0
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    played.look_of(argc,argv)
+    played.open()
+    played.pump()
+    trial.type_text(w(),"chat.harbour.example/call"[..])
+    let _ = trial.submit(w(),false)
+    grant(1,t.PermissionDecision.Allow)
+    played.more = heard
+    played.log_len = 0
+    words()
+    limits()
+    call()
+    private()
+    played.close()
+    return test_finish()
+}

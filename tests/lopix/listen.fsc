@@ -15,6 +15,8 @@ extern "libsystemd.so.0" fn sd_bus_message_enter_container(m: *void, code: u8, c
 extern "libsystemd.so.0" fn sd_bus_message_exit_container(m: *void) -> i32
 extern "libsystemd.so.0" fn sd_bus_message_get_member(m: *void) -> *const u8
 
+extern "libsystemd.so.0" fn sd_bus_message_skip(m: *void, types: *const u8) -> i32
+
 const NAME = "org.mpris.MediaPlayer2.lopixweb"
 const PATH = "/org/mpris/MediaPlayer2"
 const MOST = 65536
@@ -30,12 +32,15 @@ fn start_bus() -> *Process {
     let args = ["/usr/bin/dbus-daemon","--config-file=/tmp/run/bus.conf","--nofork","--nopidfile","--nosyslog"]
     return proc_spawn(args[..],null)
 }
+fn skip(m: *void, code: u8, inside: *const u8) -> bool { return code == 'a' && str_equal(inside,"y") && sd_bus_message_skip(m,"ay") >= 0 }
 fn put(l: *Listener, s: *const u8) { let n = str_len(s); if l.len+n < MOST-1 { mem_copy_bytes(&l.text[l.len],s,n); l.len += n; l.text[l.len] = 0 } }
 fn whole(l: *Listener, v: i64) { var d: [24]u8; var n = 23; var x = v; loop { n -= 1; d[n] = (48+x%10) as u8; x = x/10; if x == 0 { break } }; put(l,&d[n]) }
 fn all_of(l: *Listener, m: *void) {
     var code: u8
     var inside: *u8
     while sd_bus_message_peek_type(m,&code,&inside) > 0 {
+        // The dots of a picture.
+        if skip(m,code,inside) { put(l,"dots "); continue }
         if code == 'a' || code == 'v' || code == 'e' || code == 'r' {
             // The text belongs to the message and may go when it is read on.
             var kind: [256]u8

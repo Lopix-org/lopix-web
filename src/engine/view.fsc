@@ -310,7 +310,7 @@ fn state(e: *engine.Engine, v: *engine.View, rd: *wire.Reader, s: *const t.ViewS
     let title = text.sum(1,s.title)
     if title != v.title { v.title = title; engine.tell(e,v,ev.Change.Title,text.tidy(rd.room,s.title,text.SHORT)) }
     let none = ""[..]
-    if sites.learn(v,s) { engine.tell(e,v,ev.Change.Grants,none) }
+    if sites.learn(v,s) { engine.tell(e,v,ev.Change.Grants,text.origin(rd.room,&s.permission_origin.value)) }
     if p.loading != old.loading { engine.tell(e,v,ev.Change.Loading,none) }
     if p.back != old.back || p.forward != old.forward { engine.tell(e,v,ev.Change.Moves,none) }
     if p.undo != old.undo || p.redo != old.redo { engine.tell(e,v,ev.Change.Edits,none) }
@@ -410,7 +410,7 @@ fn on_may_close(to: *void, rd: *wire.Reader, m: *const from_hub.ViewClosePreflig
 fn on_discard(to: *void, rd: *wire.Reader, m: *const from_hub.ViewDiscard) { to_hub.view_decline_discard(&(to as *engine.Engine).h.link.out,m.view_id) }
 fn on_raise(to: *void, rd: *wire.Reader, m: *const from_hub.ViewActivateTab) { say(to,rd,m.view_id,ev.Change.Raise,""[..]) }
 fn on_raise_window(to: *void, rd: *wire.Reader, m: *const from_hub.ViewActivateTabAndWindow) { say(to,rd,m.view_id,ev.Change.Raise,""[..]) }
-fn on_raise_notice(to: *void, rd: *wire.Reader, m: *const from_hub.AppFocusViewFromNotification) { say(to,rd,m.view_id,ev.Change.Raise,""[..]) }
+fn on_raise_notice(to: *void, rd: *wire.Reader, m: *const from_hub.AppFocusViewFromNotification) { say(to,rd,m.view_id,ev.Change.Called,""[..]) }
 fn on_full(to: *void, rd: *wire.Reader, m: *const from_hub.ViewFullscreenWindow) { set_full(to,rd,m.view_id,true) }
 fn on_not_full(to: *void, rd: *wire.Reader, m: *const from_hub.ViewExitFullscreenWindow) { set_full(to,rd,m.view_id,false) }
 fn set_full(to: *void, rd: *wire.Reader, id: u64, on: bool) {
@@ -474,7 +474,7 @@ fn on_url_in_tab(to: *void, rd: *wire.Reader, m: *const from_hub.AppOpenUrlInNew
 }
 fn on_url_from_notice(to: *void, rd: *wire.Reader, m: *const from_hub.AppOpenUrlInNewTabFromNotification) {
     let e = to as *engine.Engine
-    let o = ev.Opened { from:number_of(e,&m.view_id),address:text.tidy(rd.room,m.url.text,text.LONG),front:true,private:m.is_private == t.IsPrivate.Yes }
+    let o = ev.Opened { from:number_of(e,&m.view_id),address:text.tidy(rd.room,m.url.text,text.LONG),front:true,called:true,private:m.is_private == t.IsPrivate.Yes }
     offer(e,&o)
 }
 fn on_url_in_window(to: *void, rd: *wire.Reader, m: *const from_hub.AppOpenUrlInNewWindow) {

@@ -203,7 +203,7 @@ fn press(f: *browser.Frame, a: *const kit.Action) -> bool {
     if d == null || !mine(f,d) { return true }
     match a.id {
         frame.Id.Load => { start(f,d) }
-        frame.Id.LoadShow => { say(f,show(f,d)); kit.close_panel(f.w) }
+        frame.Id.LoadShow => { show(f,d); kit.close_panel(f.w) }
         frame.Id.LoadStop => { tell(f,d,calls.Act.Cancel) }
         frame.Id.LoadGo => { again(f,d) }
         frame.Id.LoadForget => { tell(f,d,calls.Act.Forget) }
@@ -230,8 +230,8 @@ fn start(f: *browser.Frame, d: *loads.Load) {
     look(d)
     if d.look.missing { say(f,"This file was moved or deleted"); return }
     if loads.risky(d) {
-        let wrong = show(f,d)
-        if wrong == null { say(f,"Programs are not started from here. This is their folder.") } else { say(f,wrong) }
+        show(f,d)
+        say(f,"Programs are not started from here. This is their folder.")
         return
     }
     if d.look.folder { say(f,open_folder(f,d.file)); return }
@@ -241,12 +241,9 @@ fn start(f: *browser.Frame, d: *loads.Load) {
         _ => { say(f,"This file cannot be opened") }
     }
 }
+// The folder in the file manager, with the file selected. When that fails, frame.act hears why.
+fn show(f: *browser.Frame, d: *const loads.Load) { if d.file.len > 0 { let _ = kit.show_in_folder(f.w,frame.Id.LoadShow as i64,d.file.ptr) } }
 // What went wrong, or null.
-fn show(f: *browser.Frame, d: *const loads.Load) -> *const u8 {
-    var end = d.file.len-1
-    while end > 0 && d.file[end] != '/' { end -= 1 }
-    return open_folder(f,d.file[..max_i64(1,end)])
-}
 fn open_folder(f: *browser.Frame, path: []const u8) -> *const u8 {
     if path.len == 0 { return "There is no folder for downloads" }
     let p = kit.text(f.w,path)

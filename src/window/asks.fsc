@@ -10,7 +10,6 @@ import data.address as address
 import data.filename as filename
 import data.room as room
 import data.settings as settings
-import engine.desktop as desktop
 import engine.events as ev
 import engine.questions as questions
 import engine.view as view
@@ -24,6 +23,7 @@ import lopix.app.panels as panels
 import lopix.files.handlers as handlers
 import lopix.files.looks as looks
 import lopix.draw.canvas
+import lopix.service.file_types as file_types
 import lopix.theme.index
 import lopix.theme.metrics
 import lopix.theme.roles
@@ -34,11 +34,11 @@ import lopix.ui.layout
 import lopix.ui.long_pick
 import lopix.ui.long_rows as long
 import lopix.ui.push_button
-import lopix.x11.windows as win
 import window.addons as addons
 import window.browser as browser
 import window.frame as frame
 import window.join as join
+import window.kinds as kinds
 import window.popup as popup
 import window.programs as programs
 import window.secret as secret
@@ -85,6 +85,8 @@ fn on_question(to: *void, q: *const ev.Question) {
         a.yes = q.ask == ev.Ask.Alert
         popup.unasked(s,q.view)
     } else if q.ask == ev.Ask.Program && !known(s,q.text) {}
+    // A private window shows no notifications, so nobody is asked.
+    else if q.ask == ev.Ask.Notifications && join.of_view(s,q.view).private {}
     else {
         match waiting.take(&b.asks.waiting,s.number,q,kit.now()) {
             waiting.Verdict.Wait => { arrived(s,q); browser.refresh(b); return }
@@ -121,15 +123,6 @@ fn current(f: *browser.Frame) -> *waiting.Open {
 }
 // One hangs below the address and is about the website there.
 fn below_address(f: *browser.Frame) -> bool { let o = current(f); return o != null && waiting.form(o.ask) == waiting.Form.Below }
-// A click in the window makes the window manager put it above its own question, and the kit does
-// not lift that again. This goes when it does.
-fn on_top(f: *browser.Frame) {
-    let w = f.w
-    let id = w.sheets.items[panels.Sheet.Ask as i64].id
-    // A menu or list that is open belongs above the question.
-    if id == 0 || !below_address(f) || w.panel.id != 0 || panels.on(w,panels.Sheet.Drop) || w.popup.kind != input.PopupKind.None { return }
-    let _ = win.stack(&w.app.native.display,id,0,0)
-}
 // After every round: another tab, another question, or none.
 fn follow(f: *browser.Frame) {
     let w = f.w
@@ -139,7 +132,7 @@ fn follow(f: *browser.Frame) {
     let p = f.placed
     var o: *waiting.Open
     if p != null && browser.page_of(f) == p { o = waiting.front(all,p.seat.number,p.view) }
-    if o != null && s.number == o.number && s.seat == o.seat { on_top(f); return }
+    if o != null && s.number == o.number && s.seat == o.seat { return }
     let old = current(f)
     if old != null { waiting.hide(old) }
     if s.number != 0 {
@@ -213,7 +206,11 @@ fn next_file(b: *browser.Browser) {
         let folder = settings.text(&b.settings,settings.Key.DownloadFolder)
         if folder.len > 0 { ask.folder = kit.text(f.w,folder) }
         started = kit.save_file(f.w,frame.Id.AskFile as i64,&ask)
-    } else { started = kit.open_file(f.w,frame.Id.AskFile as i64,&ask) }
+    } else {
+        var types: [1]file_types.FileType
+        ask.types = types[..kinds.of(f.w,o.items,&types[0])]
+        started = kit.open_file(f.w,frame.Id.AskFile as i64,&ask)
+    }
     if !started { return }
     k.choosing = true
     b.turn += 1
@@ -248,7 +245,9 @@ fn answer(f: *browser.Frame, yes: bool, always: bool) {
     let o = current(f)
     if o == null || !waiting.ready(o,kit.now()) { return }
     let s = &f.asks
-    var a = ev.Answer { yes:yes,always:always && !browser.private(f) }
+    // What is allowed only once ends five minutes after the last tab of the website went out of sight,
+    // which is when notifications are of use.
+    var a = ev.Answer { yes:yes,always:(always && !browser.private(f)) || (yes && o.ask == ev.Ask.Notifications) }
     if yes {
         a.text = frame.field_text(&s.name)
         a.secret = secret.text(&s.secret)
@@ -599,7 +598,6 @@ fn program(w: *kit.Window, o: *const waiting.Open, p: *const programs.Program) -
 
 // ---- Not here yet ----
 
-fn on_notice(to: *void, n: *const ev.Notice) { desktop.notice((to as *browser.Seat).e,n.number,desktop.Fate.Failed) }
 fn on_window(to: *void, w: *const ev.WindowWish) { windows.done((to as *browser.Seat).e,w.number,NO[..],0) }
 fn tell(to: *void, line: *const u8) {
     let f = browser.any((to as *browser.Seat).of)

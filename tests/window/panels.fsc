@@ -13,6 +13,7 @@ import engine.events as ev
 import lopix.app.input as input
 import lopix.app.kit as kit
 import lopix.app.trial as trial
+import lopix.service.file_types as file_types
 import lopix.ui.state
 import protocol.from_hub as from_hub
 import protocol.types as t
@@ -22,6 +23,7 @@ import window.browser as browser
 import window.commands as own_commands
 import window.downloads as downloads
 import window.frame as frame
+import window.kinds as kinds
 import window.loads as loads
 import window.join as join
 import window.menus as menus
@@ -314,6 +316,21 @@ fn files() {
     test_expect(trial.answer_file(w(),kit.FileEnd.Picked,to[..]),"a place")
     played.told("answer_download_path 77; ","the engine hears it")
     test_expect(!played.b.asks.choosing,"and the next one may ask")
+    let q = played.say("view_request_file_picker",1)
+    var all = [t.FileFilterEntry { which:2,extension:t.Extension { value:"tar.gz"[..] } },t.FileFilterEntry { which:2,extension:t.Extension { value:"odt"[..] } },t.FileFilterEntry { which:1,mime:t.MimeType { value:"image/png"[..] } }]
+    let filter = t.FileFilter { filters:all[..] }
+    t.write_FileFilter(q,&filter)
+    wire.put(q,0i32)
+    end()
+    played.pump()
+    let o = asks.current(played.front())
+    var kind: file_types.FileType
+    test_expect(o != null && kinds.of(w(),o.items,&kind) == 1 && kind.endings.len == 2 && kind.mimes.len == 1,"what the page accepts")
+    test_expect(str_equal(kind.endings[0],".tar.gz") && str_equal(kind.endings[1],".odt") && str_equal(kind.mimes[0],"image/png") && str_equal(kind.name,"Files that fit"),"endings and types")
+    for &i in o.items { i.text = "image/*"[..] }
+    test_expect(kinds.of(w(),o.items,&kind) == 1 && str_equal(kind.name,"Pictures"),"only pictures say so")
+    test_expect(trial.answer_file(w(),kit.FileEnd.Cancelled,to[..0]),"no file")
+    played.told("view_file_picker_closed 1; ","and the page hears so")
 }
 // A tab with something typed is asked before it closes.
 fn closing() {
@@ -441,8 +458,13 @@ fn downloading() {
     test_expect(loads.risky(first),"a script is known as one")
     played.picture("web-downloads-script")
     opening(first.next,"/tmp/home/viewed","a picture opens with its program")
-    opening(first,"/tmp/home/foldered","a script only shows its folder")
-    test_expect(!fs_exists("/tmp/home/viewed"),"and does not run")
+    downloads.start(f,first)
+    test_expect(str_equal(trial.message(w()),"Programs are not started from here. This is their folder.") && !fs_exists("/tmp/home/viewed"),"a script does not run")
+    let gone = "The folder could not be opened"
+    let a = kit.Action { kind:kit.ActionKind.File,id:frame.Id.LoadShow as i64,value:kit.FileEnd.Missing as i64,text:whole(gone) }
+    frame.act(f as *void,w(),&a)
+    trial.settle(w())
+    test_expect(str_equal(trial.message(w()),gone),"why a folder does not open")
     press(frame.Id.Downloads)
     trial.settle(w())
     trial.key(w(),ESCAPE,0)
