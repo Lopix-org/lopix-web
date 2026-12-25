@@ -3,17 +3,22 @@
 import std.math
 import std.mem
 import std.testing
+import core.commands as commands
 import core.model as model
+import core.text as words
+import data.room as room
 import engine.events as ev
 import lopix.app.input as input
 import lopix.app.kit as kit
 import lopix.app.trial as trial
+import lopix.ui.state
 import protocol.types as t
 import window.asks as asks
 import window.browser as browser
 import window.commands as own_commands
 import window.frame as frame
 import window.join as join
+import window.menus as menus
 import window.secret as secret
 import window.waiting as waiting
 import window.window as played
@@ -21,6 +26,7 @@ import wire.wire as wire
 
 const PAGE = "https://chat.harbour.example/call"
 const ENTER = 0xff0du32
+const ESCAPE = 0xff1bu32
 const SPACE = 0x20u32
 
 // ---- The Hub ----
@@ -28,11 +34,12 @@ const SPACE = 0x20u32
 // Each answer with its view or number, and what was said.
 fn answers(name: *const u8, rd: *wire.Reader) {
     for want in ["view_alert_closed","view_confirm_closed","view_prompt_closed","view_answer","view_answer_permission_request","view_authentication_closed",
-        "view_select_dropdown_closed","view_color_picker_update","view_file_picker_closed","answer_download_path","view_request_close_preflight","destroy_view"] {
+        "view_select_dropdown_closed","view_color_picker_update","view_file_picker_closed","answer_download_path","view_click_extension_menu_item","view_download_url","view_redo","view_request_close_preflight","destroy_view"] {
         if !str_equal(want,name) { continue }
         played.word(name)
         played.word(" ")
         played.num(wire.get[u64](rd))
+        if str_equal(name,"view_click_extension_menu_item") { played.word(" "); played.num(wire.get[u64](rd)) }
         if str_equal(name,"view_confirm_closed") { played.word(" "); played.num(wire.get[u8](rd) as u64) }
         if str_equal(name,"view_answer") || str_equal(name,"view_answer_permission_request") { let _ = wire.get[u64](rd); played.word(" "); played.num(wire.get[u8](rd) as u64) }
         if str_equal(name,"view_select_dropdown_closed") { let _ = wire.get[u64](rd); if wire.get_bool(rd) { played.word(" "); played.num(wire.get[u32](rd) as u64) } else { played.word(" none") } }
@@ -269,6 +276,57 @@ fn closing() {
     played.pump()
     test_expect(played.count() == n-1,"a page that agrees closes")
 }
+fn item(id: u64, parent: u64, name: *const u8) -> t.ExtensionMenuItem {
+    var i = t.ExtensionMenuItem { id:id,type_:"normal"[..],title:whole(name),enabled:true }
+    if parent != 0 { i.parent_id = wire.some(parent) }
+    return i
+}
+fn has_item(what: menus.Do) -> bool {
+    let m = &w().app.menu.popup
+    let v = &m.views[0]
+    for i in 0..v.count { if same_key(v.rows[i].item.target,kit.key(frame.Id.PageMenu as i64,what as i64)) { return true } }
+    return false
+}
+fn page_menus() {
+    let f = played.front()
+    let seat = f.placed.seat
+    let link = ev.Menu { view:f.placed.view,link:"https://northridge.example/trails"[..],picture:"https://northridge.example/a.png"[..],can_copy_picture:true }
+    menus.on_menu(seat as *void,&link)
+    trial.settle(w())
+    test_expect(has_item(menus.Do.SaveLink) && has_item(menus.Do.SavePicture) && !has_item(menus.Do.Copy),"a picture that is a link has the items of both")
+    played.picture("web-page-menu")
+    trial.key(w(),ESCAPE,0)
+    // A sound, with the items of an extension.
+    var list = [item(7,0,"Save for later"),item(8,7,"In the list"),item(9,7,"In the box")]
+    var from = [t.ExtensionMenu { extension_name:"Reader"[..],items:list[..] }]
+    let request = t.ContextMenuRequest { kind:t.ContextMenuKind.Media,media:wire.some(t.MediaContextMenu { media_url:wire.some(t.URL { text:"https://northridge.example/a.ogg"[..] }) }),extension_menus:from[..] }
+    t.write_ContextMenuRequest(played.say("view_request_context_menu",1),&request)
+    end()
+    played.pump()
+    trial.settle(w())
+    test_expect(trial.choose(w(),frame.Id.PageMenu as i64,menus.Do.SaveMedia as i64),"a sound can be saved")
+    played.told("view_download_url 1; ","through the engine")
+    t.write_ContextMenuRequest(played.say("view_request_context_menu",1),&request)
+    end()
+    played.pump()
+    trial.settle(w())
+    test_expect(trial.choose(w(),frame.Id.PageExtra as i64,1),"an item of an extension opens")
+    test_expect(trial.choose(w(),frame.Id.PageExtra as i64,3),"items of an extension open below their parent")
+    played.told("view_click_extension_menu_item 1 9; ","and it hears of the choice")
+    played.log_len = 0
+}
+fn searching() {
+    let f = played.front()
+    let seat = f.placed.seat
+    // Selected words.
+    let n = played.count()
+    let chosen = ev.Menu { view:f.placed.view,selected:"  https://a.example is a long line of words"[..] }
+    menus.on_menu(seat as *void,&chosen)
+    trial.settle(w())
+    test_expect(trial.choose(w(),frame.Id.PageMenu as i64,menus.Do.Search as i64),"selected words can be searched")
+    played.pump()
+    test_expect(played.count() == n+1 && !room.starts(words.read(&browser.tab_of(f).face.address),"https://a.example"[..]),"in a new tab, and never as an address")
+}
 fn main(argc: i64, argv: **u8) -> i64 {
     played.look_of(argc,argv)
     played.open()
@@ -286,7 +344,10 @@ fn main(argc: i64, argv: **u8) -> i64 {
     lists()
     colours()
     files()
+    page_menus()
     closing()
+    played.state(1,PAGE,"Harbour Chat",false,false)
+    searching()
     played.close()
     return test_finish()
 }

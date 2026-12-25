@@ -1,6 +1,7 @@
 // The list below the address. Tabs and bookmarks answer at once, the history a moment later
 // from its thread. Late answers for an older text are dropped.
 import std.mem
+import core.commands as commands
 import core.edit as edit
 import core.model as model
 import core.text as words
@@ -14,9 +15,11 @@ import lopix.app.kit as kit
 import lopix.draw.icons as icons
 import lopix.ui.drop_rows
 import window.browser as browser
+import window.commands as own_commands
 import window.frame as frame
 import window.icons as pictures
 import window.join as join
+import window.top as top
 import window.worker as worker
 
 const TABS = 2000
@@ -107,6 +110,20 @@ fn stop(f: *browser.Frame) {
     a.answer = suggest.Answer { completion:""[..] }
     a.count = 0
 }
+// Nothing is typed yet: the list is about the page that is shown.
+fn about_page(f: *const browser.Frame) -> bool { return f.editing && f.typed.len == 0 && f.shown.len > 0 && f.address.edit.line.text.len > 0 }
+fn page_rows(f: *browser.Frame, out: []DropRow) -> i64 {
+    let t = browser.tab_of(f)
+    if t == null { return 0 }
+    let b = f.of
+    let address_of = words.read(&t.face.address)
+    out[0] = DropRow { icon:frame.SITE_ICON,picture:pictures.find(&b.icons,t.face.icon),name:kit.text(f.w,top.title_of(t)),note:"This page" }
+    if out[0].picture.dots != null { out[0].icon = 0 }
+    out[1] = DropRow { icon:icons.Icon.Copy as i64,name:"Copy the address",end:commands.command(commands.Do.CopyAddress).keys }
+    out[2] = DropRow { icon:icons.Icon.Star as i64,name:"Add a bookmark",end:commands.command(commands.Do.Bookmark).keys }
+    if bookmarks.has(&b.bookmarks,address_of) != null { out[2].name = "Remove the bookmark" }
+    return 3
+}
 fn row(f: *browser.Frame, at: i64) -> *suggest.Result {
     let a = &f.ask
     if at < 1 || at > a.count || a.rows[at-1] < 0 { return null }
@@ -118,7 +135,8 @@ fn place(f: *browser.Frame) {
     let typed = room.all(&f.typed)
     var out: [ROWS]DropRow
     var n: i64
-    if f.editing {
+    if about_page(f) { n = page_rows(f,out[..]); for i in 0..n { a.rows[i] = -1 } }
+    else if f.editing {
         var last = suggest.Kind.Open
         for i, &x in a.answer.rows[..a.answer.count] {
             let head = (x.kind == suggest.Kind.Tab || x.kind == suggest.Kind.Page) && x.kind != last && !(i == 0 && a.answer.chosen)
@@ -158,6 +176,13 @@ fn one(f: *browser.Frame, x: *const suggest.Result, typed: []const u8) -> DropRo
 }
 // A row was taken with Enter or a click.
 fn pick(f: *browser.Frame, at: i64, mods: u32) {
+    if about_page(f) {
+        if at == 1 { frame.submit(f,mods); return }
+        frame.leave_address(f)
+        if at == 2 { own_commands.run(f,commands.Do.CopyAddress,0) }
+        if at == 3 { own_commands.run(f,commands.Do.Bookmark,0) }
+        return
+    }
     let x = row(f,at)
     if x == null { return }
     if x.kind == suggest.Kind.Tab && mods == 0 {

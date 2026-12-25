@@ -4,6 +4,7 @@ import std.io
 import std.os
 import std.process
 import std.testing
+import sandbox
 import window.desk as desk
 
 const WINDOW = "file:///pages/window.html"
@@ -40,6 +41,7 @@ fn pages() {
     if p == null { return }
     title("Window test","a page of the command line")
     os_sleep_ms(600); desk.shot("web")
+    desk.go(left+PAGE_X+60,top+PAGE_Y+360); os_sleep_ms(400); desk.shot("link")
     on_page(60,360,1)
     title("Second page","a link")
     desk.with(desk.ALT,0xff51)
@@ -49,6 +51,8 @@ fn pages() {
     for i in 0..3 { on_page(700,300,5) }
     title("scrolled","the wheel")
     os_sleep_ms(500); desk.shot("scrolled")
+    desk.with(desk.CTRL,'f'); os_sleep_ms(300); desk.write("eleven"); os_sleep_ms(400); desk.shot("find")
+    desk.key(desk.ESCAPE); os_sleep_ms(100)
     desk.with(desk.CTRL,'l'); os_sleep_ms(100); desk.shot("address")
     desk.line("/pages/a.html")
     title("Local page","an address")
@@ -102,7 +106,9 @@ fn looks() {
     desk.publish("lopix-theme 1 1\nlight=0\nscale=200\n"); os_sleep_ms(500); desk.shot("web-200")
     desk.publish("lopix-theme 1 1\nlight=0\n"); os_sleep_ms(500)
     desk.with(desk.CTRL,'b'); os_sleep_ms(400); desk.shot("page-only")
-    desk.with(desk.CTRL,'b'); os_sleep_ms(100)
+    desk.with(desk.CTRL,'b'); os_sleep_ms(300)
+    // The picture `again` must show it, too.
+    desk.drag(left+PAGE_X-3,top+500,left+PAGE_X+77); os_sleep_ms(300); desk.shot("wide-side")
 }
 fn again() {
     if bad { return }
@@ -133,6 +139,7 @@ fn website(address: *const u8) {
     proc_close(p)
 }
 fn main(argc: i64, argv: **u8) -> i64 {
+    sandbox.only()
     if !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
     if argc > 1 { website(argv[1]); desk.close(); return test_finish() }
     pages()

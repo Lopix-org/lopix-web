@@ -27,7 +27,7 @@ ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind 
 	--ro-bind $(abspath $(BUILD)) /suite
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-look site-window
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-crash window-look site-window
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
@@ -141,23 +141,31 @@ $(BUILD)/lopix-web: $(BUILD)/src/main $(BUILD)/fetch/lopix-web-fetch
 	cp $< $@
 # For a person, on the own desktop: make run, or make run OPEN=ladybird.org
 # Everything is kept in ~/.local/share/lopix-web. Tests never do this.
+# CARD=no hides the graphics card from the whole browser, to see whether a fault comes from there.
+CARD ?= yes
+WITHOUT_CARD = bwrap --die-with-parent --bind / / --dev /dev --bind /dev/shm /dev/shm
 run: $(BUILD)/lopix-web $(ENGINE)/ENGINE
-	env DISPLAY='$(DISPLAY)' XAUTHORITY='$(XAUTHORITY)' DBUS_SESSION_BUS_ADDRESS='$(DBUS_SESSION_BUS_ADDRESS)' \
+	$(if $(filter no,$(CARD)),$(WITHOUT_CARD)) env DISPLAY='$(DISPLAY)' XAUTHORITY='$(XAUTHORITY)' DBUS_SESSION_BUS_ADDRESS='$(DBUS_SESSION_BUS_ADDRESS)' \
 		LOPIX_WEB_ENGINE='$(ENGINE)' $< $(OPEN)
 # Pictures of the window without a display and without pages, to compare with design/screens.
 window-look: $(BUILD)/tests/window/window $(BUILD)/tests/window/panels
 	rm -rf build/look
 	for way in '100 dark' '100 light' '200 dark'; do set -- $$way; mkdir -p build/look/$$1-$$2; \
-		$(ISOLATE) --bind $(abspath build/look) /look /usr/bin/sh -c \
-		"/suite/tests/window/window /look/$$1-$$2 $$1 $$2 && /suite/tests/window/panels /look/$$1-$$2 $$1 $$2" || exit 1; done
+		for name in window panels; do $(ISOLATE) --bind $(abspath build/look) /look /suite/tests/window/$$name /look/$$1-$$2 $$1 $$2 || exit 1; done || exit 1; done
 # The browser as a person uses it, on an isolated software server with a window manager:
 SERVER ?= $(SIBLINGS)lopix-server/build/lopix-server
 WM ?= $(SIBLINGS)lopix-desktop/build/lopix-wm
-DESK = --ro-bind $(SERVER) /server --ro-bind $(WM) /wm --perms 1777 --dir /tmp/.X11-unix --setenv LOPIX_WEB_ENGINE /opt/ladybird \
-	--ro-bind $(abspath data) /tmp/home/.local/share/applications --ro-bind $(abspath data) /tmp/home/.local/share/icons/hicolor/scalable/apps
+DESK = --ro-bind $(SERVER) /server --ro-bind $(WM) /wm --perms 1777 --dir /tmp/.X11-unix --setenv LOPIX_WEB_ENGINE /opt/ladybird
+# RENDER=/dev/dri/renderD128 gives the engine a real graphics card, but never a screen. Only the
+# lead does that: board .
+WITH_CARD = $(if $(RENDER),--dev-bind $(RENDER) $(RENDER))
 window: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 	mkdir -p build/window
-	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/window) /output /usr/bin/timeout -k 3 100 /suite/tests/window/live
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) $(WITH_CARD) --bind $(abspath build/window) /output /usr/bin/timeout -k 3 100 /suite/tests/window/live
+# What happens when a page, the engine and the browser itself are killed. Pictures are in build/crash.
+window-crash: $(BUILD)/tests/window/crash $(BUILD)/lopix-web
+	mkdir -p build/crash
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/crash) /output /usr/bin/timeout -k 3 100 /suite/tests/window/crash
 # A website in the window by hand, with network: make site-window ADDRESS=https://ladybird.org/ NETWORK=--share-net
 site-window: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 	mkdir -p build/window

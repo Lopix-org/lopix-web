@@ -1,0 +1,18 @@
+// Tests write profiles and start the engine. Outside the sandbox that would be the person's own
+// home, so such a test calls `only` before anything else and ends there.
+import std.env
+import std.io
+import std.mem
+import std.os
+
+fn set_to(name: *const u8, want: *const u8) -> bool {
+    var b: [256]u8
+    let n = env_get(name,b[..])
+    return n == str_len(want) && mem_cmp_bytes(&b[0],want,n) == 0
+}
+// The values are those of ISOLATE in the Makefile. A folder for data of its own would lead out again.
+fn only() {
+    if set_to("LOPIX_ISOLATED","1") && set_to("HOME","/tmp/home") && set_to("XDG_CONFIG_HOME","/tmp/home") && !env_has("XDG_DATA_HOME") { return }
+    io_eprintln("This test writes files and runs only in the sandbox of the Makefile: make -f quick.mk quick ONLY=NAME")
+    os_exit(3)
+}

@@ -1,0 +1,107 @@
+// Real processes are killed: a page, the engine twice, the browser twice. After each of them the
+// browser must work again, which a link in the page proves. make window-crash
+import std.io
+import std.os
+import std.process
+import std.testing
+import sandbox
+import window.desk as desk
+
+const PAGE_X = 269
+const PAGE_Y = 78
+const WIDE = 1660
+const BAR = 60
+var id: u32
+var left: i64
+var top: i64
+var bad: bool
+
+fn check(ok: bool, what: *const u8) -> bool {
+    if bad { return false }
+    test_expect(ok,what)
+    if !ok { bad = true; desk.shot("fault") }
+    return ok
+}
+fn title(want: *const u8, what: *const u8) { if !bad { check(desk.titled(id,want),what) } }
+fn start(address: *const u8) -> *Process {
+    let args = ["/suite/lopix-web",address]
+    var n = 2
+    if address == null { n = 1 }
+    let p = proc_spawn(args[..n],null)
+    if p != null { id = desk.window(1) }
+    if !check(p != null && id != 0 && desk.active(id),"a window with the keyboard") { return p }
+    check(desk.place(id,130,74,WIDE,918),"its place")
+    desk.origin(id,&left,&top)
+    return p
+}
+fn kill(name: *const u8) { if !bad { check(desk.crash(name) > 0,name); os_sleep_ms(400) } }
+// The link of the page works only when page, engine and window all do. `down`: a bar is above it.
+fn alive(down: i64, what: *const u8) {
+    if bad { return }
+    os_sleep_ms(1200)
+    desk.click(left+PAGE_X+60,top+PAGE_Y+down+360,1)
+    title("Second page",what)
+}
+fn button() { if !bad { desk.click(left+WIDE-70,top+PAGE_Y+26,1) } }
+
+fn main() -> i64 {
+    sandbox.only()
+    if !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
+    var p = start("/pages/window.html")
+    title("Window test","a page")
+    os_sleep_ms(500)
+    kill("ladybird-render")
+    desk.shot("page")
+    desk.with(desk.CTRL,'r')
+    alive(0,"a page that crashed loads again")
+    desk.shot("page-again")
+    desk.with(desk.ALT,0xff51)
+    title("Window test","back")
+    os_sleep_ms(500)
+    kill("ladybird-hub")
+    desk.shot("engine")
+    button()
+    alive(0,"the engine starts again")
+    desk.with(desk.ALT,0xff51)
+    title("Window test","with the history of the tab")
+    kill("ladybird-hub")
+    desk.shot("engine-twice")
+    button()
+    title("New tab","after two ends within a minute nothing loads")
+    os_sleep_ms(500)
+    desk.shot("without-pages")
+    desk.with(desk.CTRL,0xff09)
+    alive(0,"until the tab is chosen")
+    // The session is written a few seconds after a change.
+    if !bad { os_sleep_ms(4000) }
+    kill("lopix-web")
+    check(desk.window(0) == 0,"the browser is gone")
+    if p != null { proc_close(p) }
+    p = start(null)
+    title("Second page","its tab is back")
+    os_sleep_ms(1200)
+    desk.shot("restored")
+    desk.with(desk.ALT,0xff51)
+    title("Window test","and still knows its history")
+    alive(BAR,"and works")
+    kill("lopix-web")
+    check(desk.window(0) == 0,"the browser is gone again")
+    if p != null { proc_close(p) }
+    p = start(null)
+    os_sleep_ms(1000)
+    desk.shot("restored-twice")
+    desk.with(desk.CTRL,'1')
+    title("Second page","after two crashes a tab loads when it is chosen")
+    os_sleep_ms(500)
+    desk.ask_to_close(id)
+    check(desk.ended(p),"it ends as usual")
+    if p != null { proc_close(p) }
+    p = start(null)
+    os_sleep_ms(1000)
+    desk.shot("usual")
+    desk.ask_to_close(id)
+    check(desk.ended(p),"and the next start says nothing")
+    if p != null { proc_close(p) }
+    desk.close()
+    return test_finish()
+}
