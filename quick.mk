@@ -13,7 +13,8 @@ quick: $(QUICK_CHOSEN:%=quick-run/%)
 $(QUICK_TESTS:%=quick-run/%): quick-run/%: $(BUILD)/tests/%
 	@$(ISOLATE) --chdir /tmp/home --ro-bind $(abspath tests) /tests /usr/bin/timeout 30 /suite/tests/$*
 	@echo "PASS $*"
-# The programs that this test starts: the real helper, and one that may ask the test's server.
+# The programs that these tests start: a store that answers from files, the real helper, and one that may ask the test's server.
+quick-run/window/addons: $(BUILD)/tests/store/played
 quick-run/store/fetch: $(BUILD)/fetch/lopix-web-fetch $(BUILD)/tests/store/helper
 # Measure the time needed to load history.
 measure: $(BUILD)/tests/data/measure

@@ -1,12 +1,15 @@
 // The extensions of one engine as it last named them: a copy of the event, because its texts
 // live only during the call. Without a window.
+import std.math
 import std.mem
 import data.room as room
 import engine.events as ev
 
 const MOST = 200
+const KEYS = 40
 
-struct Shelf { room: room.Room, list: []ev.Button }
+// `keys` are the shortcuts as the engine writes them, "Alt+Shift+D".
+struct Shelf { room: room.Room, list: []ev.Button, key_room: room.Room, keys: [][]const u8 }
 
 // False when there was no memory: then none are shown.
 fn learn(s: *Shelf, from: []const ev.Button) -> bool {
@@ -28,8 +31,15 @@ fn learn(s: *Shelf, from: []const ev.Button) -> bool {
     let good = !r.bad
     room.empty(&s.room)
     s.list = s.list[..0]
-    if good { *s = Shelf { room:fresh.room,list:all } } else { room.empty(r) }
+    if good { s.room = fresh.room; s.list = all } else { room.empty(r) }
     return good
+}
+fn learn_keys(s: *Shelf, from: []const []const u8) {
+    room.empty(&s.key_room)
+    let all = room.many[[]const u8](&s.key_room,min_i64(from.len,KEYS))
+    for i in 0..all.len { all[i] = room.copy(&s.key_room,from[i]) }
+    s.keys = all
+    if s.key_room.bad { room.empty(&s.key_room); s.keys = all[..0] }
 }
 fn face(r: *room.Room, f: *ev.Face) {
     f.title = room.copy(r,f.title)
@@ -38,7 +48,7 @@ fn face(r: *room.Room, f: *ev.Face) {
     if f.icon.pixels == null || f.icon.width < 1 || f.icon.height < 1 || bytes > 1048576 { f.icon = ev.Image {}; return }
     f.icon.pixels = room.copy(r,(f.icon.pixels as *const u8)[..bytes]).ptr as *const u32
 }
-fn empty(s: *Shelf) { room.empty(&s.room); s.list = s.list[..0] }
+fn empty(s: *Shelf) { room.empty(&s.room); room.empty(&s.key_room); s.list = s.list[..0]; s.keys = s.keys[..0] }
 fn find(s: *const Shelf, extension: []const u8) -> *ev.Button {
     for &b in s.list { if room.same(b.extension,extension) && extension.len > 0 { return b } }
     return null

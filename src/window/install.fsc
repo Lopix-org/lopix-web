@@ -93,7 +93,9 @@ fn on_screen(f: *browser.Frame) -> *Asked {
 fn press(f: *browser.Frame, id: i64) {
     let b = f.of
     let o = on_screen(f)
-    if o == null || kit.now()-o.since < GUARD_MS { return }
+    if o == null { return }
+    // A press on Add that came too early must not leave the keyboard there.
+    if kit.now()-o.since < GUARD_MS { kit.focus(f.w,addons.Id.No as i64); return }
     match id {
         addons.Id.Yes => { answered(b,o.request,true) }
         addons.Id.No => { answered(b,o.request,false) }
@@ -150,7 +152,7 @@ fn says(f: *browser.Frame, o: *const Asked) -> Says {
     return s
 }
 fn icon_of(head: []const u8) -> icons.Icon {
-    if room.same(head,"Websites"[..]) { return icons.Icon.Browser }
+    if room.same(head,"Websites"[..]) { return icons.Icon.Eye }
     if room.same(head,"Browser and data"[..]) { return icons.Icon.Save }
     if room.same(head,"Other"[..]) { return icons.Icon.Info }
     return icons.Icon.Warning
@@ -181,10 +183,10 @@ fn place(f: *browser.Frame) {
     let q = &o.q
     let wide = min_i64(WIDE,w.area.w-16)
     let inner = wide-2*PAD
-    let text_high = layouts.measure(w,s.text,TypeRole.Body,inner-56).h
+    let text_high = layouts.measure(w,s.text,TypeRole.Body,inner).h
     var list: i64
     for &i in q.items { if i.head && icon_of(i.text) != icons.Icon.Warning { continue }; list += row_high(w,i,inner) }
-    let around = PAD+max_i64(48,24+4+text_high)+16+20+BUTTON+PAD-4
+    let around = PAD+40+10+text_high+14+20+BUTTON+PAD-4
     let list_high = min_i64(list,max_i64(ROW,w.area.h-16-around))
     var high = around
     if list > 0 { high += list_high } else { high -= 16 }
@@ -195,13 +197,13 @@ fn place(f: *browser.Frame) {
     let x = box.x+PAD
     var y = box.y+PAD
     addons.picture(f,box_in(w,box,PAD,y,40,40),item_id(f,o),layouts.Tone.Face)
-    let head = box_in(w,box,PAD+56,y-2,inner-56,24)
+    let head = box_in(w,box,PAD+54,y+8,inner-54,24)
     layouts.mark(w,head,layouts.Mark { name:s.title,style:TypeRole.Module,tone:layouts.Tone.Face })
     layouts.speak(w,addons.Id.Words as i64,1,at.NativeRole.Heading,s.title,head)
-    let body = box_in(w,box,PAD+56,y+26,inner-56,text_high)
+    let body = box_in(w,box,PAD,y+50,inner,text_high)
     layouts.mark(w,body,layouts.Mark { name:s.text,style:TypeRole.Body,ink:layouts.Ink.Sub,tone:layouts.Tone.Face,wrap:true })
     layouts.speak(w,addons.Id.Words as i64,2,at.NativeRole.Label,s.text,body)
-    y += max_i64(48,28+text_high)+16
+    y += 40+10+text_high+14
     if list > 0 {
         let frame_box = Box { x:x,y:y,w:inner,h:list_high }
         kit.drawing(w,frame_box,draw_frame,null)

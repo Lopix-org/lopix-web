@@ -36,12 +36,15 @@ import core.edit as edit
 import core.text as words
 import lopix.ui.layout
 
-// Every control of the extensions. A name before Picture, which counts on.
+// Every control of the extensions.
 enum Id { First = 3000, Fetch, Tick, Button, Puzzle, List, ListPanel, Pin, RowMenu, MenuLine, Options, ToPin, Look, Manage, ToStore,
     PopupPanel, Popup, OfPage,
     InstallPanel, InstallScroll, Yes, No, Remove, Words,
     Search, Chip, Scroll, Card, Add, More, Back, AddThis, Site, Retry, File, FileButton, UpdateAll, Updates, Empty,
-    Picture = 4000 }
+    // The page has the same buttons as the list, which may hang over it.
+    PagePin, PageMenu, PageLook, PageManage,
+    // Key counts on for the shortcuts of extensions, and Picture for pictures and cards.
+    Key = 3900, Picture = 4000 }
 
 // What a request to the helper is for.
 enum Want { Details, Check, Package, Page, Entry, Picture }
@@ -52,7 +55,7 @@ const PICTURE_LIMIT = 1048576
 const COUNT = 5000
 const MOST_WAITING = 8
 const PUZZLE = icons.Icon.Puzzle
-const PIN = icons.Icon.Pinned
+const PIN = icons.Icon.Pin
 
 struct Addons {
     of: *browser.Browser,
@@ -395,18 +398,21 @@ fn press(f: *browser.Frame, a: *const kit.Action) {
         Id.Button => { buttons.click(f,a.row) }
         Id.List => { buttons.click(f,a.row) }
         Id.Puzzle => { buttons.open_list(f) }
-        Id.Pin,Id.ToPin => { buttons.pin(f,a.row) }
-        Id.RowMenu => { buttons.open_menu(f,a.row) }
+        Id.Pin,Id.ToPin,Id.PagePin => { buttons.pin(f,a.row) }
+        Id.RowMenu,Id.PageMenu => { buttons.open_menu(f,a.row) }
         Id.MenuLine => { buttons.choose_line(f,a.row) }
         Id.Options => { buttons.options(f,a.row) }
-        Id.Look => { buttons.look(f,a.row) }
-        Id.Manage => { kit.close_panel(f.w); if a.row == 1 { page_store.show(f,page_store.Chip.Installed) } else { manage(f) } }
+        Id.Look,Id.PageLook => { buttons.look(f,a.row) }
+        Id.Manage,Id.PageManage => { kit.close_panel(f.w); if a.row == 1 { page_store.show(f,page_store.Chip.Installed) } else { manage(f) } }
         Id.ToStore => { kit.close_panel(f.w); page_store.show(f,page_store.Chip.Recommended) }
         Id.OfPage => { add(f.of,of_page(f)) }
         Id.Yes,Id.No,Id.Remove => { install.press(f,a.id) }
         Id.FileButton => { let ask = kit.FileAsk { title:"Install an extension from a file" }; let _ = kit.open_file(f.w,Id.File as i64,&ask) }
         Id.Updates,Id.UpdateAll,Id.Site => { page_installed.press(f,a.id,a.row) }
-        _ => { page_store.press(f,a.id,a.row) }
+        _ => {
+            if a.id >= Id.Key as i64 && a.id < Id.Picture as i64 { buttons.shortcut(f,a.id-Id.Key as i64); return }
+            page_store.press(f,a.id,a.row)
+        }
     }
 }
 // The engine's own page: only there an extension is switched off, removed or allowed in private
@@ -427,5 +433,5 @@ fn leave_frame(f: *browser.Frame) {
 fn picture(f: *browser.Frame, box: Box, id: []const u8, tone: layouts.Tone) {
     let known = shelf.find(&f.of.addons.shelves[0],id)
     if known != null && known.face.icon.pixels != null { buttons.picture(f.w,known,box); return }
-    page_store.show_image(f.w,box,page_store.image_of(f,id))
+    page_store.picture(f.w,box,page_store.image_of(f,id))
 }

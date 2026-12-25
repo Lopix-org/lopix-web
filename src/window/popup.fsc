@@ -13,7 +13,7 @@ import extensions.shelf as shelf
 import lopix.access.bridge as at
 import lopix.app.kit as kit
 import lopix.app.panels as panels
-import lopix.draw.canvas
+import lopix.draw.canvas as canvas
 import lopix.theme.index
 import lopix.ui.layout
 import lopix.ui.paint
@@ -193,7 +193,12 @@ fn place(f: *browser.Frame) {
 }
 fn draw(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
     let p = v.data as *const Popup
-    fill(c,v.box,0,v.theme.face)
+    // The panel has round corners, and the page knows nothing of them.
+    cairo_save(c.cr)
+    box_path(c,v.box,v.theme.popup_radius-1)
+    cairo_clip(c.cr)
+    defer canvas.restore(c)
+    canvas.fill(c,v.box,0,v.theme.face)
     if p.dots != null { paint_dots(c,Dots { dots:p.dots,wide:p.dots_wide,high:p.dots_high },v.box,1.0) }
 }
 fn hear(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
