@@ -1,0 +1,88 @@
+// The order of questions, pages that ask too often, and the moment before a yes counts.
+import std.testing
+import data.room as room
+import engine.events as ev
+import window.waiting as waiting
+
+var w: waiting.Waiting
+var number: u64
+fn ask(what: ev.Ask, view: u64, site: *const u8, now: i64) -> waiting.Verdict {
+    number += 1
+    var n: i64
+    while site[n] != 0 { n += 1 }
+    let q = ev.Question { number:number,view:view,ask:what,site:site[..n],text:"Hello"[..] }
+    return waiting.take(&w,0,&q,now)
+}
+fn end(view: u64) { let o = waiting.front(&w,0,view); if o != null { waiting.drop(&w,0,o.number) } }
+const A = "https://a.example"
+
+fn order() {
+    test_expect(ask(ev.Ask.Camera,1,A,1000) == waiting.Verdict.Wait,"a question waits")
+    ask(ev.Ask.Notifications,1,A,1000)
+    ask(ev.Ask.Microphone,1,A,1000)
+    ask(ev.Ask.Place,2,A,1000)
+    let o = waiting.front(&w,0,1)
+    test_expect(o != null && o.ask == ev.Ask.Camera && room.same(o.site,A[..17]),"the first one of the page is shown")
+    let two = waiting.partner(&w,o)
+    test_expect(two != null && two.ask == ev.Ask.Microphone,"camera and microphone are asked together")
+    test_expect(waiting.front(&w,0,2).ask == ev.Ask.Place && waiting.front(&w,1,1) == null,"other pages and engines have their own")
+    waiting.drop(&w,0,two.number)
+    end(1)
+    test_expect(waiting.front(&w,0,1).ask == ev.Ask.Notifications,"then the next one")
+    ask(ev.Ask.Camera,3,A,1000)
+    ask(ev.Ask.Microphone,3,"https://b.example",1000)
+    test_expect(waiting.partner(&w,waiting.front(&w,0,3)) == null,"never for two websites at once")
+    waiting.drop_seat(&w,0)
+    test_expect(w.count == 0 && w.first == null,"an engine that ends takes its questions along")
+}
+fn guard() {
+    ask(ev.Ask.Camera,1,A,1000)
+    ask(ev.Ask.Camera,2,A,1000)
+    let o = waiting.front(&w,0,1)
+    test_expect(!waiting.ready(o,99999),"what nobody sees cannot be allowed")
+    waiting.show(o,2000)
+    test_expect(!waiting.ready(o,2499) && waiting.ready(o,2500),"a yes counts after half a second")
+    waiting.show(o,3000)
+    test_expect(waiting.ready(o,3001),"every further picture of it does not count as new")
+    waiting.hide(o)
+    waiting.show(o,4000)
+    test_expect(!waiting.ready(o,4100),"and again after half a second when it comes back")
+    waiting.empty(&w)
+}
+fn flood() {
+    for i in 0..2 { ask(ev.Ask.Alert,1,A,5000+i); test_expect(!waiting.front(&w,0,1).loud,"two messages are nothing special"); end(1) }
+    ask(ev.Ask.Confirm,1,A,5010)
+    let o = waiting.front(&w,0,1)
+    test_expect(o.loud,"after the third the page can be told to be quiet")
+    waiting.quiet(&w,o)
+    end(1)
+    test_expect(ask(ev.Ask.Alert,1,A,5020) == waiting.Verdict.Yes && ask(ev.Ask.Confirm,1,A,5020) == waiting.Verdict.No,"then it gets its answers and nobody sees them")
+    test_expect(ask(ev.Ask.Text,1,A,900000) == waiting.Verdict.No,"also much later, and after loading itself again")
+    test_expect(ask(ev.Ask.Camera,1,A,900000) == waiting.Verdict.Wait,"what only a click can cause is still asked")
+    test_expect(ask(ev.Ask.Leave,1,A,900000) == waiting.Verdict.Wait,"and leaving still asks")
+    end(1); end(1)
+    // Other pages cannot push the quiet one out of the table.
+    for i in 0..200 { ask(ev.Ask.Alert,100+i as u64,A,900000); end(100+i as u64) }
+    test_expect(ask(ev.Ask.Alert,1,A,900001) == waiting.Verdict.Yes,"many other pages do not help it")
+    test_expect(ask(ev.Ask.Alert,1,"https://b.example",900002) == waiting.Verdict.Wait,"another website in the tab begins anew")
+    end(1)
+    let same_page = waiting.Open { view:1 }
+    waiting.quiet(&w,&same_page)
+    waiting.forgive(&w,0,1)
+    test_expect(ask(ev.Ask.Alert,1,"https://b.example",900003) == waiting.Verdict.Wait,"and so does a page that a person loads")
+    end(1)
+    for i in 0..waiting.MOST { ask(ev.Ask.Camera,1,A,1) }
+    test_expect(ask(ev.Ask.Camera,1,A,1) == waiting.Verdict.No,"too many open questions are a no")
+    waiting.empty(&w)
+}
+fn lists() {
+    let items = [ev.Item { id:7,text:"One"[..] },ev.Item { id:8,text:"Two"[..] }]
+    var q = ev.Question { number:9000,view:1,ask:ev.Ask.Choice,items:items[..1] }
+    waiting.take(&w,0,&q,1)
+    q.again = true
+    q.items = items[..]
+    waiting.take(&w,0,&q,1)
+    test_expect(w.count == 1 && w.first.items.len == 2 && w.first.items[1].id == 8,"a list that changes stays the same question")
+    waiting.empty(&w)
+}
+fn main() -> i64 { order(); guard(); flood(); lists(); return test_finish() }

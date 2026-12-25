@@ -1,0 +1,47 @@
+// Names of files that come from a server or a page: only a name, never a place, and nothing that
+// hides what it is.
+import std.mem
+import data.letters as letters
+import data.room as room
+
+// A name may have 255 bytes, and the engine adds something of its own while it writes.
+const MOST = 200
+
+// The last part of `text`, made harmless. Never empty, and it never begins with a dot.
+fn clean(out: *room.Bytes, text: []const u8) {
+    var from: i64
+    for i in 0..text.len { if text[i] == '/' || text[i] == '\\' { from = i+1 } }
+    var line: room.Bytes
+    defer room.drop(&line)
+    letters.clean(&line,text[from..],4096)
+    let all = room.all(&line)
+    var first: i64
+    while first < all.len && (all[first] == '.' || all[first] == ' ') { first += 1 }
+    var end = all.len
+    while end > first && (all[end-1] == '.' || all[end-1] == ' ') { end -= 1 }
+    if first == end || line.bad { room.add(out,"Download"[..]); return }
+    let name = all[first..end]
+    // The ending says what it is, so a long name is cut before it.
+    var tail = ending(name)
+    if tail.len > 32 { tail = ""[..] }
+    var head = name.len-tail.len
+    if name.len > MOST { head = MOST-tail.len; while head > 0 && (name[head]&0xc0) == 0x80 { head -= 1 } }
+    for c in name[..head] { room.add_byte(out,safe(c)) }
+    for c in tail { room.add_byte(out,safe(c)) }
+}
+// Signs that other systems and programs of the command line read as something else.
+fn safe(c: u8) -> u8 {
+    match c {
+        ':','*','?','"','<','>','|','$','`' => { return '_' }
+        _ => { return c }
+    }
+}
+// With its dot, or nothing.
+fn ending(name: []const u8) -> []const u8 {
+    for i in 1..name.len rev { if name[i] == '.' { return name[i..] }; if name[i] == '/' { break } }
+    return ""[..]
+}
+fn last(path: []const u8) -> []const u8 {
+    for i in 0..path.len rev { if path[i] == '/' { return path[i+1..] } }
+    return path
+}

@@ -94,6 +94,22 @@ fn first() {
     check(desk.window(0) == 0 && desk.ended(p),"it ends")
     proc_close(p)
 }
+// Is the button beside the puzzle there?
+fn has_button() -> bool { return desk.dot(left+1527,top+23) != desk.dot(left+1508,top+23) }
+// "Remove" of the engine's page asks with confirm().
+fn remove() {
+    if bad { return }
+    desk.with(desk.CTRL,'t'); go("about:extensions"); wait(1200)
+    check(has_button(),"the button of the other is there")
+    at(1282,302,1); wait(800); shot("remove")
+    desk.key(desk.ESCAPE); wait(600)
+    check(has_button(),"Escape keeps it")
+    at(1282,302,1); wait(800); desk.key(desk.ENTER)
+    let from = browser.now()
+    while has_button() && browser.now()-from < 5000 { os_sleep_ms(10) }
+    check(!has_button(),"OK removes it, and its button goes")
+    wait(300); shot("removed")
+}
 fn again() {
     if bad { return }
     let p = start()
@@ -102,8 +118,7 @@ fn again() {
     title("dark covered","both are there after the next start")
     desk.with(desk.CTRL,'t'); go("about:store"); wait(900)
     at(1182,234,1); wait(500); shot("installed")
-    // Only the engine's own page can switch one off, and the window has to follow. Its "Remove"
-    // asks with confirm(), which needs the questions of websites ().
+    // Only the engine's own page can switch one off, and the window has to follow.
     desk.with(desk.CTRL,'t'); go("about:extensions"); wait(1200)
     at(1166,174,1); wait(800); shot("off")
     desk.with(desk.CTRL,'t'); go(PAGE)
@@ -111,6 +126,7 @@ fn again() {
     at(1562,22,1); wait(400); shot("list-after")
     desk.key(desk.ESCAPE); wait(200)
     go("about:store"); wait(900); at(1182,234,1); wait(500); shot("installed-after")
+    remove()
     desk.ask_to_close(id)
     check(desk.ended(p),"it ends again")
     proc_close(p)

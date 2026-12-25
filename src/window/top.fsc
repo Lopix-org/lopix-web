@@ -34,12 +34,14 @@ import window.addons as addons
 import window.browser as browser
 import window.buttons as buttons
 import window.commands as own_commands
+import window.downloads as downloads
 import window.frame as frame
 import window.icons as pictures
 import window.join as join
 import window.own_pages as own_pages
 import window.page_new as page_new
 import window.suggestions as suggestions
+import window.site as site
 import window.trouble as trouble
 import lopix.ui.state
 
@@ -85,12 +87,18 @@ fn place(f: *browser.Frame, t: *const model.Tab, box: Box) {
     else { button(f,&bar,frame.id_of(commands.Do.Reload),"Reload",icons.Icon.Restart,none) }
     kit.cut_start(w,&bar,8)
     end_button(f,&bar,frame.Id.More as i64,"More",icons.Icon.Dots,null)
-    end_button(f,&bar,frame.Id.Downloads as i64,"Downloads",icons.Icon.Download,"Downloads come later")
+    let loads_at = kit.cut_end(w,&bar,BUTTON)
+    kit.cut_end(w,&bar,2)
+    let button_at = Box { x:loads_at.x,y:loads_at.y+1,w:BUTTON,h:BUTTON }
+    kit.place_button(w,kit.key(frame.Id.Downloads as i64,1),button_at,PushButton { name:"Downloads",icon:icons.Icon.Download as i64,plain:true,symbol:true,on:kit.panel_open(w,frame.Id.LoadsPanel as i64) },null)
+    downloads.ring(f,button_at)
     extensions(f,&bar)
     kit.cut_end(w,&bar,8)
     let b = Box { x:bar.x,y:bar.y+1,w:bar.w,h:BUTTON }
     // Another tab came, also by itself: its address and not what was typed for the old one.
-    if f.editing && (t == null || f.edited != t.node.id) { frame.stop_editing(f); suggestions.stop(f) }
+    var here = 0u64
+    if t != null { here = t.node.id }
+    if f.editing && f.edited != here { frame.stop_editing(f); suggestions.stop(f) }
     if f.editing && f.entered && kit.focused(w) != frame.Id.Address { frame.stop_editing(f); suggestions.stop(f) }
     if kit.focused(w) != 0 && kit.focused(w) != frame.Id.Address { f.left = false }
     if f.editing {
@@ -155,6 +163,7 @@ fn at_rest(f: *browser.Frame, t: *const model.Tab, b: Box) {
     let a = kit.Area { name:"Address",draw:draw_rest,input:enter,keys:kit.Keys.Some,role:at.NativeRole.Entry,value:value,data:d as *void }
     kit.area(w,frame.Id.Address as i64,b,&a)
     if t == null || t.face.address.len == 0 || own != own_pages.Kind.None || t.face.crashed || trouble.down(f) { return }
+    site.lock(f,b,d.icon,d.bad)
     // Later than the area, so it is above it.
     let known = bookmarks.has(&f.of.bookmarks,words.read(&t.face.address)) != null
     var name = "Add a bookmark (Ctrl+D)"

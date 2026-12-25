@@ -23,13 +23,18 @@ import lopix.app.tab_list
 import lopix.ui.fields
 import window.addons as addons
 import window.asks as asks
+import window.downloads as downloads
 import window.icons as pictures
+import window.waiting as waiting
 import window.join as join
 import window.keep as keep
 import window.frame as frame
+import window.loads as loads
+import window.menus as menus
 import window.own_pages as own_pages
 import window.page as page
 import window.page_bookmarks as page_bookmarks
+import window.page_downloads as page_downloads
 import window.page_history as page_history
 import window.page_new as page_new
 import window.page_settings as page_settings
@@ -39,6 +44,7 @@ import window.side as side
 import window.suggestions as suggestions
 import window.top as top
 import window.trouble as trouble
+import window.wishes as wishes
 import window.worker as worker
 import lopix.draw.canvas
 
@@ -63,7 +69,9 @@ struct Page {
     refused: bool,
     about: ev.Page,
     // It has shown something, so there is a picture to switch to.
-    painted: bool, fine_until: i64, stage: stages.Stage, frame: *Frame,
+    painted: bool, fine_until: i64,
+    // A person has clicked or typed in it. When it was asked whether it may close, else 0.
+    touched: bool, closing: i64, stage: stages.Stage, frame: *Frame,
 }
 enum Panel { None, NewSpace, RenameSpace, RenameFolder, NewFolder }
 struct Frame {
@@ -76,7 +84,7 @@ struct Frame {
     // The page: the one on the screen, which may be the one before for a moment.
     placed: *Page, wait_until: i64,
     // The page of ours that has the place of a website, and the control of it that comes first.
-    own: own_pages.Kind, own_first: i64, history: page_history.State, marks: page_bookmarks.State, blank_tab: u64, new_offset: i64, new_about: i64, set: page_settings.State, set_high: i64,
+    own: own_pages.Kind, own_first: i64, history: page_history.State, marks: page_bookmarks.State, loaded: page_downloads.State, blank_tab: u64, new_offset: i64, new_about: i64, set: page_settings.State, set_high: i64,
     // The page Extensions, how many buttons of extensions there is room for, and where the page lies.
     store: *page_store.Store, buttons: i64, list_offset: i64, page_view: Box,
     page_box: Box, percent: i64, link: room.Bytes,
@@ -88,6 +96,7 @@ struct Frame {
     back: bool,
     // The step that the message on the screen can undo.
     undo: u64,
+    asks: asks.Shown, extras: menus.Extras,
 }
 struct Browser {
     m: model.Model, app: *kit.App,
@@ -97,10 +106,10 @@ struct Browser {
     // How far join and the windows have read the changes of core.
     join_at: u64, frame_at: u64,
     // Folders, each ending in zero.
-    data: [PATH]u8, config: [PATH]u8, engine: [PATH]u8, home: [PATH]u8,
+    data: [PATH]u8, config: [PATH]u8, engine: [PATH]u8, home: [PATH]u8, downloads: [PATH]u8,
     settings: settings.Settings, bookmarks: bookmarks.Bookmarks, icons: pictures.Icons, worker: worker.Worker,
-    keep: keep.Keep, asks: asks.Asks, mark: own_pages.Mark, history_asked: i64, fresh: page_new.State,
-    addons: addons.Addons, popup: popup.Popup, fetch: [PATH]u8,
+    keep: keep.Keep, asks: asks.Asks, loads: loads.Loads, mark: own_pages.Mark, history_asked: i64, fresh: page_new.State,
+    addons: addons.Addons, popup: popup.Popup, wishes: wishes.Wishes, fetch: [PATH]u8,
     // `opened`: the first window is on the screen. `armed`: the timer for the engines runs.
     // `read`: the files are open. A start that another copy took over never gets there.
     read: bool, opened: bool, armed: bool, ending: bool,
@@ -179,6 +188,8 @@ fn drop_frame(b: *Browser, f: *Frame) {
     own_pages.leave(f)
     addons.leave_frame(f)
     suggestions.stop(f)
+    asks.leave(&f.asks)
+    menus.forget(&f.extras)
     room.drop(&f.typed); room.drop(&f.shown); room.drop(&f.link); room.drop(&f.hover)
     var to: i64
     for i in 0..b.frame_count { if b.frames[i] != f { b.frames[to] = b.frames[i]; to += 1 } }
@@ -262,8 +273,11 @@ fn settle(b: *Browser) {
         if b.report { report(b) }
         refresh(b)
     }
+    wishes.answer(b)
     // Also when core has no news: after a start the tab was there before the window.
     for f in b.frames[..b.frame_count] { own_pages.follow(f) }
+    for f in b.frames[..b.frame_count] { asks.follow(f) }
+    asks.next_file(b)
     wake(b)
 }
 // The engines get what was written for them at the end of this round of the window.
@@ -339,6 +353,7 @@ fn report(b: *Browser) {
 // Folders, settings and the session of the last time. Draws nothing and starts no engine.
 fn open(b: *Browser) -> bool {
     if !keep.open(b) { b.keep.off = true; return false }
+    downloads.find_folder(b)
     b.read = true
     addons.open(b)
     b.join_at = b.m.change_count
@@ -384,6 +399,8 @@ fn stop(b: *Browser) {
         pictures.close(&b.icons)
         saved.stop(&b.m)
     }
+    waiting.empty(&b.asks.waiting)
+    loads.empty(&b.loads)
     while b.frame_count > 0 { drop_frame(b,b.frames[0]) }
 }
 // The last window closes. Everything stays in the session, nothing is closed in core.

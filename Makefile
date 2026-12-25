@@ -27,7 +27,7 @@ ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind 
 	--ro-bind $(abspath $(BUILD)) /suite
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension tried two store-try lopix-web run window window-crash window-extensions window-look look-pages window-pages site-window
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension tried two store-try lopix-web run window window-crash window-ask window-extensions window-look look-pages window-pages site-window
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
@@ -164,7 +164,7 @@ run: $(BUILD)/lopix-web $(ENGINE)/ENGINE
 	$(if $(filter no,$(CARD)),$(WITHOUT_CARD)) env DISPLAY='$(DISPLAY)' XAUTHORITY='$(XAUTHORITY)' DBUS_SESSION_BUS_ADDRESS='$(DBUS_SESSION_BUS_ADDRESS)' \
 		LOPIX_WEB_ENGINE='$(ENGINE)' $< $(OPEN)
 # Pictures of the window without a display and without pages, to compare with design/screens.
-DRAWN = window addons
+DRAWN = window addons panels
 window-look: $(DRAWN:%=$(BUILD)/tests/window/%) $(BUILD)/tests/store/played
 	rm -rf build/look
 	for way in '100 dark' '100 light' '200 dark'; do set -- $$way; mkdir -p build/look/$$1-$$2; \
@@ -195,6 +195,10 @@ window-extensions: $(BUILD)/tests/engine/extended $(BUILD)/tests/store/played $(
 window-crash: $(BUILD)/tests/window/crash $(BUILD)/lopix-web
 	mkdir -p build/crash
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/crash) /output /usr/bin/timeout -k 3 100 /suite/tests/window/crash
+# Questions of websites, menus, finding and downloads, with a small web server. Pictures are in build/ask.
+window-ask: $(BUILD)/tests/window/ask $(BUILD)/lopix-web
+	mkdir -p build/ask
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/ask) /output /usr/bin/timeout -k 3 60 /suite/tests/window/ask
 # Only our own pages and a website that wants to open them: make window-pages
 window-pages: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 	mkdir -p build/window

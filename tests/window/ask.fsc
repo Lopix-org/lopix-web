@@ -1,0 +1,151 @@
+// What a website asks, with the real engine: messages, permissions, lists, logins, links for
+// other programs, unsaved text, and downloads. Titles say what the page heard. make window-ask
+import std.fs
+import std.io
+import std.mem
+import std.os
+import std.process
+import std.testing
+import engine.client as client
+import sandbox
+import window.desk as desk
+
+const PLAY = "http://127.0.0.1:8080/play.html"
+const PAGE_X = 269
+const PAGE_Y = 78
+// A yes counts only after half a second.
+const GUARD = 700
+var id: u32
+var left: i64
+var top: i64
+var bad: bool
+
+fn check(ok: bool, what: *const u8) -> bool {
+    if bad { return false }
+    test_expect(ok,what)
+    // Everything after a fault would only wait.
+    if !ok { bad = true; desk.shot("fault"); desk.close(); os_exit(test_finish()) }
+    return ok
+}
+fn title(want: *const u8, what: *const u8) { if !bad { check(desk.titled(id,want),what) } }
+fn there(path: *const u8) -> bool {
+    for i in 0..600 { if fs_exists(path) { return true }; os_sleep_ms(10) }
+    return false
+}
+fn put(path: *const u8, text: *const u8) {
+    let f = os_open(path,OS_O_WRONLY|OS_O_CREAT|OS_O_TRUNC,0x180)
+    if f < 0 { return }
+    let _ = io_write_all(f,text,str_len(text))
+    os_close(f)
+}
+fn start(address: *const u8) -> *Process {
+    let args = ["/suite/lopix-web",address]
+    var n = 2
+    if address == null { n = 1 }
+    let p = proc_spawn(args[..n],null)
+    if p != null { id = desk.window(1) }
+    if !check(p != null && id != 0 && desk.active(id),"a window with the keyboard") { return p }
+    check(desk.place(id,130,74,1660,918),"its place")
+    os_sleep_ms(100)
+    desk.origin(id,&left,&top)
+    return p
+}
+fn at(x: i64, y: i64, button: u32) { desk.click(left+PAGE_X+x,top+PAGE_Y+y,button) }
+// The things of tests/pages/play.html, counted from 0.
+fn thing(n: i64) { at(60+n%8*110,25+(n>>3)*40,1) }
+// Shows the question before it is answered.
+fn seen(name: *const u8) { os_sleep_ms(GUARD); desk.shot(name) }
+
+fn messages() {
+    thing(0); seen("alert"); desk.key(desk.ENTER)
+    title("alert closed","a message")
+    thing(1); seen("confirm"); desk.key(desk.ENTER)
+    title("confirm true","a yes")
+    thing(1); os_sleep_ms(GUARD); desk.key(desk.ESCAPE)
+    title("confirm false","Escape is a no")
+    thing(2); os_sleep_ms(GUARD); desk.write("bob"); os_sleep_ms(100); desk.shot("prompt"); desk.key(desk.ENTER)
+    title("prompt bob","a text")
+}
+fn wishes() {
+    thing(3); seen("permission")
+    // A click beside it: the question stays, and the page works on.
+    at(600,400,1); os_sleep_ms(300); desk.shot("permission-stays")
+    desk.click(left+414,top+130,1)
+    title("permission granted","a permission")
+    desk.click(left+178,top+24,1); os_sleep_ms(300); desk.shot("site")
+    desk.key(desk.ESCAPE); os_sleep_ms(100)
+    thing(5); seen("select"); desk.key(0xff54); desk.key(desk.ENTER)
+    title("select two","a list")
+    thing(13); seen("call")
+    desk.key(0xff09); desk.key(desk.ENTER)
+    check(there("/tmp/home/called"),"another program got its link")
+}
+fn finding() {
+    at(480,25,3); os_sleep_ms(300); desk.shot("page-menu"); desk.key(desk.ESCAPE); os_sleep_ms(100)
+    desk.with(desk.CTRL,'f'); os_sleep_ms(200); desk.write("needle"); os_sleep_ms(300)
+    desk.key(desk.ENTER); os_sleep_ms(300); desk.shot("find")
+    desk.key(desk.ESCAPE); os_sleep_ms(100)
+}
+fn address(s: *const u8) { desk.with(desk.CTRL,'l'); os_sleep_ms(150); desk.line(s) }
+fn sign_in(name: *const u8) {
+    address("127.0.0.1:8080/secret"); os_sleep_ms(300); seen(name)
+}
+fn downloads() {
+    address("127.0.0.1:8080/slow"); os_sleep_ms(1500)
+    desk.click(left+1597,top+24,1); os_sleep_ms(300); desk.shot("downloads")
+    desk.key(desk.ESCAPE)
+    check(there("/tmp/home/Downloads/ridge map.pdf"),"a file with a clean name")
+    address("127.0.0.1:8080/slow")
+    check(there("/tmp/home/Downloads/ridge map (1).pdf"),"the first one is not written over")
+}
+fn leaving() {
+    at(380,65,1); os_sleep_ms(100); desk.write("draft"); title("text draft","typing")
+    desk.with(desk.CTRL,'w'); seen("leave"); desk.key(desk.ENTER); os_sleep_ms(300)
+    title("text draft","Enter stays")
+    desk.with(desk.CTRL,'w'); os_sleep_ms(GUARD); desk.key(0xff09); desk.key(desk.ENTER)
+    title("","Leave closes the tab")
+    address(PLAY); title("Play","and the window goes on")
+}
+fn end(p: *Process) { desk.ask_to_close(id); if p != null { check(desk.ended(p),"it ends"); proc_close(p) } }
+// The next start still knows the downloads. The other looks are pictures only.
+fn again() {
+    let p = start(PLAY)
+    title("Play","the next start")
+    check(fs_exists("/tmp/home/.local/share/lopix-web/downloads.json"),"our own list of downloads")
+    desk.publish("lopix-theme 1 1\nlight=1\n"); os_sleep_ms(500)
+    desk.click(left+1597,top+24,1); os_sleep_ms(300); desk.shot("downloads-light")
+    // All downloads, the last row of the panel.
+    desk.click(left+1400,top+264,1)
+    title("Downloads","the page with all of them"); os_sleep_ms(300); desk.shot("downloads-page-light")
+    desk.with(desk.CTRL,'w'); title("Play","back to the website"); os_sleep_ms(200)
+    thing(3); seen("permission-light"); desk.click(left+260,top+130,1)
+    title("permission default","not now")
+    desk.publish("lopix-theme 1 1\nlight=1\nscale=200\n"); os_sleep_ms(900)
+    address("127.0.0.1:8080/secret"); os_sleep_ms(300); seen("login-200-light")
+    desk.key(desk.ESCAPE)
+    desk.publish("lopix-theme 1 1\nlight=0\nscale=200\n"); os_sleep_ms(900); desk.shot("login-200")
+    end(p)
+}
+fn main() -> i64 {
+    sandbox.only()
+    let _ = fs_mkdir_p("/tmp/home/.local/share/applications",0x1C0)
+    put("/tmp/home/.local/share/applications/test-call.desktop","[Desktop Entry]\nType=Application\nName=Telephone\nExec=/usr/bin/touch /tmp/home/called %u\nMimeType=x-scheme-handler/tel;\n")
+    put("/tmp/home/mimeapps.list","[Default Applications]\nx-scheme-handler/tel=test-call.desktop\n[Added Associations]\nx-scheme-handler/tel=test-call.desktop\n")
+    if !client.serve() || !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
+    let p = start(PLAY)
+    title("Play","the page")
+    os_sleep_ms(500)
+    messages()
+    wishes()
+    finding()
+    downloads()
+    sign_in("login")
+    desk.write("anna"); desk.key(0xff09); desk.write("pw"); desk.key(desk.ENTER)
+    title("Secret","signed in")
+    address(PLAY); title("Play","the page again"); os_sleep_ms(300)
+    leaving()
+    end(p)
+    again()
+    desk.close()
+    return test_finish()
+}

@@ -1,0 +1,125 @@
+// What extensions want done with tabs and windows, against the played Hub of window.fsc.
+import std.mem
+import std.testing
+import core.edit as edit
+import core.model as model
+import core.text as words
+import data.room as room
+import engine.engine as engine
+import link.link as link
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import protocol.types as t
+import sandbox
+import window.browser as browser
+import window.frame as frame
+import window.window as play
+import wire.wire as wire
+
+// The windows that the Hub knows from the reports, and the answers.
+var known: [8]u64
+var count: i64
+fn heard(name: *const u8, rd: *wire.Reader) -> bool {
+    if str_equal(name,"window_did_report") {
+        let key = wire.get[u64](rd)
+        for k in known[..count] { if k == key { return true } }
+        if count < 8 { known[count] = key; count += 1 }
+        return true
+    }
+    if !str_equal(name,"window_request_done") { return false }
+    play.word("done "); play.num(wire.get[u64](rd))
+    if wire.get_bool(rd) { let _ = wire.get_text(rd); play.word(" no") }
+    if wire.get_bool(rd) {
+        let key = wire.get[u64](rd)
+        var there = false
+        for k in known[..count] { if k == key { there = true } }
+        if there { play.word(" window") } else { play.word(" unknown window") }
+    }
+    play.word("; ")
+    return true
+}
+fn asks(r: t.WindowRequest) {
+    wire.begin(&play.fake.out,play.HUB,play.number_of("window_request"))
+    t.write_WindowRequest(&play.fake.out,&r)
+    let _ = wire.end(&play.fake.out)
+    // A second window without a display is made here and not by the kit, before the browser's round ends.
+    if r.kind == t.WindowRequestKind.OpenWindow {
+        link.flush(&play.fake)
+        while engine.round(play.b.seats[0].e) {}
+        let f = browser.new_frame(play.b,m().windows.last.id)
+        browser.first_tab(f)
+        made = frame.program()
+        made.style = &play.style
+        trial.open(&play.app,&made,f as *void,900,600)
+    }
+    play.pump()
+}
+var made: kit.Program
+fn m() -> *model.Model { return &play.b.m }
+// The tabs by the number that the Hub gave their views.
+var opened: [8]u64
+fn tab(view: u64) -> *model.Tab { return model.tab(m(),opened[view as i64]) }
+// The views of the space in the first window, as an extension counts them.
+fn order(want: *const u8, what: *const u8) {
+    let was = play.log_len
+    let top = &browser.space_of(play.front()).node
+    var x = model.first_tab(top)
+    while x != null {
+        for v in 1..5 { if tab(v as u64) == x { play.num(v as u64) } }
+        x = model.next_tab(x,top)
+    }
+    play.same((&play.log[was] as *const u8)[..play.log_len-was],want,what)
+    play.log_len = was
+}
+fn main() -> i64 {
+    sandbox.only()
+    play.scale = 100
+    play.more = heard
+    let _ = play.open()
+    play.pump()
+    opened[1] = browser.tab_of(play.front()).node.id
+    for i in 2..5 { opened[i] = edit.open_tab(m(),edit.Open { window:play.front().window,address:"https://a.example/"[..] }); browser.settle(play.b); play.pump() }
+    for v in 1..5 { play.state(v as u64,"https://a.example/","A",false,false) }
+    play.pump()
+    play.log_len = 0
+    order("4321","four tabs, the newest on top")
+    let key = play.front().window
+
+    asks(t.WindowRequest { kind:t.WindowRequestKind.ActivateTab,id:1,view_id:wire.some(2u64) })
+    test_expect(browser.tab_of(play.front()) == tab(2),"an extension shows a tab")
+    let _ = play.say("view_activate_tab",3)
+    let _ = wire.end(&play.fake.out)
+    play.pump()
+    test_expect(browser.tab_of(play.front()) == tab(3),"also with tabs.update")
+    asks(t.WindowRequest { kind:t.WindowRequestKind.SetTabPinned,id:2,view_id:wire.some(2u64),pinned:true })
+    order("2431","a pinned tab is the first")
+    var moves = [t.TabMove { view_id:4,window_key:key,index:3 }]
+    asks(t.WindowRequest { kind:t.WindowRequestKind.MoveTabs,id:3,moves:moves[..] })
+    order("2314","a tab goes to the place that it ends up at")
+    moves[0] = t.TabMove { view_id:1,window_key:key,index:0 }
+    asks(t.WindowRequest { kind:t.WindowRequestKind.MoveTabs,id:4,moves:moves[..] })
+    order("2134","but not before the pinned ones")
+    moves[0] = t.TabMove { view_id:1,window_key:999,index:0 }
+    asks(t.WindowRequest { kind:t.WindowRequestKind.MoveTabs,id:5,moves:moves[..] })
+    asks(t.WindowRequest { kind:t.WindowRequestKind.SetTabPinned,id:6,view_id:wire.some(2u64) })
+    play.told("done 1; done 2; done 3; done 4; done 5 no; done 6; ","each has its answer")
+    order("2134","and unpinned it is the first of the others")
+
+    var urls = [t.URL { text:"https://b.example/"[..] },t.URL { text:"https://c.example/"[..] }]
+    asks(t.WindowRequest { kind:t.WindowRequestKind.OpenWindow,id:7,urls:urls[..],focused:wire.some(true) })
+    test_expect(play.b.frame_count == 2,"a new window")
+    let other = browser.window_of(play.b.frames[1])
+    let seen = model.tab(m(),other.panes[0].tab)
+    test_expect(seen != null && room.same(words.read(&seen.face.address),"https://b.example/"[..]),"with the first address in sight")
+    asks(t.WindowRequest { kind:t.WindowRequestKind.OpenWindow,id:8,view_id:wire.some(4u64) })
+    test_expect(play.b.frame_count == 3 && model.window_of(m(),model.space_id(&tab(4).node)).node.id == play.b.frames[2].window,"a tab in a window of its own")
+    asks(t.WindowRequest { kind:t.WindowRequestKind.RemoveWindow,id:9,window_key:other.node.id })
+    test_expect(m().windows.count == 2,"a window closes")
+    asks(t.WindowRequest { kind:t.WindowRequestKind.ChangeWindow,id:10,window_key:key,focused:wire.some(true) })
+    play.pump()
+    let log = (&play.log[0] as *const u8)[..play.log_len]
+    test_expect(room.find(log,"done 7 window; "[..]) >= 0 && room.find(log,"done 8 window; "[..]) >= 0,"the Hub knows a new window before it hears its number")
+    test_expect(room.find(log,"done 9; "[..]) >= 0 && room.find(log,"done 10; "[..]) >= 0,"the others are answered")
+    play.close()
+    return test_finish()
+}

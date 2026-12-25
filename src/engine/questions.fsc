@@ -274,6 +274,7 @@ fn on_choice(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestSelectDr
         return
     }
     var n: i64
+    var typed = false
     for &s in m.items {
         match s.which {
         0 => { list[n] = option(rd,&s.option) }
@@ -282,6 +283,7 @@ fn on_choice(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestSelectDr
             for &o in s.group.items { n += 1; list[n] = option(rd,o) }
         }
         3 => {
+            typed = true
             var label = s.suggestion.label
             if label.len == 0 { label = s.suggestion.value }
             list[n] = ev.Item { id:s.suggestion.id as i64,text:text.tidy(rd.room,label,text.SHORT),chosen:s.suggestion.highlighted }
@@ -291,7 +293,7 @@ fn on_choice(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestSelectDr
         n += 1
     }
     let r = m.select_rect
-    var q = ev.Question { ask:ev.Ask.Choice,items:list,spot:ev.Rect { x:r.x,y:r.y,width:r.width,height:r.height } }
+    var q = ev.Question { ask:ev.Ask.Choice,items:list,typed:typed,spot:ev.Rect { x:r.x,y:r.y,width:r.width,height:r.height } }
     put(e,v,&q,m.request_id)
 }
 fn option(rd: *wire.Reader, o: *const t.SelectItemOption) -> ev.Item {

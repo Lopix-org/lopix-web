@@ -40,6 +40,12 @@ fn heard(name: *const u8, rd: *wire.Reader) -> bool {
     for v in views { if str_equal(v,name) { play.word(name); play.word(" "); play.num(wire.get[u64](rd)); play.word(" "); say(wire.get_text(rd)); return true } }
     if str_equal(name,"view_click_extension_menu_item") { play.word("line "); let _ = wire.get[u64](rd); play.num(wire.get[u64](rd)); play.word("; "); return true }
     if str_equal(name,"answer_extension_install") { play.word("answer "); play.num(wire.get[u64](rd)); if wire.get_bool(rd) { play.word(" yes; ") } else { play.word(" no; ") }; return true }
+    for v in ["view_alert_closed","view_confirm_closed","view_file_picker_closed","view_answer_permission_request"] {
+        if !str_equal(v,name) { continue }
+        play.word(name); play.word(" "); play.num(wire.get[u64](rd))
+        if str_equal(name,"view_confirm_closed") && wire.get_bool(rd) { play.word(" yes") }
+        play.word("; "); return true
+    }
     if str_equal(name,"extension_popup_dismissed") { play.word("dismissed "); play.num(wire.get[u64](rd)); play.word("; "); return true }
     if str_equal(name,"install_extension_from_file") { play.word("offer; "); return true }
     if str_equal(name,"set_extension_pinned") { play.word("pin "); let who = wire.get_text(rd); if wire.get_bool(rd) { play.word("on ") } else { play.word("off ") }; say(who); return true }
@@ -261,6 +267,14 @@ fn small_page() {
     let c = trial.spot(f.w,addons.Id.Popup as i64,1)
     test_expect(c.w <= 800*play.scale/100 && c.h <= 600*play.scale/100 && c.y+c.h <= 918*play.scale/100,"never more than Firefox gives, nor than the window has")
     play.log_len = 0
+    // What it asks has no room there. The engine would wait for ever without an answer.
+    play.say("view_request_alert",90); wire.put_wide(w,"Saved"[..]); end(); play.pump()
+    play.say("view_request_confirm",90); wire.put_wide(w,"Delete all rules?"[..]); end(); play.pump()
+    let files = t.FileFilter {}
+    play.say("view_request_file_picker",90); t.write_FileFilter(w,&files); wire.put(w,0i32); end(); play.pump()
+    play.told("view_alert_closed 90; view_confirm_closed 90; view_file_picker_closed 90; ","what a small page asks is answered with no")
+    test_expect(trial.message(f.w) != null && str_equal(trial.message(f.w),"Quiet Blocker asked something that cannot be shown here"),"and it says whose it was")
+    test_expect(is_open(addons.Id.PopupPanel) && kit.has(f.w,frame.Id.AskYes) == false,"it stays open, and no website seems to ask")
     let _ = trial.key(f.w,play.ESCAPE,0)
     // The kit closes the panel, and our timer sees that a moment later.
     popup.closed(f)

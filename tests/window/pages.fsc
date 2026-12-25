@@ -1,5 +1,6 @@
 // Our own pages in a window without a display. The window and the played Hub are those of
 // window.fsc. With a folder it writes pictures: make window-look
+import std.fs
 import std.math
 import std.mem
 import std.os
@@ -25,8 +26,10 @@ import window.frame as frame
 import window.icons as pictures
 import window.join as join
 import window.lines as lines
+import window.loads as loads
 import window.own_pages as own_pages
 import window.page_bookmarks as page_bookmarks
+import window.page_downloads as page_downloads
 import window.page_history as page_history
 import window.page_new as page_new
 import window.page_settings as page_settings
@@ -121,14 +124,17 @@ fn frame_of_pages() {
     shows(own_pages.Kind.History,"without an engine")
     // And after the next start, where the engine's history of the tab still fits.
     let secret = b.mark
-    own_pages.show(front(),own_pages.Kind.Downloads)
+    own_pages.show(front(),own_pages.Kind.Store)
     browser.settle(b)
     play.close()
     let _ = play.open()
     play.pump()
     test_expect(mem_cmp_bytes(&secret.text[0],&play.b.mark.text[0],own_pages.SECRET) == 0,"the same secret after the next start")
-    // Downloads is not ready any more, because the table is as it was.
+    // All are ready now. One that comes later will not be at first.
+    own_pages.table[own_pages.Kind.Store as i64].ready = false
+    browser.settle(play.b)
     shows(own_pages.Kind.None,"a page that is not ready stays closed")
+    own_pages.table[own_pages.Kind.Store as i64].ready = true
     own_pages.show(front(),own_pages.Kind.History)
     browser.settle(play.b)
     shows(own_pages.Kind.History,"the other one is there")
@@ -438,6 +444,68 @@ fn new_tab_page() {
     test_expect(wait_often(0),"no website is left")
     play.close()
 }
+fn loaded(seat: u64, number: u64, name: *const u8, state: ev.Load, done: i64, time: i64) {
+    var path: [200]u8
+    let head = "/tmp/home/Downloads/"[..]
+    let n = str_len(name)
+    mem_copy_bytes(&path[0],head.ptr,head.len)
+    mem_copy_bytes(&path[head.len],name,n)
+    var q = ev.Download { number:number,state:state,file:(&path[0] as *const u8)[..head.len+n],address:"https://northridge.example/files"[..],done:done,total:23000000,time:time }
+    if state == ev.Load.Failed { q.error = "Connection reset"[..] }
+    if state == ev.Load.Running { q.speed = 1000000 }
+    let _ = loads.note(&play.b.loads,seat,&q)
+    let f = os_open(kit.text(front().w,q.file),0x80041,0x180)
+    if f >= 0 { os_close(f) }
+}
+fn downloads_page() {
+    let _ = play.open()
+    play.pump()
+    let _ = fs_mkdir_p("/tmp/home/Downloads",0x1C0)
+    let today = day_start()
+    loaded(0,1,"ridge-map-2026.pdf",ev.Load.Running,14200000,today+3)
+    loaded(loads.KEPT,1,"second-lookout.jpg",ev.Load.Done,6800000,today+2)
+    loaded(loads.KEPT,2,"morning-show.flac",ev.Load.Failed,900000,today+1)
+    loaded(loads.KEPT,3,"install.sh",ev.Load.Done,2100,today-3600000)
+    loaded(loads.KEPT,4,"Old notes.txt",ev.Load.Done,12000,today-7200000)
+    var private = ev.Download { number:9,private:true,file:"/tmp/home/Downloads/secret.pdf"[..],time:today }
+    let _ = loads.note(&play.b.loads,0,&private)
+    trial.key(front().w,'j',play.CTRL)
+    shows(own_pages.Kind.Downloads,"Ctrl+J")
+    let w = front().w
+    let s = &front().loaded
+    test_expect(kit.focused(w) == page_downloads.Id.Search,"the search has the keyboard")
+    test_expect(s.count == 5 && page_downloads.count_of(front()) == 7 && lines.is_head(page_downloads.heads(s),4),"five in two days, and not the private one")
+    s.lines.hot = 3
+    play.picture("web-downloads-page")
+    kit.focus(w,page_downloads.Id.List as i64)
+    s.lines.chosen = 3
+    play.pump()
+    trial.key(w,0xff67,0)
+    play.picture("web-downloads-menu")
+    trial.key(w,play.ESCAPE,0)
+    page_downloads.do(front(),lines.Do.Delete,1,0,0)
+    play.pump()
+    test_expect(s.count == 5,"what runs is not removed")
+    page_downloads.do(front(),lines.Do.Delete,2,0,0)
+    play.pump()
+    test_expect(s.count == 4 && play.b.loads.changed,"a line is removed")
+    kit.focus(w,page_downloads.Id.Search as i64)
+    play.pump()
+    trial.type_text(w,"old NOTES"[..])
+    play.pump()
+    test_expect(s.count == 1,"a search in the names")
+    trial.key(w,play.ESCAPE,0)
+    trial.click(w,page_downloads.Id.Clear as i64,1)
+    play.pump()
+    test_expect(trial.answer(w,1),"a question before all go")
+    play.pump()
+    test_expect(s.count == 1 && fs_exists("/tmp/home/Downloads/install.sh"),"only what runs is left, and the files stay")
+    loads.empty(&play.b.loads)
+    kit.refresh(w)
+    play.pump()
+    play.picture("web-downloads-empty")
+    play.close()
+}
 fn part(p: page_settings.Part) { trial.click(front().w,page_settings.Id.Part+p as i64,1); play.pump() }
 fn change(id: page_settings.Id, value: i64) { play.act_with(kit.ActionKind.Change,id as i64,value); play.pump() }
 fn settings_page() {
@@ -519,6 +587,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     history_page()
     settings_page()
     bookmarks_page()
+    downloads_page()
     if play.out == null { long_history() }
     return test_finish()
 }

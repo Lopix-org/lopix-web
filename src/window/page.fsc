@@ -17,6 +17,7 @@ import lopix.app.reel
 import lopix.app.stage as stages
 import lopix.draw.canvas
 import lopix.ui.layout
+import window.asks as asks
 import window.browser as browser
 import window.commands as commands
 import window.frame as frame
@@ -90,9 +91,10 @@ fn follow(f: *browser.Frame) {
         if time < f.wait_until { return }
     }
     f.wait_until = 0
+    // Before the change, so that the old page loses its marks.
+    if f.finding { commands.end_find(f) }
     f.placed = now
     f.hover.len = 0
-    if f.finding { commands.end_find(f) }
     if now != null && now.blank { if !page_new.welcome(f) { frame.to_address(f) } } else if !f.editing { frame.to_page(f) }
 }
 
@@ -133,6 +135,7 @@ fn heard(p: *browser.Page, what: ev.Change) {
             kit.stage_caret(&p.stage,box)
         }
         ev.Change.Crashed => { if p.about.crashed { let _ = kit.full_screen(f.w,false) }; kit.refresh(f.w) }
+        ev.Change.Grants,ev.Change.Uses,ev.Change.Zoom => { kit.refresh(f.w) }
         ev.Change.FullScreen => {
             let on = p.about.full && browser.page_of(f) == p && kit.full_screen(f.w,true)
             if !p.about.full { let _ = kit.full_screen(f.w,false) }
@@ -182,6 +185,8 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
             // Back and forward on the mouse.
             if e.button == 8 { join.act(p,view.Act.Back); return true }
             if e.button == 9 { join.act(p,view.Act.Forward); return true }
+            p.touched = true
+            asks.on_top(f)
             mouse(p,w,e,ev.Press.Down)
         }
         stages.StageKind.Up => { if e.button < 8 { mouse(p,w,e,ev.Press.Up) } }
@@ -203,6 +208,7 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
         stages.StageKind.KeyDown,stages.StageKind.KeyUp => {
             // A page that ended says nothing back, so its keys belong to the window.
             if p.about.crashed { return false }
+            p.touched = true
             let k = ev.Key { up:e.kind == stages.StageKind.KeyUp,repeat:e.repeat,keysym:e.sym,plain:frame.plain(e.sym),code:e.code as i64,state:e.state,text:e.text,turn:b.turn }
             input.key(g,p.view,&k)
         }

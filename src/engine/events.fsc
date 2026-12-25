@@ -12,8 +12,11 @@ enum Change {
     Committed, // Another page is there. Its questions and menus are gone
     Raise, // The page wants to be in front
     Close, // The page closes itself
+    Grants, // The website may do more or less than before
     MayClose, Stays, // The end of `Act.AskClose`
 }
+enum Right { Camera, Place, Microphone, Notices }
+enum Grant { None, Ask, Once, Always, Never }
 // Open: http and the like, which anybody on the way can read. Broken: the certificate is wrong.
 enum Safety { Local, Safe, Open, Broken }
 enum Pointer {
@@ -33,6 +36,8 @@ struct Page {
     // A text field has the keyboard, a secret one, and where its caret is.
     typing: bool, secret: bool, caret: Rect,
     full: bool, awake: bool, spot: Rect,
+    // By the numbers of Right. None: the page has never asked.
+    grants: [4]Grant,
 }
 // Premultiplied blue, green, red, alpha. No pixels: no icon.
 struct Image { width: i32, height: i32, pixels: *const u32 }
@@ -65,7 +70,7 @@ enum Ask {
     Camera, Place, Microphone, Notifications,
     Files, // items: the kinds of files. many: more than one may be chosen
     Colour, // colour
-    Choice, // items, spot: the field. again: the list of the same question changed
+    Choice, // items, spot: the field. again: the list of the same question changed. typed: only proposals, the person goes on typing
     Install, Allow, // text: the title, detail: version and other lines, items: heads and lines
     Program, // text: the address
     Leave, // What was typed is lost
@@ -75,7 +80,7 @@ enum Ask {
 struct Item { id: i64, text: []const u8, head: bool, chosen: bool, off: bool }
 struct Question {
     number: u64, view: u64, ask: Ask, site: []const u8, text: []const u8, detail: []const u8,
-    items: []const Item, many: bool, again: bool, signed: bool, colour: u32, spot: Rect,
+    items: []const Item, many: bool, again: bool, typed: bool, signed: bool, colour: u32, spot: Rect,
     // Of Install. added: how many groups it did not have before. They come first in items.
     update: bool, allowed_before: bool, replaces: bool, added: i64,
 }
@@ -100,6 +105,8 @@ enum Load { Running, Paused, Done, Cancelled, Failed, Gone }
 struct Download {
     number: u64, state: Load, address: []const u8, file: []const u8, error: []const u8, done: i64, total: i64,
     speed: i64, can_resume: bool, can_retry: bool, private: bool,
+    // Milliseconds since 1970, when it began.
+    time: i64,
 }
 struct Face { view: u64, title: []const u8, badge: []const u8, badge_colour: u32, badge_text: u32, enabled: bool, icon: Image }
 // `face` counts for every tab that is not in `tabs`.

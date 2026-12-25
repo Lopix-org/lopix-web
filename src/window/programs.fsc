@@ -1,0 +1,68 @@
+// Other programs of the desktop, for links and for files. The kit finds and starts them: the
+// address is one argument and never goes through a shell.
+import std.mem
+import data.room as room
+import lopix.files.handlers as handlers
+
+const NAME = 256
+struct Program { id: [NAME]u8, name: [NAME]u8 }
+
+// The usual one, else any. False when there is none.
+fn best(a: *const handlers.Association, out: *Program) -> bool {
+    *out = Program {}
+    var all = handlers.discover(a)
+    defer handlers.release(&all)
+    var c: handlers.Candidate
+    while handlers.next_candidate(&all,&c) {
+        if (out.id[0] != 0 && !c.current) || str_len(c.id) >= NAME { continue }
+        *out = Program {}
+        mem_copy_bytes(&out.id[0],c.id,str_len(c.id))
+        // A long name is only cut where a letter begins.
+        var n = str_len(c.name)
+        if n >= NAME { n = NAME-1; while n > 0 && (c.name[n]&0xc0) == 0x80 { n -= 1 } }
+        mem_copy_bytes(&out.name[0],c.name,n)
+        if c.current { break }
+    }
+    return out.id[0] != 0
+}
+// What stands before the colon, or nothing.
+fn scheme(address: []const u8) -> []const u8 {
+    for i, c in address {
+        if c == ':' { return address[..i] }
+        let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        if !letter && (i == 0 || !((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.')) { break }
+    }
+    return address[..0]
+}
+// These belong to the browser or lead to files of this computer. No page may hand them on.
+fn may_leave(address: []const u8) -> bool {
+    let s = scheme(address)
+    if s.len < 1 || s.len > 60 { return false }
+    for name in ["http","https","file","about","data","blob","javascript","view-source","ftp","ws","wss","resource","extension"] {
+        if s.len != str_len(name) { continue }
+        var same = true
+        for i in 0..s.len { if (s[i]|32) != name[i] { same = false } }
+        if same { return false }
+    }
+    return true
+}
+fn for_link(address: []const u8, out: *Program) -> bool {
+    if !may_leave(address) { return false }
+    var r: room.Room
+    defer room.empty(&r)
+    let a = handlers.scheme(room.copy(&r,scheme(address)).ptr)
+    return best(&a,out)
+}
+fn open_link(address: []const u8) -> handlers.Result {
+    var p: Program
+    if !for_link(address,&p) { return handlers.Result.Unavailable }
+    var r: room.Room
+    defer room.empty(&r)
+    return handlers.open_link(room.copy(&r,address).ptr,&p.id[0])
+}
+fn open_file(path: *const u8) -> handlers.Result {
+    var p: Program
+    let a = handlers.local(path)
+    if !best(&a,&p) { return handlers.Result.Unavailable }
+    return handlers.open_local(path,&p.id[0])
+}

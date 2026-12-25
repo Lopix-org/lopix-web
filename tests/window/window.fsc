@@ -38,6 +38,7 @@ import window.join as join
 import window.page as page
 import window.page_new as page_new
 import window.keep as keep
+import window.menus as menus
 import window.side as side
 import window.top as top
 import wire.wire as wire
@@ -262,6 +263,12 @@ fn tabs() {
     test_expect(count() == 1 && trial.undo(w),"Undo")
     pump()
     test_expect(count() == 2 && browser.tab_of(f).node.id == first,"it is back and shown")
+    // Without any tab an address can still be typed, as the empty window says.
+    trial.key(w,'w',CTRL); trial.key(w,'w',CTRL); pump()
+    test_expect(count() == 0,"no tab is left")
+    trial.key(w,'l',CTRL); pump()
+    test_expect(f.editing,"and the address still takes the keyboard")
+    trial.undo(w); trial.undo(w); pump()
     told("","and its page never ended")
     // A page opens one beside itself, and one is dropped when it ends for good.
     let o = ev.Opened { from:join.find(b,browser.tab_of(f).face.node.id).view,address:"https://northridge.example/huts"[..] }
@@ -399,9 +406,13 @@ fn design() {
     picture("web")
     trial.click(w,frame.Id.More,1)
     picture("web-app-menu")
+    test_expect(trial.choose(w,frame.Id.ZoomMenu as i64,1) && trial.choose(w,frame.id_of(commands.Do.ZoomIn),1),"the zoom opens beside it")
+    trial.click(w,frame.Id.More,1)
     trial.key(w,ESCAPE,0)
     act(kit.ActionKind.Context,frame.Id.Tabs,browser.tab_of(front()).node.id as i64)
     picture("web-tab-menu")
+    test_expect(trial.choose(w,frame.Id.SpaceMenu as i64,1) && trial.choose(w,frame.id_of(commands.Do.NewSpace),menus.ABOUT),"and the spaces for a tab")
+    trial.key(w,ESCAPE,0)
     trial.key(w,ESCAPE,0)
     trial.key(w,'l',CTRL)
     trial.settle(w)
@@ -526,7 +537,7 @@ fn lost() {
     pump()
     test_expect(!kit.has(w,frame.Id.Told),"until somebody closes it")
 }
-fn main(argc: i64, argv: **u8) -> i64 {
+fn look_of(argc: i64, argv: **u8) {
     sandbox.only()
     scale = 100
     var light = false
@@ -537,6 +548,9 @@ fn main(argc: i64, argv: **u8) -> i64 {
         light = str_equal(argv[3],"light")
     }
     test_expect(resolve(Appearance { scale:scale,light:light,reduced_motion:true },&style.theme),"theme")
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    look_of(argc,argv)
     first_start()
     tabs()
     page_ends()

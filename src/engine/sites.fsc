@@ -1,0 +1,75 @@
+// What a website may do for ever or until it is closed: the engine keeps it for each profile,
+// tells it with every state of a page, and changes it when we say so.
+import std.mem
+import engine.engine as engine
+import engine.events as ev
+import protocol.to_hub as to_hub
+import protocol.types as t
+import wire.wire as wire
+
+const RIGHTS = 4
+// The website that the engine means, in our own memory.
+struct Site { has: bool, scheme: [16]u8, scheme_len: i64, name: [256]u8, name_len: i64, six: [16]u8, six_len: i64, which: u8, four: u32, port: u16, has_port: bool }
+
+// True when something is allowed or forbidden now that was not before.
+fn learn(v: *engine.View, s: *const t.ViewState) -> bool {
+    let old = v.page.grants
+    keep(&v.origin,s)
+    for &g in v.page.grants { *g = ev.Grant.None }
+    // A page without a website of its own has no rights that could be changed.
+    if v.origin.has {
+        for &r in s.site_permission_rows {
+            let i = r.name as i64
+            if i < 0 || i >= RIGHTS { continue }
+            if r.requested_by_page || r.one_time_grant_is_live { v.page.grants[i] = ev.Grant.Ask }
+            if r.one_time_grant_is_live { v.page.grants[i] = ev.Grant.Once }
+            if !r.decision.has { continue }
+            match r.decision.value {
+                t.PermissionDecision.Allow => { v.page.grants[i] = ev.Grant.Always }
+                t.PermissionDecision.AllowOnce => { v.page.grants[i] = ev.Grant.Once }
+                _ => { v.page.grants[i] = ev.Grant.Never }
+            }
+        }
+    }
+    for i in 0..RIGHTS { if old[i] != v.page.grants[i] { return true } }
+    return false
+}
+fn keep(o: *Site, s: *const t.ViewState) {
+    *o = Site { has:false }
+    let from = &s.permission_origin.value
+    if !s.permission_origin.has || from.which != 0 || !from.tuple.scheme.has { return }
+    let scheme = from.tuple.scheme.value
+    let h = &from.tuple.host
+    if scheme.len < 1 || scheme.len > 16 || h.name.len > 256 || h.ipv6.len > 16 || h.which > 2 { return }
+    mem_copy_bytes(&o.scheme[0],scheme.ptr,scheme.len)
+    o.scheme_len = scheme.len
+    if h.name.len > 0 { mem_copy_bytes(&o.name[0],h.name.ptr,h.name.len) }
+    o.name_len = h.name.len
+    if h.ipv6.len > 0 { mem_copy_bytes(&o.six[0],h.ipv6.ptr,h.ipv6.len) }
+    o.six_len = h.ipv6.len
+    o.which = h.which; o.four = h.ipv4
+    o.has_port = from.tuple.port.has; o.port = from.tuple.port.value
+    o.has = true
+}
+// For the website of this page. Ask forgets what was said before.
+fn allow(e: *engine.Engine, view: u64, right: ev.Right, how: ev.Grant) {
+    let v = engine.find(e,view)
+    if v == null || v.id == 0 || !v.origin.has { return }
+    let o = &v.origin
+    var q = t.Origin { which:0 }
+    q.tuple.scheme.has = true
+    q.tuple.scheme.value = (&o.scheme[0] as *const u8)[..o.scheme_len]
+    q.tuple.host.which = o.which
+    q.tuple.host.ipv4 = o.four
+    q.tuple.host.ipv6 = (&o.six[0] as *const u8)[..o.six_len]
+    q.tuple.host.name = (&o.name[0] as *const u8)[..o.name_len]
+    q.tuple.port.has = o.has_port
+    q.tuple.port.value = o.port
+    let name = right as u8 as t.PermissionName
+    match how {
+        ev.Grant.Always => { let _ = to_hub.view_set_site_permission(&e.h.link.out,v.id,&q,name,wire.some(t.PermissionDecision.Allow)) }
+        ev.Grant.Never => { let _ = to_hub.view_set_site_permission(&e.h.link.out,v.id,&q,name,wire.some(t.PermissionDecision.Block)) }
+        ev.Grant.Ask => { var none: wire.Optional[t.PermissionDecision]; let _ = to_hub.view_set_site_permission(&e.h.link.out,v.id,&q,name,none) }
+        _ => {}
+    }
+}

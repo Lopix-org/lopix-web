@@ -11,6 +11,7 @@ import engine.view as view
 import lopix.app.kit as kit
 import lopix.ui.commands as strip
 import lopix.ui.edit as edits
+import window.asks as asks
 import window.browser as browser
 import window.frame as frame
 import window.join as join
@@ -18,6 +19,7 @@ import window.keep as keep
 import window.own_pages as own_pages
 import window.page_settings as page_settings
 import window.top as top
+import window.waiting as waiting
 
 const TAB = 0xff09u32
 const BACK_TAB = 0xfe20u32
@@ -122,6 +124,12 @@ fn run(f: *browser.Frame, act: commands.Do, target: u64) {
     }
     // The kit asks the window first, and the last one keeps its tabs.
     if act == commands.Do.CloseWindow { kit.close(f.w); return }
+    if act == commands.Do.CloseTab {
+        let t = browser.tab_of(f)
+        var id = target
+        if id == 0 && t != null { id = t.node.id }
+        if !asks.may_close(f,id) { browser.settle(b); return }
+    }
     let wanted = settings.text(&b.settings,settings.Key.NewTabAddress)
     if act == commands.Do.NewTab && wanted.len > 0 {
         if edit.open_tab(m,edit.Open { window:f.window,address:wanted }) != 0 { frame.leave_address(f) }
@@ -177,6 +185,7 @@ fn outside(f: *browser.Frame, act: commands.Do, target: u64) {
 fn reload(f: *browser.Frame, t: *model.Tab, p: *browser.Page) {
     if own_pages.of_tab(t) != own_pages.Kind.None { own_pages.again(f); return }
     if p == null || t == null { return }
+    waiting.forgive(&f.of.asks.waiting,p.seat.number,p.view)
     if t.face.loading { join.act(p,view.Act.Stop) } else {
         let crashed = p.about.crashed
         join.act(p,view.Act.Reload)

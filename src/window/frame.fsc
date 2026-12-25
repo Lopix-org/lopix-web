@@ -40,6 +40,7 @@ import window.badge as badge
 import window.browser as browser
 import window.buttons as buttons
 import window.commands as own_commands
+import window.downloads as downloads
 import window.install as install
 import window.icons as pictures
 import window.join as join
@@ -48,11 +49,13 @@ import window.menus as menus
 import window.own as own
 import window.own_pages as own_pages
 import window.page as page
+import window.secret as secret
 import window.page_bookmarks as page_bookmarks
 import window.page_history as page_history
 import window.page_new as page_new
 import window.popup as popup
 import window.side as side
+import window.site as site
 import window.suggestions as suggestions
 import window.top as top
 import window.trouble as trouble
@@ -63,6 +66,9 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Mark, Find, Fin
     Name, NamePanel, NameText, Choice, Separate, Cancel, Done,
     ZoomMenu, SpaceMenu, ToSpace, Title, TitleMenu, PageMenu, Tabs, Space, NewSpace, Edge, Peek, Split, Link,
     Page, Again, Shut, Text,
+    AskPanel, AskNo, AskYes, AskAlways, AskQuiet, AskName, AskSecret, AskHex, AskColour, AskText, AskScroll, AskSpot, AskList, AskFile, AskTurn, AskClose,
+    Site, SitePanel, SiteCamera, SitePlace, SiteMicrophone, SiteNotices, SiteChoice,
+    LoadsPanel, LoadsFolder, Load, LoadShow, LoadStop, LoadGo, LoadForget,
     FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Engine }
 const COMMANDS = 1000
 const WIDTH = 1280
@@ -130,9 +136,11 @@ fn view(data: *void, w: *kit.Window) {
         }
     }
     link(f,room)
-    top.find_bar(f,room)
+    // Both hang at the top, and a question of the page goes first.
+    if !asks.place(f) { top.find_bar(f,room) }
+    downloads.place(f)
+    site.place(f)
     top.name_panel(f)
-    asks.place(f)
     buttons.list_panel(f)
     popup.place(f)
     install.place(f)
@@ -193,13 +201,22 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         kit.ActionKind.Change => {
             if a.id == Id.Address { typed(f) }
             if a.id == Id.Find { own_commands.look_for(f) }
+            if a.id == Id.AskHex { asks.typed_colour(f) }
+            if a.id == Id.AskColour && a.value >= 0 && a.value < asks.COLOUR_COUNT { f.asks.colour = asks.COLOURS[a.value] }
+            if a.id == Id.AskList { asks.listed(f,a) }
         }
         kit.ActionKind.Choose => { chosen(f,a.row) }
         kit.ActionKind.Pick => { suggestions.pick(f,a.row,a.mods) }
         kit.ActionKind.Submit => {
             if a.id == Id.Address { submit(f,a.mods) }
-            if a.id == Id.Find { join.act(f.placed,view_of.Act.FindNext) }
+            if a.id == Id.Find {
+                var way = view_of.Act.FindNext
+                if a.value != 0 { way = view_of.Act.FindPrevious } // with Shift
+                join.act(f.placed,way)
+            }
             if a.id == Id.Name { own_commands.named(f) }
+            if a.id == Id.AskName { if kit.has(w,Id.AskSecret as i64) { kit.focus(w,Id.AskSecret as i64) } else { asks.answer(f,true,false) } }
+            if a.id == Id.AskHex { asks.answer(f,true,false) }
         }
         kit.ActionKind.Escape => {
             // The kit closes what lies above the page when the pointer is elsewhere. The link stays until the page says so.
@@ -208,7 +225,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
             else if f.finding && kit.focused(w) != Id.Address { own_commands.end_find(f) }
             else if f.editing { back_to_page(f) }
         }
-        kit.ActionKind.Close => { let _ = edit.close_tab(m,a.row as u64) }
+        kit.ActionKind.Close => { if asks.may_close(f,a.row as u64) { let _ = edit.close_tab(m,a.row as u64) } }
         kit.ActionKind.Toggle => {
             if a.id == Id.Separate { f.separate = a.value == 1 }
             else if model.folder(m,a.row as u64) != null { let _ = commands.run(m,commands.Do.FolderToggle,f.window,a.row as u64) }
@@ -217,7 +234,8 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         kit.ActionKind.Context => { if a.id == Id.Tabs { side.context(f,a.row) } }
         kit.ActionKind.Move => { side.move(f,&a.move) }
         kit.ActionKind.Open => { top.open_word(f,a.text) }
-        kit.ActionKind.Paste => { if a.id == Id.Clipboard { pasted(b,a.text) } }
+        kit.ActionKind.Paste => { if a.id == Id.Clipboard { pasted(b,a.text) }; if a.id == Id.AskSecret { secret.pasted(w,a.id,a.text) } }
+        kit.ActionKind.File => { if a.id == Id.AskFile { asks.file_chosen(b,a) } }
         kit.ActionKind.Ready => { if a.id >= Id.Engine { browser.pump(b); return } }
         kit.ActionKind.Timer => { timer(f,a.id); return }
         kit.ActionKind.Message => { if a.id == Id.Found { found(b) }; return }
@@ -259,6 +277,8 @@ fn timer(f: *browser.Frame, id: i64) {
         Id.Pump => { browser.pump(b) }
         Id.Due,Id.Hold => { browser.settle(b) }
         Id.Save => { keep.save(b) }
+        Id.AskTurn => { asks.turned_away(f); browser.settle(b) }
+        Id.AskClose => { asks.close_late(b); browser.settle(b) }
         Id.Steady => { worker.steady(&b.worker); keep.again(b) }
         _ => {}
     }
@@ -289,14 +309,14 @@ fn press(f: *browser.Frame, a: *const kit.Action) {
     if a.id >= COMMANDS && a.id < COMMANDS+commands.COMMAND_COUNT {
         var target: u64
         if a.row == menus.ABOUT { target = f.about }
+        if a.id == id_of(commands.Do.Downloads) { kit.close_panel(f.w) }
         own_commands.run(f,(a.id-COMMANDS) as commands.Do,target)
         return
     }
+    if downloads.press(f,a) || site.press(f,a) { return }
     match a.id {
         Id.Address => { to_address(f) }
         Id.More => { menus.program(f) }
-        Id.ZoomMenu => { menus.zoom(f) }
-        Id.SpaceMenu => { menus.spaces(f) }
         Id.ToSpace => { menus.to_space(f,a.row as u64) }
         Id.TitleMenu => { menus.space(f) }
         Id.PageMenu => { menus.act(f,a.row as menus.Do) }
@@ -312,6 +332,11 @@ fn press(f: *browser.Frame, a: *const kit.Action) {
         Id.Choice => { f.icon = SPACE_ICONS[min_i64(8,max_i64(0,a.row-1))] as i64 }
         Id.Cancel => { own_commands.close_name(f) }
         Id.Done => { own_commands.named(f) }
+        Id.AskNo => { asks.answer(f,false,false) }
+        Id.AskYes => { asks.answer(f,true,false) }
+        Id.AskAlways => { asks.answer(f,true,true) }
+        Id.AskQuiet => { asks.silence(f) }
+        Id.AskList => { asks.listed(f,a) }
         Id.Shut => { own_commands.run(f,commands.Do.CloseTab,0) }
         Id.Again => { if trouble.down(f) { trouble.start(f) } else { own_commands.run(f,commands.Do.Reload,0) } }
         Id.Told => { trouble.told(b) }

@@ -1,0 +1,157 @@
+// The questions that wait for an answer, without a window: whose turn it is, what a page may ask
+// at all, and when a yes counts. The engine remembers what is allowed for ever, for each profile
+// and never for a private window, so nothing about that is kept here.
+import std.mem
+import data.room as room
+import engine.events as ev
+
+// A yes in the first moment was meant for something else: a key or click that was on its way.
+const GUARD_MS = 500
+// After so many messages in a row the page can be told to be quiet.
+const LOUD = 3
+const ROW_MS = 10000
+const PAGES = 64
+const MOST = 512
+const ITEMS = 5000
+
+// Where a question stands: in the middle, below the address, at its field, or in the file window.
+enum Form { Middle, Below, Field, Files }
+enum Verdict { Wait, Yes, No }
+// Everything that it says is copied into its own room.
+struct Open {
+    next: *Open, number: u64, seat: u64, view: u64, ask: ev.Ask, room: room.Room,
+    site: []const u8, text: []const u8, detail: []const u8, items: []ev.Item, many: bool, typed: bool, colour: u32, spot: ev.Rect,
+    // When it came into sight, 0 while it is hidden.
+    seen: i64,
+    // The page has asked so often that being quiet is offered.
+    loud: bool,
+}
+// How often a page has asked in a row. Quiet: it gets its answers without anybody seeing them.
+struct Noise { seat: u64, view: u64, site: u64, count: i64, last: i64, quiet: bool }
+struct Waiting { first: *Open, count: i64, noise: [PAGES]Noise }
+
+fn form(a: ev.Ask) -> Form {
+    match a {
+        ev.Ask.Alert,ev.Ask.Confirm,ev.Ask.Text,ev.Ask.Leave,ev.Ask.Program => { return Form.Middle }
+        ev.Ask.Files,ev.Ask.SaveAs => { return Form.Files }
+        ev.Ask.Choice => { return Form.Field }
+        _ => { return Form.Below }
+    }
+}
+// Questions that a page can ask without a person having done anything.
+fn can_flood(a: ev.Ask) -> bool {
+    match a {
+        ev.Ask.Alert,ev.Ask.Confirm,ev.Ask.Text,ev.Ask.Program,ev.Ask.Paste => { return true }
+        _ => { return false }
+    }
+}
+fn mark(site: []const u8) -> u64 {
+    var h = 0xcbf29ce484222325u64
+    for c in site { h = (h^c as u64)*0x100000001b3u64 }
+    return h
+}
+fn noise(w: *Waiting, seat: u64, view: u64) -> *Noise {
+    for &n in w.noise { if n.view == view && n.seat == seat && view != 0 { return n } }
+    return null
+}
+// Counts this question and says whether the page may ask it. The place that was silent for the
+// longest time is used again, but never one of a page that was told to be quiet.
+fn count(w: *Waiting, seat: u64, view: u64, site: u64, now: i64) -> *Noise {
+    var n = noise(w,seat,view)
+    if n == null {
+        for &q in w.noise { if !q.quiet && (n == null || q.last < n.last) { n = q } }
+        if n == null { return null }
+        *n = Noise { seat:seat,view:view,site:site }
+    }
+    // Another page is there now. Loading the same one again does not help it.
+    if n.site != site || (!n.quiet && now-n.last > ROW_MS) { *n = Noise { seat:seat,view:view,site:site } }
+    n.count += 1
+    n.last = now
+    return n
+}
+fn find(w: *Waiting, seat: u64, number: u64) -> *Open {
+    var o = w.first
+    while o != null && (o.number != number || o.seat != seat) { o = o.next }
+    return o
+}
+// A new question, or an open one whose list has changed. The caller answers Yes and No at once.
+fn take(w: *Waiting, seat: u64, q: *const ev.Question, now: i64) -> Verdict {
+    if q.again {
+        let old = find(w,seat,q.number)
+        if old != null { old.items = copy(&old.room,q.items); old.spot = q.spot }
+        return Verdict.Wait
+    }
+    // An alert has only one answer.
+    var no = Verdict.No
+    if q.ask == ev.Ask.Alert { no = Verdict.Yes }
+    var loud = false
+    if can_flood(q.ask) {
+        let n = count(w,seat,q.view,mark(q.site),now)
+        if n == null || n.quiet { return no }
+        loud = n.count >= LOUD
+    }
+    if w.count >= MOST || q.items.len > ITEMS { return no }
+    let o = heap_alloc_zeroed(sizeof(Open)) as *Open
+    if o == null { return no }
+    o.number = q.number; o.seat = seat; o.view = q.view; o.ask = q.ask
+    o.many = q.many; o.typed = q.typed; o.colour = q.colour; o.spot = q.spot; o.loud = loud
+    o.site = room.copy(&o.room,q.site)
+    o.text = room.copy(&o.room,q.text)
+    o.detail = room.copy(&o.room,q.detail)
+    o.items = copy(&o.room,q.items)
+    // What cannot be shown whole is not asked.
+    if o.room.bad { free(o); return no }
+    if w.first == null { w.first = o }
+    else { var last = w.first; while last.next != null { last = last.next }; last.next = o }
+    w.count += 1
+    return Verdict.Wait
+}
+fn copy(r: *room.Room, items: []const ev.Item) -> []ev.Item {
+    let out = room.many[ev.Item](r,items.len)
+    for i in 0..out.len { out[i] = items[i]; out[i].text = room.copy(r,items[i].text) }
+    return out
+}
+fn free(@consume o: *Open) { room.empty(&o.room); heap_free(o as *u8) }
+// It was answered or taken back.
+fn drop(w: *Waiting, seat: u64, number: u64) {
+    let o = find(w,seat,number)
+    if o == null { return }
+    if w.first == o { w.first = o.next }
+    else { var p = w.first; while p.next != o { p = p.next }; p.next = o.next }
+    w.count -= 1
+    free(o)
+}
+// An engine has ended, and its questions with it.
+fn drop_seat(w: *Waiting, seat: u64) {
+    var o = w.first
+    while o != null { let next = o.next; if o.seat == seat { drop(w,seat,o.number) }; o = next }
+    for &n in w.noise { if n.seat == seat { *n = Noise { view:0 } } }
+}
+// The one whose turn it is on this page. View 0 are those that belong to no page.
+fn front(w: *const Waiting, seat: u64, view: u64) -> *Open {
+    var o = w.first
+    while o != null && (o.seat != seat || o.view != view) { o = o.next }
+    return o
+}
+// Camera and microphone for one call are one question for a person.
+fn partner(w: *const Waiting, a: *const Open) -> *Open {
+    var want = ev.Ask.Camera
+    if a.ask == ev.Ask.Camera { want = ev.Ask.Microphone } else if a.ask != ev.Ask.Microphone { return null }
+    var o = w.first
+    while o != null {
+        if o.seat == a.seat && o.view == a.view && o.ask == want && room.same(o.site,a.site) { return o }
+        o = o.next
+    }
+    return null
+}
+// It is on the screen now, or not any more.
+fn show(o: *Open, now: i64) { if o.seen == 0 { o.seen = now } }
+fn hide(o: *Open) { o.seen = 0 }
+fn ready(o: *const Open, now: i64) -> bool { return o.seen != 0 && now-o.seen >= GUARD_MS }
+fn quiet(w: *Waiting, o: *const Open) {
+    let n = noise(w,o.seat,o.view)
+    if n != null { n.quiet = true }
+}
+// A person has loaded something there, so the page may speak again.
+fn forgive(w: *Waiting, seat: u64, view: u64) { let n = noise(w,seat,view); if n != null { *n = Noise { view:0 } } }
+fn empty(w: *Waiting) { while w.first != null { drop(w,w.first.seat,w.first.number) } }

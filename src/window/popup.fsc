@@ -12,6 +12,7 @@ import engine.view as view
 import extensions.shelf as shelf
 import lopix.access.bridge as at
 import lopix.app.kit as kit
+import lopix.app.layouts as layouts
 import lopix.app.panels as panels
 import lopix.draw.canvas as canvas
 import lopix.theme.index
@@ -76,6 +77,18 @@ fn begin(p: *Popup) {
     p.opened = true
     p.seat.of.turn += 1
     kit.open_panel(p.frame.w,addons.Id.PopupPanel as i64,anchor(p,null),addons.Id.Popup as i64)
+}
+// It asked for something that has no room in it, and heard no.
+fn unasked(s: *browser.Seat, number: u64) {
+    if !is(s,number) { return }
+    let p = &s.of.popup
+    let w = p.frame.w
+    let _ = kit.notice(w,frame.Id.Message as i64,layouts.join(w,name(p)," asked something that cannot be shown here"),null)
+}
+fn name(p: *const Popup) -> *const u8 {
+    let x = shelf.find(buttons.shelf_of(p.frame),room.all(&p.extension))
+    if x == null { return "An extension" }
+    return kit.text(p.frame.w,shelf.name_of(x))
 }
 // Its own button, or that of the list when it has none here.
 fn anchor(p: *const Popup, row: *i64) -> i64 {
@@ -184,9 +197,7 @@ fn place(f: *browser.Frame) {
     var place_of = panels.PanelAt { id:addons.Id.PopupPanel as i64,width:b.w+2,height:b.h+2,end:true }
     place_of.at = anchor(p,&place_of.row)
     // Its name says whose it is, so that it is never taken for a question of the browser.
-    let x = shelf.find(buttons.shelf_of(f),room.all(&p.extension))
-    place_of.name = "Extension"
-    if x != null { place_of.name = kit.text(w,shelf.name_of(x)) }
+    place_of.name = name(p)
     var inside: Box
     if !kit.hanging_panel(w,&place_of,&inside) { return }
     let a = kit.Area { name:place_of.name,draw:draw,input:hear,keys:kit.Keys.All,smooth:true,role:at.NativeRole.Group,data:p as *void }

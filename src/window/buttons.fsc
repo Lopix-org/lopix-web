@@ -328,9 +328,10 @@ fn on_button_menu(to: *void, view: u64, from: []const ev.MenuItem) {
 }
 fn add_lines(w: *kit.Window, out: *menus.List, all: []const ev.MenuItem, parent: u64) {
     for &i in all {
-        if i.parent != parent { continue }
-        if i.line { menus.line(out); continue }
+        if i.parent != parent || i.id == parent { continue }
+        if i.line { if out.count > 0 && out.items[out.count-1].role != items.MenuRole.Separator { menus.line(out) }; continue }
         var m = items.MenuItem { target:kit.key(addons.Id.MenuLine as i64,i.id as i64),name:kit.text(w,i.text) }
+        if i.text.len == 0 { m.name = kit.text(w,i.extension) }
         for &k in all { if k.parent == i.id { m.role = items.MenuRole.Submenu } }
         if i.checked { m.role = items.MenuRole.Check; m.checked = true }
         if i.off { m.reason = "Not possible now" }
@@ -349,6 +350,15 @@ fn of_page_menu(f: *browser.Frame, out: *menus.List, m: *const ev.Menu) -> bool 
     menus.line(out)
     add_lines(f.w,out,l.items,0)
     return true
+}
+// Right after `kit.menu`, which takes the lines below others then.
+fn submenus(f: *browser.Frame) {
+    let all = f.of.addons.lines.items
+    for &i in all {
+        var out: menus.List
+        if i.id != 0 { add_lines(f.w,&out,all,i.id) }
+        if out.count > 0 { kit.submenu(f.w,addons.Id.MenuLine as i64,i.id as i64,out.items[..out.count]) }
+    }
 }
 fn copy_lines(l: *Lines, from: []const ev.MenuItem) {
     let list = room.many[ev.MenuItem](&l.room,from.len)
@@ -371,17 +381,12 @@ fn show_menu(f: *browser.Frame) {
     menus.add(&out,items.MenuItem { target:kit.key(addons.Id.ToPin as i64,l.row),name:name,icon:addons.PIN as i64 })
     menus.line(&out)
     menus.add(&out,items.MenuItem { target:kit.key(addons.Id.Manage as i64,2),name:"Manage or remove…",icon:icons.Icon.Settings as i64 })
+    f.of.turn += 1
     kit.menu(w,0,out.items[..out.count])
+    submenus(f)
 }
 fn choose_line(f: *browser.Frame, id: i64) {
     let l = &f.of.addons.lines
-    for &i in l.items {
-        if i.parent != id as u64 || id == 0 { continue }
-        var out: menus.List
-        add_lines(f.w,&out,l.items,id as u64)
-        kit.submenu(f.w,addons.Id.MenuLine as i64,id,out.items[..out.count])
-        return
-    }
     let s = seat_of(f)
     if join.runs(s) && l.view != 0 { page_menu.choose(s.e,l.view,id as u64); browser.wake(f.of) }
 }

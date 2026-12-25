@@ -1,0 +1,601 @@
+// Questions, downloads and the panel of a website in the window of tests/window/window.fsc,
+// without a display and against the same played Hub. With arguments it writes pictures, too.
+import std.fs
+import std.math
+import std.mem
+import std.os
+import std.testing
+import core.commands as commands
+import core.model as model
+import core.text as words
+import data.room as room
+import engine.events as ev
+import lopix.app.input as input
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import lopix.ui.state
+import protocol.from_hub as from_hub
+import protocol.types as t
+import window.asks as asks
+import window.addons as addons
+import window.browser as browser
+import window.commands as own_commands
+import window.downloads as downloads
+import window.frame as frame
+import window.loads as loads
+import window.join as join
+import window.menus as menus
+import window.page as page
+import window.secret as secret
+import window.site as site
+import window.waiting as waiting
+import window.window as played
+import wire.wire as wire
+
+const PAGE = "https://chat.harbour.example/call"
+const ENTER = 0xff0du32
+const ESCAPE = 0xff1bu32
+const SPACE = 0x20u32
+
+// ---- The Hub ----
+
+// Each answer with its view or number, and what was said.
+fn answers(name: *const u8, rd: *wire.Reader) -> bool {
+    if str_equal(name,"view_enqueue_key_event") { return false }
+    for want in ["view_alert_closed","view_confirm_closed","view_prompt_closed","view_answer","view_answer_permission_request","view_authentication_closed",
+        "view_select_dropdown_closed","view_color_picker_update","view_file_picker_closed","answer_download_path","view_click_extension_menu_item","view_download_url","view_find_in_page","view_find_in_page_next_match","view_find_in_page_previous_match","view_find_in_page_end","view_set_site_permission","cancel_download","retry_download","remove_inactive_download","view_request_close_preflight","destroy_view"] {
+        if !str_equal(want,name) { continue }
+        played.word(name)
+        played.word(" ")
+        played.num(wire.get[u64](rd))
+        if str_equal(name,"view_click_extension_menu_item") { played.word(" "); played.num(wire.get[u64](rd)) }
+        if str_equal(name,"view_set_site_permission") {
+            var o: t.Origin
+            t.read_Origin(rd,&o)
+            played.word(" "); played.num(wire.get[u8](rd) as u64)
+            if wire.get_bool(rd) { played.word(" "); played.num(wire.get[u8](rd) as u64) }
+        }
+        if str_equal(name,"view_confirm_closed") { played.word(" "); played.num(wire.get[u8](rd) as u64) }
+        if str_equal(name,"view_answer") || str_equal(name,"view_answer_permission_request") { let _ = wire.get[u64](rd); played.word(" "); played.num(wire.get[u8](rd) as u64) }
+        if str_equal(name,"view_select_dropdown_closed") { let _ = wire.get[u64](rd); if wire.get_bool(rd) { played.word(" "); played.num(wire.get[u32](rd) as u64) } else { played.word(" none") } }
+        if str_equal(name,"view_authentication_closed") {
+            let _ = wire.get[u64](rd)
+            if wire.get_bool(rd) { played.word(" "); text(wire.get_wide(rd)); played.word(" "); text(wire.get_wide(rd)) } else { played.word(" none") }
+        }
+        if str_equal(name,"view_prompt_closed") && wire.get_bool(rd) { played.word(" "); text(wire.get_wide(rd)) }
+        played.word("; ")
+    }
+    return true
+}
+fn text(s: []const u8) { for c in s { var one = [c,0]; played.word(&one[0]) } }
+fn end() { test_expect(wire.end(&played.fake.out),"a message of the Hub") }
+fn whole(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+var key: u64
+fn dialog(what: *const u8, view: u64, words: *const u8) {
+    let w = played.say(what,view)
+    wire.put_wide(w,whole(words))
+    if str_equal(what,"view_request_prompt") { wire.put_wide(w,"sam"[..]) }
+    end()
+}
+fn permission(view: u64, name: t.PermissionName, host: *const u8) {
+    let w = played.say("view_request_permission",view)
+    key += 1
+    wire.put(w,key)
+    let r = t.PermissionPromptRequest { name:name,top_level_origin:t.Origin { which:0,tuple:t.Tuple { scheme:wire.some("https"[..]),host:t.Host { which:2,name:whole(host) } } },kind:t.PermissionPromptKind.Question }
+    t.write_PermissionPromptRequest(w,&r)
+    end()
+}
+fn login(view: u64) {
+    let w = played.say("view_request_authentication",view)
+    key += 1
+    wire.put(w,key)
+    let u = t.URL { text:"https://tiles.example/14"[..] }
+    t.write_URL(w,&u)
+    wire.put_bool(w,true)
+    end()
+}
+fn ready() { played.pump(); trial.wait_guard(w()); let o = asks.current(played.front()); if o != null { o.seen -= waiting.GUARD_MS } }
+fn w() -> *kit.Window { return played.front().w }
+// The press takes the button away, so only its answer says that it was there.
+fn press(id: frame.Id) { let _ = trial.click(w(),id as i64,1) }
+
+// ---- The tests ----
+
+fn permissions() {
+    permission(1,t.PermissionName.Camera,"chat.harbour.example")
+    permission(1,t.PermissionName.Microphone,"chat.harbour.example")
+    frame.to_address(played.front())
+    played.pump()
+    test_expect(!kit.has(w(),frame.Id.AskYes),"not below the list of the address, which would cover it")
+    trial.key(w(),played.ESCAPE,0)
+    played.pump()
+    test_expect(kit.has(w(),frame.Id.AskYes),"the question is there")
+    let o = asks.current(played.front())
+    test_expect(o != null && str_equal(asks.says(w(),o,true).title,"chat.harbour.example wants to use your camera and microphone"),"it names the website and both")
+    played.picture("web-ask-camera")
+    o.seen = kit.now()
+    let _ = trial.click(w(),frame.Id.AskYes as i64,1)
+    played.act(kit.ActionKind.Press,frame.Id.AskYes as i64,1)
+    played.told("","a click in the first moment allows nothing")
+    ready()
+    press(frame.Id.AskYes)
+    played.told("view_answer_permission_request 1 1; view_answer_permission_request 1 1; ","then one click allows both, this time")
+    test_expect(!kit.has(w(),frame.Id.AskYes),"and it is gone")
+    permission(1,t.PermissionName.Geolocation,"chat.harbour.example")
+    ready()
+    press(frame.Id.AskAlways)
+    played.told("view_answer_permission_request 1 0; ","always")
+    permission(1,t.PermissionName.Camera,"chat.harbour.example")
+    ready()
+    press(frame.Id.AskNo)
+    played.told("view_answer_permission_request 1 3; ","no")
+}
+fn logins() {
+    login(1)
+    ready()
+    test_expect(kit.focused(w()) == frame.Id.AskName,"the name has the keyboard")
+    trial.type_text(w(),"sam"[..])
+    let _ = trial.submit(w(),false)
+    trial.settle(w())
+    test_expect(kit.focused(w()) == frame.Id.AskSecret,"Enter goes on to the password")
+    let p = secret.placed(w(),frame.Id.AskSecret as i64)
+    test_expect(p != null,"its field")
+    var e = kit.AreaEvent { kind:kit.AreaKind.Text,text:"päss word"[..],data:p as *void }
+    test_expect(secret.hear(null,w(),&e),"typing")
+    test_expect(str_equal(&played.front().asks.secret.stars.edit.line.text.bytes[0],"*********"),"the field holds only stars")
+    kit.refresh(w())
+    played.picture("web-ask-login")
+    let q = secret.placed(w(),frame.Id.AskSecret as i64)
+    e = kit.AreaEvent { kind:kit.AreaKind.Key,sym:ENTER,data:q as *void }
+    let _ = secret.hear(null,w(),&e)
+    played.told("view_authentication_closed 1 sam päss word; ","name and password arrive")
+    let s = &played.front().asks.secret
+    test_expect(s.len == 0 && s.bytes[0] == 0,"and nothing of it stays")
+    login(1)
+    ready()
+    press(frame.Id.AskNo)
+    played.told("view_authentication_closed 1 none; ","or nothing")
+}
+fn messages() {
+    dialog("view_request_confirm",1,"Your booking for the upper hut is not finished. Remove it?")
+    played.pump()
+    test_expect(kit.panel_open(w(),frame.Id.AskPanel as i64),"a message in the middle")
+    played.picture("web-page-message")
+    let o = asks.current(played.front())
+    o.seen = kit.now()
+    trial.key(w(),ENTER,0)
+    trial.key(w(),SPACE,0)
+    played.told("","Enter in the first moment does nothing")
+    ready()
+    trial.key(w(),ENTER,0)
+    played.told("view_confirm_closed 1 1; ","later it is a yes")
+    dialog("view_request_confirm",1,"Really?")
+    ready()
+    trial.key(w(),played.ESCAPE,0)
+    played.pump()
+    kit.refresh(w())
+    turn()
+    played.told("view_confirm_closed 1 0; ","Escape is a no")
+    dialog("view_request_prompt",1,"Your name?")
+    ready()
+    test_expect(played.front().asks.name.edit.line.text.len == 3,"what the page proposes")
+    trial.type_text(w(),"anna"[..])
+    test_expect(asks.current(played.front()).loud,"the third in a row offers silence")
+    played.picture("message-loud")
+    press(frame.Id.AskYes)
+    played.told("view_prompt_closed 1 anna; ","an answer in words")
+    dialog("view_request_alert",1,"Again")
+    ready()
+    press(frame.Id.AskQuiet)
+    for i in 0..5 { dialog("view_request_alert",1,"Again") }
+    played.pump()
+    played.told("view_alert_closed 1; view_alert_closed 1; view_alert_closed 1; view_alert_closed 1; view_alert_closed 1; view_alert_closed 1; ","then nothing more is shown")
+    test_expect(!kit.panel_open(w(),frame.Id.AskPanel as i64),"and the window is free")
+}
+// The page gives keys back that were pressed before `turn` grew. They come in the round in
+// which something opens, before the kit has moved the keyboard.
+fn late(turn_then: u64) {
+    let p = played.front().placed
+    let keys = [ev.Key { keysym:'f',plain:'f',state:played.CTRL,turn:turn_then },ev.Key { keysym:played.ESCAPE,turn:turn_then }]
+    for &k in keys { page.on_unused_key(p.seat as *void,p.view,k) }
+    test_expect(!played.front().finding,"a late Ctrl+F opens nothing over it")
+    played.pump()
+    // Also when it is on the screen.
+    page.on_unused_key(p.seat as *void,p.view,&keys[1])
+    played.pump()
+    turn()
+}
+fn in_page() -> u64 { frame.to_page(played.front()); played.pump(); return played.b.turn }
+fn asked(a: ev.Ask, number: u64) {
+    let p = played.front().placed
+    let q = ev.Question { number:number,view:p.view,ask:a,site:"https://chat.harbour.example"[..],text:"Delete it?"[..] }
+    asks.on_question(p.seat as *void,&q)
+    asks.follow(played.front())
+}
+fn late_escape() {
+    let f = played.front()
+    // The page was told to be quiet before.
+    waiting.forgive(&played.b.asks.waiting,0,f.placed.view)
+    var before = in_page()
+    asked(ev.Ask.Confirm,9001)
+    late(before)
+    test_expect(kit.panel_open(w(),frame.Id.AskPanel as i64) && asks.current(f) != null && asks.current(f).number == 9001,"a late Escape does not close a message")
+    asks.on_question_gone(f.placed.seat as *void,9001)
+    played.pump()
+    before = in_page()
+    asked(ev.Ask.Notifications,9002)
+    late(before)
+    test_expect(kit.has(w(),frame.Id.AskYes),"nor a question below the address")
+    asks.on_question_gone(f.placed.seat as *void,9002)
+    played.pump()
+    before = in_page()
+    downloads.open(f)
+    late(before)
+    test_expect(kit.panel_open(w(),frame.Id.LoadsPanel as i64),"nor the downloads")
+    kit.close_panel(w())
+    played.pump()
+    before = in_page()
+    let m = ev.Menu { view:f.placed.view }
+    menus.on_menu(f.placed.seat as *void,&m)
+    late(before)
+    test_expect(has_item(menus.Do.Inspect),"nor a menu")
+    trial.key(w(),ESCAPE,0)
+    played.pump()
+    played.log_len = 0
+}
+// The timer that `view` has set.
+fn turn() {
+    trial.settle(w())
+    let _ = trial.ring(w(),frame.Id.AskTurn as i64)
+    played.pump()
+}
+// Questions of a hidden tab wait there.
+fn hidden() {
+    let f = played.front()
+    // The page was told to be quiet before.
+    waiting.forgive(&played.b.asks.waiting,0,f.placed.view)
+    let first = browser.tab_of(f).node.id
+    trial.key(w(),'t',played.CTRL)
+    played.pump()
+    permission(1,t.PermissionName.Camera,"chat.harbour.example")
+    dialog("view_request_confirm",1,"Hidden?")
+    played.pump()
+    test_expect(asks.current(f) == null && !kit.has(w(),frame.Id.AskYes),"a hidden page shows no question")
+    test_expect(model.tab(&played.b.m,first).face.attention,"but its tab has a dot")
+    played.act(kit.ActionKind.Press,frame.Id.Tabs as i64,first as i64)
+    ready()
+    test_expect(kit.has(w(),frame.Id.AskAlways),"it comes with the tab")
+    // The engine takes it back, and the next one is there.
+    let c = played.say("view_cancel_permission_prompt",1)
+    let r = t.PermissionPromptRequest { name:t.PermissionName.Camera,kind:t.PermissionPromptKind.Question }
+    t.write_PermissionPromptRequest(c,&r)
+    end()
+    ready()
+    test_expect(asks.current(f) != null && asks.current(f).ask == ev.Ask.Confirm,"what the engine takes back makes room for the next")
+    press(frame.Id.AskNo)
+    played.told("open 2; view_confirm_closed 1 0; ","and both are done")
+}
+fn lists() {
+    let w1 = played.say("view_request_select_dropdown",1)
+    key += 1
+    wire.put(w1,key)
+    let k = played.scale as i32
+    wire.put(w1,40*k/100); wire.put(w1,120*k/100); wire.put(w1,240*k/100); wire.put(w1,34*k/100); wire.put(w1,16.0f32)
+    let names = ["Upper hut","Lake hut","Lookout","Valley camp"]
+    wire.put(w1,4u32)
+    for i, n in names { let s = t.SelectItem { which:0,option:t.SelectItemOption { id:i as u32+10,label:whole(n),selected:i == 1,disabled:i == 2 } }; t.write_SelectItem(w1,&s) }
+    end()
+    ready()
+    test_expect(kit.focused(w()) == frame.Id.AskList,"the list has the keyboard")
+    played.picture("choice")
+    trial.key(w(),0xff54,0)
+    played.told("","an arrow only moves, from the chosen row")
+    trial.key(w(),0xff54,0)
+    trial.key(w(),ENTER,0)
+    played.told("view_select_dropdown_closed 1 13; ","Enter takes the row")
+}
+fn colours() {
+    let c = played.say("view_request_color_picker",1)
+    wire.put(c,0xffd92b2bu32)
+    end()
+    ready()
+    played.picture("colour")
+    test_expect(trial.write(w(),frame.Id.AskHex as i64,"#12aB3f"[..]) && played.front().asks.colour == 0x12ab3f,"a color by its number")
+    press(frame.Id.AskNo)
+    played.told("view_color_picker_update 1; ","no color")
+}
+fn files() {
+    let c = played.say("app_ask_user_for_download_path",77)
+    wire.put_text(c,"../../.bashrc"[..])
+    end()
+    played.pump()
+    test_expect(played.b.asks.choosing,"the file window is open")
+    let to = ["/tmp/home/bashrc"]
+    test_expect(trial.answer_file(w(),kit.FileEnd.Picked,to[..]),"a place")
+    played.told("answer_download_path 77; ","the engine hears it")
+    test_expect(!played.b.asks.choosing,"and the next one may ask")
+}
+// A tab with something typed is asked before it closes.
+fn closing() {
+    let f = played.front()
+    let p = f.placed
+    let n = played.count()
+    trial.key(w(),'t',played.CTRL)
+    trial.key(w(),'w',played.CTRL)
+    played.pump()
+    test_expect(played.count() == n,"an untouched tab closes at once")
+    played.log_len = 0
+    p.touched = true
+    trial.key(w(),'w',played.CTRL)
+    played.told("view_request_close_preflight 1; ","the page is asked")
+    test_expect(played.count() == n,"and still there")
+    let q = played.say("view_request_before_unload",1)
+    key += 1
+    wire.put(q,key)
+    wire.put_text(q,""[..])
+    end()
+    ready()
+    test_expect(kit.focused(w()) == frame.Id.AskNo,"staying is the first choice")
+    played.picture("leave")
+    press(frame.Id.AskNo)
+    played.told("view_answer 1 0; ","it stays")
+    test_expect(played.count() == n,"with its tab")
+    p.closing = 0
+    trial.key(w(),'w',played.CTRL)
+    asks.closed(p)
+    browser.settle(played.b)
+    played.pump()
+    test_expect(played.count() == n-1,"a page that agrees closes")
+}
+fn item(id: u64, parent: u64, name: *const u8) -> t.ExtensionMenuItem {
+    var i = t.ExtensionMenuItem { id:id,type_:"normal"[..],title:whole(name),enabled:true }
+    if parent != 0 { i.parent_id = wire.some(parent) }
+    return i
+}
+fn has_item(what: menus.Do) -> bool {
+    let m = &w().app.menu.popup
+    let v = &m.views[0]
+    for i in 0..v.count { if same_key(v.rows[i].item.target,kit.key(frame.Id.PageMenu as i64,what as i64)) { return true } }
+    return false
+}
+fn page_menus() {
+    let f = played.front()
+    let seat = f.placed.seat
+    let link = ev.Menu { view:f.placed.view,link:"https://northridge.example/trails"[..],picture:"https://northridge.example/a.png"[..],can_copy_picture:true }
+    menus.on_menu(seat as *void,&link)
+    trial.settle(w())
+    test_expect(has_item(menus.Do.SaveLink) && has_item(menus.Do.SavePicture) && !has_item(menus.Do.Copy),"a picture that is a link has the items of both")
+    played.picture("web-page-menu")
+    trial.key(w(),ESCAPE,0)
+    // A sound, with the items of an extension.
+    var list = [item(7,0,"Save for later"),item(8,7,"In the list"),item(9,7,"In the box")]
+    var from = [t.ExtensionMenu { extension_name:"Reader"[..],items:list[..] }]
+    let request = t.ContextMenuRequest { kind:t.ContextMenuKind.Media,media:wire.some(t.MediaContextMenu { media_url:wire.some(t.URL { text:"https://northridge.example/a.ogg"[..] }) }),extension_menus:from[..] }
+    t.write_ContextMenuRequest(played.say("view_request_context_menu",1),&request)
+    end()
+    played.pump()
+    trial.settle(w())
+    test_expect(trial.choose(w(),frame.Id.PageMenu as i64,menus.Do.SaveMedia as i64),"a sound can be saved")
+    played.told("view_download_url 1; ","through the engine")
+    t.write_ContextMenuRequest(played.say("view_request_context_menu",1),&request)
+    end()
+    played.pump()
+    trial.settle(w())
+    test_expect(trial.choose(w(),addons.Id.MenuLine as i64,7),"an item of an extension opens")
+    test_expect(trial.choose(w(),addons.Id.MenuLine as i64,9),"items of an extension open below their parent")
+    played.told("view_click_extension_menu_item 1 9; ","and it hears of the choice")
+    played.log_len = 0
+}
+fn searching() {
+    let f = played.front()
+    let seat = f.placed.seat
+    // Selected words.
+    let n = played.count()
+    let chosen = ev.Menu { view:f.placed.view,selected:"  https://a.example is a long line of words"[..] }
+    menus.on_menu(seat as *void,&chosen)
+    trial.settle(w())
+    test_expect(trial.choose(w(),frame.Id.PageMenu as i64,menus.Do.Search as i64),"selected words can be searched")
+    played.pump()
+    test_expect(played.count() == n+1 && !room.starts(words.read(&browser.tab_of(f).face.address),"https://a.example"[..]),"in a new tab, and never as an address")
+}
+fn download(d: *const t.DownloadState, what: *const u8) {
+    wire.begin(&played.fake.out,from_hub.SIDE,played.number_of(what))
+    t.write_DownloadState(&played.fake.out,d)
+    end()
+    played.pump()
+}
+fn downloading() {
+    let f = played.front()
+    let b = played.b
+    let folder = browser.zero_ended(&b.downloads[0])
+    test_expect(room.same(folder,"/tmp/home/Downloads"[..]) && fs_exists(folder.ptr),"the folder is made, or the engine saves nothing")
+    write_file("/tmp/home/Downloads/second-lookout.jpg","\xff\xd8\xff\xe0 JFIF")
+    write_file("/tmp/home/Downloads/tool.sh","#!/bin/sh\n")
+    var d = t.DownloadState { id:5,url:t.URL { text:"https://northridge.example/morning-show.flac"[..] },destination:"/tmp/home/Downloads/morning-show.flac"[..],
+        status:t.DownloadStatus.Failed,error:wire.some("Unable to download file: Connection reset"[..]),can_retry:true,created_time:1000000000 }
+    download(&d,"download_added")
+    d = t.DownloadState { id:6,url:d.url,destination:"/tmp/home/Downloads/second-lookout.jpg"[..],status:t.DownloadStatus.Completed,downloaded_size:6800000,created_time:2000000000 }
+    download(&d,"download_added")
+    d = t.DownloadState { id:7,url:d.url,destination:"/tmp/home/Downloads/ridge-map-2026.pdf"[..],downloaded_size:14200000,total_size:wire.some(23000000u64),bytes_per_second:wire.some(1000000u64),created_time:3000000000 }
+    download(&d,"download_added")
+    let private = t.DownloadState { id:8,is_private:t.IsPrivate.Yes,url:d.url,destination:"/tmp/home/Downloads/secret.pdf"[..],created_time:4000000000 }
+    download(&private,"download_added")
+    test_expect(loads.going(&b.loads,false).percent == 61,"the ring says how far")
+    played.log_len = 0
+    press(frame.Id.Downloads)
+    trial.settle(w())
+    played.pump()
+    test_expect(kit.panel_open(w(),frame.Id.LoadsPanel as i64),"the button opens the panel")
+    played.picture("web-downloads")
+    let first = b.loads.first.next
+    test_expect(first.number == 7 && !has_row(frame.Id.LoadStop,b.loads.first.id),"a private download is not in a window that is not")
+    let _ = trial.click(w(),frame.Id.LoadStop as i64,first.id)
+    played.told("cancel_download 7; ","it can be stopped")
+    let _ = trial.click(w(),frame.Id.LoadGo as i64,first.next.next.id)
+    played.told("retry_download 5; ","and another one tried again")
+    d.destination = "/tmp/home/Downloads/tool.sh"[..]
+    d.status = t.DownloadStatus.Completed
+    d.downloaded_size = 900
+    download(&d,"download_updated")
+    downloads.look(first)
+    test_expect(loads.risky(first),"a script is known as one")
+    played.picture("web-downloads-script")
+    opening(first.next,"/tmp/home/viewed","a picture opens with its program")
+    opening(first,"/tmp/home/foldered","a script only shows its folder")
+    test_expect(!fs_exists("/tmp/home/viewed"),"and does not run")
+    press(frame.Id.Downloads)
+    trial.settle(w())
+    trial.key(w(),ESCAPE,0)
+    played.pump()
+    test_expect(!kit.panel_open(w(),frame.Id.LoadsPanel as i64),"Escape closes it")
+    test_expect(b.loads.count == 4,"nothing is lost")
+    played.log_len = 0
+}
+fn website() {
+    let f = played.front()
+    let s = t.ViewState { url:t.URL { text:whole(PAGE) },displayed_url:t.URL { text:whole(PAGE) },title:"Harbour Chat"[..],zoom_level:1.0,page_background_color:0xfffbf9f4,
+        permission_origin:wire.some(t.Origin { which:0,tuple:t.Tuple { scheme:wire.some("https"[..]),host:t.Host { which:2,name:"chat.harbour.example"[..] } } }) }
+    var rows = [t.SitePermissionRow { name:t.PermissionName.Notifications,decision:wire.some(t.PermissionDecision.Allow) },
+        t.SitePermissionRow { name:t.PermissionName.Geolocation,requested_by_page:true },t.SitePermissionRow { name:t.PermissionName.Camera }]
+    var all = s
+    all.site_permission_rows = rows[..]
+    t.write_ViewState(played.say("view_state_changed",1),&all)
+    end()
+    played.pump()
+    site.open(f)
+    trial.settle(w())
+    played.pump()
+    test_expect(kit.has(w(),frame.Id.SiteNotices) && kit.has(w(),frame.Id.SitePlace) && !kit.has(w(),frame.Id.SiteCamera),"what was allowed or asked, and nothing else")
+    played.picture("web-site")
+    played.log_len = 0
+    press(frame.Id.SiteNotices)
+    trial.settle(w())
+    test_expect(trial.choose(w(),frame.Id.SiteChoice as i64,ev.Right.Notices as i64*10+ev.Grant.Never as i64),"it can be taken back")
+    played.told("view_set_site_permission 1 3 2; ","and the engine keeps that")
+    if kit.panel_open(w(),frame.Id.SitePanel as i64) { trial.key(w(),ESCAPE,0) }
+    own_commands.run(f,commands.Do.NewTab,0)
+    played.pump()
+    site.open(f)
+    trial.settle(w())
+    test_expect(!kit.panel_open(w(),frame.Id.SitePanel as i64),"an empty tab has no website")
+    own_commands.run(f,commands.Do.CloseTab,0)
+    played.pump()
+    played.log_len = 0
+}
+fn finding() {
+    let f = played.front()
+    trial.key(w(),'f',played.CTRL)
+    trial.type_text(w(),"path"[..])
+    played.pump()
+    played.log_len = 0
+    let _ = trial.submit(w(),true)
+    played.told("view_find_in_page_previous_match 1; ","Shift+Enter goes back")
+    played.state(1,PAGE,"Harbour Chat",true,false)
+    played.pump()
+    played.log_len = 0
+    played.state(1,PAGE,"Harbour Chat",false,false)
+    played.told("view_find_in_page 1; ","a page that has loaded is searched again")
+    own_commands.run(f,commands.Do.NewTab,0)
+    played.pump()
+    played.told("open 3; view_find_in_page_end 1; ","another tab ends it, and the old page loses its marks")
+    own_commands.run(f,commands.Do.CloseTab,0)
+    played.pump()
+    played.log_len = 0
+}
+// Programs of a desktop that only leave a sign. The files of the real one are not in the sandbox,
+// but its programs are, so these have to be the usual ones.
+fn write_file(path: *const u8, text: *const u8) {
+    let fd = os_open(path,0x80241,0x180)
+    test_expect(fd >= 0 && os_write(fd,text,str_len(text)) == str_len(text),"a file of the test")
+    let _ = os_close(fd)
+}
+fn desktop_programs() {
+    let _ = fs_mkdir_p("/tmp/home/.local/share/applications",0x1C0)
+    write_file("/tmp/home/.local/share/applications/test-mail.desktop","[Desktop Entry]\nType=Application\nName=Mail\nIcon=mail\nExec=/usr/bin/touch /tmp/home/mailed %u\nMimeType=x-scheme-handler/mailto;x-scheme-handler/trail;\n")
+    write_file("/tmp/home/.local/share/applications/test-view.desktop","[Desktop Entry]\nType=Application\nName=Viewer\nExec=/usr/bin/touch /tmp/home/viewed %f\nMimeType=image/jpeg;application/x-shellscript;\n")
+    write_file("/tmp/home/.local/share/applications/test-files.desktop","[Desktop Entry]\nType=Application\nName=Files\nExec=/usr/bin/touch /tmp/home/foldered %f\nMimeType=inode/directory;\n")
+    write_file("/tmp/home/mimeapps.list","[Default Applications]\nx-scheme-handler/mailto=test-mail.desktop\nx-scheme-handler/trail=test-mail.desktop\nimage/jpeg=test-view.desktop\napplication/x-shellscript=test-view.desktop\ninode/directory=test-files.desktop\n[Added Associations]\nx-scheme-handler/mailto=test-mail.desktop\nx-scheme-handler/trail=test-mail.desktop\nimage/jpeg=test-view.desktop\napplication/x-shellscript=test-view.desktop\ninode/directory=test-files.desktop\n")
+}
+fn came(path: *const u8) -> bool {
+    for i in 0..300 { if fs_exists(path) { @syscall(87,path); return true }; os_sleep_ms(10) }
+    return false
+}
+fn external(address: *const u8) {
+    let q = played.say("view_request_external_url_confirmation",1)
+    key += 1
+    wire.put(q,key)
+    let u = t.URL { text:whole(address) }
+    t.write_URL(q,&u)
+    let o = t.Origin { which:0,tuple:t.Tuple { scheme:wire.some("https"[..]),host:t.Host { which:2,name:"northridge.example"[..] } } }
+    t.write_Origin(q,&o)
+    wire.put_text(q,""[..])
+    end()
+}
+fn launch(address: *const u8) {
+    let q = played.say("external_url_launch",1)
+    wire.put(q,9u64)
+    let u = t.URL { text:whole(address) }
+    t.write_URL(q,&u)
+    end()
+}
+fn other_programs() {
+    waiting.forgive(&played.b.asks.waiting,0,played.front().placed.view)
+    external("trail:upper-path")
+    ready()
+    test_expect(kit.focused(w()) == frame.Id.AskNo,"a link for a program asks, and no is the first choice")
+    played.picture("web-open-with")
+    press(frame.Id.AskYes)
+    played.told("view_answer 1 1; ","the engine hears the yes")
+    launch("trail:upper-path")
+    played.pump()
+    test_expect(came("/tmp/home/mailed"),"and the program starts")
+    external("nobody-knows:this")
+    played.told("view_answer 1 0; ","without a program nothing is asked")
+    external("file:///etc/passwd")
+    played.told("view_answer 1 0; ","files of this computer are never handed on")
+    launch("mailto:sam@northridge.example")
+    ready()
+    test_expect(kit.has(w(),frame.Id.AskYes) && !fs_exists("/tmp/home/mailed"),"a clicked mail link asks, too")
+    press(frame.Id.AskNo)
+    launch("mailto:sam@northridge.example")
+    ready()
+    press(frame.Id.AskYes)
+    test_expect(came("/tmp/home/mailed"),"and opens after a yes")
+    test_expect(!fs_exists("/tmp/home/viewed"),"one program only")
+    played.log_len = 0
+}
+fn opening(d: *loads.Load, sign: *const u8, what: *const u8) {
+    downloads.start(played.front(),d)
+    test_expect(came(sign),what)
+}
+fn has_row(id: frame.Id, row: i64) -> bool { return trial.click(w(),id as i64,row) }
+fn main(argc: i64, argv: **u8) -> i64 {
+    played.look_of(argc,argv)
+    desktop_programs()
+    played.open()
+    played.pump()
+    trial.type_text(w(),"chat.harbour.example/call"[..])
+    let _ = trial.submit(w(),false)
+    played.state(1,PAGE,"Harbour Chat",false,false)
+    played.pump()
+    played.more = answers
+    played.log_len = 0
+    permissions()
+    logins()
+    messages()
+    late_escape()
+    hidden()
+    lists()
+    colours()
+    files()
+    page_menus()
+    downloading()
+    other_programs()
+    finding()
+    website()
+    closing()
+    played.state(1,PAGE,"Harbour Chat",false,false)
+    searching()
+    played.close()
+    return test_finish()
+}

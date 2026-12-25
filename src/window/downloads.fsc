@@ -1,0 +1,288 @@
+// Downloads in the window: the button with its ring, the panel below it, and what can be done
+// with a file. The list itself is in loads. Programs are never started from here.
+import std.fs
+import std.math
+import std.mem
+import std.os
+import core.commands as commands
+import data.room as room
+import data.settings as settings
+import data.store as store
+import engine.downloads as calls
+import engine.events as ev
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.app.panel_rows as rows
+import lopix.app.panels as panels
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.files.handlers as handlers
+import lopix.theme.index
+import lopix.theme.roles
+import lopix.ui.layout
+import lopix.ui.paint
+import lopix.ui.push_button
+import lopix.ui.state
+import window.browser as browser
+import window.commands as own_commands
+import window.frame as frame
+import window.join as join
+import window.keep as keep
+import window.loads as loads
+import window.programs as programs
+
+const WIDE = 348
+// More are on the page Downloads.
+const SHOWN = 5
+const BUTTON = 34
+const PICTURE = 28
+const RING = 18
+const HALF_TURN = 3.141592653589793
+
+// ---- What the engine tells ----
+
+fn on_download(to: *void, d: *const ev.Download) {
+    let s = to as *browser.Seat
+    let b = s.of
+    let news = loads.note(&b.loads,s.number,d)
+    let l = loads.find(&b.loads,s.number,d.number)
+    if b.loads.changed { keep.changed(b) }
+    for f in b.frames[..b.frame_count] { if f.w != null && !f.closed { kit.refresh(f.w) } }
+    if l == null || (news != loads.News.Done && news != loads.News.Failed) { return }
+    let f = window_for(b,l.private)
+    if f == null || kit.panel_open(f.w,frame.Id.LoadsPanel as i64) { return }
+    var line = " is downloaded"
+    if news == loads.News.Failed { line = " could not be downloaded" }
+    let _ = kit.notice(f.w,frame.Id.Message as i64,layouts.join(f.w,kit.text(f.w,short(l.name)),line),null)
+}
+// A private download is told only in a private window.
+fn window_for(b: *browser.Browser, private: bool) -> *browser.Frame {
+    let front = browser.front(b)
+    if front != null && browser.private(front) == private { return front }
+    for f in b.frames[..b.frame_count] { if f.w != null && !f.closed && browser.private(f) == private { return f } }
+    return null
+}
+// The ending of a name says what it is, so it is cut before that.
+fn short(name: []const u8) -> []const u8 {
+    if name.len <= 60 { return name }
+    var from = name.len-60
+    while from < name.len && (name[from]&0xc0) == 0x80 { from += 1 }
+    return name[from..]
+}
+
+// ---- The button ----
+
+// Drawn over the button of the kit, which knows no ring.
+fn ring(f: *browser.Frame, b: Box) {
+    let g = loads.going(&f.of.loads,browser.private(f))
+    if g.count == 0 { return }
+    let side = Box { x:b.x+(b.w-RING)/2,y:b.y+(b.h-RING)/2,w:RING,h:RING }
+    kit.drawing(f.w,side,draw_ring,(g.percent+1) as *void)
+}
+fn draw_ring(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let t = v.theme
+    let part = v.data as i64-1
+    let k = kit.key(frame.Id.Downloads as i64,1)
+    var bg = t.base
+    if kit.panel_open(w,frame.Id.LoadsPanel as i64) { bg = wash(t,t.base,Wash.Tint) }
+    else if same_key(w.state.hover,k) { bg = wash(t,t.base,Wash.Hover) }
+    // The arrow below it goes away.
+    device_fill(c,snapped(v.box,v.percent),v.percent,bg)
+    if c.cr == null { return }
+    // Cairo counts in units of the window here, and the middle is that of whole pixels.
+    let d = snapped(v.box,v.percent)
+    let unit = v.percent as f64/100.0
+    let pen = 2.25
+    let r = d.w as f64/unit/2.0-pen/2.0-1.0
+    let x = (d.x as f64+d.w as f64/2.0)/unit
+    let y = (d.y as f64+d.h as f64/2.0)/unit
+    cairo_save(c.cr)
+    defer cairo_restore(c.cr)
+    cairo_set_line_width(c.cr,pen)
+    cairo_new_path(c.cr)
+    color(c,wash(t,bg,Wash.Frame))
+    cairo_arc(c.cr,x,y,r,0.0,2.0*HALF_TURN)
+    cairo_stroke(c.cr)
+    // It begins at the top. Without a size it stays at a quarter.
+    var share = 25
+    if part >= 0 { share = max_i64(2,part) }
+    cairo_new_path(c.cr)
+    color(c,indicator_ink(bg,t.key))
+    cairo_arc(c.cr,x,y,r,-HALF_TURN/2.0,HALF_TURN*(2.0*share as f64/100.0-0.5))
+    cairo_stroke(c.cr)
+}
+
+// ---- The panel ----
+
+fn open(f: *browser.Frame) {
+    look_again(&f.of.loads)
+    f.of.turn += 1
+    kit.open_panel(f.w,frame.Id.LoadsPanel as i64,frame.Id.Downloads as i64,frame.Id.LoadsFolder as i64)
+}
+// A file may have gone since the last time.
+fn look_again(l: *loads.Loads) { var d = l.first; while d != null { d.looked = false; d = d.next } }
+fn look(d: *loads.Load) {
+    if d.looked { return }
+    d.look = kit.file_look(d.file.ptr)
+    d.looked = true
+}
+fn mine(f: *browser.Frame, d: *const loads.Load) -> bool { return d.private == browser.private(f) }
+fn words(w: *kit.Window, d: *const loads.Load) -> *const u8 {
+    var b: room.Bytes
+    defer room.drop(&b)
+    loads.line(&b,d)
+    return kit.text(w,room.all(&b))
+}
+fn place(f: *browser.Frame) {
+    let w = f.w
+    if !kit.panel_open(w,frame.Id.LoadsPanel as i64) { return }
+    var list: [SHOWN+3]rows.PanelRow
+    var of: [SHOWN]*loads.Load
+    list[0] = rows.PanelRow { kind:rows.PanelKind.Head,name:"Downloads",tail:BUTTON }
+    var n = 1
+    var d = f.of.loads.first
+    while d != null && n <= SHOWN {
+        if mine(f,d) {
+            look(d)
+            of[n-1] = d
+            list[n] = rows.PanelRow { name:kit.text(w,d.name),note:words(w,d),look:&d.look,side:PICTURE,tall:true,tail:BUTTON,bad:d.state == ev.Load.Failed }
+            if d.state == ev.Load.Running || d.state == ev.Load.Paused { list[n].meter = loads.percent(d) }
+            if d.state == ev.Load.Paused { list[n].tail = 2*BUTTON }
+            if d.state == ev.Load.Done && !d.look.missing { list[n].id = frame.Id.Load as i64; list[n].row = d.id }
+            n += 1
+        }
+        d = d.next
+    }
+    let files = n-1
+    if files == 0 { list[n] = rows.PanelRow { name:"Files that you download appear here" }; n += 1 }
+    list[n] = rows.PanelRow { kind:rows.PanelKind.Line }
+    list[n+1] = rows.PanelRow { id:frame.id_of(commands.Do.Downloads),row:1,icon:icons.Icon.Clock as i64,name:"All downloads",end:commands.command(commands.Do.Downloads).keys }
+    if own_commands.missing(commands.Do.Downloads) { list[n+1].reason = "This comes later" }
+    n += 2
+    let at = panels.PanelAt { id:frame.Id.LoadsPanel as i64,name:"Downloads",at:frame.Id.Downloads as i64,width:WIDE,height:rows.height(w,WIDE,list[..n]),end:true }
+    var inside: Box
+    if !kit.hanging_panel(w,&at,&inside) { return }
+    rows.place(w,inside,list[..n])
+    small(w,frame.Id.LoadsFolder,1,rows.tail(w,inside,list[..n],0),"Open the folder",icons.Icon.Files)
+    for i in 0..files {
+        var end = rows.tail(w,inside,list[..n],i+1)
+        let q = of[i]
+        match q.state {
+            ev.Load.Running => { small(w,frame.Id.LoadStop,q.id,end,"Stop",icons.Icon.Close) }
+            ev.Load.Paused => {
+                small(w,frame.Id.LoadStop,q.id,kit.cut_end(w,&end,BUTTON),"Stop",icons.Icon.Close)
+                small(w,frame.Id.LoadGo,q.id,end,"Go on",icons.Icon.Play)
+            }
+            ev.Load.Done => {
+                if q.look.missing { small(w,frame.Id.LoadForget,q.id,end,"Remove from the list",icons.Icon.Close) }
+                else { small(w,frame.Id.LoadShow,q.id,end,"Show in its folder",icons.Icon.Files) }
+            }
+            _ => {
+                if q.can_retry { small(w,frame.Id.LoadGo,q.id,end,"Try again",icons.Icon.Restart) }
+                else { small(w,frame.Id.LoadForget,q.id,end,"Remove from the list",icons.Icon.Close) }
+            }
+        }
+    }
+    kit.end_panel(w)
+}
+fn small(w: *kit.Window, id: frame.Id, row: i64, b: Box, name: *const u8, icon: icons.Icon) {
+    kit.place_button(w,kit.key(id as i64,row),Box { x:b.x,y:b.y+(b.h-BUTTON)/2,w:BUTTON,h:BUTTON },PushButton { name:name,icon:icon as i64,plain:true,symbol:true },null)
+}
+
+// ---- What a person does ----
+
+// True when the press was about a download.
+fn press(f: *browser.Frame, a: *const kit.Action) -> bool {
+    match a.id {
+        frame.Id.Downloads => { open(f); return true }
+        frame.Id.LoadsFolder => { say(f,open_folder(f,browser.zero_ended(&f.of.downloads[0]))); kit.close_panel(f.w); return true }
+        _ => {}
+    }
+    if a.id < frame.Id.Load || a.id > frame.Id.LoadForget { return false }
+    let d = loads.by_id(&f.of.loads,a.row)
+    if d == null || !mine(f,d) { return true }
+    match a.id {
+        frame.Id.Load => { start(f,d) }
+        frame.Id.LoadShow => { say(f,show(f,d)); kit.close_panel(f.w) }
+        frame.Id.LoadStop => { tell(f,d,calls.Act.Cancel) }
+        frame.Id.LoadGo => { again(f,d) }
+        frame.Id.LoadForget => { tell(f,d,calls.Act.Forget) }
+        _ => {}
+    }
+    return true
+}
+fn again(f: *browser.Frame, d: *loads.Load) { if d.state == ev.Load.Paused { tell(f,d,calls.Act.Resume) } else { tell(f,d,calls.Act.Retry) } }
+fn tell(f: *browser.Frame, d: *loads.Load, what: calls.Act) {
+    if d.seat == loads.KEPT {
+        if what == calls.Act.Forget { loads.forget(&f.of.loads,d); keep.changed(f.of); kit.refresh(f.w) }
+        return
+    }
+    let s = join.seat(f.of,d.seat)
+    if s == null || !join.runs(s) { return }
+    calls.act(s.e,d.number,what)
+    browser.wake(f.of)
+}
+// Opens the file with the program for it. For a program or script it opens the folder.
+fn start(f: *browser.Frame, d: *loads.Load) {
+    kit.close_panel(f.w)
+    // Its first bytes are read now, not those of the time when the list was drawn.
+    d.looked = false
+    look(d)
+    if d.look.missing { say(f,"This file was moved or deleted"); return }
+    if loads.risky(d) {
+        let wrong = show(f,d)
+        if wrong == null { say(f,"Programs are not started from here. This is their folder.") } else { say(f,wrong) }
+        return
+    }
+    if d.look.folder { say(f,open_folder(f,d.file)); return }
+    match programs.open_file(d.file.ptr) {
+        handlers.Result.Ok => {}
+        handlers.Result.Unavailable => { say(f,"No program can open this kind of file") }
+        _ => { say(f,"This file cannot be opened") }
+    }
+}
+// What went wrong, or null.
+fn show(f: *browser.Frame, d: *const loads.Load) -> *const u8 {
+    var end = d.file.len-1
+    while end > 0 && d.file[end] != '/' { end -= 1 }
+    return open_folder(f,d.file[..max_i64(1,end)])
+}
+fn open_folder(f: *browser.Frame, path: []const u8) -> *const u8 {
+    if path.len == 0 { return "There is no folder for downloads" }
+    let p = kit.text(f.w,path)
+    if !fs_exists(p) { return "This folder is not there" }
+    if programs.open_file(p) != handlers.Result.Ok { return "No program for folders was found" }
+    return null
+}
+fn say(f: *browser.Frame, s: *const u8) { if s != null { let _ = kit.notice(f.w,frame.Id.Message as i64,s,null) } }
+
+// ---- The folder ----
+
+// The one of the settings, else that of the desktop. The engine saves nothing when it is not
+// there. Called before an engine starts.
+fn find_folder(b: *browser.Browser) {
+    var way: room.Bytes
+    defer room.drop(&way)
+    room.add(&way,settings.text(&b.settings,settings.Key.DownloadFolder))
+    let home = browser.zero_ended(&b.home[0])
+    if way.len == 0 || way.data[0] != '/' { way.len = 0; from_desktop(&way,browser.zero_ended(&b.config[0]),home) }
+    if way.len == 0 && home.len > 0 { room.add(&way,home); room.add(&way,"/Downloads"[..]) }
+    b.downloads[0] = 0
+    if way.bad || way.len == 0 || way.len >= browser.PATH || room.find_byte(room.all(&way),0) >= 0 { return }
+    mem_copy_bytes(&b.downloads[0],way.data,way.len)
+    b.downloads[way.len] = 0
+    if !fs_exists(&b.downloads[0]) { let _ = fs_mkdir_p(&b.downloads[0],0x1C0) }
+}
+fn from_desktop(way: *room.Bytes, config: []const u8, home: []const u8) {
+    var at: store.Path
+    // Beside our own folder of settings.
+    var end = config.len-1
+    while end > 0 && config[end] != '/' { end -= 1 }
+    if end < 1 || !store.join(&at,config[..end],"user-dirs.dirs"[..]) { return }
+    let fd = os_open(&at.text[0],0x80000,0)
+    if fd < 0 { return }
+    var text: [16384]u8
+    let n = store.all_of(fd,&text[0],16384)
+    let _ = os_close(fd)
+    if n > 0 { loads.folder_in(way,(&text[0] as *const u8)[..n],home) }
+}

@@ -1,0 +1,31 @@
+// Names of files from a server.
+import std.mem
+import data.check as check
+import data.filename as filename
+import data.room as room
+
+fn is(from: *const u8, want: *const u8, what: *const u8) {
+    var b: room.Bytes
+    defer room.drop(&b)
+    filename.clean(&b,from[..str_len(from)])
+    check.same(room.all(&b),want,what)
+}
+fn main() -> i64 {
+    is("hut-map.pdf","hut-map.pdf","an ordinary name stays")
+    is("../../.bashrc","bashrc","no folders and no hidden file")
+    is("C:\\Temp\\a.txt","a.txt","also not those of another system")
+    is("..","Download","only dots")
+    is("","Download","no name")
+    is("a/","Download","only a folder")
+    is("photo\xe2\x80\xaegpj.exe","photogpj.exe","a sign that turns the direction does not hide the ending")
+    is("a\nb.txt ","a b.txt","one line")
+    is("$(rm *).sh","_(rm _).sh","nothing that a command line reads")
+    var long: [600]u8
+    for &c in long { *c = 'a' }
+    long[595] = '.'; long[596] = 'p'; long[597] = 'd'; long[598] = 'f'; long[599] = 0
+    var b: room.Bytes
+    defer room.drop(&b)
+    filename.clean(&b,long[..599])
+    check.ok(b.len == filename.MOST && room.ends(room.all(&b),".pdf"[..]),"a long name keeps its ending")
+    return check.end()
+}

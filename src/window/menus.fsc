@@ -6,12 +6,15 @@ import core.commands as commands
 import core.edit as edit
 import core.model as model
 import core.text as words
+import data.address as address
 import data.room as room
+import data.settings as settings
 import data.bookmarks as bookmarks
 import engine.events as ev
 import engine.menu as page_menu
 import engine.view as view
 import lopix.app.kit as kit
+import lopix.app.layouts as layouts
 import lopix.draw.icons as icons
 import lopix.ui.menu as items
 import lopix.ui.state
@@ -58,8 +61,11 @@ fn program(f: *browser.Frame) {
     line(&l)
     command(f,&l,commands.Do.Settings,null,icons.Icon.Settings,false)
     command(f,&l,commands.Do.About,null,icons.Icon.Info,false)
+    f.of.turn += 1
     kit.menu(f.w,frame.Id.More as i64,l.items[..l.count])
+    zoom(f)
 }
+// The kit wants the rows of a submenu together with its menu.
 fn zoom(f: *browser.Frame) {
     var l: List
     command(f,&l,commands.Do.ZoomIn,null,icons.Icon.Plus,false)
@@ -89,6 +95,7 @@ fn tab(f: *browser.Frame, id: u64) {
     if model.pinned(t) { command(f,&l,commands.Do.RemoveTab,null,icons.Icon.Trash,true) } else { command(f,&l,commands.Do.CloseBelow,null,icons.Icon.Close,true) }
     command(f,&l,commands.Do.CloseTab,null,icons.Icon.Close,true)
     kit.menu(f.w,0,l.items[..l.count])
+    if !browser.private(f) { spaces(f) }
 }
 // The spaces that a tab can go to.
 fn spaces(f: *browser.Frame) {
@@ -136,7 +143,12 @@ fn space(f: *browser.Frame) {
 
 // ---- The page ----
 
-enum Do { OpenLink = 1, OpenWindow, OpenPrivate, CopyLink, OpenPicture, CopyPicture, Undo, Cut, Copy, Paste, All, Play, Mute, Loop }
+enum Do { OpenLink = 1, OpenWindow, OpenPrivate, CopyLink, SaveLink, OpenPicture, CopyPicture, SavePicture, Undo, Redo, Cut, Copy, Paste, PastePlain, All, Search,
+    Play, Mute, Loop, Controls, FullScreen, SaveMedia, Inspect }
+// What stays until the menu is closed: the selected words.
+struct Extras { room: room.Room, words: []const u8 }
+// A name of a menu item shows this much of the selected words.
+const WORDS = 30
 
 fn on_menu(to: *void, m: *const ev.Menu) {
     let p = join.of_view(to as *browser.Seat,m.view)
@@ -144,6 +156,7 @@ fn on_menu(to: *void, m: *const ev.Menu) {
     let f = p.frame
     f.link.len = 0
     room.add(&f.link,m.link)
+    remember(&f.extras,m)
     var l: List
     if m.link.len > 0 {
         of_page(&l,Do.OpenLink,"Open link in new tab",icons.Icon.Plus)
@@ -151,28 +164,41 @@ fn on_menu(to: *void, m: *const ev.Menu) {
         of_page(&l,Do.OpenPrivate,"Open link in private window",icons.Icon.Mask)
         line(&l)
         of_page(&l,Do.CopyLink,"Copy link",icons.Icon.Link)
+        of_page(&l,Do.SaveLink,"Save link as…",icons.Icon.Download)
     }
     if m.picture.len > 0 {
         if l.count > 0 { line(&l) }
-        of_page(&l,Do.OpenPicture,"Open picture in new tab",icons.Icon.Plus)
+        if m.link.len == 0 { of_page(&l,Do.OpenPicture,"Open picture in new tab",icons.Icon.Plus) }
         if m.can_copy_picture { of_page(&l,Do.CopyPicture,"Copy picture",icons.Icon.Copy) }
+        of_page(&l,Do.SavePicture,"Save picture as…",icons.Icon.Download)
     }
     if m.media.len > 0 {
         if l.count > 0 { line(&l) }
         if m.playing { of_page(&l,Do.Play,"Pause",icons.Icon.Pause) } else { of_page(&l,Do.Play,"Play",icons.Icon.Play) }
         if m.muted { of_page(&l,Do.Mute,"Unmute",icons.Icon.VolumeMuted) } else { of_page(&l,Do.Mute,"Mute",icons.Icon.Volume) }
-        of_page(&l,Do.Loop,"Repeat",icons.Icon.Restart)
+        check(&l,Do.Loop,"Repeat",m.looping)
+        check(&l,Do.Controls,"Show controls",m.controls)
+        if m.video { of_page(&l,Do.FullScreen,"Full screen",icons.Icon.Maximize) }
+        var name = "Save sound as…"
+        if m.video { name = "Save video as…" }
+        of_page(&l,Do.SaveMedia,name,icons.Icon.Download)
     }
     if m.editable {
         if l.count > 0 { line(&l) }
         of_page(&l,Do.Undo,"Undo",icons.Icon.Undo)
-        of_page(&l,Do.Cut,"Cut",icons.Icon.Cut)
-        of_page(&l,Do.Copy,"Copy",icons.Icon.Copy)
+        of_page(&l,Do.Redo,"Redo",icons.Icon.Redo)
+        line(&l)
+        if m.selected.len > 0 {
+            of_page(&l,Do.Cut,"Cut",icons.Icon.Cut)
+            of_page(&l,Do.Copy,"Copy",icons.Icon.Copy)
+        }
         of_page(&l,Do.Paste,"Paste",icons.Icon.Paste)
+        of_page(&l,Do.PastePlain,"Paste without format",icons.Icon.Paste)
         of_page(&l,Do.All,"Select all",icons.Icon.SelectArea)
     } else if m.selected.len > 0 {
         if l.count > 0 { line(&l) }
         of_page(&l,Do.Copy,"Copy",icons.Icon.Copy)
+        if f.extras.words.len > 0 { of_page(&l,Do.Search,search_name(f),icons.Icon.Search) }
     }
     if l.count == 0 {
         command(f,&l,commands.Do.Back,null,icons.Icon.Back,false)
@@ -184,8 +210,40 @@ fn on_menu(to: *void, m: *const ev.Menu) {
         of_page(&l,Do.All,"Select all",icons.Icon.SelectArea)
     }
     let _ = buttons.of_page_menu(f,&l,m)
+    line(&l)
+    // The engine has no tools for it that work without its own window.
+    add(&l,items.MenuItem { target:kit.key(frame.Id.PageMenu as i64,Do.Inspect as i64),name:"Inspect",icon:icons.Icon.Code as i64,reason:"This comes later" })
+    f.of.turn += 1
     kit.menu(f.w,0,l.items[..l.count])
+    buttons.submenus(f)
     kit.refresh(f.w)
+}
+fn remember(x: *Extras, m: *const ev.Menu) {
+    forget(x)
+    x.words = room.copy(&x.room,address.trim(m.selected))
+}
+fn forget(x: *Extras) { room.empty(&x.room); *x = Extras {} }
+fn search_name(f: *browser.Frame) -> *const u8 {
+    let s = f.extras.words
+    var n = min_i64(WORDS,s.len)
+    while n > 0 && n < s.len && (s[n]&0xc0) == 0x80 { n -= 1 }
+    var end = "”"
+    if n < s.len { end = "…”" }
+    return layouts.join(f.w,"Search for “",layouts.join(f.w,kit.text(f.w,s[..n]),end))
+}
+fn check(l: *List, what: Do, name: *const u8, on: bool) {
+    add(l,items.MenuItem { target:kit.key(frame.Id.PageMenu as i64,what as i64),role:items.MenuRole.Check,name:name,checked:on })
+}
+fn search(f: *browser.Frame) {
+    var r: room.Room
+    defer room.empty(&r)
+    var typed: room.Bytes
+    defer room.drop(&typed)
+    // The question mark says that it is never an address.
+    room.add(&typed,"?"[..])
+    room.add(&typed,f.extras.words)
+    let d = address.decide(&r,room.all(&typed),""[..],settings.text(&f.of.settings,settings.Key.SearchAddress))
+    if d.meaning == address.Meaning.Search { let _ = edit.open_tab(&f.of.m,edit.Open { window:f.window,address:d.address }) }
 }
 fn of_page(l: *List, what: Do, name: *const u8, icon: icons.Icon) { add(l,items.MenuItem { target:kit.key(frame.Id.PageMenu as i64,what as i64),name:name,icon:icon as i64 }) }
 fn act(f: *browser.Frame, what: Do) {
@@ -198,6 +256,15 @@ fn act(f: *browser.Frame, what: Do) {
         Do.OpenWindow => { page_menu.act(e,v,page_menu.Act.OpenLinkWindow) }
         Do.OpenPrivate => { page_menu.act(e,v,page_menu.Act.OpenLinkPrivate) }
         Do.CopyLink => { let _ = kit.copy(f.w,room.all(&f.link)) }
+        Do.SaveLink => { page_menu.act(e,v,page_menu.Act.SaveLink) }
+        Do.SavePicture => { page_menu.act(e,v,page_menu.Act.SavePicture) }
+        Do.SaveMedia => { page_menu.act(e,v,page_menu.Act.SaveMedia) }
+        Do.Controls => { page_menu.act(e,v,page_menu.Act.Controls) }
+        Do.FullScreen => { page_menu.act(e,v,page_menu.Act.FullScreen) }
+        Do.Redo => { view.act(e,v,view.Act.Redo) }
+        Do.PastePlain => { view.act(e,v,view.Act.PastePlain) }
+        Do.Search => { search(f) }
+        Do.Inspect => {}
         Do.OpenPicture => { page_menu.act(e,v,page_menu.Act.OpenPicture) }
         Do.CopyPicture => { page_menu.act(e,v,page_menu.Act.CopyPicture) }
         Do.Undo => { view.act(e,v,view.Act.Undo) }
