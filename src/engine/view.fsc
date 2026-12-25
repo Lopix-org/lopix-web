@@ -108,7 +108,7 @@ fn act(e: *engine.Engine, view: u64, what: Act) {
     Act.ZoomOut => { to_hub.view_zoom_out(o,v.id) }
     Act.ZoomReset => { to_hub.view_reset_zoom(o,v.id) }
     Act.ToggleMute => { to_hub.view_toggle_page_mute_state(o,v.id) }
-    Act.Source => { to_hub.view_get_source(o,v.id) }
+    Act.Source => { v.source = true; to_hub.view_get_source(o,v.id) }
     Act.SelectAll => { to_hub.view_select_all(o,v.id) }
     Act.Copy => { to_hub.view_copy_selection(o,v.id) }
     Act.Cut => { to_hub.view_cut_selection(o,v.id) }
@@ -122,6 +122,15 @@ fn act(e: *engine.Engine, view: u64, what: Act) {
     Act.FindEnd => { to_hub.view_find_in_page_end(o,v.id) }
     Act.AskClose => { v.close += 1; to_hub.view_request_close_preflight(o,v.id,v.close) }
     }
+}
+// The visible part or the whole page as a file. One at a time: the engine asks for its place with
+// SaveAs, then says `saved` or gives a message.
+fn picture(e: *engine.Engine, view: u64, whole: bool) -> bool {
+    let v = engine.find(e,view)
+    if v == null { return false }
+    var what = t.ScreenshotType.Visible
+    if whole { what = t.ScreenshotType.Full }
+    return to_hub.view_take_and_save_screenshot(engine.out(e,v),v.id,what)
 }
 fn find(e: *engine.Engine, view: u64, what: []const u8, exact_case: bool) {
     let v = engine.find(e,view)
@@ -491,6 +500,8 @@ fn side(n: wire.Optional[i32]) -> i32 { if n.has && n.value > 0 && n.value <= pi
 fn on_view_in_tab(to: *void, rd: *wire.Reader, m: *const from_hub.AppOpenViewInNewTab) {
     let e = to as *engine.Engine
     var o = ev.Opened { from:number_of(e,&m.source_view_id),front:m.activate_tab == t.ActivateTab.Yes,private:m.is_private == t.IsPrivate.Yes }
+    let from = engine.find(e,o.from)
+    if from != null && from.source { from.source = false; o.source = true }
     offer_view(e,m.view_id,&o)
 }
 fn on_url_in_tab(to: *void, rd: *wire.Reader, m: *const from_hub.AppOpenUrlInNewTab) {

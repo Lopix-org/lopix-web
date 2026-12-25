@@ -13,6 +13,7 @@ import engine.input as input
 import engine.pictures as pictures
 import engine.view as view
 import lopix.app.kit as kit
+import lopix.app.layouts as layouts
 import lopix.app.reel
 import lopix.app.stage as stages
 import lopix.draw.canvas
@@ -24,6 +25,7 @@ import window.frame as frame
 import window.join as join
 import window.own_pages as own_pages
 import window.page_new as page_new
+import window.site as site
 
 // How long the page before stays while the new one has no picture yet. This avoids a flash.
 const HOLD_MS = 300
@@ -69,6 +71,7 @@ fn bind(p: *browser.Page, f: *browser.Frame) {
 fn unbind(p: *browser.Page) {
     if p.frame == null { return }
     if p.frame.placed == p { p.frame.placed = null }
+    if p.frame.full_of == p.id { end_full(p.frame) }
     kit.close_stage(&p.stage)
     p.frame = null
 }
@@ -93,6 +96,7 @@ fn follow(f: *browser.Frame) {
     f.wait_until = 0
     // Before the change, so that the old page loses its marks.
     if f.finding { commands.end_find(f) }
+    if now == null || now.id != f.full_of { end_full(f) }
     f.placed = now
     f.hover.len = 0
     if now != null && now.blank { if !page_new.welcome(f) { frame.to_address(f) } } else if !f.editing { frame.to_page(f) }
@@ -134,16 +138,53 @@ fn heard(p: *browser.Page, what: ev.Change) {
             if p.about.typing && !p.about.secret { box = Box { x:c.x as i64,y:c.y as i64,w:c.width as i64,h:max_i64(1,c.height as i64) } }
             kit.stage_caret(&p.stage,box)
         }
-        ev.Change.Crashed => { if p.about.crashed { let _ = kit.full_screen(f.w,false) }; kit.refresh(f.w) }
+        ev.Change.Crashed => { if p.about.crashed && f.full_of == p.id { end_full(f) }; kit.refresh(f.w) }
         ev.Change.Grants,ev.Change.Uses,ev.Change.Zoom => { kit.refresh(f.w) }
         ev.Change.FullScreen => {
-            let on = p.about.full && browser.page_of(f) == p && kit.full_screen(f.w,true)
-            if !p.about.full { let _ = kit.full_screen(f.w,false) }
+            if !p.about.full { if f.full_of == p.id { end_full(f) } else { view.full(p.seat.e,p.view,false) }; return }
+            let on = browser.page_of(f) == p && begin_full(f,p)
             view.full(p.seat.e,p.view,on)
             kit.refresh(f.w)
         }
         _ => {}
     }
+}
+// A page wants the whole screen for itself, such as for a video.
+fn begin_full(f: *browser.Frame, p: *browser.Page) -> bool {
+    if f.full_of == 0 { f.full_before = kit.is_full_screen(f.w) }
+    if !f.full_before && !kit.full_screen(f.w,true) { return false }
+    f.full_of = p.id
+    f.full_seen = f.full_before
+    // It could draw a desktop or a browser with another address.
+    let t = browser.tab_of(f)
+    if t != null { let _ = kit.notice(f.w,frame.Id.Message as i64,layouts.join(f.w,site.host(f.w,words.read(&t.face.address))," fills the screen. Escape ends it."),null) }
+    kit.refresh(f.w)
+    return true
+}
+// The window returns to what it was before. Its own full screen stays.
+fn end_full(f: *browser.Frame) {
+    if f.full_of == 0 { return }
+    let p = join.find(f.of,f.full_of)
+    f.full_of = 0
+    if f.w == null { return }
+    if !f.full_before { let _ = kit.full_screen(f.w,false) }
+    if p != null && join.runs(p.seat) { view.full(p.seat.e,p.view,false); browser.wake(f.of) }
+    kit.refresh(f.w)
+}
+// The desktop can end it, too, and the page has to hear that.
+fn follow_full(f: *browser.Frame) {
+    if f.full_of == 0 || f.w == null { return }
+    if kit.is_full_screen(f.w) { f.full_seen = true } else if f.full_seen { f.full_before = false; end_full(f) }
+}
+// F11 ends whatever is full.
+fn toggle_full(f: *browser.Frame) {
+    let on = !kit.is_full_screen(f.w)
+    f.full_before = false
+    end_full(f)
+    f.over = false
+    f.peek = false
+    if !kit.full_screen(f.w,on) { let _ = kit.notice(f.w,frame.Id.Message as i64,"The desktop has no full screen",null) }
+    kit.refresh(f.w)
 }
 fn over_link(p: *browser.Page, s: []const u8) {
     let f = p.frame
@@ -232,13 +273,7 @@ fn first(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
     let p = e.data as *browser.Page
     let f = p.frame
     if f == null { return false }
-    if e.sym == ESCAPE && e.mods == 0 && kit.is_full_screen(w) {
-        let _ = kit.full_screen(w,false)
-        if join.runs(p.seat) { view.full(p.seat.e,p.view,false) }
-        kit.refresh(w)
-        browser.wake(f.of)
-        return true
-    }
+    if e.sym == ESCAPE && e.mods == 0 && f.full_of == p.id { end_full(f); browser.wake(f.of); return true }
     return commands.reserved(f,e.sym,e.mods)
 }
 // The answer of a page comes later, and the person may be somewhere else by then.

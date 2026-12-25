@@ -154,6 +154,7 @@ fn at_rest(f: *browser.Frame, t: *const model.Tab, b: Box) {
         value = kit.text(w,s.text)
         d.icon = icons.Icon.File as i64
         if s.web { d.icon = icons.Icon.Lock as i64; if !s.secure { d.icon = icons.Icon.Info as i64 } }
+        if join.is_source(t) { d.icon = icons.Icon.Code as i64 }
         let p = f.placed
         if p != null && (p.about.safety == ev.Safety.Broken || p.about.safety == ev.Safety.Doubted) { d.icon = icons.Icon.Warning as i64; d.bad = true }
         room.empty(&r)
@@ -161,7 +162,7 @@ fn at_rest(f: *browser.Frame, t: *const model.Tab, b: Box) {
     let store = addons.of_page(f)
     let to_add = add_button(f,store)
     let add_wide = kit.button_width(w,to_add)
-    let web = t != null && t.face.address.len > 0 && own == own_pages.Kind.None && !t.face.crashed && !trouble.down(f)
+    let web = t != null && t.face.address.len > 0 && own == own_pages.Kind.None && !join.is_source(t) && !t.face.crashed && !trouble.down(f)
     var size_wide: i64
     if web { size_wide = size.wide(f,t,b) }
     if size_wide > 0 { d.tail = size_wide+8 }
@@ -346,6 +347,12 @@ fn tell_step(f: *browser.Frame, s: *const model.Step) {
         model.Act.Move => { return }
     }
     let _ = kit.notice(w,frame.Id.Message as i64,line,"Undo")
+}
+fn shortened(w: *kit.Window, name: []const u8) -> *const u8 {
+    if name.len <= 60 { return kit.text(w,name) }
+    var end = 60
+    while end > 0 && (name[end]&0xc0) == 0x80 { end -= 1 }
+    return layouts.join(w,kit.text(w,name[..end]),"…")
 }
 fn quoted(w: *kit.Window, name: []const u8, after: *const u8) -> *const u8 {
     var end = min_i64(60,name.len)

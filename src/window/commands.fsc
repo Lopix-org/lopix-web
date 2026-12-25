@@ -11,13 +11,16 @@ import data.shortcuts as shortcuts
 import engine.view as view
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
+import lopix.platform.drag_source as pointer
 import lopix.ui.edit as edits
 import window.asks as asks
 import window.browser as browser
+import window.capture as capture
 import window.frame as frame
 import window.join as join
 import window.keep as keep
 import window.own_pages as own_pages
+import window.page as page
 import window.page_settings as page_settings
 import window.size as size
 import window.top as top
@@ -56,6 +59,8 @@ fn reserved(f: *browser.Frame, sym: u32, mods: u32) -> bool {
 }
 fn before_page(act: commands.Do) -> bool {
     match act {
+        // Who cannot see the bars has to get out in every page.
+        commands.Do.FullScreen => { return true }
         commands.Do.NewTab,commands.Do.NewWindow,commands.Do.NewPrivate,commands.Do.CloseWindow,commands.Do.CloseTab,
         commands.Do.Reopen,commands.Do.NextTab,commands.Do.PreviousTab,commands.Do.NextSpace,commands.Do.PreviousSpace,commands.Do.Address => { return true }
         _ => { return act as i64 >= commands.Do.Tab1 as i64 && act as i64 <= commands.Do.TabLast as i64 }
@@ -77,30 +82,49 @@ fn missing(act: commands.Do) -> bool {
 fn website_only(act: commands.Do) -> bool {
     match act {
         commands.Do.ZoomIn,commands.Do.ZoomOut,commands.Do.ZoomNormal,commands.Do.Bookmark,commands.Do.Duplicate => { return true }
-        _ => { return false }
+        _ => { return of_website(act) }
     }
 }
+// Only for what the engine shows now.
+fn of_website(act: commands.Do) -> bool { return act == commands.Do.ReloadAll || act == commands.Do.Source || act == commands.Do.Picture || act == commands.Do.PictureAll }
 fn about_own(f: *browser.Frame, target: u64) -> bool {
     var t = browser.tab_of(f)
     if target != 0 { t = model.tab(&f.of.m,target) }
     return own_pages.of_tab(t) != own_pages.Kind.None
 }
-fn possible(f: *browser.Frame, act: commands.Do, target: u64) -> bool {
-    if missing(act) || (website_only(act) && about_own(f,target)) { return false }
-    if act == commands.Do.CloseWindow { return true }
+// Why the window cannot do it now, or null. Core has reasons of its own.
+fn refusal(f: *browser.Frame, act: commands.Do, target: u64) -> *const u8 {
+    if missing(act) { return "This comes later" }
+    if website_only(act) && about_own(f,target) { return "Only for websites" }
+    var t = browser.tab_of(f)
+    if target != 0 { t = model.tab(&f.of.m,target) }
+    if join.is_source(t) && (act == commands.Do.Source || act == commands.Do.Duplicate || act == commands.Do.Bookmark) { return "Not for the source of a page" }
+    if !of_website(act) { return null }
+    let p = of(f,target)
+    if p == null || p.blank || !join.runs(p.seat) { return "There is no page yet" }
+    if p.about.crashed && act != commands.Do.ReloadAll { return "This page stopped working" }
+    return null
+}
+fn why(f: *browser.Frame, act: commands.Do, target: u64) -> *const u8 {
+    let s = refusal(f,act,target)
+    if s != null || act == commands.Do.CloseWindow { return s }
+    var can = commands.possible(&f.of.m,act,f.window,target)
+    // Core does not know the usual size of the settings.
     if act == commands.Do.ZoomNormal {
         var t = browser.tab_of(f)
         if target != 0 { t = model.tab(&f.of.m,target) }
-        return t != null && t.zoom != size.usual(f)
+        can = t != null && t.zoom != size.usual(f)
     }
-    return commands.possible(&f.of.m,act,f.window,target)
+    if can { return null }
+    return "Not possible now"
 }
+fn possible(f: *browser.Frame, act: commands.Do, target: u64) -> bool { return why(f,act,target) == null }
 
 // `target` is the tab, folder or space of a menu, 0 the shown one.
 fn run(f: *browser.Frame, act: commands.Do, target: u64) {
     let b = f.of
     let m = &b.m
-    if missing(act) || (website_only(act) && about_own(f,target)) { return }
+    if refusal(f,act,target) != null { return }
     browser.begin(b)
     // The engine counts the zoom, for each website, and tells it to core.
     if act == commands.Do.ZoomIn || act == commands.Do.ZoomOut || act == commands.Do.ZoomNormal {
@@ -152,9 +176,14 @@ fn outside(f: *browser.Frame, act: commands.Do, target: u64) {
         commands.Do.Back => { join.act(p,view.Act.Back) }
         commands.Do.Forward => { join.act(p,view.Act.Forward) }
         commands.Do.Reload => { reload(f,t,p) }
+        commands.Do.ReloadAll => { again(f,t,p,view.Act.ReloadAll) }
+        commands.Do.Source => { join.act(p,view.Act.Source) }
+        commands.Do.Picture => { capture.take(f,p,false) }
+        commands.Do.PictureAll => { capture.take(f,p,true) }
+        commands.Do.FullScreen => { page.toggle_full(f) }
         commands.Do.Find => { find(f) }
         commands.Do.Bookmark => { if t != null { bookmark(f,t) } }
-        commands.Do.Sidebar => { f.beside = !f.beside; f.peek = false; browser.refresh(b) }
+        commands.Do.Sidebar => { if kit.is_full_screen(w) { f.peek = !f.peek; browser.refresh(b); return }; f.beside = !f.beside; f.peek = false; browser.refresh(b) }
         commands.Do.BookmarksBar => {
             page_settings.put(b,settings.Key.BookmarksBar,1-settings.number(&b.settings,settings.Key.BookmarksBar))
         }
@@ -172,13 +201,24 @@ fn outside(f: *browser.Frame, act: commands.Do, target: u64) {
 fn reload(f: *browser.Frame, t: *model.Tab, p: *browser.Page) {
     if own_pages.of_tab(t) != own_pages.Kind.None { own_pages.again(f); return }
     if p == null || t == null { return }
+    if !t.face.loading { again(f,t,p,view.Act.Reload); return }
     waiting.forgive(&f.of.asks.waiting,p.seat.number,p.view)
-    if t.face.loading { join.act(p,view.Act.Stop) } else {
-        let crashed = p.about.crashed
-        join.act(p,view.Act.Reload)
-        // The keyboard had to leave the page when it was gone.
-        if crashed { frame.to_page(f) }
-    }
+    join.act(p,view.Act.Stop)
+}
+fn again(f: *browser.Frame, t: *const model.Tab, p: *browser.Page, how: view.Act) {
+    if p == null || t == null { return }
+    waiting.forgive(&f.of.asks.waiting,p.seat.number,p.view)
+    let crashed = p.about.crashed
+    join.act(p,how)
+    // The keyboard had to leave the page when it was gone.
+    if crashed { frame.to_page(f) }
+}
+// The kit does not say which keys were down when a button was pressed.
+fn with_shift(w: *const kit.Window) -> bool {
+    var x: i64
+    var y: i64
+    var mods: u32
+    return w.app.native.open && pointer.drag_pointer(&w.app.native.display,&x,&y,&mods) && (mods&shortcuts.SHIFT) != 0
 }
 fn bookmark(f: *browser.Frame, t: *model.Tab) {
     let b = f.of

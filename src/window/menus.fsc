@@ -22,11 +22,15 @@ import window.browser as browser
 import window.buttons as buttons
 import window.commands as own
 import window.frame as frame
+import window.icons as pictures
 import window.join as join
 import window.own_pages as own_pages
+import window.page_new as page_new
 import window.size as size
+import window.top as top
 
 const MOST = 40
+const CLOSED = 12
 // Row 1 of a command is about the shown tab, row 2 about what the menu was opened on.
 const SHOWN = 1
 const ABOUT = 2
@@ -41,16 +45,24 @@ fn command(f: *browser.Frame, l: *List, act: commands.Do, name: *const u8, icon:
     if about { row = ABOUT; target = f.about }
     var i = items.MenuItem { target:kit.key(frame.id_of(act),row),name:name,shortcut:own.keys_of(f.of,act),icon:icon as i64 }
     if name == null { i.name = c.title }
-    if own.missing(act) { i.reason = "This comes later" }
-    else if !own.possible(f,act,target) { i.reason = "Not possible now" }
+    i.reason = own.why(f,act,target)
     add(l,i)
 }
 
 fn program(f: *browser.Frame) {
     var l: List
+    command(f,&l,commands.Do.NewTab,null,icons.Icon.Plus,false)
     command(f,&l,commands.Do.NewWindow,null,icons.Icon.Windows,false)
     command(f,&l,commands.Do.NewPrivate,null,icons.Icon.Mask,false)
+    line(&l)
     command(f,&l,commands.Do.Reopen,null,icons.Icon.Undo,false)
+    var gone: [CLOSED]page_new.Gone
+    var n: i64
+    if !browser.private(f) { n = page_new.closed(f.of,gone[..],true) }
+    var past = items.MenuItem { name:"Recently closed",icon:icons.Icon.Clock as i64 }
+    if n > 0 { past.role = items.MenuRole.Submenu; past.target = kit.key(frame.Id.ClosedMenu as i64,1) }
+    else { past.reason = "Nothing was closed yet"; if browser.private(f) { past.reason = "Not in private windows" } }
+    add(&l,past)
     line(&l)
     command(f,&l,commands.Do.History,null,icons.Icon.Clock,false)
     command(f,&l,commands.Do.Bookmarks,null,icons.Icon.Star,false)
@@ -59,13 +71,48 @@ fn program(f: *browser.Frame) {
     line(&l)
     command(f,&l,commands.Do.Find,"Find in page…",icons.Icon.Search,false)
     add(&l,items.MenuItem { target:kit.key(frame.Id.ZoomMenu as i64,1),role:items.MenuRole.Submenu,name:"Zoom",shortcut:size_now(f),icon:icons.Icon.Maximize as i64 })
-    command(f,&l,commands.Do.Print,"Print…",icons.Icon.Printer,false)
+    command(f,&l,commands.Do.FullScreen,null,icons.Icon.Maximize,false)
+    add(&l,items.MenuItem { target:kit.key(frame.Id.MoreMenu as i64,1),role:items.MenuRole.Submenu,name:"More tools",icon:icons.Icon.Code as i64 })
     line(&l)
     command(f,&l,commands.Do.Settings,null,icons.Icon.Settings,false)
     command(f,&l,commands.Do.About,null,icons.Icon.Info,false)
     f.of.turn += 1
     kit.menu(f.w,frame.Id.More as i64,l.items[..l.count])
+    if n > 0 { closed(f,gone[..n]) }
     zoom(f)
+    tools(f)
+}
+// What was closed last, tabs and windows, newest first. Each comes back alone.
+fn closed(f: *browser.Frame, gone: []const page_new.Gone) {
+    var l: List
+    for &g in gone {
+        var i = items.MenuItem { target:kit.key(frame.Id.Closed as i64,g.step as i64),icon:frame.SITE_ICON }
+        if g.tab != null {
+            i.name = top.shortened(f.w,top.title_of(g.tab))
+            i.dots = pictures.of_address(&f.of.icons,&f.of.worker,words.read(&g.tab.face.address))
+            if i.dots.dots != null { i.icon = 0 }
+        } else {
+            i.icon = icons.Icon.Layers as i64
+            var after = " tabs"
+            if g.count == 1 { after = " tab" }
+            i.name = frame.number(f.w,g.count,after)
+            if g.window { i.icon = icons.Icon.Windows as i64; i.name = layouts.join(f.w,"Window with ",i.name) }
+        }
+        add(&l,i)
+    }
+    kit.submenu(f.w,frame.Id.ClosedMenu as i64,1,l.items[..l.count])
+}
+fn bring_back(f: *browser.Frame, step: u64) {
+    // The list is as old as the menu, and a private window has none.
+    if !browser.private(f) && edit.bring_back(&f.of.m,f.window,step) { frame.leave_address(f) }
+}
+fn tools(f: *browser.Frame) {
+    var l: List
+    command(f,&l,commands.Do.Source,null,icons.Icon.Code,false)
+    command(f,&l,commands.Do.Picture,null,icons.Icon.Camera,false)
+    command(f,&l,commands.Do.PictureAll,null,icons.Icon.Camera,false)
+    command(f,&l,commands.Do.ReloadAll,null,icons.Icon.Restart,false)
+    kit.submenu(f.w,frame.Id.MoreMenu as i64,1,l.items[..l.count])
 }
 fn size_now(f: *browser.Frame) -> *const u8 {
     let p = browser.page_of(f)

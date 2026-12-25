@@ -1,0 +1,106 @@
+// A picture of a page as a file. The engine draws and writes it, and asks for its place like for
+// any download. Here is the answer: the folder for downloads, with a name that can be read.
+import std.fs
+import std.mem
+import core.model as model
+import data.filename as filename
+import data.room as room
+import engine.events as ev
+import engine.questions as questions
+import engine.view as view
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import window.browser as browser
+import window.downloads as downloads
+import window.frame as frame
+import window.join as join
+import window.top as top
+
+// A very long page takes some seconds. After this another picture may be asked for.
+const WAIT_MS = 60000
+const TITLE = 80
+const HEAD = "screenshot-"
+const STAMP = "2026-12-25-13-05-09"
+
+// One at a time, as in the engine. `until` is 0 when none is on its way.
+struct Capture { until: i64, seat: u64, private: bool, title: room.Bytes, path: room.Bytes }
+
+fn take(f: *browser.Frame, p: *browser.Page, whole: bool) {
+    let c = &f.of.capture
+    let now = kit.now()
+    if p == null || !join.runs(p.seat) { return }
+    if c.until > now { downloads.say(f,"The picture before is not ready yet"); return }
+    if f.of.downloads[0] == 0 || !fs_exists(&f.of.downloads[0]) { downloads.say(f,"There is no folder for downloads"); return }
+    if !view.picture(p.seat.e,p.view,whole) { return }
+    *c = Capture { until:now+WAIT_MS,seat:p.seat.number,private:p.private,title:c.title,path:c.path }
+    c.title.len = 0
+    // A name of a file would tell for ever what was open in a private window.
+    let t = model.tab(&f.of.m,p.tab)
+    if t != null && !p.private { room.add(&c.title,top.title_of(t)) }
+    browser.wake(f.of)
+}
+// The question for the place. True when it was about our picture and has its answer.
+fn asked(s: *browser.Seat, q: *const ev.Question) -> bool {
+    let c = &s.of.capture
+    // The engine proposes a whole path.
+    let theirs = filename.last(q.text)
+    if q.ask != ev.Ask.SaveAs || c.until <= kit.now() || c.seat != s.number || !is_picture(theirs) { return false }
+    c.path.len = 0
+    name(&c.path,browser.zero_ended(&s.of.downloads[0]),room.all(&c.title),theirs[str_len(HEAD)..][..str_len(STAMP)])
+    var a: ev.Answer
+    if !c.path.bad { a.yes = true; a.text = room.all(&c.path)[..c.path.len-1] }
+    let _ = questions.answer(s.e,q.number,&a)
+    return true
+}
+fn is_picture(s: []const u8) -> bool {
+    return s.len == str_len(HEAD)+str_len(STAMP)+4 && room.starts(s,HEAD[..str_len(HEAD)]) && room.same(filename.ending(s),".png"[..])
+}
+// "FOLDER/Title 2026-12-25 13-05-09.png", with a zero at the end. Nothing is written over.
+fn name(out: *room.Bytes, folder: []const u8, title: []const u8, stamp: []const u8) {
+    var line: room.Bytes
+    defer room.drop(&line)
+    var end = title.len
+    if end > TITLE { end = TITLE; while end > 0 && (title[end]&0xc0) == 0x80 { end -= 1 } }
+    for c in title[..end] { if c == '/' || c == '\\' { room.add_byte(&line,'-') } else { room.add_byte(&line,c) } }
+    if line.len == 0 { room.add(&line,"Picture"[..]) }
+    room.add_byte(&line,' ')
+    room.add(&line,stamp[..10])
+    room.add_byte(&line,' ')
+    room.add(&line,stamp[11..])
+    var clean: room.Bytes
+    defer room.drop(&clean)
+    filename.clean(&clean,room.all(&line))
+    if line.bad || clean.bad { out.bad = true; return }
+    for i in 1..1000 {
+        out.len = 0
+        room.add(out,folder)
+        room.add_byte(out,'/')
+        room.add(out,room.all(&clean))
+        if i > 1 {
+            var digits: [20]u8
+            room.add(out," ("[..])
+            room.add(out,digits[..frame.digits(&digits[0],i-1)])
+            room.add_byte(out,')')
+        }
+        room.add(out,".png"[..])
+        room.add_byte(out,0)
+        if out.bad || !fs_exists(out.data) { return }
+    }
+    out.bad = true
+}
+fn saved(to: *void, path: []const u8) {
+    let b = (to as *browser.Seat).of
+    let c = &b.capture
+    if c.until == 0 { return }
+    c.until = 0
+    let f = downloads.window_for(b,c.private)
+    if f == null || c.path.len == 0 { return }
+    let _ = kit.notice(f.w,frame.Id.Captured as i64,layouts.join(f.w,kit.text(f.w,downloads.short(filename.last(room.all(&c.path)[..c.path.len-1])))," is saved"),"Show in folder")
+}
+// The engine says with a message why there is none.
+fn failed(s: *browser.Seat) { if s.of.capture.seat == s.number { s.of.capture.until = 0 } }
+fn show(f: *browser.Frame) {
+    let c = &f.of.capture
+    if c.path.len > 0 { let _ = kit.show_in_folder(f.w,frame.Id.LoadShow as i64,c.path.data) }
+}
+fn close(b: *browser.Browser) { room.drop(&b.capture.title); room.drop(&b.capture.path) }

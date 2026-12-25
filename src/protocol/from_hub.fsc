@@ -47,6 +47,7 @@ struct ExtensionHistorySearch { search: t.ExtensionHistorySearch, }
 struct ExtensionBookmarksRead { request_id: u64, }
 struct ExtensionSessionsRequest { request_id: u64, restore: bool, closed_tab_id: wire.Optional[u64], }
 struct AppDisplayErrorDialog { message: []const u8, }
+struct AppDisplayDownloadConfirmationDialog { download_name: []const u8, path: []const u8, }
 struct AppReadClipboardText { request_id: u64, type_: t.ClipboardType, }
 struct AppReadClipboardItem { request_id: u64, }
 struct AppAskUserForDownloadPath { request_id: u64, file: []const u8, }
@@ -144,6 +145,7 @@ struct Heard {
     window_request: fn(*void, *wire.Reader, *const WindowRequest),
     extension_sessions_request: fn(*void, *wire.Reader, *const ExtensionSessionsRequest),
     app_display_error_dialog: fn(*void, *wire.Reader, *const AppDisplayErrorDialog),
+    app_display_download_confirmation_dialog: fn(*void, *wire.Reader, *const AppDisplayDownloadConfirmationDialog),
     app_read_clipboard_text: fn(*void, *wire.Reader, *const AppReadClipboardText),
     app_read_clipboard_item: fn(*void, *wire.Reader, *const AppReadClipboardItem),
     app_ask_user_for_download_path: fn(*void, *wire.Reader, *const AppAskUserForDownloadPath),
@@ -241,6 +243,7 @@ fn deliver(rd: *wire.Reader, wr: *wire.Writer, number: i32, heard: *const Heard,
     79 => { return on_extension_bookmarks_read(rd,wr,heard,to) }
     80 => { return on_extension_sessions_request(rd,wr,heard,to) }
     81 => { return on_app_display_error_dialog(rd,wr,heard,to) }
+    84 => { return on_app_display_download_confirmation_dialog(rd,wr,heard,to) }
     85 => { return on_app_read_clipboard_text(rd,wr,heard,to) }
     86 => { return on_app_read_clipboard_item(rd,wr,heard,to) }
     87 => { return on_app_ask_user_for_download_path(rd,wr,heard,to) }
@@ -342,7 +345,6 @@ fn deliver(rd: *wire.Reader, wr: *wire.Writer, number: i32, heard: *const Heard,
     74 => { return Outcome.Ignored } // app_gpu_painting_changed
     82 => { return Outcome.Ignored } // app_display_openssl_mismatch
     83 => { return Outcome.Ignored } // app_display_update_check_result
-    84 => { return Outcome.Ignored } // app_display_download_confirmation_dialog
     89 => { return Outcome.Ignored } // private_host_settings_forgotten
     90 => { return Outcome.Ignored } // web_ui_opened
     91 => { return Outcome.Ignored } // web_ui_message
@@ -817,6 +819,15 @@ fn on_app_display_error_dialog(rd: *wire.Reader, wr: *wire.Writer, heard: *const
     if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
     if heard.app_display_error_dialog == null { return Outcome.Unheard }
     heard.app_display_error_dialog(to,rd,&v)
+    return Outcome.Done
+}
+fn on_app_display_download_confirmation_dialog(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: AppDisplayDownloadConfirmationDialog
+    v.download_name = wire.get_text(rd)
+    v.path = wire.get_text(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.app_display_download_confirmation_dialog == null { return Outcome.Unheard }
+    heard.app_display_download_confirmation_dialog(to,rd,&v)
     return Outcome.Done
 }
 fn on_app_read_clipboard_text(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {

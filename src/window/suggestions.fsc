@@ -24,8 +24,10 @@ import window.worker as worker
 
 const TABS = 2000
 const ROWS = 16
-// `rows` says which answer each row of the list is, -1 for a heading.
-struct Asking { number: i64, search: *suggest.Search, answer: suggest.Answer, rows: [ROWS]i64, count: i64 }
+const COMMAND = -2
+const COMMANDS = 3
+// `lead`: so many commands stand before the answers. `rows` says which answer each row of the list is, -1 for a heading, COMMAND and less for a command.
+struct Asking { number: i64, search: *suggest.Search, answer: suggest.Answer, rows: [ROWS]i64, count: i64, lead: i64 }
 
 // The text in the field changed. `longer`: a letter was added at the end.
 fn ask(f: *browser.Frame, text: []const u8, longer: bool) {
@@ -82,7 +84,7 @@ fn came(b: *browser.Browser, j: *worker.Job) {
         j.search = null
         suggest.finish(s,&a.answer)
         // Nobody moves the choice away below a person's hand.
-        if chosen <= 1 { choose(f) }
+        if chosen <= a.lead+1 { choose(f) }
         kit.refresh(f.w)
         break
     }
@@ -90,8 +92,12 @@ fn came(b: *browser.Browser, j: *worker.Job) {
 // Enter takes the first row when it is sure, and the rest of its address stands there, selected.
 fn choose(f: *browser.Frame) {
     let a = &f.ask
+    var some: [COMMANDS]DropRow
+    a.lead = 0
+    // What Enter does stays the first row: the address or the search, unless a command was meant.
+    if by_name(f) || !a.answer.chosen { a.lead = found(f,room.all(&f.typed),some[..],0) }
     f.list.chosen = 0
-    if a.answer.chosen { f.list.chosen = 1 }
+    if by_name(f) { f.list.chosen = 1 } else if a.answer.chosen { f.list.chosen = a.lead+1 }
     let more = a.answer.completion
     let typed = room.all(&f.typed)
     if more.len == 0 || a.search == null { return }
@@ -109,6 +115,7 @@ fn stop(f: *browser.Frame) {
     if a.search != null { suggest.clear(a.search); heap_free(a.search as *u8); a.search = null }
     a.answer = suggest.Answer { completion:""[..] }
     a.count = 0
+    a.lead = 0
 }
 // Nothing is typed yet: the list is about the page that is shown.
 fn about_page(f: *const browser.Frame) -> bool { return f.editing && f.typed.len == 0 && f.shown.len > 0 && f.address.edit.line.text.len > 0 }
@@ -138,6 +145,7 @@ fn place(f: *browser.Frame) {
     if about_page(f) { n = page_rows(f,out[..]); for i in 0..n { a.rows[i] = -1 } }
     else if f.editing {
         var last = suggest.Kind.Open
+        if a.lead > 0 { n = found(f,typed,out[..],0) }
         for i, &x in a.answer.rows[..a.answer.count] {
             let head = (x.kind == suggest.Kind.Tab || x.kind == suggest.Kind.Page) && x.kind != last && !(i == 0 && a.answer.chosen)
             if head && n < ROWS-1 {
@@ -152,11 +160,62 @@ fn place(f: *browser.Frame) {
             if i == 0 && a.answer.chosen { out[n].end = "Enter" }
             a.rows[n] = i
             n += 1
+            if i == 0 && a.lead == 0 { n = found(f,typed,out[..],n) }
         }
     }
     a.count = n
     let list = drops.DropSpec { name:"Suggestions",rows:out[..n] }
     kit.drop_list(w,frame.Id.Address as i64,&list,&f.list)
+}
+// ---- Commands ----
+
+// The whole name of a command was typed, as the menu or as the settings write it. One word alone, such
+// as undo or print, is something to search for.
+fn by_name(f: *browser.Frame) -> bool {
+    let typed = address.trim(room.all(&f.typed))
+    if (room.find_byte(typed,' ') < 0 && room.find_byte(typed,'.') < 0) || f.ask.answer.completion.len > 0 { return false }
+    for i in 0..commands.COMMAND_COUNT {
+        let c = commands.command(i as commands.Do)
+        if is_name(&c,typed) && own_commands.possible(f,c.act,0) { return true }
+    }
+    return false
+}
+fn is_name(c: *const commands.Command, typed: []const u8) -> bool { return like(c.title[..str_len(c.title)],typed) || like(c.name[..str_len(c.name)],typed) }
+fn small(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { return c+32 }; return c }
+fn like(a: []const u8, b: []const u8) -> bool { return a.len == b.len && begins(a,b) }
+fn begins(a: []const u8, b: []const u8) -> bool {
+    if a.len < b.len { return false }
+    for i, c in b { if small(a[i]) != small(c) { return false } }
+    return true
+}
+// Every word that was typed begins a word of the title.
+fn fits(title: []const u8, typed: []const u8) -> bool {
+    var i: i64
+    while i < typed.len {
+        var end = i
+        while end < typed.len && typed[end] != ' ' { end += 1 }
+        var any = end == i
+        for k in 0..title.len { if (k == 0 || title[k-1] == ' ') && begins(title[k..],typed[i..end]) { any = true } }
+        if !any { return false }
+        i = end+1
+    }
+    return true
+}
+// Adds rows from `from` on, the one with the whole name first. Two letters fit too much.
+fn found(f: *browser.Frame, text: []const u8, out: []DropRow, from: i64) -> i64 {
+    let typed = address.trim(text)
+    var n = from
+    for whole in [true,false] {
+        for i in 0..commands.COMMAND_COUNT {
+            let c = commands.command(i as commands.Do)
+            let same = is_name(&c,typed)
+            if n == from+COMMANDS || n >= out.len || same != whole || (!same && (typed.len < 3 || !fits(c.title[..str_len(c.title)],typed))) || !own_commands.possible(f,c.act,0) { continue }
+            out[n] = DropRow { icon:icons.Icon.Run as i64,name:c.title,note:"Command",end:own_commands.keys_of(f.of,c.act),strong:kit.matches(f.w,c.title,typed) }
+            f.ask.rows[n] = COMMAND-i
+            n += 1
+        }
+    }
+    return n
 }
 fn one(f: *browser.Frame, x: *const suggest.Result, typed: []const u8) -> DropRow {
     let w = f.w
@@ -181,6 +240,12 @@ fn pick(f: *browser.Frame, at: i64, mods: u32) {
         frame.leave_address(f)
         if at == 2 { own_commands.run(f,commands.Do.CopyAddress,0) }
         if at == 3 { own_commands.run(f,commands.Do.Bookmark,0) }
+        return
+    }
+    if at >= 1 && at <= f.ask.count && f.ask.rows[at-1] <= COMMAND {
+        let act = (COMMAND-f.ask.rows[at-1]) as commands.Do
+        frame.leave_address(f)
+        own_commands.run(f,act,0)
         return
     }
     let x = row(f,at)

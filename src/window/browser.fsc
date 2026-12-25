@@ -24,6 +24,7 @@ import lopix.extras as extras
 import lopix.ui.fields
 import window.addons as addons
 import window.asks as asks
+import window.capture as capture
 import window.downloads as downloads
 import window.icons as pictures
 import window.waiting as waiting
@@ -73,6 +74,8 @@ struct Page {
     arrived: bool,
     // A website led to an address of ours. As soon as the engine has loaded that, it goes back.
     refused: bool,
+    // It shows the source of another page: "view-source:" and the address of that one.
+    source: room.Bytes,
     about: ev.Page,
     // It has shown something, so there is a picture to switch to.
     painted: bool, fine_until: i64,
@@ -89,6 +92,9 @@ struct Frame {
     tabs: TabState, beside: bool, peek: bool, side_width: i64, kept_width: i64, about: u64,
     // The page: the one on the screen, which may be the one before for a moment.
     placed: *Page, wait_until: i64,
+    // Full screen. `over`: the pointer has brought the buttons out, `out`: they are out, for any reason.
+    // `full_of`: the page that fills the screen by itself, `full_seen`: and has done so, `full_before`: the window was full already.
+    over: bool, out: bool, full_of: u64, full_seen: bool, full_before: bool,
     // The page of ours that has the place of a website, and the control of it that comes first.
     own: own_pages.Kind, own_first: i64, history: page_history.State, marks: page_bookmarks.State, loaded: page_downloads.State, blank_tab: u64, new_offset: i64, new_about: i64, set: page_settings.State, set_high: i64, about_high: i64, about_offset: i64,
     // The page Extensions, how many buttons of extensions there is room for, and where the page lies.
@@ -119,7 +125,7 @@ struct Browser {
     data: [PATH]u8, config: [PATH]u8, engine: [PATH]u8, home: [PATH]u8, downloads: [PATH]u8,
     settings: settings.Settings, bookmarks: bookmarks.Bookmarks, icons: pictures.Icons, worker: worker.Worker,
     keep: keep.Keep, asks: asks.Asks, loads: loads.Loads, notices: notices.Notices, mark: own_pages.Mark, history_asked: i64, fresh: page_new.State,
-    addons: addons.Addons, popup: popup.Popup, wishes: wishes.Wishes, fetch: [PATH]u8,
+    capture: capture.Capture, addons: addons.Addons, popup: popup.Popup, wishes: wishes.Wishes, fetch: [PATH]u8,
     // `opened`: the first window is on the screen. `armed`: the timer for the engines runs.
     // `read`: the files are open. A start that another copy took over never gets there.
     read: bool, opened: bool, armed: bool, ending: bool,
@@ -290,7 +296,7 @@ fn settle(b: *Browser) {
     wishes.answer(b)
     // Also when core has no news: after a start the tab was there before the window.
     for f in b.frames[..b.frame_count] { own_pages.follow(f) }
-    for f in b.frames[..b.frame_count] { asks.follow(f) }
+    for f in b.frames[..b.frame_count] { page.follow_full(f); asks.follow(f) }
     asks.next_file(b)
     outside.round(b)
     wake(b)
@@ -413,6 +419,7 @@ fn stop(b: *Browser) {
         addons.close(b)
         keep.unlock(b)
         page_new.close(b)
+        capture.close(b)
         pictures.close(&b.icons)
         saved.stop(&b.m)
     }

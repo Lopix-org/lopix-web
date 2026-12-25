@@ -12,10 +12,10 @@ enum Do: u8 {
     NextSpace, PreviousSpace, RemoveSpace, FolderToggle, FolderRemove, FolderDissolve, ZoomIn, ZoomOut, ZoomNormal,
     // From here on the window does it, often because it has to ask for something first.
     ToSpace, ToFolder, NewSpace, RenameSpace, SpaceIcon, NewFolder, RenameFolder,
-    Address, CopyAddress, Back, Forward, Reload, Find, Print, Bookmark, Sidebar, BookmarksBar,
+    Address, CopyAddress, Back, Forward, Reload, ReloadAll, Find, Print, Source, Picture, PictureAll, Bookmark, Sidebar, BookmarksBar, FullScreen,
     History, Bookmarks, Downloads, Extensions, Settings, About,
 }
-const COMMAND_COUNT = 61
+const COMMAND_COUNT = 66
 // `name` never changes, because settings store it. `keys` is the default and may be empty.
 struct Command { act: Do, name: *const u8, title: *const u8, keys: *const u8 }
 // All of them: for i in 0..COMMAND_COUNT { let c = command(i as Do) ... }
@@ -71,11 +71,16 @@ fn command(act: Do) -> Command {
         Do.Back => { return Command { act:act,name:"page.back",title:"Back",keys:"Alt+Left" } }
         Do.Forward => { return Command { act:act,name:"page.forward",title:"Forward",keys:"Alt+Right" } }
         Do.Reload => { return Command { act:act,name:"page.reload",title:"Reload",keys:"Ctrl+R" } }
+        Do.ReloadAll => { return Command { act:act,name:"page.reload_all",title:"Reload without cache",keys:"Ctrl+Shift+R" } }
         Do.Find => { return Command { act:act,name:"page.find",title:"Find in page",keys:"Ctrl+F" } }
         Do.Print => { return Command { act:act,name:"page.print",title:"Print",keys:"Ctrl+P" } }
+        Do.Source => { return Command { act:act,name:"page.source",title:"Source of the page",keys:"Ctrl+U" } }
+        Do.Picture => { return Command { act:act,name:"page.picture",title:"Picture of the visible part",keys:"" } }
+        Do.PictureAll => { return Command { act:act,name:"page.picture_all",title:"Picture of the whole page",keys:"" } }
         Do.Bookmark => { return Command { act:act,name:"bookmark.add",title:"Add a bookmark",keys:"Ctrl+D" } }
         Do.Sidebar => { return Command { act:act,name:"view.tabs",title:"Hide or show tabs",keys:"Ctrl+B" } }
         Do.BookmarksBar => { return Command { act:act,name:"view.bookmarks",title:"Hide or show bookmarks bar",keys:"Ctrl+Shift+B" } }
+        Do.FullScreen => { return Command { act:act,name:"view.full",title:"Full screen",keys:"F11" } }
         Do.History => { return Command { act:act,name:"open.history",title:"History",keys:"Ctrl+H" } }
         Do.Bookmarks => { return Command { act:act,name:"open.bookmarks",title:"Bookmarks",keys:"Ctrl+Shift+O" } }
         Do.Downloads => { return Command { act:act,name:"open.downloads",title:"Downloads",keys:"Ctrl+J" } }
@@ -112,11 +117,11 @@ fn possible(m: *Model, act: Do, window_id: u64, target: u64) -> bool {
     if a.window == null || a.space == null { return false }
     let t = a.tab
     match act {
-        Do.NewTab, Do.Address, Do.Sidebar, Do.BookmarksBar, Do.History, Do.Bookmarks, Do.Downloads, Do.Extensions, Do.Settings, Do.About => { return true }
+        Do.NewTab, Do.Address, Do.Sidebar, Do.BookmarksBar, Do.FullScreen, Do.History, Do.Bookmarks, Do.Downloads, Do.Extensions, Do.Settings, Do.About => { return true }
         Do.NewWindow, Do.NewPrivate => { return m.windows.count < WINDOWS }
         Do.CloseWindow => { return m.windows.count > 1 }
         Do.CloseTab => { return t != null && (!pinned(t) || !at_home(t)) }
-        Do.RemoveTab, Do.Duplicate, Do.Mute, Do.Find, Do.Print, Do.Bookmark, Do.CopyAddress, Do.Reload => { return t != null }
+        Do.RemoveTab, Do.Duplicate, Do.Mute, Do.Find, Do.Print, Do.Bookmark, Do.CopyAddress, Do.Reload, Do.ReloadAll, Do.Source, Do.Picture, Do.PictureAll => { return t != null }
         Do.Reopen => { return last_closing(m,window_id) != null }
         Do.Undo => { return undoable(m,a.window) != null }
         Do.NextTab, Do.PreviousTab => { return tab_beside(a.space,true) != null }
