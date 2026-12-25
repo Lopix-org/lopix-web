@@ -170,7 +170,6 @@ fn on_popup(to: *void, v: u64, owner: u64, what: ev.Popup, width: i32, height: i
 // Tabs of other windows, and what else is asked, are only noted as done.
 fn on_window(to: *void, w: *const ev.WindowWish) {
     let c = to as *Client
-    line(c,"window",w.extension)
     if w.wish != ev.Wish.NewWindow { windows.done(&c.e,w.number,""[..],0); return }
     var v = w.view
     if v == 0 { v = open_one(c); if w.addresses.len > 0 { view.load(&c.e,v,w.addresses[0]) } }
@@ -233,6 +232,10 @@ fn turn(c: *Client, v: u64) {
     c.shown = ev.Picture { number:0 }
     c.view = v
     keep(&c.title,""[..])
+    // One that the engine has opened has no size yet.
+    view.resize(&c.e,v,WIDTH,HEIGHT,1.0)
+    // Its pictures so far were given back unseen. Out of sight and in again, it paints a new one.
+    view.show(&c.e,v,false)
     view.show(&c.e,v,true)
     view.focus(&c.e,v,true)
 }
