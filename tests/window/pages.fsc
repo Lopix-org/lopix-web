@@ -8,6 +8,7 @@ import core.commands as commands
 import core.edit as edit
 import core.model as model
 import core.text as words
+import data.bookmarks as bookmarks
 import data.history as history
 import data.sqlite as sqlite
 import engine.events as ev
@@ -22,6 +23,7 @@ import window.icons as pictures
 import window.join as join
 import window.lines as lines
 import window.own_pages as own_pages
+import window.page_bookmarks as page_bookmarks
 import window.page_history as page_history
 import window.window as play
 
@@ -241,6 +243,112 @@ fn long_history() {
     test_expect(s.lines.chosen > 5000,"the keyboard is far down")
     play.close()
 }
+fn mark(folder: i64, title: *const u8, address: *const u8) -> i64 {
+    return bookmarks.add(&play.b.bookmarks,folder,0,title[..str_len(title)],address[..str_len(address)],1)
+}
+fn at(i: i64, want: i64, what: *const u8) { play.pump(); let s = &front().marks; test_expect(s.count > i && page_bookmarks.ids(s)[i] == want,what) }
+fn wait_file() {
+    for i in 0..200 { if trial.message(front().w) != null { break }; play.pump(); frame.found(play.b); os_sleep_ms(1) }
+    play.pump()
+}
+fn bookmarks_page() {
+    let _ = play.open()
+    play.pump()
+    let b = &play.b.bookmarks
+    icons_of_design()
+    // As in design/screens/web-bookmarks.png.
+    let trips = mark(bookmarks.BAR,"Trips","")
+    let huts = mark(trips,"Lookout hut bookings","https://huts.example/")
+    let _ = mark(trips,"Weather for the ridge","https://weather.example/ridge")
+    let trails = mark(trips,"North Ridge Trails","https://northridge.example/")
+    let reading = mark(bookmarks.BAR,"Reading","")
+    let manual = mark(reading,"Functions – FicshScript manual","https://ficshscript.example/manual")
+    let _ = mark(reading,"Morning paper","https://paper.example/")
+    let kitchen = mark(bookmarks.BAR,"Kitchen","")
+    let stove = mark(kitchen,"Camp stove recipes","https://recipes.example/")
+    own_pages.show(front(),own_pages.Kind.Bookmarks)
+    browser.settle(play.b)
+    play.pump()
+    let w = front().w
+    let s = &front().marks
+    test_expect(s.count == 10 && s.head_count == 4,"four folders with six links")
+    at(1,trips,"the first folder after the bar")
+    s.lines.hot = 5
+    play.picture("web-bookmarks")
+    s.lines.hot = 0
+    kit.focus(w,page_bookmarks.Id.List as i64)
+    play.pump()
+    // Alt and the arrows: within the folder, into the next one, and back.
+    s.lines.chosen = 5
+    trial.key(w,0xff54,8)
+    at(5,trails,"down out of its folder, into the next one")
+    test_expect(bookmarks.get(b,trails).parent.id == reading && s.lines.chosen == 6,"where the keyboard goes along")
+    trial.key(w,0xff52,8)
+    at(4,trails,"and up again")
+    trial.key(w,0xff52,8)
+    at(3,trails,"one place further")
+    s.lines.chosen = 6
+    trial.key(w,0xff52,8)
+    at(1,reading,"a folder changes places with the one before")
+    trial.key(w,0xff54,8)
+    at(1,trips,"and back")
+    // Dragging the last link to the first line of the first folder.
+    page_bookmarks.do(front(),lines.Do.Move,9,2,0)
+    at(2,stove,"a drag to below a heading")
+    // The menu, F2, and an own name.
+    s.lines.chosen = 4
+    trial.key(w,0xff67,0)
+    play.picture("web-bookmarks-menu")
+    trial.key(w,play.ESCAPE,0)
+    s.lines.chosen = 4
+    trial.key(w,0xffbf,0)
+    play.pump()
+    play.picture("web-bookmarks-edit")
+    trial.write(w,page_bookmarks.Id.Name as i64,"The hut"[..])
+    trial.click(w,page_bookmarks.Id.Done as i64,1)
+    play.same(bookmarks.get(b,huts).text.title,"The hut","another name")
+    // Removing, and Undo in the message.
+    page_bookmarks.remove(front(),bookmarks.get(b,trips))
+    play.pump()
+    play.picture("web-bookmarks-removed")
+    test_expect(bookmarks.get(b,huts) == null && trial.undo(w),"a folder goes with all in it")
+    play.pump()
+    test_expect(bookmarks.get(b,huts) != null,"Undo brings it back")
+    // Searching shows folders with a result only.
+    kit.focus(w,page_bookmarks.Id.Search as i64)
+    play.pump()
+    trial.type_text(w,"manual"[..])
+    play.pump()
+    test_expect(s.count == 2 && page_bookmarks.ids(s)[1] == manual,"a search")
+    play.picture("web-bookmarks-search")
+    trial.key(w,play.ESCAPE,0)
+    play.pump()
+    test_expect(s.count == 10,"Escape empties it")
+    // Out to a file and in again.
+    let path = "/tmp/home/bookmarks.html"
+    let paths = [path]
+    let q = kit.FileAsk { title:"Export" }
+    let _ = kit.save_file(w,page_bookmarks.Id.To as i64,&q)
+    test_expect(trial.answer_file(w,kit.FileEnd.Picked,paths[..]),"a place for the file")
+    wait_file()
+    play.same(message(),"Bookmarks exported","it is written")
+    kit.close_notice(w)
+    play.pump()
+    trial.click(w,page_bookmarks.Id.Import as i64,1)
+    test_expect(trial.answer_file(w,kit.FileEnd.Picked,paths[..]),"the file to import")
+    wait_file()
+    play.same(message(),"6 bookmarks imported","all of them")
+    play.picture("web-bookmarks-imported")
+    let all = b.count
+    test_expect(s.count > 18 && trial.undo(w),"in a folder of their own")
+    play.pump()
+    test_expect(b.count < all && s.count == 10,"which one Undo takes back")
+    play.close()
+    let _ = play.open()
+    test_expect(bookmarks.has(&play.b.bookmarks,"https://huts.example/"[..]) != null,"bookmarks stay")
+    play.close()
+}
+fn message() -> []const u8 { let s = trial.message(front().w); if s == null { return ""[..] }; return s[..str_len(s)] }
 fn main(argc: i64, argv: **u8) -> i64 {
     sandbox.only()
     play.scale = 100
@@ -253,6 +361,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     test_expect(resolve(Appearance { scale:play.scale,light:light,reduced_motion:true },&play.style.theme),"theme")
     if play.out == null { frame_of_pages() }
     history_page()
+    bookmarks_page()
     if play.out == null { long_history() }
     return test_finish()
 }

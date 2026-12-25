@@ -2,17 +2,20 @@
 // while it runs. What it finds waits in a second list, and a message of the kit says so.
 import std.math
 import std.mem
+import std.os
 import std.sync
 import data.history as history
 import data.room as room
 import data.session as session
+import data.store as store
 import data.suggest as suggest
 import lopix.app.kit as kit
 import window.frame as frame
 
 const WAITING = 4096
+const FILE_LIMIT = 67108864
 
-enum What { Visit, Title, Icon, WantIcon, Look, Save, Steady, List, Forget }
+enum What { Visit, Title, Icon, WantIcon, Look, Save, Steady, List, Forget, Marks, ReadFile, WriteFile }
 // What to forget: one line of the list, a page, a website, or a time.
 enum Gone { Row, Page, Site, Time }
 struct Job {
@@ -21,6 +24,10 @@ struct Job {
     number: i64, again: bool, ask: history.Ask, rows: []history.Row, room: room.Room,
     // Of Forget. Of a time from `time` up to but without `until`.
     gone: Gone, until: i64,
+    // Of Marks. Nobody else uses it while the thread runs.
+    file: *store.File,
+    // Of ReadFile and WriteFile: the path in `text`, the bytes in `more`, and whether it worked.
+    good: bool,
 }
 struct Worker {
     history: history.History, opened: history.Opened, keeper: *session.Keeper, app: *kit.App,
@@ -121,6 +128,19 @@ fn forget(w: *Worker, gone: Gone, address: []const u8, from: i64, until: i64) {
     if j != null { j.gone = gone; j.time = from; j.until = until }
     give(w,j)
 }
+// The bytes of the bookmarks go to the thread, and `bytes` is empty after it.
+fn save_marks(w: *Worker, file: *store.File, bytes: *room.Bytes) {
+    let j = job(What.Marks,""[..],""[..])
+    if j != null { j.file = file; j.text = *bytes; *bytes = room.Bytes {} }
+    give(w,j)
+}
+// A file that a person chose. Answer: the same.
+fn read_file(w: *Worker, path: []const u8) { give(w,job(What.ReadFile,path,""[..])) }
+fn write_file(w: *Worker, path: []const u8, bytes: *room.Bytes) {
+    let j = job(What.WriteFile,path,""[..])
+    if j != null { j.more = *bytes; *bytes = room.Bytes {} }
+    give(w,j)
+}
 // The bytes go to the thread, and `bytes` is empty after it.
 fn save(w: *Worker, bytes: *room.Bytes) {
     let j = job(What.Save,""[..],""[..])
@@ -202,6 +222,14 @@ fn run(w: *Worker, j: *Job) -> bool {
             tell(w,j)
             return true
         }
+        What.Marks => { let _ = store.save(j.file,&j.text) }
+        What.ReadFile => { j.good = read(text,&j.more); tell(w,j); return true }
+        What.WriteFile => {
+            var path: store.Path
+            j.good = !j.more.bad && whole(&path,text) && store.put(&path,room.all(&j.more))
+            tell(w,j)
+            return true
+        }
         What.Save => { let _ = session.save(w.keeper,&j.text) }
         What.Steady => { session.steady(w.keeper) }
     }
@@ -221,4 +249,23 @@ fn rows(h: *history.History, j: *Job) -> []history.Row {
         ask.before_visit = all[n-1].visit
     }
     return all[..n]
+}
+fn whole(p: *store.Path, text: []const u8) -> bool {
+    if text.len == 0 || text.len >= store.PATH-8 { return false }
+    mem_copy_bytes(&p.text[0],text.ptr,text.len)
+    p.text[text.len] = 0
+    p.len = text.len
+    return true
+}
+// A whole file of a stranger, up to a limit.
+fn read(path: []const u8, out: *room.Bytes) -> bool {
+    var p: store.Path
+    if !whole(&p,path) { return false }
+    let fd = os_open(&p.text[0],0x80800,0) // read only, close on exec, no waiting for a pipe
+    if fd < 0 { return false }
+    var piece: [65536]u8
+    var n = store.all_of(fd,&piece[0],65536)
+    while n > 0 && out.len <= FILE_LIMIT { room.add(out,(&piece[0] as *const u8)[..n]); n = store.all_of(fd,&piece[0],65536) }
+    let _ = os_close(fd)
+    return n == 0 && !out.bad
 }
