@@ -141,13 +141,11 @@ $(BUILD)/lopix-web: $(BUILD)/src/main $(BUILD)/fetch/lopix-web-fetch
 	cp $< $@
 # For a person, on the own desktop: make run, or make run OPEN=ladybird.org
 # Everything is kept in ~/.local/share/lopix-web. Tests never do this.
-# With a graphics card in reach the engine paints with it, tests it and gives it to WebGL and
-# video. This was never tried here, so the browser sees none: its /dev has only the basic
-# devices. CARD=yes shows it everything.
-CARD ?= no
+# CARD=no hides the graphics card from the whole browser, to see whether a fault comes from there.
+CARD ?= yes
 WITHOUT_CARD = bwrap --die-with-parent --bind / / --dev /dev --bind /dev/shm /dev/shm
 run: $(BUILD)/lopix-web $(ENGINE)/ENGINE
-	$(if $(filter yes,$(CARD)),,$(WITHOUT_CARD)) env DISPLAY='$(DISPLAY)' XAUTHORITY='$(XAUTHORITY)' DBUS_SESSION_BUS_ADDRESS='$(DBUS_SESSION_BUS_ADDRESS)' \
+	$(if $(filter no,$(CARD)),$(WITHOUT_CARD)) env DISPLAY='$(DISPLAY)' XAUTHORITY='$(XAUTHORITY)' DBUS_SESSION_BUS_ADDRESS='$(DBUS_SESSION_BUS_ADDRESS)' \
 		LOPIX_WEB_ENGINE='$(ENGINE)' $< $(OPEN)
 # Pictures of the window without a display and without pages, to compare with design/screens.
 window-look: $(BUILD)/tests/window/window
@@ -159,6 +157,9 @@ SERVER ?= $(SIBLINGS)lopix-server/build/lopix-server
 WM ?= $(SIBLINGS)lopix-desktop/build/lopix-wm
 DESK = --ro-bind $(SERVER) /server --ro-bind $(WM) /wm --perms 1777 --dir /tmp/.X11-unix --setenv LOPIX_WEB_ENGINE /opt/ladybird \
 	--ro-bind $(abspath data) /tmp/home/.local/share/applications --ro-bind $(abspath data) /tmp/home/.local/share/icons/hicolor/scalable/apps
+# RENDER=/dev/dri/renderD128 gives the engine a real graphics card, but never a screen. Only the
+# lead does that: board .
+WITH_CARD = $(if $(RENDER),--dev-bind $(RENDER) $(RENDER))
 window: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 	mkdir -p build/window
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/window) /output /usr/bin/timeout -k 3 100 /suite/tests/window/live
