@@ -1,0 +1,105 @@
+// What typed text means, and how addresses are shown.
+import data.address as address
+import data.names as names
+import data.room as room
+import check as check
+
+const SEARCH = "https://s.example/?q=%s&x=1"
+fn goes(typed: *const u8, to: *const u8) {
+    var r: room.Room
+    var n: i64
+    while typed[n] != 0 { n += 1 }
+    let t = address.decide(&r,typed[..n],"/home/me"[..],SEARCH[..])
+    check.ok(t.meaning == address.Meaning.Address,typed)
+    check.same(t.address,to,typed)
+    room.empty(&r)
+}
+fn searches(typed: *const u8, to: *const u8) {
+    var r: room.Room
+    var n: i64
+    while typed[n] != 0 { n += 1 }
+    let t = address.decide(&r,typed[..n],"/home/me"[..],SEARCH[..])
+    check.ok(t.meaning == address.Meaning.Search,typed)
+    if to[0] != 0 { check.same(t.address,to,typed) }
+    room.empty(&r)
+}
+fn shows(a: *const u8, before: *const u8, site: *const u8, after: *const u8) {
+    var r: room.Room
+    var n: i64
+    while a[n] != 0 { n += 1 }
+    let s = address.show(&r,a[..n])
+    check.same(s.before,before,a)
+    check.same(s.site,site,a)
+    check.same(s.after,after,a)
+    room.empty(&r)
+}
+fn main() -> i64 {
+    goes("example.com","https://example.com/")
+    goes("  Example.COM/A b?q=ä#x ","https://example.com/A%20b?q=%C3%A4#x")
+    goes("example.com?a=1","https://example.com/?a=1")
+    goes("HTTP://user:pw@Example.com:81/x","http://user:pw@example.com:81/x")
+    goes("localhost","http://localhost/")
+    goes("localhost:8080/a","http://localhost:8080/a")
+    goes("router:81","http://router:81/")
+    goes("router/","http://router/")
+    goes("nas.local","http://nas.local/")
+    goes("192.168.1.1","http://192.168.1.1/")
+    goes("127.0.0.1:631/x","http://127.0.0.1:631/x")
+    goes("[::1]:8000","http://[::1]:8000/")
+    goes("::1","http://[::1]/")
+    goes("[2001:DB8::1]","http://[2001:db8::1]/")
+    goes("1234.com","https://1234.com/")
+    goes("bücher.de","https://xn--bcher-kva.de/")
+    goes("МОСКВА.рф","https://xn--80adxhks.xn--p1ai/")
+    goes("/tmp/a b#1.html","file:///tmp/a%20b%231.html")
+    goes("~/x","file:///home/me/x")
+    goes("~","file:///home/me")
+    goes("file:///etc","file:///etc")
+    goes("about:blank","about:blank")
+    goes("mailto:a@b.example","mailto:a@b.example")
+    goes("example.com/notes.txt","https://example.com/notes.txt")
+
+    searches("hut","https://s.example/?q=hut&x=1")
+    searches("c++ & ä","https://s.example/?q=c%2B%2B+%26+%C3%A4&x=1")
+    searches("? example.com","https://s.example/?q=example.com&x=1")
+    let words = "what is example.com|3.14|1/2|and/or|16:9|1.2.3|300.1.1.1|notes.txt|node.js|std::vec|e.g.|a..b|.com|hello.|me@example.com|javascript:alert(1)|example.com:99999|example.com:|[::1|[1:2]|:::|-a.com|a.b|http://|example com/x|::|router:0|who is it?"[..]
+    var from: i64
+    var one: [64]u8
+    for i in 0..words.len+1 {
+        if i < words.len && words[i] != '|' { one[i-from] = words[i]; continue }
+        one[i-from] = 0
+        searches(&one[0],"")
+        from = i+1
+    }
+    var r: room.Room
+    check.ok(address.decide(&r,"  "[..],""[..],SEARCH[..]).meaning == address.Meaning.Nothing,"nothing typed")
+    check.ok(address.decide(&r,"hut"[..],""[..],"https://%s.example/"[..]).meaning == address.Meaning.Nothing,"words never choose the site")
+    room.empty(&r)
+
+    shows("https://www.example.com/a/b?c","www.","example.com","/a/b?c")
+    shows("https://example.com/","","example.com","")
+    shows("https://bank.example.com.evil.co.uk:444/x","bank.example.com.","evil.co.uk",":444/x")
+    shows("https://bank.example@evil.example/login","","evil.example","/login")
+    shows("https://a.example\\@evil.example/","","a.example","\\@evil.example/")
+    shows("http://192.168.1.1/x","","192.168.1.1","/x")
+    shows("http://[::1]:80/","","[::1]",":80")
+    shows("about:blank","","","about:blank")
+    shows("ftp://me:pw@h.example/x","","","ftp://h.example/x")
+    shows("https://xn--bcher-kva.de/%C3%A4","","bücher.de","/%C3%A4")
+    shows("https://a.example/\xe2\x80\xae x","","a.example","/%E2%80%AE%20x")
+    // Cyrillic letters that all look Latin, mixed scripts, and damaged names stay encoded.
+    shows("https://xn--80ak6aa92e.com/","","xn--80ak6aa92e.com","")
+    shows("https://xn--pypal-4ve.com/","","xn--pypal-4ve.com","")
+    shows("https://xn--a.com/","","xn--a.com","")
+    shows("https://xn--999999999999.com/","","xn--999999999999.com","")
+    shows("https://xn--80adxhks.xn--p1ai/","","москва.рф","")
+    shows("https://xn--wgv71a119e.jp/","","日本語.jp","")
+    // "xn--example-" hides a plain name in the encoded form.
+    shows("https://xn--example-.com/","","xn--example-.com","")
+    var long: [70]u8
+    for i in 0..70 { long[i] = 'a' }
+    var b: room.Bytes
+    check.ok(!names.to_wire(&b,long[..]) && !names.to_wire(&b,"a..b"[..]) && !names.to_wire(&b,"a b"[..]),"impossible names")
+    room.drop(&b)
+    return check.end()
+}

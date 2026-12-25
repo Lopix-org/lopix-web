@@ -1,0 +1,109 @@
+// Bookmarks: order, numbers, Undo, the file, and the HTML file of other browsers.
+import data.bookmarks as bookmarks
+import data.exchange as exchange
+import data.room as room
+import data.store as store
+import check as check
+
+const A = "https://a.example/"
+const B = "https://b.example/"
+// The tree as text: "bar(a b) folder(c)".
+fn draw(n: *const bookmarks.Node, b: *room.Bytes) {
+    var c = n.first
+    while c != null {
+        if c.before != null { room.add_byte(b,' ') }
+        room.add(b,c.text.title)
+        if c.folder { room.add_byte(b,'('); draw(c,b); room.add_byte(b,')') }
+        c = c.after
+    }
+}
+fn is(b: *const bookmarks.Bookmarks, want: *const u8) {
+    var t: room.Bytes
+    draw(b.root,&t)
+    check.same(room.all(&t),want,want)
+    room.drop(&t)
+}
+fn test_changes() {
+    var b: bookmarks.Bookmarks
+    check.ok(bookmarks.open(&b,check.HOME[..]) == store.State.Missing,"none yet")
+    let a = bookmarks.add(&b,bookmarks.BAR,0,"a"[..],A[..],1000)
+    let two = bookmarks.add(&b,bookmarks.BAR,a," b\n\xe2\x80\xaeb "[..],B[..],0)
+    let f = bookmarks.add(&b,bookmarks.ROOT,0,"f"[..],""[..],0)
+    is(&b,"Bookmarks bar(b b a) f()")
+    let found = bookmarks.has(&b,A[..])
+    check.ok(found != null && found.id == a && bookmarks.has(&b,"https://a.example"[..]) == null,"is it a bookmark")
+    check.ok(bookmarks.move(&b,a,f,0) && bookmarks.move(&b,two,f,a),"move")
+    is(&b,"Bookmarks bar() f(b b a)")
+    let g = bookmarks.add(&b,f,two,"g"[..],""[..],0)
+    check.ok(!bookmarks.move(&b,f,g,0) && !bookmarks.move(&b,bookmarks.BAR,f,0) && !bookmarks.remove(&b,bookmarks.BAR) && !bookmarks.move(&b,f,bookmarks.ROOT,bookmarks.BAR),"impossible moves")
+    check.ok(!bookmarks.move(&b,a,bookmarks.BAR,two) && bookmarks.add(&b,a,0,"x"[..],A[..],0) == 0,"a place in another folder")
+    check.ok(bookmarks.change(&b,a,"new"[..],B[..]) && bookmarks.has(&b,A[..]) == null,"change")
+    check.ok(bookmarks.remove(&b,f) && bookmarks.has(&b,B[..]) == null,"remove a folder")
+    is(&b,"Bookmarks bar()")
+    check.ok(bookmarks.undo(&b) && bookmarks.has(&b,B[..]) != null,"undo remove")
+    is(&b,"Bookmarks bar() f(g() b b new)")
+    check.ok(bookmarks.undo(&b) && bookmarks.has(&b,A[..]) != null,"undo change")
+    check.ok(bookmarks.undo(&b) && bookmarks.undo(&b) && bookmarks.undo(&b),"undo add and moves")
+    is(&b,"Bookmarks bar(b b a) f()")
+    check.ok(bookmarks.save(&b) && !b.changed,"save")
+    let next = b.next
+    bookmarks.close(&b)
+
+    check.ok(bookmarks.open(&b,check.HOME[..]) == store.State.Good,"open again")
+    is(&b,"Bookmarks bar(b b a) f()")
+    let again = bookmarks.get(&b,a)
+    check.ok(again != null && again.added == 1000 && b.next == next && !bookmarks.undo(&b),"numbers and times stay")
+    // More changes than Undo keeps, and a table that grows.
+    for i in 0..700 { check.ok(bookmarks.add(&b,f,0,"n"[..],A[..],0) != 0,"many") }
+    check.ok(bookmarks.remove(&b,f),"remove many")
+    for i in 0..60 { let _ = bookmarks.change(&b,two,"t"[..],B[..]) }
+    var undone: i64
+    while bookmarks.undo(&b) { undone += 1 }
+    check.ok(undone == bookmarks.UNDO,"undo has a limit")
+    is(&b,"Bookmarks bar(t a)")
+    bookmarks.close(&b)
+}
+fn test_hostile_file() {
+    check.write("bookmarks.json"[..],"{\"format\":1,\"next\":1,\"items\":[{\"id\":7,\"title\":\"x\",\"address\":\"https://x.example/\"},{\"id\":7,\"title\":\"y\",\"items\":[{\"id\":1,\"title\":\"z\",\"items\":[]},{\"id\":-3},5,null]},{\"id\":1,\"title\":\"no\",\"address\":\"https://x.example/\"},{\"title\":\"w\",\"address\":\"a\\u0000b\"}]}"[..])
+    var b: bookmarks.Bookmarks
+    check.ok(bookmarks.open(&b,check.HOME[..]) == store.State.Good,"odd but readable")
+    is(&b,"Bookmarks bar() x y(z()) no")
+    let n = bookmarks.add(&b,bookmarks.BAR,0,"q"[..],A[..],0)
+    check.ok(n > 7 && bookmarks.get(&b,1) != null,"numbers are single")
+    bookmarks.close(&b)
+}
+fn test_exchange() {
+    var b: bookmarks.Bookmarks
+    check.ok(bookmarks.open(&b,"/tmp/home/none"[..]) == store.State.Missing,"empty")
+    let text = "<!DOCTYPE NETSCAPE-Bookmark-file-1><!-- <A HREF=\"https://no.example/\">no</A> --><TITLE>B</TITLE><H1>B</H1>\n<DL><p>\n<DT><H3 ADD_DATE=\"1700000000\" PERSONAL_TOOLBAR_FOLDER=\"true\">Bar &amp; more</H3>\n<DL><p><DT><A HREF=\"https://a.example/?x=1&amp;y=2\" ADD_DATE=\"1700000000\" ICON=\"data:;>x\">A &lt;b&gt; &#228;&#x1F600; &bad;</A>\n<DT><A HREF='javascript:alert(1)'>evil</A><DT><A HREF=\"data:text/html,x\">evil</A></DL><p>\n<DT><a href=https://b.example/ >B<DT><A HREF=\"https://c.example/\"></A></DL></DL></DL>\n<DT><A HREF=\"https://d.example/\">D"[..]
+    let got = exchange.read(&b,text,"In"[..],5000)
+    check.ok(got.links == 4 && got.folders == 1 && got.skipped == 2,"counts")
+    is(&b,"Bookmarks bar() In(Bar & more(A <b> ä😀 &bad;) B https://c.example/ D)")
+    let a = bookmarks.has(&b,"https://a.example/?x=1&y=2"[..])
+    check.ok(a != null && a.added == 1700000000000,"address and date")
+    var out: room.Bytes
+    exchange.write(&b,&out)
+    var c: bookmarks.Bookmarks
+    check.ok(bookmarks.open(&c,"/tmp/home/none"[..]) == store.State.Missing,"another")
+    let back = exchange.read(&c,room.all(&out),"In"[..],5000)
+    check.ok(back.links == 4 && back.skipped == 0,"what goes out comes in")
+    is(&c,"Bookmarks bar() In(Bookmarks bar() In(Bar & more(A <b> ä😀 &bad;) B https://c.example/ D))")
+    check.ok(bookmarks.undo(&c),"undo an import")
+    is(&c,"Bookmarks bar()")
+    bookmarks.close(&c)
+    // Folders without end, tags without end.
+    out.len = 0
+    for i in 0..20000 { room.add(&out,"<DT><H3>f</H3><DL><A HREF=\"https://x.example/\" "[..]) }
+    let deep = exchange.read(&b,room.all(&out),"Deep"[..],0)
+    check.ok(deep.folder != 0 && deep.skipped > 0,"too deep")
+    check.ok(bookmarks.save(&b) == false,"the folder does not exist")
+    room.drop(&out)
+    bookmarks.close(&b)
+}
+fn main() -> i64 {
+    check.ok(store.folder(check.HOME[..]),"folder")
+    test_changes()
+    test_hostile_file()
+    test_exchange()
+    return check.end()
+}

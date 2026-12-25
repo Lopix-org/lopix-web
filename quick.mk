@@ -7,9 +7,12 @@ QUICK_CHOSEN := $(filter $(ONLY),$(QUICK_TESTS))
 ifeq ($(QUICK_CHOSEN),)
 $(error ONLY=$(ONLY) names no line of tests/quick.tsv)
 endif
-.PHONY: quick $(QUICK_TESTS:%=quick-run/%)
+.PHONY: quick measure $(QUICK_TESTS:%=quick-run/%)
 quick: $(QUICK_CHOSEN:%=quick-run/%)
 	@echo "quick: $(words $(QUICK_CHOSEN)) tests passed"
 $(QUICK_TESTS:%=quick-run/%): quick-run/%: $(BUILD)/tests/%
 	@$(ISOLATE) --chdir /tmp/home --ro-bind $(abspath tests) /tests /usr/bin/timeout 30 /suite/tests/$*
 	@echo "PASS $*"
+# Measure the time needed to load history.
+measure: $(BUILD)/tests/data/measure
+	@$(ISOLATE) --chdir /tmp/home /usr/bin/timeout 60 /suite/tests/data/measure

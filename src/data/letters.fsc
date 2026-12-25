@@ -1,0 +1,87 @@
+// UTF-8 for text that comes from strangers.
+import data.room as room
+
+const DAMAGED = 0xFFFDu32
+
+// The next letter, or the sign for a damaged one. Always moves on.
+fn next(text: []const u8, at: *i64) -> u32 {
+    let a = text[*at] as u32
+    *at += 1
+    if a < 0x80 { return a }
+    var more: i64
+    var c: u32
+    var least: u32
+    if a >= 0xC2 && a < 0xE0 { more = 1; c = a&31; least = 0x80 }
+    else if a >= 0xE0 && a < 0xF0 { more = 2; c = a&15; least = 0x800 }
+    else if a >= 0xF0 && a < 0xF5 { more = 3; c = a&7; least = 0x10000 }
+    else { return DAMAGED }
+    if more > text.len-*at { return DAMAGED }
+    for k in 0..more {
+        let b = text[*at+k] as u32
+        if (b&0xC0) != 0x80 { return DAMAGED }
+        c = c<<6|(b&63)
+    }
+    if c < least || c > 0x10FFFF || (c >= 0xD800 && c < 0xE000) { return DAMAGED }
+    *at += more
+    return c
+}
+fn add(b: *room.Bytes, c: u32) {
+    if c < 0x80 { room.add_byte(b,c as u8); return }
+    if c < 0x800 { room.add_byte(b,(0xC0|c>>6) as u8) }
+    else {
+        if c < 0x10000 { room.add_byte(b,(0xE0|c>>12) as u8) }
+        else { room.add_byte(b,(0xF0|c>>18) as u8); room.add_byte(b,(0x80|(c>>12&63)) as u8) }
+        room.add_byte(b,(0x80|(c>>6&63)) as u8)
+    }
+    room.add_byte(b,(0x80|(c&63)) as u8)
+}
+fn valid(text: []const u8) -> bool {
+    var at: i64
+    while at < text.len {
+        let from = at
+        if next(text,&at) == DAMAGED && at-from != 3 { return false }
+    }
+    return true
+}
+// Letters that nobody sees or that turn the direction of the text around them.
+fn hidden(c: u32) -> bool {
+    return c < 32 || (c >= 0x7F && c < 0xA0) || c == 0xAD || c == 0x61C || c == 0x115F || c == 0x1160 ||
+        (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) ||
+        c == 0x3164 || c == 0xFEFF || c == 0xFFA0 || (c >= 0xFFF0 && c <= 0xFFFB) || (c >= 0xE0000 && c < 0xE1000)
+}
+// Titles and names: one line, nothing hidden, at most `most` bytes and only whole letters.
+fn clean(out: *room.Bytes, text: []const u8, most: i64) {
+    let from = out.len
+    var at: i64
+    var gap = false
+    while at < text.len && out.len-from < most-8 {
+        let c = next(text,&at)
+        if c == 32 || (c >= 9 && c <= 13) || c == 0xA0 || c == 0x2028 { gap = out.len > from; continue }
+        if hidden(c) { continue }
+        if gap { room.add_byte(out,' '); gap = false }
+        add(out,c)
+    }
+}
+// Small letters, for comparing. Covers Latin, Greek and Cyrillic.
+fn small(c: u32) -> u32 {
+    if c < 0x80 { if c >= 'A' as u32 && c <= 'Z' as u32 { return c+32 }; return c }
+    if (c >= 0xC0 && c <= 0xDE && c != 0xD7) || (c >= 0x391 && c <= 0x3A9) || (c >= 0x410 && c <= 0x42F) { return c+32 }
+    if c >= 0x400 && c <= 0x40F { return c+80 }
+    if c == 0x130 { return 0x69 }
+    if c == 0x178 { return 0xFF }
+    if (c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E) { return c+(c&1) }
+    if (c >= 0x100 && c <= 0x177) || (c >= 0x460 && c <= 0x481) || (c >= 0x48A && c <= 0x4BF) || (c >= 0x4D0 && c <= 0x52F) || (c >= 0x1E00 && c <= 0x1EFF) {
+        if c == 0x131 || c == 0x138 { return c }
+        return c|1
+    }
+    return c
+}
+fn fold(out: *room.Bytes, text: []const u8) {
+    var at: i64
+    while at < text.len {
+        // Nearly every address is plain.
+        let b = text[at]
+        if b < 128 { if b >= 'A' && b <= 'Z' { room.add_byte(out,b+32) } else { room.add_byte(out,b) }; at += 1; continue }
+        add(out,small(next(text,&at)))
+    }
+}

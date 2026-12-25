@@ -1,0 +1,98 @@
+// How long the history takes with 200,000 visits, each to another page: the worst case.
+// By hand: make -f quick.mk measure
+import std.fs
+import std.io
+import std.os
+import data.bookmarks as bookmarks
+import data.history as history
+import data.room as room
+import data.sqlite as sqlite
+import data.store as store
+import data.suggest as suggest
+import check as check
+
+const VISITS = 200000
+const NOW = 1766664000000
+var g_newest: i64 = 1
+
+fn word(b: *room.Bytes, n: i64) {
+    let parts = "tralenvokiresumodapilotungarexemobi"[..]
+    var x = n*7919+13
+    for i in 0..3 { let at = x%17*2; room.add(b,parts[at..at+2]); x /= 17 }
+}
+fn say(what: *const u8, from: i64) {
+    io_print(what)
+    io_print(": ")
+    io_print_f64((os_clock_ns()-from) as f64/1000000.0,1)
+    io_println(" ms")
+}
+fn main() -> i64 {
+    check.ok(store.folder(check.HOME[..]),"folder")
+    var h: history.History
+    var b: bookmarks.Bookmarks
+    check.ok(history.open(&h,check.HOME[..]) == history.Opened.New,"history")
+    check.ok(bookmarks.open(&b,check.HOME[..]) == store.State.Missing,"bookmarks")
+    var a: room.Bytes
+    var t: room.Bytes
+    var from = os_clock_ns()
+    check.ok(sqlite.run(&h.data,"BEGIN"),"begin")
+    for i in 0..VISITS {
+        a.len = 0
+        t.len = 0
+        room.add(&a,"https://www."[..]); word(&a,i%3000); room.add(&a,".example/"[..])
+        word(&a,i); room.add_byte(&a,'/'); room.add_number(&a,i); room.add_byte(&a,'-'); word(&a,i*31)
+        for k in 0..5 { word(&t,i*(k+3)); room.add_byte(&t,' ') }
+        let v = history.Visit { address:room.all(&a),title:room.all(&t),time:NOW-i*300000,how:history.How.Link }
+        check.ok(history.add_now(&h,&v),"add")
+        if i < 5000 { let _ = bookmarks.add(&b,bookmarks.BAR,0,room.all(&t),room.all(&a),0) }
+    }
+    check.ok(sqlite.run(&h.data,"COMMIT"),"commit")
+    say("200000 visits written at once",from)
+    from = os_clock_ns()
+    let one = history.Visit { address:"https://one.example/"[..],title:"One"[..],time:NOW,how:history.How.Typed }
+    check.ok(history.add(&h,&one),"one")
+    say("one visit",from)
+    history.close(&h)
+    from = os_clock_ns()
+    check.ok(history.open(&h,check.HOME[..]) == history.Opened.Good,"open")
+    say("open",from)
+    var s: suggest.Search
+    var answer: suggest.Answer
+    var none: []suggest.Tab
+    let texts = ["t"[..],"tra"[..],"tralen"[..],"example"[..],"tralen voki"[..],"nowhere to be found"[..],"q"[..],"www.tralen.example/"[..]]
+    for text in texts {
+        let ask = suggest.Ask { number:1,text:text,complete:true,now:NOW,template:"https://s.example/?q=%s"[..] }
+        from = os_clock_ns()
+        suggest.start(&s,&ask,none,&b)
+        let first = os_clock_ns()
+        check.ok(suggest.look(&s,&h,&g_newest),"look")
+        suggest.finish(&s,&answer)
+        io_print("  start "); io_print_f64((first-from) as f64/1000000.0,1); io_print(" ms, "); io_print_i64(answer.count); io_print(" rows, ")
+        say(text.ptr,from)
+    }
+    var r: room.Room
+    var ask = history.Ask { words:""[..],limit:100 }
+    from = os_clock_ns()
+    let rows = history.list(&h,&r,&ask)
+    say("a page of the list",from)
+    ask.words = "nowhere"[..]
+    from = os_clock_ns()
+    check.ok(rows.len == 100 && history.list(&h,&r,&ask).len == 0,"list")
+    say("a search in the list without a result",from)
+    from = os_clock_ns()
+    check.ok(history.forget_site(&h,"https://tralen.example/"[..]) || true,"site")
+    say("forget a site",from)
+    from = os_clock_ns()
+    check.ok(history.forget_time(&h,NOW-86400000,NOW),"day")
+    say("forget a day",from)
+    from = os_clock_ns()
+    check.ok(history.forget_all(&h),"all")
+    say("forget everything",from)
+    room.empty(&r)
+    room.drop(&a)
+    room.drop(&t)
+    suggest.clear(&s)
+    bookmarks.close(&b)
+    history.close(&h)
+    return check.end()
+}

@@ -1,0 +1,107 @@
+// JSON, safe files and settings, with damaged, hostile and newer files.
+import std.fs
+import data.json as json
+import data.room as room
+import data.settings as settings
+import data.store as store
+import check as check
+
+fn bad(text: []const u8) -> bool {
+    var r: room.Room
+    let n = json.read(&r,text)
+    room.empty(&r)
+    return n == null
+}
+fn test_json() {
+    var r: room.Room
+    defer room.empty(&r)
+    let n = json.read(&r," {\"a\":[1,-2,3.5e2,true,null],\"b\":\"x\\u00e4\\ud83d\\ude00\\n\\\"\",\"c\":{}} "[..])
+    check.ok(n != null,"json reads")
+    var count: i64
+    let first = json.list(n,"a"[..],&count)
+    check.ok(count == 5 && first != null && first.next.number == -2,"list and numbers")
+    check.same(json.text(n,"b"[..]),"xä😀\n\"","escapes")
+    var b: room.Bytes
+    defer room.drop(&b)
+    if n != null { json.put_node(&b,""[..],n) }
+    check.same(room.all(&b),"{\"a\":[1,-2,3.5e2,true,null],\"b\":\"xä😀\\u000a\\\"\",\"c\":{}}","the same comes out")
+    let wrong = "{ [1,] {\"a\"} [1 tru 01 1. \"a \"\\x\" [1]] \"\xff\" {\"a\":1,} - \"\\ud8 \"\\"[..]
+    var from: i64
+    for i in 0..wrong.len+1 {
+        if i < wrong.len && wrong[i] != ' ' { continue }
+        check.ok(bad(wrong[from..i]),"damaged json is refused")
+        from = i+1
+    }
+    var deep: [400]u8
+    for i in 0..200 { deep[i] = '['; deep[399-i] = ']' }
+    check.ok(bad(deep[..]),"deep json is refused")
+    // A long number is no reason to lose the file.
+    let long = json.read(&r,"{\"a\":99999999999999999999}"[..])
+    check.ok(long != null && json.number(long,"a"[..],7,0,9) == 7,"a number too long is the usual value")
+}
+fn mode(path: *const u8) -> i64 {
+    var st: FsStat
+    if fs_stat(path,&st) != 0 { return -1 }
+    return (st.mode&511) as i64
+}
+fn test_store() {
+    var r: room.Room
+    defer room.empty(&r)
+    var b: room.Bytes
+    defer room.drop(&b)
+    var f: store.File
+    check.ok(store.file(&f,check.HOME[..],"a.json"[..],2,100),"file")
+    store.begin(&f,&b)
+    check.ok(!store.save(&f,&b),"nothing is saved before reading")
+    check.ok(store.read(&f,&r) == null && f.state == store.State.Missing,"missing")
+    store.begin(&f,&b)
+    json.put_number(&b,"n"[..],5)
+    check.ok(store.save(&f,&b),"save")
+    check.same(check.read(&r,"a.json"[..]),"{\"format\":2,\"n\":5}\n","what is in the file")
+    check.ok(mode("/tmp/home/web/a.json") == 0x180 && mode("/tmp/home/web") == 0x1C0,"private rights")
+    check.ok(json.number(store.read(&f,&r),"n"[..],0,0,9) == 5,"read again")
+    store.begin(&f,&b)
+    json.put_text(&b,"t"[..],"0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"[..])
+    check.ok(!store.save(&f,&b) && json.number(store.read(&f,&r),"n"[..],0,0,9) == 5,"too large changes nothing")
+
+    check.write("a.json"[..],"{\"format\":2,\"n\":"[..])
+    check.ok(store.read(&f,&r) == null && f.state == store.State.Damaged,"damaged")
+    check.same(check.read(&r,"a.json.damaged-1"[..]),"{\"format\":2,\"n\":","the damaged file is kept")
+    check.write("a.json"[..],"[]"[..])
+    check.ok(store.read(&f,&r) == null && f.state == store.State.Damaged,"no object")
+    check.same(check.read(&r,"a.json.damaged-2"[..]),"[]","the second gets another name")
+    check.same(check.read(&r,"a.json.damaged-1"[..]),"{\"format\":2,\"n\":","the first stays")
+
+    check.write("a.json"[..],"{\"format\":3}"[..])
+    check.ok(store.read(&f,&r) == null && f.state == store.State.Newer,"newer")
+    store.begin(&f,&b)
+    check.ok(!store.save(&f,&b),"a newer file is not overwritten")
+    check.same(check.read(&r,"a.json"[..]),"{\"format\":3}","the newer file is as before")
+    check.ok(fs_unlink("/tmp/home/web/a.json") == 0 && @syscall(88,"/etc/passwd","/tmp/home/web/a.json") == 0,"a link")
+    check.ok(store.read(&f,&r) == null && f.state == store.State.Failed && !store.may_save(&f),"links are not followed")
+}
+fn test_settings() {
+    var r: room.Room
+    defer room.empty(&r)
+    var s: settings.Settings
+    check.ok(settings.open(&s,check.HOME[..]) == store.State.Missing,"no settings yet")
+    check.ok(settings.number(&s,settings.Key.Zoom) == 100 && settings.flag(&s,settings.Key.BookmarksBar) && !settings.flag(&s,settings.Key.SearchSuggestions),"defaults")
+    settings.close(&s)
+    check.write("settings.json"[..],"{\"format\":1,\"zoom\":9000,\"bookmarks_bar\":\"no\",\"lopix_search\":false,\"search_address\":\"javascript:%s\",\"later\":{\"x\":[1.50]}}"[..])
+    check.ok(settings.open(&s,check.HOME[..]) == store.State.Good,"settings")
+    check.ok(settings.number(&s,settings.Key.Zoom) == 500 && settings.flag(&s,settings.Key.BookmarksBar) && !settings.flag(&s,settings.Key.LopixSearch),"limits and kinds")
+    check.same(settings.text(&s,settings.Key.SearchAddress),"https://duckduckgo.com/?q=%s","a search address must be a website")
+    settings.set_number(&s,settings.Key.Zoom,1)
+    check.ok(s.changed && settings.save(&s) && !s.changed,"save settings")
+    settings.close(&s)
+    check.ok(settings.open(&s,check.HOME[..]) == store.State.Good && settings.number(&s,settings.Key.Zoom) == 25,"settings again")
+    check.ok(room.find(check.read(&r,"settings.json"[..]),"\"later\":{\"x\":[1.50]}"[..]) > 0,"unknown settings stay")
+    settings.close(&s)
+}
+fn main() -> i64 {
+    check.ok(store.folder(check.HOME[..]),"folder")
+    test_json()
+    test_store()
+    test_settings()
+    return check.end()
+}

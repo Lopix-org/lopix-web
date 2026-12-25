@@ -1,0 +1,343 @@
+// Addresses: their parts, how they are shown, and what typed text means.
+// Knows only text. The engine alone decides what an address really opens.
+import data.letters as letters
+import data.names as names
+import data.room as room
+
+const LONGEST = 8192
+
+// All parts are pieces of the address itself.
+struct Parts { scheme: []const u8, user: []const u8, host: []const u8, port: []const u8, rest: []const u8, web: bool, site: bool }
+
+fn letter(c: u8) -> bool { return (c|32) >= 'a' && (c|32) <= 'z' }
+fn digit(c: u8) -> bool { return c >= '0' && c <= '9' }
+
+fn split(a: []const u8) -> Parts {
+    var p: Parts
+    p.scheme = ""[..]
+    p.user = ""[..]
+    p.host = ""[..]
+    p.port = ""[..]
+    p.rest = a
+    var i: i64
+    while i < a.len && (letter(a[i]) || (i > 0 && (digit(a[i]) || a[i] == '+' || a[i] == '-' || a[i] == '.'))) { i += 1 }
+    if i == 0 || i >= a.len || a[i] != ':' { return p }
+    p.scheme = a[..i]
+    p.rest = a[i+1..]
+    p.web = like(p.scheme,"https"[..]) || like(p.scheme,"http"[..])
+    if !room.starts(p.rest,"//"[..]) { p.web = false; return p }
+    let from = i+3
+    var end = from
+    while end < a.len && a[end] != '/' && a[end] != '?' && a[end] != '#' && !(p.web && a[end] == '\\') { end += 1 }
+    p.rest = a[end..]
+    var host = a[from..end]
+    // The last one counts: "https://bank.example@evil.example" is evil.example.
+    for k in 0..host.len rev { if host[k] == '@' { p.user = host[..k]; host = host[k+1..]; break } }
+    var colon = host.len
+    for k in 0..host.len rev {
+        if host[k] == ']' { break }
+        if host[k] == ':' { colon = k; break }
+    }
+    if colon < host.len { p.port = host[colon+1..] }
+    p.host = host[..colon]
+    p.site = p.host.len > 0
+    return p
+}
+// Without a difference between small and capital letters. `b` is small.
+fn like(a: []const u8, b: []const u8) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len {
+        var c = a[i]
+        if c >= 'A' && c <= 'Z' { c += 32 }
+        if c != b[i] { return false }
+    }
+    return true
+}
+
+// ---- Showing ----
+// The text for the address field is before+site+after. `site` is bright, the rest dimmed.
+struct Shown { text: []const u8, before: []const u8, site: []const u8, after: []const u8, scheme: []const u8, secure: bool, web: bool }
+
+fn show(r: *room.Room, address: []const u8) -> Shown {
+    var a = address
+    if a.len > LONGEST { a = a[..LONGEST] }
+    let p = split(a)
+    var b: room.Bytes
+    defer room.drop(&b)
+    var start: i64
+    var end: i64
+    if p.web && p.site {
+        host_text(&b,p.host)
+        end = b.len
+        start = site_start(room.all(&b))
+        if p.port.len > 0 { room.add_byte(&b,':'); plain(&b,p.port) }
+        if p.rest.len > 1 || (p.rest.len == 1 && p.rest[0] != '/') { plain(&b,p.rest) }
+    }
+    else if p.site {
+        // Names of users are left out here too: they are the usual place for a false site.
+        plain(&b,p.scheme)
+        room.add(&b,"://"[..])
+        plain(&b,a[p.user.len+p.scheme.len+3+at_sign(p)..])
+    }
+    else { plain(&b,a) }
+    let text = room.copy(r,room.all(&b))
+    var s = Shown { text:text,scheme:room.copy(r,p.scheme),secure:like(p.scheme,"https"[..]),web:p.web && p.site }
+    if text.len != b.len { start = 0; end = 0 }
+    s.before = text[..start]
+    s.site = text[start..end]
+    s.after = text[end..]
+    return s
+}
+fn at_sign(p: Parts) -> i64 { if p.user.len > 0 { return 1 }; return 0 }
+fn host_text(b: *room.Bytes, host: []const u8) {
+    var wire: room.Bytes
+    defer room.drop(&wire)
+    if host[0] != '[' && names.to_wire(&wire,host) { names.show_all(b,room.all(&wire)) }
+    else { plain(b,host) }
+}
+// Everything unusual in its encoded form.
+fn plain(b: *room.Bytes, text: []const u8) {
+    for c in text { if c > 32 && c < 127 { room.add_byte(b,c) } else { escape(b,c) } }
+}
+fn escape(b: *room.Bytes, c: u8) {
+    let hexes = "0123456789ABCDEF"[..]
+    room.add_byte(b,'%')
+    room.add_byte(b,hexes[(c>>4) as i64])
+    room.add_byte(b,hexes[(c&15) as i64])
+}
+// Where the name that somebody registered begins: "example.com" in "a.example.com". The full
+// list of such endings changes weekly, so this knows only the common form "co.uk". A wrong
+// guess shows less of the name as bright, never a false one.
+fn site_start(host: []const u8) -> i64 {
+    if host.len == 0 || host[0] == '[' || digit(host[host.len-1]) { return 0 }
+    var dots: [3]i64
+    var n: i64
+    for i in 0..host.len rev { if host[i] == '.' && n < 3 { dots[n] = i; n += 1 } }
+    if n < 2 { return 0 }
+    let middle = host[dots[1]+1..dots[0]]
+    if host.len-dots[0] == 3 && general(middle) {
+        if n < 3 { return 0 }
+        return dots[2]+1
+    }
+    return dots[1]+1
+}
+fn general(s: []const u8) -> bool {
+    return one_of(s,"co com net org gov edu ac or ne go gob nom mil "[..])
+}
+// `list` has a space behind each word.
+fn one_of(s: []const u8, list: []const u8) -> bool {
+    var from: i64
+    for i in 0..list.len { if list[i] == ' ' { if like(s,list[from..i]) { return true }; from = i+1 } }
+    return false
+}
+
+// ---- Comparing ----
+// Adds the address as people type it: without scheme, user and "www.", with a small and
+// readable host. Addresses without a host stay whole.
+fn add_key(b: *room.Bytes, address: []const u8) {
+    let p = split(address)
+    if !p.site { room.add(b,address); return }
+    var host = p.host
+    if host.len > 4 && like(host[..4],"www."[..]) { host = host[4..] }
+    host_text(b,host)
+    if p.port.len > 0 { room.add_byte(b,':'); room.add(b,p.port) }
+    if p.rest.len == 0 { room.add_byte(b,'/') }
+    room.add(b,p.rest)
+}
+// The same for unfinished text.
+fn add_typed_key(b: *room.Bytes, typed: []const u8) {
+    var t = typed
+    let sign = room.find(t,"://"[..])
+    if sign > 0 { t = t[sign+3..] }
+    if t.len >= 4 && like(t[..4],"www."[..]) { t = t[4..] }
+    var end = room.find_byte(t,'/')
+    if end < 0 { end = t.len }
+    letters.fold(b,t[..end])
+    room.add(b,t[end..])
+}
+// The site for deleting: the host in the form of the network.
+fn add_host(b: *room.Bytes, address: []const u8) {
+    let p = split(address)
+    if !p.site { return }
+    let from = b.len
+    if p.host[0] == '[' || from > 0 || !names.to_wire(b,p.host) { b.len = from; letters.fold(b,p.host) }
+}
+
+// ---- Typed text ----
+enum Meaning { Nothing, Address, Search }
+struct Typed { meaning: Meaning, address: []const u8, words: []const u8 }
+
+// `home` is for "~/". `template` is the search address with "%s" for the words.
+fn decide(r: *room.Room, typed: []const u8, home: []const u8, template: []const u8) -> Typed {
+    let t = trim(typed)
+    var out = Typed { address:""[..],words:""[..] }
+    if t.len == 0 || t.len > LONGEST { return out }
+    var b: room.Bytes
+    defer room.drop(&b)
+    if t[0] != '?' && build(&b,t,home) {
+        if !b.bad { out.meaning = Meaning.Address; out.address = room.copy(r,room.all(&b)) }
+        return out
+    }
+    var words = t
+    if t[0] == '?' { words = trim(t[1..]) }
+    b.len = 0
+    if words.len == 0 || !search(&b,words,template) { return out }
+    out.meaning = Meaning.Search
+    out.words = room.copy(r,words)
+    out.address = room.copy(r,room.all(&b))
+    return out
+}
+fn trim(t: []const u8) -> []const u8 {
+    var a: i64
+    var z = t.len
+    while a < z && t[a] <= 32 { a += 1 }
+    while z > a && t[z-1] <= 32 { z -= 1 }
+    return t[a..z]
+}
+// False for a template that is not a web address with a place for the words.
+fn search(b: *room.Bytes, words: []const u8, template: []const u8) -> bool {
+    let at = room.find(template,"%s"[..])
+    let p = split(template)
+    // Words in the name of the site would let typed text choose where it goes.
+    if at < 0 || !p.web || !p.site || at < template.len-p.rest.len { return false }
+    room.add(b,template[..at])
+    for c in words {
+        if letter(c) || digit(c) || c == '-' || c == '.' || c == '_' || c == '~' { room.add_byte(b,c) }
+        else if c == ' ' { room.add_byte(b,'+') }
+        else { escape(b,c) }
+    }
+    room.add(b,template[at+2..])
+    return !b.bad
+}
+// Adds the address that the text means. False when it is something to search.
+fn build(b: *room.Bytes, t: []const u8, home: []const u8) -> bool {
+    if t[0] == '/' && (t.len == 1 || t[1] != '/') { room.add(b,"file://"[..]); path(b,t,true); return true }
+    if room.same(t,"~"[..]) || room.starts(t,"~/"[..]) {
+        if home.len == 0 { return false }
+        room.add(b,"file://"[..])
+        path(b,home,true)
+        path(b,t[1..],true)
+        return true
+    }
+    let p = split(t)
+    if p.scheme.len > 0 && room.starts(t[p.scheme.len+1..],"//"[..]) {
+        if like(p.scheme,"file"[..]) { path(b,t,false); return true }
+        // A complete web address with a name that cannot exist is still not a search.
+        if !p.web { if !p.site || spaced(t) { return false }; path(b,t,false); return true }
+        if !p.site || spaced(p.host) { return false }
+        letters.fold(b,p.scheme)
+        room.add(b,"://"[..])
+        if p.user.len > 0 { path(b,p.user,false); room.add_byte(b,'@') }
+        let from = b.len
+        if !host(b,p.host) { b.len = from; path(b,p.host,false) }
+        finish(b,p.port,p.rest)
+        return true
+    }
+    // Scripts typed or pasted into the address are a known trap, so "javascript:" is searched.
+    if one_of(p.scheme,"about data blob mailto tel magnet view-source "[..]) && t.len > p.scheme.len+1 && !(spaced(t) && !like(p.scheme,"data"[..])) {
+        path(b,t,false)
+        return true
+    }
+    // The rest has no scheme.
+    var end: i64
+    while end < t.len && t[end] != '/' && t[end] != '?' && t[end] != '#' { end += 1 }
+    let q = split_host(t[..end])
+    if q.host.len == 0 || spaced(t[..end]) || room.find_byte(t[..end],'@') >= 0 { return false }
+    if q.port.len > 0 && (room.number(q.port) < 1 || room.number(q.port) > 65535) { return false }
+    if end > 0 && t[end-1] == ':' { return false }
+    // A question about a site.
+    if t[t.len-1] == '?' && end == t.len-1 { return false }
+    let kind = host_kind(q.host,q.port.len > 0 || (end == t.len-1 && t[end] == '/'))
+    if kind == 0 { return false }
+    if kind == 1 { room.add(b,"http://"[..]) } else { room.add(b,"https://"[..]) }
+    if !host(b,q.host) { b.len = 0; return false }
+    finish(b,q.port,t[end..])
+    return true
+}
+fn split_host(h: []const u8) -> Parts {
+    var p: Parts
+    p.host = h
+    p.port = ""[..]
+    if h.len > 0 && h[0] != '[' && room.find(h,"::"[..]) >= 0 { return p }
+    for k in 0..h.len rev {
+        if h[k] == ']' { break }
+        if h[k] == ':' { p.host = h[..k]; p.port = h[k+1..]; break }
+    }
+    return p
+}
+fn spaced(t: []const u8) -> bool {
+    for c in t { if c <= 32 { return true } }
+    return false
+}
+fn finish(b: *room.Bytes, port: []const u8, rest: []const u8) {
+    if port.len > 0 { room.add_byte(b,':'); path(b,port,false) }
+    if rest.len == 0 || rest[0] != '/' { room.add_byte(b,'/') }
+    path(b,rest,false)
+}
+// Encodes what no address may hold. In a file's name also what would mean something else.
+fn path(b: *room.Bytes, text: []const u8, file: bool) {
+    for c in text {
+        let odd = c <= 32 || c > 126 || c == '"' || c == '<' || c == '>' || c == '`'
+        if odd || (file && (c == '%' || c == '?' || c == '#')) { escape(b,c) } else { room.add_byte(b,c) }
+    }
+}
+fn host(b: *room.Bytes, h: []const u8) -> bool {
+    if h[0] == '[' { letters.fold(b,h); return six(h) }
+    if room.find(h,"::"[..]) >= 0 { room.add_byte(b,'['); letters.fold(b,h); room.add_byte(b,']'); return true }
+    let from = b.len
+    // The length limit counts the name alone.
+    var wire: room.Bytes
+    defer room.drop(&wire)
+    if !names.to_wire(&wire,h) { return false }
+    room.add(b,room.all(&wire))
+    return b.len > from
+}
+// 0 is no host, 1 a nearby one without encryption, 2 a website. `sure`: a port or a slash follows.
+fn host_kind(h: []const u8, sure: bool) -> i64 {
+    if h[0] == '[' { if six(h) { return 1 }; return 0 }
+    if room.starts(h,"::"[..]) && h.len > 2 && six_text(h) { return 1 }
+    if room.find_byte(h,':') >= 0 { return 0 }
+    var dots: i64
+    var numeric = true
+    var bytes = true
+    var from: i64
+    for i in 0..h.len+1 {
+        if i < h.len && h[i] != '.' { if !digit(h[i]) { numeric = false }; continue }
+        if i == from || i-from > 63 || h[from] == '-' || h[i-1] == '-' { return 0 }
+        let n = room.number(h[from..i])
+        if n < 0 || n > 255 { bytes = false }
+        if i < h.len { dots += 1; from = i+1 }
+    }
+    let end = h[from..]
+    if numeric { if dots == 3 && bytes { return 1 }; return 0 }
+    if dots == 0 {
+        if like(h,"localhost"[..]) || sure { return 1 }
+        return 0
+    }
+    if one_of(end,"localhost local lan home internal test arpa "[..]) { return 1 }
+    if end.len < 2 { return 0 }
+    // Names of files, where no such ending exists on the web.
+    if !sure && one_of(end,"txt js jsx tsx json html htm css png jpg jpeg gif svg pdf xml csv exe log cpp hpp docx xlsx tar gz conf ini fsc "[..]) { return 0 }
+    if end.len > 4 && like(end[..4],"xn--"[..]) { return 2 }
+    for c in end { if c < 128 && !letter(c) { return 0 } }
+    return 2
+}
+fn six(h: []const u8) -> bool { return h.len > 3 && h[h.len-1] == ']' && six_text(h[1..h.len-1]) }
+fn six_text(h: []const u8) -> bool {
+    var groups: i64
+    var run: i64
+    var gaps: i64
+    for i in 0..h.len {
+        let c = h[i]
+        if digit(c) || ((c|32) >= 'a' && (c|32) <= 'f') { run += 1; if run > 4 { return false }; if run == 1 { groups += 1 }; continue }
+        if c != ':' { return false }
+        if run == 0 && i > 0 {
+            if h[i-1] != ':' || (i > 1 && h[i-2] == ':') { return false }
+            gaps += 1
+        }
+        if i == 0 && (h.len < 2 || h[1] != ':') { return false }
+        run = 0
+    }
+    if run == 0 && !room.ends(h,"::"[..]) { return false }
+    return (gaps == 0 && groups == 8) || (gaps == 1 && groups < 8)
+}
