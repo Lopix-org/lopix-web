@@ -1,0 +1,234 @@
+// The downloads that the engines tell of, without a window: their order, how far they are and
+// the words for it. The engine keeps the list on the disk, takes care of the names, and never
+// writes over a file, so nothing of that is done here again.
+import std.math
+import std.mem
+import data.filename as filename
+import data.room as room
+import engine.events as ev
+import lopix.files.looks as looks
+
+const MOST = 5000
+const PATH = 4096
+
+struct Load {
+    next: *Load, id: i64, seat: u64, number: u64, state: ev.Load, room: room.Room,
+    name: []const u8, address: []const u8, file: []const u8, error: []const u8,
+    done: i64, total: i64, speed: i64, time: i64, can_resume: bool, can_retry: bool, private: bool,
+    // What the disk says about the file, read when it was looked at for the first time.
+    look: looks.Look, looked: bool,
+}
+struct Loads { first: *Load, count: i64, last: i64 }
+// What a person should hear of.
+enum News { None, Began, Done, Failed }
+
+fn find(l: *const Loads, seat: u64, number: u64) -> *Load {
+    var d = l.first
+    while d != null && (d.number != number || d.seat != seat) { d = d.next }
+    return d
+}
+fn by_id(l: *const Loads, id: i64) -> *Load {
+    var d = l.first
+    while d != null && d.id != id { d = d.next }
+    return d
+}
+fn note(l: *Loads, seat: u64, q: *const ev.Download) -> News {
+    var d = find(l,seat,q.number)
+    if q.state == ev.Load.Gone { if d != null { drop(l,d) }; return News.None }
+    // Only a path can be opened or shown.
+    if q.file.len < 2 || q.file.len >= PATH || q.file[0] != '/' || room.find_byte(q.file,0) >= 0 { return News.None }
+    let fresh = d == null
+    if fresh {
+        if l.count >= MOST { return News.None }
+        d = heap_alloc_zeroed(sizeof(Load)) as *Load
+        if d == null { return News.None }
+        l.last += 1
+        d.id = l.last; d.seat = seat; d.number = q.number; d.time = q.time
+        put(l,d)
+    }
+    let was = d.state
+    if fresh || was != q.state || !room.same(d.file,q.file) { d.looked = false }
+    d.state = q.state; d.done = max_i64(0,q.done); d.total = q.total; d.speed = q.speed
+    d.can_resume = q.can_resume; d.can_retry = q.can_retry; d.private = q.private
+    if fresh || !room.same(d.file,q.file) || !room.same(d.error,q.error) || !room.same(d.address,q.address) {
+        room.empty(&d.room)
+        d.file = room.copy(&d.room,q.file); d.error = room.copy(&d.room,q.error); d.address = room.copy(&d.room,q.address)
+        var name: room.Bytes
+        defer room.drop(&name)
+        filename.clean(&name,q.file)
+        d.name = room.copy(&d.room,room.all(&name))
+    }
+    // Old ones come at every start, and nobody has to hear of them again.
+    if fresh { if q.state == ev.Load.Running { return News.Began }; return News.None }
+    if was == q.state { return News.None }
+    if q.state == ev.Load.Done { return News.Done }
+    if q.state == ev.Load.Failed { return News.Failed }
+    return News.None
+}
+// The newest is the first.
+fn put(l: *Loads, d: *Load) {
+    var at = &l.first
+    while *at != null && ((*at).time > d.time || ((*at).time == d.time && (*at).number > d.number)) { at = &(*at).next }
+    d.next = *at
+    *at = d
+    l.count += 1
+}
+fn drop(l: *Loads, d: *Load) {
+    var at = &l.first
+    while *at != null && *at != d { at = &(*at).next }
+    if *at == null { return }
+    *at = d.next
+    l.count -= 1
+    room.empty(&d.room)
+    heap_free(d as *u8)
+}
+// An engine has ended. What ran is told again by the next one.
+fn drop_seat(l: *Loads, seat: u64) {
+    var d = l.first
+    while d != null { let next = d.next; if d.seat == seat { drop(l,d) }; d = next }
+}
+fn empty(l: *Loads) { while l.first != null { drop(l,l.first) } }
+
+// ---- For the eye ----
+
+struct Going { count: i64, percent: i64 }
+// All that run together, from 0 to 100. Below zero when no server says how much it is.
+fn going(l: *const Loads, private: bool) -> Going {
+    var g: Going
+    var done = 0.0
+    var total = 0.0
+    var d = l.first
+    while d != null {
+        if d.private == private && d.state == ev.Load.Running {
+            g.count += 1
+            if d.total > 0 { done += min_i64(d.done,d.total) as f64; total += d.total as f64 }
+        }
+        d = d.next
+    }
+    g.percent = -1
+    if total > 0.0 { g.percent = (done/total*100.0) as i64 }
+    return g
+}
+fn percent(d: *const Load) -> i64 {
+    if d.total <= 0 { return 0 }
+    return (min_i64(d.done,d.total) as f64/d.total as f64*100.0) as i64
+}
+// "6.8 MB". Tens and more need no part.
+const UNITS = 5
+fn unit_of(n: i64) -> i64 {
+    var u: i64
+    var v = n
+    while v >= 1000 && u < UNITS-1 { v = v/1000; u += 1 }
+    return u
+}
+fn figure(out: *room.Bytes, n: i64, unit: i64) {
+    var step = 1
+    for i in 0..unit { step *= 1000 }
+    if unit > 0 && n < 10*step {
+        let tenths = min_i64(99,(n/(step/10)))
+        room.add_number(out,tenths/10)
+        if tenths%10 != 0 { room.add_byte(out,'.'); room.add_number(out,tenths%10) }
+        return
+    }
+    room.add_number(out,n/step)
+}
+fn add_unit(out: *room.Bytes, unit: i64) {
+    let names = [" bytes"," kB"," MB"," GB"," TB"]
+    say(out,names[unit])
+}
+fn size(out: *room.Bytes, n: i64) { let u = unit_of(n); figure(out,n,u); add_unit(out,u) }
+fn say(out: *room.Bytes, s: *const u8) { room.add(out,s[..str_len(s)]) }
+fn some(out: *room.Bytes, n: i64, one: *const u8, many: *const u8) { room.add_number(out,n); if n == 1 { say(out,one) } else { say(out,many) } }
+
+// The line below the name.
+fn line(out: *room.Bytes, d: *const Load) {
+    match d.state {
+        ev.Load.Running,ev.Load.Paused => {
+            if d.state == ev.Load.Paused { say(out,"Paused, ") }
+            if d.total <= 0 { size(out,d.done); say(out," so far"); return }
+            let u = unit_of(d.total)
+            figure(out,min_i64(d.done,d.total),u)
+            say(out," of ")
+            size(out,d.total)
+            if d.state == ev.Load.Paused || d.speed < 1 { return }
+            let left = max_i64(1,(d.total-d.done)/d.speed)
+            say(out,", ")
+            if left < 60 { some(out,left," second left"," seconds left") }
+            else if left < 3600 { some(out,left/60," minute left"," minutes left") }
+            else if left < 100*3600 { some(out,left/3600," hour left"," hours left") }
+            else { say(out,"more than four days left") }
+        }
+        ev.Load.Done => {
+            if d.looked && d.look.missing { say(out,"Moved or deleted"); return }
+            size(out,d.done)
+            if risky(d) { say(out,", a program or script") } else { say(out,", done") }
+        }
+        ev.Load.Cancelled => { say(out,"Stopped") }
+        ev.Load.Failed => { say(out,"Stopped: "); say(out,why(d.error)) }
+        ev.Load.Gone => {}
+    }
+}
+// The engine's words are for its makers.
+fn why(e: []const u8) -> *const u8 {
+    if has(e,"code 404") || has(e,"code 410") { return "the file is not there" }
+    if has(e,"code 401") || has(e,"code 403") { return "the website does not allow it" }
+    if has(e,"response code") || has(e,"refusing") { return "the website has a problem" }
+    if has(e,"save downloaded") || has(e,"No space") || has(e,"Permission denied") { return "the file cannot be written" }
+    if has(e,"resolve") || has(e,"host") { return "the website was not found" }
+    if has(e,"onnection") || has(e,"stalled") || has(e,"imed out") || has(e,"imeout") || has(e,"etwork") { return "the connection was lost" }
+    return "it could not be finished"
+}
+fn has(e: []const u8, word: *const u8) -> bool { return room.find(e,word[..str_len(word)]) >= 0 }
+
+// ---- What is not opened from here ----
+
+// Programs, scripts, packages, and files that start something when they are opened.
+fn risky(d: *const Load) -> bool {
+    if d.looked && risky_type((&d.look.mime[0] as *const u8)[..str_len(&d.look.mime[0])]) { return true }
+    return risky_name(d.name)
+}
+fn risky_name(name: []const u8) -> bool {
+    let end = filename.ending(name)
+    let all = [".sh",".bash",".zsh",".fish",".csh",".ksh",".run",".bin",".out",".elf",".appimage",".desktop",".service",".deb",".rpm",".snap",
+        ".flatpak",".flatpakref",".flatpakrepo",".apk",".exe",".msi",".bat",".cmd",".com",".scr",".pif",".cpl",".ps1",".vbs",".vbe",".js",".mjs",
+        ".jse",".wsf",".hta",".lnk",".reg",".jar",".jnlp",".py",".pyw",".pyz",".pl",".rb",".lua",".php",".tcl",".awk",".so",".dll",".fsc"]
+    for e in all { if alike(end,e) { return true } }
+    // "x.pkg.tar.zst" and its like.
+    return has(name,".pkg.tar")
+}
+fn alike(a: []const u8, b: *const u8) -> bool {
+    if a.len != str_len(b) { return false }
+    for i in 0..a.len { var c = a[i]; if c >= 'A' && c <= 'Z' { c += 32 }; if c != b[i] { return false } }
+    return true
+}
+fn risky_type(mime: []const u8) -> bool {
+    for m in ["application/x-executable","application/x-pie-executable","application/x-sharedlib","application/x-shellscript","application/x-desktop",
+        "application/x-perl","text/x-python","text/x-python3","application/x-ruby","application/vnd.appimage","application/x-iso9660-appimage",
+        "application/java-archive","application/x-ms-dos-executable","application/vnd.microsoft.portable-executable","application/x-msdownload"] {
+        if room.same(mime,m[..str_len(m)]) { return true }
+    }
+    return false
+}
+
+// ---- The folder ----
+
+// From the file that names the folders of a person: XDG_DOWNLOAD_DIR="$HOME/Downloads".
+// Adds nothing when it does not say one.
+fn folder_in(out: *room.Bytes, text: []const u8, home: []const u8) {
+    let key = "XDG_DOWNLOAD_DIR=\""[..]
+    var at: i64
+    while at < text.len {
+        var end = at
+        while end < text.len && text[end] != '\n' { end += 1 }
+        let row = text[at..end]
+        at = end+1
+        if !room.starts(row,key) { continue }
+        var value = row[key.len..]
+        let stop = room.find_byte(value,'"')
+        if stop < 1 { continue }
+        value = value[..stop]
+        out.len = 0
+        if room.starts(value,"$HOME/"[..]) { room.add(out,home); room.add(out,value[5..]) }
+        else if value[0] == '/' { room.add(out,value) }
+    }
+}

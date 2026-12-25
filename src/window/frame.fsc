@@ -39,6 +39,7 @@ import window.asks as asks
 import window.badge as badge
 import window.browser as browser
 import window.commands as own_commands
+import window.downloads as downloads
 import window.icons as pictures
 import window.join as join
 import window.keep as keep
@@ -58,6 +59,7 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Mark, Find, Fin
     ZoomMenu, SpaceMenu, ToSpace, Title, TitleMenu, PageMenu, PageExtra, Tabs, Space, NewSpace, Edge, Peek, Split, Link,
     Page, Again, Shut, Text,
     AskPanel, AskNo, AskYes, AskAlways, AskQuiet, AskName, AskSecret, AskHex, AskColour, AskText, AskScroll, AskSpot, AskList, AskFile, AskTurn, AskClose,
+    LoadsPanel, LoadsFolder, Load, LoadShow, LoadStop, LoadGo, LoadForget,
     FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Engine }
 const COMMANDS = 1000
 const WIDTH = 1280
@@ -125,6 +127,7 @@ fn view(data: *void, w: *kit.Window) {
     link(f,room)
     // Both hang at the top, and a question of the page goes first.
     if !asks.place(f) { top.find_bar(f,room) }
+    downloads.place(f)
     top.name_panel(f)
 }
 // The page with a line around it, or what stands there while there is none.
@@ -277,9 +280,11 @@ fn press(f: *browser.Frame, a: *const kit.Action) {
     if a.id >= COMMANDS && a.id < COMMANDS+commands.COMMAND_COUNT {
         var target: u64
         if a.row == menus.ABOUT { target = f.about }
+        if a.id == id_of(commands.Do.Downloads) { kit.close_panel(f.w) }
         own_commands.run(f,(a.id-COMMANDS) as commands.Do,target)
         return
     }
+    if downloads.press(f,a) { return }
     match a.id {
         Id.Address => { to_address(f) }
         Id.More => { menus.program(f) }

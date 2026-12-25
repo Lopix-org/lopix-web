@@ -16,6 +16,8 @@ const THEME_BYTES = 152
 struct Setup {
     // Folder of the engine, and of everything that it stores.
     engine: *const u8, profile: *const u8,
+    // Where downloads go, or null for the engine's own choice. It must be there already.
+    downloads: *const u8,
     languages: []const []const u8, dark: bool, less_motion: bool, more_contrast: bool,
     // Pictures in the memory of the graphics card with these numbers, in one of these layouts.
     // Leave it off: only the way through main memory is tested.
@@ -129,8 +131,10 @@ fn start(h: *Hub, s: *const Setup) -> bool {
     // Until decoding was tried on real cards, the processor does it. Painting is not concerned.
     let argv = [base+fourth,base,base+second,base+third,"--disable-features=vaapi_video,vulkan_video"]
     // The Hub's end of the socket is its standard input, so no other program can inherit it.
-    let more = [ProcEnvPair { key:"INHERITED_HANDLES",val:"ipc:socket:0" }]
-    var how = ProcOpts { env_overrides:more[..],stdin_mode:PROC_STDIO_FD,stdin_fd:theirs }
+    let more = [ProcEnvPair { key:"INHERITED_HANDLES",val:"ipc:socket:0" },ProcEnvPair { key:"XDG_DOWNLOAD_DIR",val:s.downloads }]
+    var used = 2
+    if s.downloads == null || s.downloads[0] == 0 { used = 1 }
+    var how = ProcOpts { env_overrides:more[..used],stdin_mode:PROC_STDIO_FD,stdin_fd:theirs }
     if !h.link.trace { how.stdout_mode = PROC_STDIO_NULL; how.stderr_mode = PROC_STDIO_NULL }
     h.process = proc_spawn(argv[..],&how)
     return h.process != null

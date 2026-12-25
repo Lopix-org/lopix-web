@@ -22,11 +22,13 @@ import lopix.app.stage as stages
 import lopix.app.tab_list
 import lopix.ui.fields
 import window.asks as asks
+import window.downloads as downloads
 import window.icons as pictures
 import window.waiting as waiting
 import window.join as join
 import window.keep as keep
 import window.frame as frame
+import window.loads as loads
 import window.menus as menus
 import window.page as page
 import window.side as side
@@ -85,9 +87,9 @@ struct Browser {
     // How far join and the windows have read the changes of core.
     join_at: u64, frame_at: u64,
     // Folders, each ending in zero.
-    data: [PATH]u8, config: [PATH]u8, engine: [PATH]u8, home: [PATH]u8,
+    data: [PATH]u8, config: [PATH]u8, engine: [PATH]u8, home: [PATH]u8, downloads: [PATH]u8,
     settings: settings.Settings, bookmarks: bookmarks.Bookmarks, icons: pictures.Icons, worker: worker.Worker,
-    keep: keep.Keep, asks: asks.Asks,
+    keep: keep.Keep, asks: asks.Asks, loads: loads.Loads,
     // `opened`: the first window is on the screen. `armed`: the timer for the engines runs.
     // `read`: the files are open. A start that another copy took over never gets there.
     read: bool, opened: bool, armed: bool, ending: bool,
@@ -321,6 +323,7 @@ fn report(b: *Browser) {
 // Folders, settings and the session of the last time. Draws nothing and starts no engine.
 fn open(b: *Browser) -> bool {
     if !keep.open(b) { b.keep.off = true; return false }
+    downloads.find_folder(b)
     b.read = true
     b.join_at = b.m.change_count
     b.frame_at = b.m.change_count
@@ -358,6 +361,7 @@ fn stop(b: *Browser) {
         saved.stop(&b.m)
     }
     waiting.empty(&b.asks.waiting)
+    loads.empty(&b.loads)
     while b.frame_count > 0 { drop_frame(b,b.frames[0]) }
 }
 // The last window closes. Everything stays in the session, nothing is closed in core.

@@ -1,7 +1,9 @@
 // Questions, downloads and the panel of a website in the window of tests/window/window.fsc,
 // without a display and against the same played Hub. With arguments it writes pictures, too.
+import std.fs
 import std.math
 import std.mem
+import std.os
 import std.testing
 import core.commands as commands
 import core.model as model
@@ -12,11 +14,14 @@ import lopix.app.input as input
 import lopix.app.kit as kit
 import lopix.app.trial as trial
 import lopix.ui.state
+import protocol.from_hub as from_hub
 import protocol.types as t
 import window.asks as asks
 import window.browser as browser
 import window.commands as own_commands
+import window.downloads as downloads
 import window.frame as frame
+import window.loads as loads
 import window.join as join
 import window.menus as menus
 import window.secret as secret
@@ -34,7 +39,7 @@ const SPACE = 0x20u32
 // Each answer with its view or number, and what was said.
 fn answers(name: *const u8, rd: *wire.Reader) {
     for want in ["view_alert_closed","view_confirm_closed","view_prompt_closed","view_answer","view_answer_permission_request","view_authentication_closed",
-        "view_select_dropdown_closed","view_color_picker_update","view_file_picker_closed","answer_download_path","view_click_extension_menu_item","view_download_url","view_redo","view_request_close_preflight","destroy_view"] {
+        "view_select_dropdown_closed","view_color_picker_update","view_file_picker_closed","answer_download_path","view_click_extension_menu_item","view_download_url","cancel_download","retry_download","remove_inactive_download","view_request_close_preflight","destroy_view"] {
         if !str_equal(want,name) { continue }
         played.word(name)
         played.word(" ")
@@ -327,6 +332,60 @@ fn searching() {
     played.pump()
     test_expect(played.count() == n+1 && !room.starts(words.read(&browser.tab_of(f).face.address),"https://a.example"[..]),"in a new tab, and never as an address")
 }
+fn download(d: *const t.DownloadState, what: *const u8) {
+    wire.begin(&played.fake.out,from_hub.SIDE,played.number_of(what))
+    t.write_DownloadState(&played.fake.out,d)
+    end()
+    played.pump()
+}
+fn a_file(path: *const u8) {
+    let fd = os_open(path,0x80241,0x180)
+    test_expect(fd >= 0,"a file of the test")
+    let _ = os_close(fd)
+}
+fn downloading() {
+    let f = played.front()
+    let b = played.b
+    let folder = browser.zero_ended(&b.downloads[0])
+    test_expect(room.same(folder,"/tmp/home/Downloads"[..]) && fs_exists(folder.ptr),"the folder is made, or the engine saves nothing")
+    a_file("/tmp/home/Downloads/second-lookout.jpg")
+    a_file("/tmp/home/Downloads/tool.sh")
+    var d = t.DownloadState { id:5,url:t.URL { text:"https://northridge.example/morning-show.flac"[..] },destination:"/tmp/home/Downloads/morning-show.flac"[..],
+        status:t.DownloadStatus.Failed,error:wire.some("Unable to download file: Connection reset"[..]),can_retry:true,created_time:1000000000 }
+    download(&d,"download_added")
+    d = t.DownloadState { id:6,url:d.url,destination:"/tmp/home/Downloads/second-lookout.jpg"[..],status:t.DownloadStatus.Completed,downloaded_size:6800000,created_time:2000000000 }
+    download(&d,"download_added")
+    d = t.DownloadState { id:7,url:d.url,destination:"/tmp/home/Downloads/ridge-map-2026.pdf"[..],downloaded_size:14200000,total_size:wire.some(23000000u64),bytes_per_second:wire.some(1000000u64),created_time:3000000000 }
+    download(&d,"download_added")
+    let private = t.DownloadState { id:8,is_private:t.IsPrivate.Yes,url:d.url,destination:"/tmp/home/Downloads/secret.pdf"[..],created_time:4000000000 }
+    download(&private,"download_added")
+    test_expect(loads.going(&b.loads,false).percent == 61,"the ring says how far")
+    played.log_len = 0
+    press(frame.Id.Downloads)
+    trial.settle(w())
+    played.pump()
+    test_expect(kit.panel_open(w(),frame.Id.LoadsPanel as i64),"the button opens the panel")
+    played.picture("web-downloads")
+    let first = b.loads.first.next
+    test_expect(first.number == 7 && !has_row(frame.Id.LoadStop,b.loads.first.id),"a private download is not in a window that is not")
+    let _ = trial.click(w(),frame.Id.LoadStop as i64,first.id)
+    played.told("cancel_download 7; ","it can be stopped")
+    let _ = trial.click(w(),frame.Id.LoadGo as i64,first.next.next.id)
+    played.told("retry_download 5; ","and another one tried again")
+    d.destination = "/tmp/home/Downloads/tool.sh"[..]
+    d.status = t.DownloadStatus.Completed
+    d.downloaded_size = 900
+    download(&d,"download_updated")
+    downloads.look(first)
+    test_expect(loads.risky(first),"a script is known as one")
+    played.picture("web-downloads-script")
+    trial.key(w(),ESCAPE,0)
+    played.pump()
+    test_expect(!kit.panel_open(w(),frame.Id.LoadsPanel as i64),"Escape closes it")
+    test_expect(b.loads.count == 4,"nothing is lost")
+    played.log_len = 0
+}
+fn has_row(id: frame.Id, row: i64) -> bool { return trial.click(w(),id as i64,row) }
 fn main(argc: i64, argv: **u8) -> i64 {
     played.look_of(argc,argv)
     played.open()
@@ -345,6 +404,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     colours()
     files()
     page_menus()
+    downloading()
     closing()
     played.state(1,PAGE,"Harbour Chat",false,false)
     searching()

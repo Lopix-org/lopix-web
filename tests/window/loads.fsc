@@ -1,0 +1,54 @@
+// The list of downloads: order, words, what is not opened.
+import std.mem
+import data.check as check
+import data.room as room
+import engine.events as ev
+import window.loads as loads
+
+fn says(d: *const loads.Load, want: *const u8, what: *const u8) {
+    var b: room.Bytes
+    defer room.drop(&b)
+    loads.line(&b,d)
+    check.same(room.all(&b),want,what)
+}
+fn main() -> i64 {
+    var l: loads.Loads
+    var q = ev.Download { number:1,state:ev.Load.Done,address:"https://a.example/x"[..],file:"/tmp/home/Downloads/old.pdf"[..],done:6800000,total:6800000,time:10 }
+    check.ok(loads.note(&l,0,&q) == loads.News.None,"an old one is no news")
+    q = ev.Download { number:2,state:ev.Load.Running,file:"/tmp/home/Downloads/map.pdf"[..],done:14200000,total:23000000,speed:1000000,time:20 }
+    check.ok(loads.note(&l,0,&q) == loads.News.Began && l.first.number == 2,"a new one is news, and comes first")
+    says(l.first,"14 of 23 MB, 8 seconds left","how far")
+    check.ok(loads.going(&l,false).percent == 61 && loads.going(&l,true).count == 0,"all together, without private ones")
+    q.number = 1
+    check.ok(loads.note(&l,3,&q) == loads.News.Began && l.count == 3,"each engine counts by itself")
+    loads.drop_seat(&l,3)
+    q.number = 2; q.total = -1; q.speed = 0
+    let _ = loads.note(&l,0,&q)
+    says(l.first,"14 MB so far","a server that does not say how much")
+    check.ok(loads.going(&l,false).percent < 0,"nor how far")
+    q.state = ev.Load.Failed; q.error = "Unable to download file: Connection reset"[..]
+    check.ok(loads.note(&l,0,&q) == loads.News.Failed && loads.note(&l,0,&q) == loads.News.None,"a failure is told once")
+    says(l.first,"Stopped: the connection was lost","in plain words")
+    q.state = ev.Load.Done; q.done = 999; q.file = "/tmp/home/Downloads/map (1).pdf"[..]
+    check.ok(loads.note(&l,0,&q) == loads.News.Done && room.same(l.first.name,"map (1).pdf"[..]),"the engine may give it another name at the end")
+    says(l.first,"999 bytes, done","small")
+    says(l.first.next,"6.8 MB, done","and large")
+    q.file = "relative"[..]
+    let _ = loads.note(&l,0,&q)
+    check.same(l.first.name,"map (1).pdf","what is no path is not believed")
+    q.state = ev.Load.Gone
+    let _ = loads.note(&l,0,&q)
+    check.ok(l.count == 1,"and it can be forgotten")
+    loads.empty(&l)
+    check.ok(l.first == null && l.count == 0,"nothing is left")
+    for bad in ["a.sh","Setup.EXE","photo.jpg.desktop","tool.AppImage","x.pkg.tar.zst","run.py"] { check.ok(loads.risky_name(bad[..str_len(bad)]),bad) }
+    for good in ["a.pdf","shell","photo.jpg","notes.txt","list.tar.gz"] { check.ok(!loads.risky_name(good[..str_len(good)]),good) }
+    var b: room.Bytes
+    defer room.drop(&b)
+    loads.folder_in(&b,"# a line\nXDG_MUSIC_DIR=\"/m\"\nXDG_DOWNLOAD_DIR=\"$HOME/Geladen\"\n"[..],"/home/sam"[..])
+    check.same(room.all(&b),"/home/sam/Geladen","the folder of the desktop")
+    b.len = 0
+    loads.folder_in(&b,"XDG_DOWNLOAD_DIR=\"$OTHER/x\"\n"[..],"/home/sam"[..])
+    check.ok(b.len == 0,"nothing else is followed")
+    return check.end()
+}
