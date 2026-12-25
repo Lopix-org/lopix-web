@@ -262,11 +262,12 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
     match what {
         ev.Change.Address => {
             // A new view first tells of the empty page in it.
-            if words.same(s,NOTHING[..]) && (p.blank || waits(m,p.id)) { return }
+            if (s.len == 0 || words.same(s,NOTHING[..])) && !p.arrived { return }
+            p.arrived = true
             p.blank = false
             let _ = pages.set_address(m,p.id,s)
         }
-        ev.Change.Title => { if !p.blank { let _ = pages.set_title(m,p.id,s) } }
+        ev.Change.Title => { if p.arrived { let _ = pages.set_title(m,p.id,s) } }
         ev.Change.Loading => { if !p.blank { let _ = pages.set_loading(m,p.id,about.loading,about.progress as i64) } }
         ev.Change.Moves => { let _ = pages.set_history(m,p.id,about.back,about.forward) }
         ev.Change.Sound => { let _ = pages.set_sound(m,p.id,about.sound) }
@@ -277,11 +278,6 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
         ev.Change.Close => { let t = model.tab(m,p.tab); if t != null && t.face.node.id == p.id { let _ = edit.close_tab(m,p.tab) } }
         _ => { page.heard(p,what) }
     }
-}
-// Core has an address, and the view has not come to it yet.
-fn waits(m: *model.Model, id: u64) -> bool {
-    let f = model.page(m,id)
-    return f != null && f.address.len > 0 && !words.same(words.read(&f.address),NOTHING[..]) && !f.back
 }
 fn on_icon(to: *void, number: u64, i: *const ev.Image) {
     let s = to as *browser.Seat

@@ -25,7 +25,7 @@ ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind 
 	--ro-bind $(abspath $(BUILD)) /suite
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-look
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
@@ -132,5 +132,20 @@ $(BUILD)/%: %.fsc $(SOURCES) $(LIBS)/.ready Makefile
 	mkdir -p $(@D)
 	$(COMPILE) $(AUDIT) $< -o $@.tmp
 	mv $@.tmp $@
+
+# ---- The browser ----
+lopix-web: $(BUILD)/lopix-web
+$(BUILD)/lopix-web: $(BUILD)/src/main $(BUILD)/fetch/lopix-web-fetch
+	cp $< $@
+# For a person, on the own desktop: make run, or make run OPEN=ladybird.org
+# Everything is kept in ~/.local/share/lopix-web. Tests never do this.
+run: $(BUILD)/lopix-web $(ENGINE)/ENGINE
+	env DISPLAY='$(DISPLAY)' XAUTHORITY='$(XAUTHORITY)' DBUS_SESSION_BUS_ADDRESS='$(DBUS_SESSION_BUS_ADDRESS)' \
+		LOPIX_WEB_ENGINE='$(ENGINE)' $< $(OPEN)
+# Pictures of the window without a display and without pages, to compare with design/screens.
+window-look: $(BUILD)/tests/window/window
+	rm -rf build/look
+	for way in '100 dark' '100 light' '200 dark'; do set -- $$way; mkdir -p build/look/$$1-$$2; \
+		$(ISOLATE) --bind $(abspath build/look) /look /suite/tests/window/window /look/$$1-$$2 $$1 $$2 || exit 1; done
 clean:
 	rm -rf $(BUILD) build/tools build/out

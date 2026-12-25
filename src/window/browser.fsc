@@ -48,15 +48,17 @@ struct Page {
     next: *Page, id: u64, tab: u64, seat: *Seat, view: u64, private: bool,
     // Nothing was asked for yet, so the new tab page shows in its place.
     blank: bool,
+    // The view has left the empty page that it begins with.
+    arrived: bool,
     about: ev.Page,
     // It has shown something, so there is a picture to switch to.
-    painted: bool, stage: stages.Stage, frame: *Frame,
+    painted: bool, fine_until: i64, stage: stages.Stage, frame: *Frame,
 }
 enum Panel { None, NewSpace, RenameSpace, RenameFolder, NewFolder }
 struct Frame {
     of: *Browser, window: u64, w: *kit.Window, program: kit.Program, closed: bool,
     // The top. `editing`: the field stands in the place of the drawn address, `entered`: with the keyboard.
-    address: FieldState, editing: bool, entered: bool, typed: room.Bytes, shown: room.Bytes, list: drops.DropState, ask: suggestions.Asking,
+    address: FieldState, editing: bool, entered: bool, left: bool, typed: room.Bytes, shown: room.Bytes, list: drops.DropState, ask: suggestions.Asking,
     // The side.
     tabs: TabState, beside: bool, peek: bool, side_width: i64, about: u64,
     // The page: the one on the screen, which may be the one before for a moment.
@@ -317,6 +319,7 @@ fn stop(b: *Browser) {
     keep.unlock(b)
     pictures.close(&b.icons)
     saved.stop(&b.m)
+    while b.frame_count > 0 { drop_frame(b,b.frames[0]) }
 }
 // The last window closes. Everything stays in the session, nothing is closed in core.
 fn may_close(f: *Frame) -> bool {

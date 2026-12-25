@@ -1,5 +1,5 @@
 // One thread for the disk: the history and the session file. Nobody else touches either of them
-// while it runs. What it finds comes back to the window as a message of the kit.
+// while it runs. What it finds waits in a second list, and a message of the kit says so.
 import std.mem
 import std.sync
 import data.history as history
@@ -19,7 +19,7 @@ struct Worker {
     newest: i64,
     runs: bool, thread: Thread,
     // Shared by both threads, under the lock.
-    lock: Mutex, wake: CondVar, first: *Job, last: *Job, count: i64, ending: bool,
+    lock: Mutex, wake: CondVar, first: *Job, last: *Job, count: i64, ending: bool, found: *Job,
 }
 
 // ---- The window's side ----
@@ -42,6 +42,7 @@ fn stop(w: *Worker) {
         w.runs = false
         history.close(&w.history)
     }
+    loop { let j = take(w); if j == null { break }; free_job(j) }
 }
 fn job(what: What, text: []const u8, more: []const u8) -> *Job {
     let j = heap_alloc_zeroed(sizeof(Job)) as *Job
@@ -80,9 +81,9 @@ fn visit(w: *Worker, address: []const u8, title: []const u8, time: i64, only_tit
     give(w,j)
 }
 fn icon(w: *Worker, address: []const u8, picture: []const u8) { if picture.len > 0 { give(w,job(What.Icon,address,picture)) } }
-// Answer: a message Id.IconCame with the job as its data, for free_job.
+// Answer: a message Id.Found, then the job from take, for free_job.
 fn want_icon(w: *Worker, address: []const u8) { if w.runs { give(w,job(What.WantIcon,address,""[..])) } }
-// Answer: a message Id.Looked. The search belongs to this thread until then.
+// Answer: the same. The search belongs to this thread until then.
 fn look(w: *Worker, s: *suggest.Search, newest: i64) -> bool {
     @atomic_store(&w.newest,newest,release)
     if !w.runs { return false }
@@ -114,6 +115,22 @@ fn work(w: *Worker) {
         if !run(w,j) { free_job(j) }
     }
 }
+fn tell(w: *Worker, j: *Job) {
+    mutex_lock(&w.lock)
+    j.next = w.found
+    w.found = j
+    mutex_unlock(&w.lock)
+    let m = kit.Message { id:frame.Id.Found as i64 }
+    let _ = kit.post(w.app,&m)
+}
+// The next thing that was found, or null.
+fn take(w: *Worker) -> *Job {
+    mutex_lock(&w.lock)
+    let j = w.found
+    if j != null { w.found = j.next }
+    mutex_unlock(&w.lock)
+    return j
+}
 // True when the job went back to the window.
 fn run(w: *Worker, j: *Job) -> bool {
     let h = &w.history
@@ -131,13 +148,13 @@ fn run(w: *Worker, j: *Job) -> bool {
             var r: room.Room
             room.add(&j.more,history.icon(h,&r,number))
             room.empty(&r)
-            let m = kit.Message { id:frame.Id.IconCame as i64,data:j as *void }
-            return kit.post(w.app,&m)
+            tell(w,j)
+            return true
         }
         What.Look => {
             if !suggest.look(j.search,h,&w.newest) { return false }
-            let m = kit.Message { id:frame.Id.Looked as i64,data:j as *void }
-            return kit.post(w.app,&m)
+            tell(w,j)
+            return true
         }
         What.Save => { let _ = session.save(w.keeper,&j.text) }
         What.Steady => { session.steady(w.keeper) }

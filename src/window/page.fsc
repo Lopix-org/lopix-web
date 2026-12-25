@@ -21,6 +21,7 @@ import window.join as join
 
 // How long the page before stays while the new one has no picture yet. This avoids a flash.
 const HOLD_MS = 300
+const FINE_MS = 300
 const ESCAPE = 0xff1bu32
 
 // ---- Size ----
@@ -119,7 +120,8 @@ fn heard(p: *browser.Page, what: ev.Change) {
         ev.Change.Typing => {
             let c = p.about.caret
             var box: Box
-            if p.about.typing { box = Box { x:c.x as i64,y:c.y as i64,w:c.width as i64,h:max_i64(1,c.height as i64) } }
+            // Without a caret no input method hears the keys, which must be so for a password.
+            if p.about.typing && !p.about.secret { box = Box { x:c.x as i64,y:c.y as i64,w:c.width as i64,h:max_i64(1,c.height as i64) } }
             kit.stage_caret(&p.stage,box)
         }
         ev.Change.FullScreen => {
@@ -163,11 +165,17 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
         stages.StageKind.Up => { if e.button < 8 { mouse(p,w,e,ev.Press.Up) } }
         stages.StageKind.Leave => { mouse(p,w,e,ev.Press.Leave) }
         stages.StageKind.Wheel => {
-            if (e.mods&input.CONTROL) != 0 && e.wheel_y != 0 {
-                if e.wheel_y < 0 { join.act(p,view.Act.ZoomIn) } else { join.act(p,view.Act.ZoomOut) }
+            if (e.mods&input.CONTROL) != 0 {
+                if e.wheel_y < 0 { join.act(p,view.Act.ZoomIn) }
+                if e.wheel_y > 0 { join.act(p,view.Act.ZoomOut) }
                 return true
             }
-            let m = ev.Wheel { x:e.x as i32,y:e.y as i32,screen_x:w.drag.rx as i32,screen_y:w.drag.ry as i32,right:e.wheel_x as f64,down:e.wheel_y as f64,state:e.state }
+            var m = ev.Wheel { x:e.x as i32,y:e.y as i32,screen_x:w.drag.rx as i32,screen_y:w.drag.ry as i32,right:e.scroll_x,down:e.scroll_y,state:e.state }
+            // A touchpad gives parts of a step, and now and then a whole one between them.
+            let time = kit.now()
+            if e.scroll_x != e.scroll_x as i64 as f64 || e.scroll_y != e.scroll_y as i64 as f64 { p.fine_until = time+FINE_MS }
+            m.fine = e.last || time < p.fine_until
+            if e.last { m.glide = ev.Glide.Ended; p.fine_until = 0 } else if m.fine { m.glide = ev.Glide.Going }
             input.wheel(g,p.view,&m)
         }
         stages.StageKind.KeyDown,stages.StageKind.KeyUp => {
@@ -178,7 +186,7 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
         }
         stages.StageKind.Compose => { input.compose(g,p.view,e.text) }
         stages.StageKind.Commit => { input.commit(g,p.view,e.text) }
-        stages.StageKind.FocusIn => { f.editing = false; view.focus(g,p.view,true); b.report = true; kit.refresh(w) }
+        stages.StageKind.FocusIn => { frame.stop_editing(f); view.focus(g,p.view,true); b.report = true; kit.refresh(w) }
         stages.StageKind.FocusOut => { view.focus(g,p.view,false); b.report = true }
         _ => {}
     }

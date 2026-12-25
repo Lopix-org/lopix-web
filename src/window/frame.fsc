@@ -50,7 +50,7 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Mark, Find, Fin
     Name, NamePanel, NameText, Choice, Separate, Cancel, Done,
     ZoomMenu, SpaceMenu, ToSpace, Title, TitleMenu, PageMenu, Tabs, Space, NewSpace, Edge, Peek,
     Page, Again, Shut, Text,
-    Clipboard, Message, IconCame, Looked, Begin, Pump, Due, Save, Steady, Hold, Engine }
+    Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Engine }
 const COMMANDS = 1000
 const WIDTH = 1280
 const HEIGHT = 800
@@ -177,8 +177,8 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         kit.ActionKind.Paste => { if a.id == Id.Clipboard { pasted(b,a.text) } }
         kit.ActionKind.Ready => { if a.id >= Id.Engine { browser.pump(b); return } }
         kit.ActionKind.Timer => { timer(f,a.id); return }
-        kit.ActionKind.Message => { message(b,a); return }
-        kit.ActionKind.Answer => { if a.id == Id.Message { own_commands.undo(f) } }
+        kit.ActionKind.Message => { if a.id == Id.Found { found(b) }; return }
+        kit.ActionKind.Undo => { own_commands.undo(f) }
         _ => {}
     }
     browser.settle(b)
@@ -194,6 +194,7 @@ fn started(f: *browser.Frame) {
         if first == null { return }
         f.window = first.id
         keep.place(b,f)
+        if browser.tab_of(f) == null { let _ = edit.open_tab(&b.m,edit.Open { window:f.window,address:""[..] }) }
         let _ = kit.after(w,Id.Begin as i64,0)
     }
     kit.private_window(w,browser.private(f))
@@ -221,12 +222,14 @@ fn timer(f: *browser.Frame, id: i64) {
         _ => {}
     }
 }
-fn message(b: *browser.Browser, a: *const kit.Action) {
-    let j = a.data as *worker.Job
-    if a.id == Id.Looked { suggestions.came(b,j); return }
-    if a.id != Id.IconCame { return }
-    pictures.note(&b.icons,room.all(&j.text),pictures.unpack(&b.icons,room.all(&j.more)))
-    worker.free_job(j)
+fn found(b: *browser.Browser) {
+    loop {
+        let j = worker.take(&b.worker)
+        if j == null { break }
+        if j.what == worker.What.Look { suggestions.came(b,j) }
+        else { pictures.note(&b.icons,room.all(&j.text),pictures.unpack(&b.icons,room.all(&j.more))) }
+        worker.free_job(j)
+    }
     browser.refresh(b)
 }
 fn pasted(b: *browser.Browser, s: []const u8) {
@@ -265,7 +268,6 @@ fn press(f: *browser.Frame, a: *const kit.Action) {
         Id.Done => { own_commands.named(f) }
         Id.Shut => { own_commands.run(f,commands.Do.CloseTab,0) }
         Id.Again => { own.again(f) }
-        Id.Message => { own_commands.undo(f) }
         _ => {}
     }
 }
@@ -296,8 +298,10 @@ fn to_page(f: *browser.Frame) {
     if p != null && !p.blank { kit.focus(f.w,Id.Page as i64) }
     kit.refresh(f.w)
 }
+// The kit tells the drawn address that it has the keyboard, which the field had until now.
+fn stop_editing(f: *browser.Frame) { if f.editing { f.editing = false; f.left = true } }
 fn leave_address(f: *browser.Frame) {
-    f.editing = false
+    stop_editing(f)
     suggestions.stop(f)
     f.list = drops.DropState {}
     to_page(f)

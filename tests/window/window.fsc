@@ -1,0 +1,371 @@
+// The whole window without a display and without an engine: a Hub is played on the other end of
+// a socket pair. Each view gets a number at once, and view_load is written down with it.
+// With a folder, percent and light or dark it writes pictures there: make window-look
+import std.io
+import std.math
+import std.mem
+import std.os
+import std.testing
+import core.commands as commands
+import core.edit as edit
+import core.model as model
+import core.pages as pages
+import core.text as words
+import data.bookmarks as bookmarks
+import engine.engine as engine
+import engine.events as ev
+import engine.hub as hub
+import link.link as link
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.theme.index
+import lopix.ui.paint
+import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
+import protocol.types as t
+import window.browser as browser
+import window.commands as own_commands
+import window.frame as frame
+import window.icons as pictures
+import window.join as join
+import window.keep as keep
+import window.side as side
+import window.top as top
+import wire.wire as wire
+
+const ESCAPE = 0xff1bu32
+const CTRL = 4u32
+var b: *browser.Browser
+var app: kit.App
+var fake: link.Link
+var style: kit.Style
+var out: *const u8
+var scale: i64
+var views: u64
+var log: [4096]u8
+var log_len: i64
+
+fn word(s: *const u8) { let n = str_len(s); if log_len+n < 4000 { mem_copy_bytes(&log[log_len],s,n); log_len += n } }
+fn num(v: u64) { var d: [20]u8; let n = frame.digits(&d[0],v as i64); d[n] = 0; word(&d[0]) }
+fn same(a: []const u8, want: *const u8, what: *const u8) {
+    let ok = words.same(a,want[..str_len(want)])
+    if !ok { io_print("  got: "); let _ = io_write_all(1,a.ptr,a.len); io_println(""); io_print("  not: "); io_println(want) }
+    test_expect(ok,what)
+}
+// What the engine was told since the last time.
+fn told(want: *const u8, what: *const u8) { pump(); same((&log[0] as *const u8)[..log_len],want,what); log_len = 0 }
+
+// ---- The Hub ----
+
+fn on_call(to: *void, number: i32, rd: *wire.Reader) {
+    if number == to_hub.INITIALIZE_ANSWER-1 {
+        wire.begin(&fake.out,to_hub.SIDE,to_hub.INITIALIZE_ANSWER)
+        let i = t.InitialState { scripting_enabled:true }
+        t.write_InitialState(&fake.out,&i)
+        let _ = wire.end(&fake.out)
+        return
+    }
+    if number == to_hub.CREATE_VIEW_ANSWER-1 {
+        views += 1
+        wire.begin(&fake.out,to_hub.SIDE,to_hub.CREATE_VIEW_ANSWER)
+        wire.put(&fake.out,views)
+        let s = t.ViewState { zoom_level:1.0,page_mute_state:t.MuteState.Unmuted }
+        t.write_ViewState(&fake.out,&s)
+        let _ = wire.end(&fake.out)
+        word("open "); num(views); word("; ")
+        return
+    }
+    let name = to_hub.name_of(number)
+    for want in ["destroy_view","view_load","view_reload"] {
+        if !str_equal(want,name) { continue }
+        word(want); word(" "); num(wire.get[u64](rd))
+        word("; ")
+    }
+}
+fn number_of(what: *const u8) -> i32 {
+    for i in 1..1000 { if str_equal(from_hub.name_of(i as i32),what) { return i as i32 } }
+    test_expect(false,what)
+    return 0
+}
+fn say(what: *const u8, id: u64) -> *wire.Writer {
+    wire.begin(&fake.out,from_hub.SIDE,number_of(what))
+    wire.put(&fake.out,id)
+    return &fake.out
+}
+fn state(id: u64, where: *const u8, title: *const u8, loading: bool, back: bool) {
+    let s = t.ViewState { url:t.URL { text:where[..str_len(where)] },displayed_url:t.URL { text:where[..str_len(where)] },title:title[..str_len(title)],
+        is_loading:loading,zoom_level:1.0,can_navigate_back:back,page_background_color:0xfffbf9f4 }
+    t.write_ViewState(say("view_state_changed",id),&s)
+    let _ = wire.end(&fake.out)
+}
+fn act(kind: kit.ActionKind, id: i64, row: i64) {
+    let f = front()
+    let a = kit.Action { kind:kind,id:id,row:row,key:kit.key(id,max_i64(1,row)) }
+    frame.act(f as *void,f.w,&a)
+}
+fn pump() {
+    for i in 0..4 { browser.pump(b); link.flush(&fake); while link.receive(&fake) {} }
+    browser.pump(b)
+    for f in b.frames[..b.frame_count] { if f.w != null { trial.settle(f.w) } }
+}
+fn front() -> *browser.Frame { return b.frames[0] }
+// The seat of the common engine, with the played Hub in place of a process.
+fn seat() {
+    let s = &b.seats[0]
+    *s = browser.Seat { of:b,used:true,e:heap_alloc_zeroed(sizeof(engine.Engine)) as *engine.Engine }
+    fake = link.Link { late:on_call }
+    var theirs: i64
+    var other: i64
+    test_expect(link.open(&s.e.h.link,&theirs) && link.open(&fake,&other),"a pair of sockets")
+    os_close(other); os_close(fake.socket)
+    fake.socket = theirs
+    @syscall(72,theirs,4,0x800)
+    var how = hub.Setup { dark:false }
+    var colours: [hub.ROLES]u32
+    frame.colours(&style.theme,&how,colours[..])
+    test_expect(hub.set_theme(&s.e.h,&colours[0]),"the colours")
+    let on = join.events(s)
+    engine.begin(s.e,&how,&on)
+}
+fn open() -> *kit.Window {
+    b = heap_alloc_zeroed(sizeof(browser.Browser)) as *browser.Browser
+    let f = browser.new_frame(b,0)
+    var p = frame.program()
+    p.style = &style
+    app = kit.App {}
+    let w = trial.open(&app,&p,f as *void,1660*scale/100,918*scale/100)
+    seat()
+    browser.start(b)
+    join.all(b)
+    return w
+}
+fn close() {
+    while app.count > 0 { trial.close(app.windows[0]) }
+    link.close(&fake)
+    browser.stop(b)
+    heap_free(b as *u8)
+    views = 0
+    log_len = 0
+}
+fn picture(name: *const u8) {
+    pump()
+    if out == null { return }
+    var path: [512]u8
+    let n = str_len(out)
+    let m = str_len(name)
+    mem_copy_bytes(&path[0],out,n)
+    path[n] = '/'
+    mem_copy_bytes(&path[n+1],name,m)
+    mem_copy_bytes(&path[n+1+m],".png",5)
+    test_expect(trial.picture(front().w,&path[0]),"picture")
+}
+fn count() -> i64 {
+    var n: i64
+    let top = &browser.space_of(front()).node
+    var x = model.first_tab(top)
+    while x != null { n += 1; x = model.next_tab(x,top) }
+    return n
+}
+fn title() -> []const u8 { let w = front().w; return (&w.title[0] as *const u8)[..str_len(&w.title[0])] }
+
+// ---- The tests ----
+
+fn first_start() {
+    let w = open()
+    let f = front()
+    same(title(),"New tab – Lopix Web","the title of a new tab")
+    test_expect(f.editing && kit.focused(w) == frame.Id.Address,"a new tab takes the address first")
+    picture("web-first-start")
+    told("open 1; ","the first tab has a view")
+    trial.type_text(w,"northridge.example/trails"[..])
+    test_expect(trial.submit(w,false),"Enter")
+    told("view_load 1; ","what was typed is loaded")
+    test_expect(!f.editing,"the page has the keyboard")
+    state(1,"https://northridge.example/trails/upper-path","North Ridge Trails",true,false)
+    pump()
+    same(title(),"North Ridge Trails – Lopix Web","the title of the page")
+    test_expect(browser.tab_of(f).face.loading,"it loads")
+    picture("web-loading")
+    state(1,"https://northridge.example/trails/upper-path","North Ridge Trails",false,true)
+    pump()
+    test_expect(!browser.tab_of(f).face.loading && browser.tab_of(f).face.back,"it has loaded")
+}
+fn tabs() {
+    let w = front().w
+    let f = front()
+    let first = browser.tab_of(f).node.id
+    trial.key(w,'t',CTRL)
+    told("open 2; ","Ctrl+T opens a tab")
+    test_expect(f.editing && browser.tab_of(f).node.id != first,"and shows it")
+    act(kit.ActionKind.Press,frame.Id.Tabs,first as i64)
+    pump()
+    test_expect(!f.editing && browser.tab_of(f).node.id == first,"a press on a row chooses it")
+    trial.key(w,'w',CTRL)
+    pump()
+    let said = trial.message(w)
+    test_expect(said != null && str_equal(said,"“North Ridge Trails” closed"),"the message says what closed")
+    picture("web-tab-closed")
+    test_expect(count() == 1 && trial.undo(w),"Undo")
+    pump()
+    test_expect(count() == 2 && browser.tab_of(f).node.id == first,"it is back and shown")
+    told("","and its page never ended")
+    // A page opens one beside itself, and one is dropped when it ends for good.
+    let o = ev.Opened { from:join.find(b,browser.tab_of(f).face.node.id).view,address:"https://northridge.example/huts"[..] }
+    join.on_opened(&b.seats[0] as *void,&o)
+    browser.settle(b)
+    test_expect(count() == 3 && browser.tab_of(f).node.id == first,"behind the page that opened it")
+    told("open 3; view_load 3; ","with a view of its own")
+    // More changes than core keeps: join reads everything again.
+    let page = browser.tab_of(f).face.node.id
+    for i in 0..5000 { let _ = pages.set_loading(&b.m,page,true,i%90) }
+    let _ = pages.set_loading(&b.m,page,false,100)
+    browser.settle(b)
+    told("","after too many changes nothing opens twice")
+}
+fn trouble() {
+    let w = front().w
+    let p = front().placed
+    p.about.crashed = true
+    let _ = pages.set_crashed(&b.m,p.id)
+    browser.settle(b)
+    pump()
+    test_expect(kit.has(w,frame.Id.Again),"a page that ended says so")
+    picture("web-page-crashed")
+    trial.click(w,frame.Id.Again,1)
+    told("view_reload 1; ","and loads again")
+    // A question of a page is answered with no, so nothing waits for ever.
+    trial.key(w,'f',CTRL)
+    pump()
+    test_expect(kit.focused(w) == frame.Id.Find,"Ctrl+F")
+    trial.key(w,ESCAPE,0)
+    pump()
+    test_expect(!front().finding,"Escape ends finding")
+}
+fn dots(rgb: u32) -> u64 {
+    var d: [1024]u32
+    for &x in d { *x = 0xff000000|rgb }
+    for i in 10..22 { for j in 10..22 { d[i*32+j] = 0xffffffff } }
+    return pictures.keep(&b.icons,&d[0],32,32)
+}
+fn tab(space: u64, address: *const u8, title: *const u8, rgb: u32, pinned: bool, into: u64) -> u64 {
+    let id = edit.open_tab(&b.m,edit.Open { window:front().window,space:space,address:address[..str_len(address)],background:true })
+    let n = model.tab(&b.m,id)
+    if n == null { test_expect(false,"a tab"); return 0 }
+    let _ = pages.set_title(&b.m,n.face.node.id,title[..str_len(title)])
+    pictures.note(&b.icons,address[..str_len(address)],dots(rgb))
+    let _ = pages.set_icon(&b.m,n.face.node.id,dots(rgb))
+    if pinned { let _ = edit.pin(&b.m,id) }
+    if into != 0 { let _ = edit.move(&b.m,id,edit.Place { into:into,before:edit.LAST }) }
+    return id
+}
+// The window of design/screens/web.png, as far as its parts exist.
+fn design() {
+    let w = front().w
+    let m = &b.m
+    let s = browser.space_of(front())
+    let _ = edit.rename(m,s.node.id,"Trail map"[..])
+    let _ = edit.set_space_icon(m,s.node.id,icons.Icon.Leaf as i64)
+    tab(s.node.id,"https://tiles.example/issues/1","Tile cache is slow after sleep",0x6a4fb0,true,0)
+    tab(s.node.id,"https://ficshscript.example/manual/functions","Functions – FicshScript manual",0x2f4f7f,true,0)
+    let d = edit.new_folder(m,s.node.id,"Planning"[..])
+    tab(s.node.id,"https://hut.example/","Lookout hut bookings",0x5b6b34,true,d)
+    tab(s.node.id,"https://weather.example/","Weather for the ridge",0xd98a12,true,d)
+    tab(s.node.id,"https://outpost.example/boots","Boots and packs",0x8a5636,false,0)
+    let _ = bookmarks.add(&b.bookmarks,bookmarks.BAR,0,"Hut bookings"[..],"https://hut.example/"[..],1)
+    let _ = bookmarks.add(&b.bookmarks,bookmarks.BAR,0,"Ridge weather"[..],"https://weather.example/"[..],1)
+    let _ = bookmarks.add(&b.bookmarks,bookmarks.BAR,0,"FicshScript"[..],"https://ficshscript.example/manual/functions"[..],1)
+    let trips = bookmarks.add(&b.bookmarks,bookmarks.BAR,0,"Trips"[..],""[..],1)
+    let _ = bookmarks.add(&b.bookmarks,trips,0,"Boots"[..],"https://outpost.example/boots"[..],1)
+    let first = s.node.id
+    let _ = edit.new_space(m,front().window,"Home"[..],frame.HOME_ICON,false)
+    let _ = edit.new_space(m,front().window,"Work"[..],icons.Icon.Files as i64,false)
+    let _ = edit.switch_space(m,front().window,first)
+    browser.settle(b)
+    pump()
+    // A picture of a page needs a display. Everything around it does not.
+    picture("web")
+    trial.click(w,frame.Id.More,1)
+    picture("web-app-menu")
+    trial.key(w,ESCAPE,0)
+    act(kit.ActionKind.Context,frame.Id.Tabs,browser.tab_of(front()).node.id as i64)
+    picture("web-tab-menu")
+    trial.key(w,ESCAPE,0)
+    trial.key(w,'l',CTRL)
+    trial.settle(w)
+    picture("web-address")
+    trial.type_text(w,"weather"[..])
+    pump()
+    test_expect(front().ask.count > 1,"tabs and bookmarks are found at once")
+    picture("web-typing")
+    trial.key(w,ESCAPE,0)
+    trial.key(w,ESCAPE,0)
+    trial.key(w,ESCAPE,0)
+    trial.click(w,frame.Id.NewSpace,1)
+    pump()
+    test_expect(kit.focused(w) == frame.Id.Name,"the name of a new space")
+    trial.type_text(w,"Photography"[..])
+    picture("web-space-new")
+    trial.key(w,ESCAPE,0)
+    trial.key(w,'f',CTRL)
+    trial.type_text(w,"path"[..])
+    front().found = 2
+    front().found_of = 6
+    kit.refresh(w)
+    picture("web-find")
+    trial.key(w,ESCAPE,0)
+    trial.key(w,'b',CTRL)
+    picture("web-page-only")
+    trial.key(w,'b',CTRL)
+    // A second window without a display is made here and not by the kit.
+    b.opened = false
+    let _ = commands.run(m,commands.Do.NewPrivate,front().window,0)
+    let other = browser.new_frame(b,b.m.windows.last.id)
+    b.opened = true
+    var pr = frame.program()
+    pr.style = &style
+    trial.open(&app,&pr,other as *void,w.native.client.w,w.native.client.h)
+    pump()
+    test_expect(b.frame_count == 2 && b.frames[1].w.private,"a private window")
+    let f = b.frames[0]
+    b.frames[0] = b.frames[1]
+    picture("web-private")
+    b.frames[0] = f
+    trial.close(b.frames[1].w)
+    pump()
+}
+// Everything is there after the next start.
+fn again() {
+    let tabs_before = count()
+    let shown = browser.tab_of(front()).node.id
+    let spaces = b.m.spaces.count
+    close()
+    open()
+    pump()
+    // All but the empty one.
+    test_expect(count() == tabs_before-1 && b.m.spaces.count == spaces,"tabs and spaces come back")
+    let now = browser.tab_of(front())
+    test_expect(now != null && now.node.id == shown,"the same tab is shown")
+    same(title(),"North Ridge Trails – Lopix Web","with its title before the engine says anything")
+    told("open 1; view_load 1; ","and only this one loads")
+    test_expect(bookmarks.has(&b.bookmarks,"https://hut.example/"[..]) != null,"bookmarks come back")
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    scale = 100
+    var light = false
+    if argc > 3 {
+        out = argv[1]
+        scale = 0
+        for c in argv[2][..str_len(argv[2])] { scale = scale*10+(c-48) as i64 }
+        light = str_equal(argv[3],"light")
+    }
+    test_expect(resolve(Appearance { scale:scale,light:light,reduced_motion:true },&style.theme),"theme")
+    first_start()
+    tabs()
+    trouble()
+    design()
+    again()
+    close()
+    return test_finish()
+}

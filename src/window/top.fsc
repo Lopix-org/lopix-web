@@ -78,7 +78,8 @@ fn place(f: *browser.Frame, t: *const model.Tab, box: Box) {
     extensions(f,&bar)
     kit.cut_end(w,&bar,8)
     let b = Box { x:bar.x,y:bar.y+1,w:bar.w,h:BUTTON }
-    if f.editing && f.entered && kit.focused(w) != frame.Id.Address { f.editing = false; suggestions.stop(f) }
+    if f.editing && f.entered && kit.focused(w) != frame.Id.Address { frame.stop_editing(f); suggestions.stop(f) }
+    if kit.focused(w) != frame.Id.Address { f.left = false }
     if f.editing {
         f.entered = kit.focused(w) == frame.Id.Address
         kit.field_as(w,b,FieldSpec { key:kit.key(frame.Id.Address as i64,1),name:"Address",placeholder:"Search or enter an address",icon:icons.Icon.Search as i64 },&f.address)
@@ -161,7 +162,7 @@ fn enter(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
     match e.kind {
         kit.AreaKind.Move => { kit.still(w); return true }
         kit.AreaKind.Down => { if e.button == 1 { frame.to_address(f) }; return true }
-        kit.AreaKind.Focus => { frame.to_address(f); return true }
+        kit.AreaKind.Focus => { if !f.left { frame.to_address(f) }; return true }
         _ => { return false }
     }
 }
@@ -297,7 +298,7 @@ fn small(w: *kit.Window, id: frame.Id, b: Box, name: *const u8, icon: icons.Icon
 
 fn name_panel(f: *browser.Frame) {
     let w = f.w
-    if !kit.panel_open(w,frame.Id.NamePanel as i64) { f.panel = browser.Panel.None; return }
+    if !kit.panel_open(w,frame.Id.NamePanel as i64) { return }
     var title = "New space"
     var text = ""
     var done = "Create"
@@ -389,7 +390,7 @@ fn open_word(f: *browser.Frame, word: []const u8) {
         for g in b.frames[..b.frame_count] { if !browser.private(g) && !g.closed { into = g.window } }
         if into == 0 { into = edit.new_window(m,false) }
     }
-    f.editing = false
+    frame.stop_editing(f)
     let _ = edit.open_tab(m,edit.Open { window:into,address:d.address })
     frame.raise(f.w)
 }
