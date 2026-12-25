@@ -23,6 +23,8 @@ import window.buttons as buttons
 import window.commands as own
 import window.frame as frame
 import window.join as join
+import window.own_pages as own_pages
+import window.size as size
 
 const MOST = 40
 // Row 1 of a command is about the shown tab, row 2 about what the menu was opened on.
@@ -56,7 +58,7 @@ fn program(f: *browser.Frame) {
     command(f,&l,commands.Do.Extensions,null,icons.Icon.Puzzle,false)
     line(&l)
     command(f,&l,commands.Do.Find,"Find in page…",icons.Icon.Search,false)
-    add(&l,items.MenuItem { target:kit.key(frame.Id.ZoomMenu as i64,1),role:items.MenuRole.Submenu,name:"Zoom",icon:icons.Icon.Maximize as i64 })
+    add(&l,items.MenuItem { target:kit.key(frame.Id.ZoomMenu as i64,1),role:items.MenuRole.Submenu,name:"Zoom",shortcut:size_now(f),icon:icons.Icon.Maximize as i64 })
     command(f,&l,commands.Do.Print,"Print…",icons.Icon.Printer,false)
     line(&l)
     command(f,&l,commands.Do.Settings,null,icons.Icon.Settings,false)
@@ -64,6 +66,11 @@ fn program(f: *browser.Frame) {
     f.of.turn += 1
     kit.menu(f.w,frame.Id.More as i64,l.items[..l.count])
     zoom(f)
+}
+fn size_now(f: *browser.Frame) -> *const u8 {
+    let p = browser.page_of(f)
+    if p == null || p.blank || own_pages.shown(f) != own_pages.Kind.None { return null }
+    return size.words(f,p)
 }
 // The kit wants the rows of a submenu together with its menu.
 fn zoom(f: *browser.Frame) {

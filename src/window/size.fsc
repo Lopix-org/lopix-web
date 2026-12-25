@@ -1,0 +1,118 @@
+// The size of a website: the number in the address when it is not the usual one, and its small panel.
+import std.math
+import core.commands as commands
+import core.model as model
+import data.settings as settings
+import engine.engine as engine
+import engine.view as view
+import lopix.access.bridge as at
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.app.panels as panels
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.draw.text as drawn
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.theme.roles
+import lopix.ui.layout
+import lopix.ui.paint
+import lopix.ui.push_button
+import lopix.ui.state
+import window.browser as browser
+import window.frame as frame
+import window.join as join
+
+const HIGH = 24
+const BUTTON = 34
+const EDGE = 9
+const NUMBER = 68
+// The address keeps this much beside the number.
+const LEAST = 130
+
+fn usual(f: *const browser.Frame) -> i64 { return settings.number(&f.of.settings,settings.Key.Zoom) }
+fn now(p: *const browser.Page) -> i64 { return (p.about.zoom*100.0+0.5) as i64 }
+fn words(f: *browser.Frame, p: *const browser.Page) -> *const u8 { return frame.number(f.w,now(p)," %") }
+
+// ---- In the address ----
+
+// How wide, or 0 when there is nothing to show. While the panel is open it stays, also at the usual size.
+fn wide(f: *browser.Frame, t: *const model.Tab, field: Box) -> i64 {
+    let p = browser.page_of(f)
+    if p == null || p.blank || t == null || p.about.zoom <= 0.0 { return 0 }
+    if now(p) == usual(f) && !kit.panel_open(f.w,frame.Id.SizePanel as i64) { return 0 }
+    let n = layouts.measure(f.w,words(f,p),TypeRole.Auxiliary,0).w+20
+    if field.w < n+LEAST { return 0 }
+    return n
+}
+fn place(f: *browser.Frame, field: Box, end: i64, n: i64) {
+    let w = f.w
+    let text = words(f,browser.page_of(f))
+    let a = kit.Area { name:layouts.join(w,"Size of this website, ",text),draw:draw,input:use,role:at.NativeRole.Command,data:text as *void }
+    kit.area(w,frame.Id.Size as i64,leading_part(w.view,field,end-n,field.y+(field.h-HIGH)/2,n,HIGH).logical,&a)
+}
+fn draw(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let t = v.theme
+    var bg = wash(t,t.deep,Wash.Tint)
+    if same_key(w.state.hover,kit.key(frame.Id.Size as i64,1)) { bg = wash(t,bg,Wash.Hover) }
+    // The ground of an area is that of the window.
+    device_fill(c,snapped(v.box,v.percent),v.percent,t.deep)
+    device_round(c,snapped(v.box,v.percent),v.percent,HIGH/2,bg)
+    drawn.paint_text_centered(c,v.box,v.box.x,v.data as *const u8,text_style(t,TypeRole.Auxiliary),
+        drawn.TextOptions { width:v.box.w,align:drawn.TextAlign.Center },readable_ink(bg,t.key))
+}
+fn use(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
+    if e.kind != kit.AreaKind.Up || e.button != 1 { return e.kind == kit.AreaKind.Down }
+    if e.x >= 0 && e.y >= 0 && e.y < HIGH { open(w.data as *browser.Frame) }
+    return true
+}
+fn open(f: *browser.Frame) {
+    f.of.turn += 1
+    kit.open_panel(f.w,frame.Id.SizePanel as i64,frame.Id.Size as i64,frame.id_of(commands.Do.ZoomOut))
+}
+
+// ---- The panel ----
+
+fn panel(f: *browser.Frame) {
+    let w = f.w
+    if !kit.panel_open(w,frame.Id.SizePanel as i64) {
+        // The number may go together with its panel. The kit would give the keyboard to what stands beside it: the address.
+        if f.sizing && (kit.focused(w) == frame.Id.Size || kit.focused(w) == 0) { frame.to_page(f) }
+        f.sizing = false
+        return
+    }
+    f.sizing = true
+    let p = browser.page_of(f)
+    if p == null || p.blank { kit.close_panel(w); return }
+    let reset = PushButton { name:"Reset" }
+    let last = kit.button_width(w,reset)
+    let hang = panels.PanelAt { id:frame.Id.SizePanel as i64,name:"Size of this website",at:frame.Id.Size as i64,
+        width:2*EDGE+2*BUTTON+NUMBER+8+last,height:2*EDGE+BUTTON,end:true }
+    var box: Box
+    if !kit.hanging_panel(w,&hang,&box) { return }
+    var b = inset(box,EDGE)
+    kit.button(w,frame.id_of(commands.Do.ZoomOut),kit.cut_start(w,&b,BUTTON),PushButton { name:"Smaller",icon:icons.Icon.Minus as i64,plain:true,symbol:true },null)
+    let text = kit.cut_start(w,&b,NUMBER)
+    layouts.mark(w,text,layouts.Mark { name:words(f,p),style:TypeRole.Emphasis,tone:layouts.Tone.Base,center:true })
+    layouts.speak(w,frame.Id.SizePanel as i64,1,at.NativeRole.Label,words(f,p),text)
+    kit.button(w,frame.id_of(commands.Do.ZoomIn),kit.cut_start(w,&b,BUTTON),PushButton { name:"Larger",icon:icons.Icon.Plus as i64,plain:true,symbol:true },null)
+    kit.button(w,frame.id_of(commands.Do.ZoomNormal),kit.cut_end(w,&b,last),reset,null)
+    kit.end_panel(w)
+}
+
+// ---- Back to the usual size ----
+
+// The engine goes back to 100 % and keeps that for the website when the usual size is another. It forgets a
+// size only when it is the usual one, so for a moment that is 100 %, too. In a private window it forgets none:
+// there we go in its own steps of ten as near as they lead.
+fn normal(f: *browser.Frame, p: *browser.Page) {
+    if p == null || !join.runs(p.seat) { return }
+    let to = usual(f)
+    if to != 100 && !p.private { engine.set_zoom(p.seat.e,100) }
+    join.act(p,view.Act.ZoomReset)
+    if to == 100 { return }
+    if !p.private { engine.set_zoom(p.seat.e,to); browser.wake(f.of); return }
+    var way = view.Act.ZoomIn
+    if to < 100 { way = view.Act.ZoomOut }
+    for i in 0..(abs_i64(to-100)+5)/10 { join.act(p,way) }
+}

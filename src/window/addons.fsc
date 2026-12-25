@@ -25,6 +25,7 @@ import store.shop as shop
 import store.tested as tested
 import window.browser as browser
 import window.buttons as buttons
+import window.certificate as certificate
 import window.frame as frame
 import window.install as install
 import window.join as join
@@ -47,7 +48,7 @@ enum Id { First = 3000, Fetch, Tick, Button, Puzzle, List, ListPanel, Pin, RowMe
     Key = 3900, Picture = 4000 }
 
 // What a request to the helper is for.
-enum Want { Details, Check, Package, Page, Entry, Picture }
+enum Want { Details, Check, Package, Page, Entry, Picture, Chain }
 struct Ask { number: i64, want: Want, item: i64, place: i64, frame: *browser.Frame, address: shop.Address }
 const PATIENCE_MS = 30000
 const FILE_MS = 1800000
@@ -211,6 +212,13 @@ fn note(a: *Addons, number: i64, want: Want, item: i64, place: i64, f: *browser.
     fetch.cancel(&a.fetch,number)
     return false
 }
+// The certificates of a website, "name:port". The answer goes to window/certificate.
+fn chain(f: *browser.Frame, place: []const u8) -> bool {
+    let a = &f.of.addons
+    if !a.on || !note(a,fetch.chain(&a.fetch,place,PATIENCE_MS),Want.Chain,0,0,f) { return false }
+    round(f.of)
+    return true
+}
 // Forgets what a page of a window has asked for. Page 0 is everything of it.
 fn stop(b: *browser.Browser, f: *browser.Frame, want: Want) {
     let a = &b.addons
@@ -230,6 +238,7 @@ fn heard(to: *void, e: *const fetch.Event) {
         Want.Package => {
             if good { queue.on_file(&a.queue,q.item,e.path,now) } else { queue.on_no_file(&a.queue,q.item,e.reason,e.seconds,now) }
         }
+        Want.Chain => { certificate.came(q.frame,good,e) }
         Want.Details => { details(a,q.item,e,now) }
         Want.Check => {
             if !good { queue.on_no_check(&a.queue,e.seconds,now); return }

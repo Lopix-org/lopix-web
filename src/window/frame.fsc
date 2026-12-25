@@ -39,6 +39,7 @@ import window.asks as asks
 import window.badge as badge
 import window.browser as browser
 import window.buttons as buttons
+import window.certificate as certificate
 import window.commands as own_commands
 import window.downloads as downloads
 import window.drag as drag
@@ -59,6 +60,7 @@ import window.page_new as page_new
 import window.popup as popup
 import window.side as side
 import window.site as site
+import window.size as size
 import window.suggestions as suggestions
 import window.top as top
 import window.trouble as trouble
@@ -72,6 +74,7 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Bar, Mark, Find
     AskPanel, AskNo, AskYes, AskAlways, AskQuiet, AskName, AskSecret, AskHex, AskColour, AskText, AskScroll, AskSpot, AskList, AskFile, AskTurn, AskClose,
     Site, SitePanel, SiteCamera, SitePlace, SiteMicrophone, SiteNotices, SiteChoice,
     LoadsPanel, LoadsFolder, Load, LoadShow, LoadStop, LoadGo, LoadForget,
+    SiteCertificate, CertificateBack, CertificateRow, CertificateScroll, CertificateCopy, CertificateSave, Size, SizePanel,
     FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Drag, Outside, Engine }
 const COMMANDS = 1000
 const WIDTH = 1280
@@ -143,6 +146,7 @@ fn view(data: *void, w: *kit.Window) {
     if !asks.place(f) { top.find_bar(f,room) }
     downloads.place(f)
     site.place(f)
+    size.panel(f)
     top.name_panel(f)
     buttons.list_panel(f)
     popup.place(f)
@@ -239,7 +243,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         kit.ActionKind.Drop => { drag.dropped(f,a) }
         kit.ActionKind.Open => { top.open_word(f,a.text) }
         kit.ActionKind.Paste => { if a.id == Id.Clipboard { pasted(b,a.text) }; if a.id == Id.AskSecret { secret.pasted(w,a.id,a.text) } }
-        kit.ActionKind.File => { if a.id == Id.AskFile { asks.file_chosen(b,a) }; if a.id == Id.LoadShow { downloads.say(f,kit.text(w,a.text)) } }
+        kit.ActionKind.File => { if a.id == Id.AskFile { asks.file_chosen(b,a) }; if a.id == Id.CertificateSave { certificate.file(f,a) }; if a.id == Id.LoadShow { downloads.say(f,kit.text(w,a.text)) } }
         kit.ActionKind.Notified => { notices.act(f,a) }
         kit.ActionKind.Ready => { if a.id == Id.Outside { outside.round(b) }; if a.id >= Id.Engine { browser.pump(b); return } }
         kit.ActionKind.Timer => { timer(f,a.id); return }
@@ -296,6 +300,7 @@ fn found(b: *browser.Browser) {
         if j == null { break }
         if j.what == worker.What.List { page_history.came(b,j); continue }
         if j.what == worker.What.Often { page_new.came(b,j); continue }
+        if j.what == worker.What.WriteFile && j.number == worker.Whose.Certificate as i64 { certificate.saved(b,j); worker.free_job(j); continue }
         if j.what == worker.What.ReadFile || j.what == worker.What.WriteFile { page_bookmarks.came(b,j); worker.free_job(j); continue }
         if j.what == worker.What.Forget { page_history.changed(b); page_new.ask(b) }
         else if j.what == worker.What.Look { suggestions.came(b,j) }
@@ -320,7 +325,7 @@ fn press(f: *browser.Frame, a: *const kit.Action) {
         own_commands.run(f,(a.id-COMMANDS) as commands.Do,target)
         return
     }
-    if downloads.press(f,a) || site.press(f,a) { return }
+    if downloads.press(f,a) || site.press(f,a) || certificate.press(f,a) { return }
     match a.id {
         Id.Address => { to_address(f) }
         Id.More => { menus.program(f) }
