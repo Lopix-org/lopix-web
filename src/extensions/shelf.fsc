@@ -1,0 +1,86 @@
+// The extensions of one engine as it last named them: a copy of the event, because its texts
+// live only during the call. Without a window.
+import std.mem
+import data.room as room
+import engine.events as ev
+
+const MOST = 200
+
+struct Shelf { room: room.Room, list: []ev.Button }
+
+// False when there was no memory: then none are shown.
+fn learn(s: *Shelf, from: []const ev.Button) -> bool {
+    var fresh = Shelf { list:s.list[..0] }
+    let r = &fresh.room
+    var n = from.len
+    if n > MOST { n = MOST }
+    let all = room.many[ev.Button](r,n)
+    for i in 0..all.len {
+        let b = &from[i]
+        all[i] = *b
+        all[i].extension = room.copy(r,b.extension)
+        all[i].name = room.copy(r,b.name)
+        face(r,&all[i].face)
+        let tabs = room.many[ev.Face](r,b.tabs.len)
+        for k in 0..tabs.len { tabs[k] = b.tabs[k]; face(r,&tabs[k]) }
+        all[i].tabs = tabs
+    }
+    let good = !r.bad
+    room.empty(&s.room)
+    s.list = s.list[..0]
+    if good { *s = Shelf { room:fresh.room,list:all } } else { room.empty(r) }
+    return good
+}
+fn face(r: *room.Room, f: *ev.Face) {
+    f.title = room.copy(r,f.title)
+    f.badge = room.copy(r,f.badge)
+    let bytes = f.icon.width as i64*f.icon.height as i64*4
+    if f.icon.pixels == null || f.icon.width < 1 || f.icon.height < 1 || bytes > 1048576 { f.icon = ev.Image {}; return }
+    f.icon.pixels = room.copy(r,(f.icon.pixels as *const u8)[..bytes]).ptr as *const u32
+}
+fn empty(s: *Shelf) { room.empty(&s.room); s.list = s.list[..0] }
+fn find(s: *const Shelf, extension: []const u8) -> *ev.Button {
+    for &b in s.list { if room.same(b.extension,extension) && extension.len > 0 { return b } }
+    return null
+}
+// How it looks in this tab.
+fn face_in(b: *const ev.Button, view: u64) -> *const ev.Face {
+    for &f in b.tabs { if f.view == view && view != 0 { return f } }
+    return &b.face
+}
+// Where the texts and the badge of an extension are to be read as a name, never as an order.
+fn name_of(b: *const ev.Button) -> []const u8 { if b.name.len > 0 { return b.name }; return "Extension without a name"[..] }
+
+// ---- What the engine says before an install: "version\nintro\nnotice" and its groups ----
+
+struct Words { version: []const u8, intro: []const u8, notice: []const u8 }
+fn words(detail: []const u8) -> Words {
+    var out = Words { version:""[..],intro:""[..],notice:""[..] }
+    var rest = detail
+    var n = room.find_byte(rest,'\n')
+    if n < 0 { out.version = rest; return out }
+    out.version = rest[..n]
+    rest = rest[n+1..]
+    n = room.find_byte(rest,'\n')
+    if n < 0 { out.intro = rest; return out }
+    out.intro = rest[..n]
+    out.notice = rest[n+1..]
+    return out
+}
+// "Version 1.1 to 1.2" as 1.1. "" without one.
+fn version_before(line: []const u8) -> []const u8 {
+    let start = "Version "[..]
+    let to = room.find(line," to "[..])
+    if !room.starts(line,start) || to <= start.len { return ""[..] }
+    return line[start.len..to]
+}
+// A badge has room for four letters. Whole letters only.
+fn badge(text: []const u8) -> []const u8 {
+    var letters: i64
+    for i in 0..text.len {
+        if (text[i]&0xc0) == 0x80 { continue }
+        if letters == 4 { return text[..i] }
+        letters += 1
+    }
+    return text
+}
