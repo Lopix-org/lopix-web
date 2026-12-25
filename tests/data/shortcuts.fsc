@@ -1,0 +1,120 @@
+// The keys of commands: text and numbers, limits, who has what, and the file.
+import std.mem
+import core.commands as commands
+import data.check as check
+import data.room as room
+import data.settings as settings
+import data.shortcuts as shortcuts
+import data.store as store
+import sandbox
+
+const C = shortcuts.CTRL
+const S = shortcuts.SHIFT
+const A = shortcuts.ALT
+fn all(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+fn is(t: *const shortcuts.Table, act: commands.Do, want: *const u8, what: *const u8) { check.same(all(shortcuts.of(t,act)),want,what) }
+// What the keyboard says, as text.
+fn pressed(sym: u32, mods: u32, want: *const u8) {
+    var b: [shortcuts.TEXT]u8
+    let k = shortcuts.heard(sym,mods)
+    let _ = shortcuts.write(k,b[..])
+    check.same(all(&b[0]),want,want)
+    check.ok(want[0] == 0 || shortcuts.same(shortcuts.read(all(&b[0])),k),"and back")
+}
+fn texts() {
+    pressed('T',C|S,"Ctrl+Shift+T"); pressed('t',C,"Ctrl+T"); pressed('T',C,"Ctrl+T")
+    // A sign needs Shift on some keyboards only.
+    pressed('+',C|S,"Ctrl++"); pressed('+',C,"Ctrl++"); pressed('1',C|S,"Ctrl+1")
+    pressed(shortcuts.BACK_TAB,C|S,"Ctrl+Shift+Tab"); pressed(0xffbe,0,"F1"); pressed(0xffc9,S,"Shift+F12")
+    pressed(0xff55,C|A,"Ctrl+Alt+PageUp"); pressed(shortcuts.BACKSPACE,C|A|S,"Ctrl+Alt+Shift+Backspace"); pressed(' ',C,"Ctrl+Space")
+    pressed(0xd6,C|S,"Ctrl+Shift+\xC3\x96"); pressed(0xe9,C,"Ctrl+\xC3\x89"); pressed(0xdf,C,"Ctrl+\xC3\x9F")
+    pressed(0x6c5,C,""); pressed(0,C,"")
+    for bad in ["","Ctrl+","Hyper+T","Ctrl+TT","F0","F25","Ctrl+F01","ctrl+T","Ctrl+\x01"] { check.ok(shortcuts.read(all(bad)).sym == 0,"unreadable") }
+    check.ok(shortcuts.read("Alt+Shift+Comma"[..]).sym == ',',"as extensions write it")
+    for i in 0..commands.COMMAND_COUNT {
+        let c = commands.command(i as commands.Do)
+        if c.keys[0] == 0 { continue }
+        var b: [shortcuts.TEXT]u8
+        let k = shortcuts.read(all(c.keys))
+        let _ = shortcuts.write(k,b[..])
+        check.same(all(&b[0]),c.keys,"every default in this form")
+        check.ok(shortcuts.refused(k) == null,c.keys)
+    }
+}
+fn limits() {
+    for no in ["T","Shift+T","1","Space","Tab","Shift+Tab","Enter","Ctrl+Enter","Left","Shift+Delete","Backspace","PageDown",
+        "Ctrl+A","Ctrl+C","Ctrl+V","Ctrl+X","Ctrl+Z","Ctrl+Shift+Z","Ctrl+Y","Ctrl+Left","Ctrl+Right","Ctrl+Up","Ctrl+Down","Ctrl+Shift+Left",
+        "Alt+Tab","Alt+Shift+Tab","Alt+F4","Alt+Space","Alt+F2","F4","Ctrl+Alt+F1","Ctrl+Alt+F12","Shift+F6","Shift+F10","Alt+Up"] { check.ok(shortcuts.refused(shortcuts.read(all(no))) != null,no) }
+    for yes in ["F1","F12","Shift+F5","Ctrl+T","Alt+T","Ctrl+Shift+A","Ctrl+Alt+Left","Ctrl+Tab","Ctrl+Shift+Up","Ctrl+PageUp","Ctrl+F4","Ctrl+,"] { check.ok(shortcuts.refused(shortcuts.read(all(yes))) == null,yes) }
+    check.ok(shortcuts.refused(shortcuts.Keys { sym:shortcuts.ESCAPE,mods:C }) != null && shortcuts.refused(shortcuts.Keys { sym:0x6c5,mods:C }) != null,"Escape, and letters without a name")
+}
+fn holders() {
+    var t: shortcuts.Table
+    let find = shortcuts.read("Ctrl+F"[..])
+    let f5 = shortcuts.read("F5"[..])
+    check.ok(shortcuts.holder(&t,find) == commands.Do.Find as i64 && shortcuts.holder(&t,f5) == commands.Do.Reload as i64,"who has them")
+    check.ok(shortcuts.holder(&t,shortcuts.read("Ctrl+F9"[..])) == -1,"nobody")
+    shortcuts.give(&t,commands.Do.Duplicate,find)
+    is(&t,commands.Do.Duplicate,"Ctrl+F","taken from another")
+    is(&t,commands.Do.Find,"","which has none now")
+    check.ok(shortcuts.differs(&t,commands.Do.Find) && shortcuts.differs(&t,commands.Do.Duplicate),"both differ")
+    shortcuts.give(&t,commands.Do.Find,find)
+    is(&t,commands.Do.Duplicate,"","and back")
+    check.ok(!shortcuts.any(&t),"nothing differs again")
+    // The second keys go with the first ones, or to whoever chooses them.
+    shortcuts.give(&t,commands.Do.Pin,f5)
+    is(&t,commands.Do.Reload,"Ctrl+R","only the second key is gone")
+    check.ok(shortcuts.holder(&t,f5) == commands.Do.Pin as i64,"F5 is another one now")
+    shortcuts.restore(&t,commands.Do.Pin)
+    check.ok(shortcuts.holder(&t,f5) == commands.Do.Reload as i64,"it is back")
+    shortcuts.give(&t,commands.Do.Reload,shortcuts.read("Ctrl+E"[..]))
+    check.ok(shortcuts.holder(&t,f5) == -1,"without the default keys no second ones")
+    // Undo of Restore all.
+    let before = t
+    shortcuts.restore(&t,commands.Do.Reload)
+    shortcuts.give(&t,commands.Do.Pin,shortcuts.read("Ctrl+E"[..]))
+    shortcuts.again(&t,&before)
+    is(&t,commands.Do.Reload,"Ctrl+R","what is newer keeps its keys")
+    shortcuts.restore(&t,commands.Do.Pin)
+    shortcuts.again(&t,&before)
+    is(&t,commands.Do.Reload,"Ctrl+E","all is as before")
+}
+fn file() {
+    var r: room.Room
+    defer room.empty(&r)
+    var s: settings.Settings
+    let t = &s.keys
+    // A default is taken, two want the same, and things that nobody understands.
+    let _ = store.folder(check.HOME[..])
+    check.write("settings.json"[..],"{\"format\":1,\"shortcuts\":{\"tab.duplicate\":\"Ctrl+T\",\"tab.pin\":\"Shift+Ctrl+k\",\"tab.mute\":\"Ctrl+Shift+K\",\"page.find\":\"\",\"page.reload\":\"Ctrl+C\",\"folder.toggle\":\"Ctrl+E\",\"page.print\":7,\"later.one\":\"Ctrl+9\"}}"[..])
+    check.ok(settings.open(&s,check.HOME[..]) == store.State.Good,"settings")
+    is(t,commands.Do.Duplicate,"Ctrl+T","chosen")
+    is(t,commands.Do.NewTab,"","a default that somebody chose is free")
+    is(t,commands.Do.Pin,"Ctrl+Shift+K","in our form")
+    is(t,commands.Do.Mute,"","the first one has them")
+    is(t,commands.Do.Find,"","none")
+    is(t,commands.Do.Reload,"Ctrl+R","what is not allowed does not count")
+    is(t,commands.Do.TabLast,"Ctrl+9","nor a name we do not know")
+    shortcuts.restore(t,commands.Do.Find)
+    s.changed = true
+    check.ok(settings.save(&s),"save")
+    settings.close(&s)
+    let text = check.read(&r,"settings.json"[..])
+    check.ok(room.find(text,"\"shortcuts\":{\"tab.duplicate\":\"Ctrl+T\",\"tab.pin\":\"Ctrl+Shift+K\",\"page.reload\":\"Ctrl+C\",\"folder.toggle\":\"Ctrl+E\",\"page.print\":7,\"later.one\":\"Ctrl+9\"}"[..]) > 0,"only what differs, and what we do not understand")
+    check.ok(settings.open(&s,check.HOME[..]) == store.State.Good,"again")
+    is(t,commands.Do.Find,"Ctrl+F","restored")
+    is(t,commands.Do.Duplicate,"Ctrl+T","kept")
+    settings.close(&s)
+    check.write("settings.json"[..],"{\"format\":1,\"shortcuts\":[1]}"[..])
+    check.ok(settings.open(&s,check.HOME[..]) == store.State.Good && !shortcuts.any(t) && settings.save(&s),"another kind")
+    settings.close(&s)
+    check.ok(room.find(check.read(&r,"settings.json"[..]),"\"shortcuts\":[1]"[..]) > 0,"stays, too")
+}
+fn main() -> i64 {
+    sandbox.only()
+    texts()
+    limits()
+    holders()
+    file()
+    return check.end()
+}
