@@ -15,7 +15,7 @@ import window.frame as frame
 const WAITING = 4096
 const FILE_LIMIT = 67108864
 
-enum What { Visit, Title, Icon, WantIcon, Look, Save, Steady, List, Forget, Marks, ReadFile, WriteFile, Often }
+enum What { Visit, Title, Icon, WantIcon, Look, Save, Steady, List, Forget, File, ReadFile, WriteFile, Often }
 // What to forget: one line of the list, a page, a website, or a time.
 enum Gone { Row, Page, Site, Time }
 struct Job {
@@ -26,7 +26,7 @@ struct Job {
     often: []history.Hit,
     // Of Forget. Of a time from `time` up to but without `until`.
     gone: Gone, until: i64,
-    // Of Marks. Nobody else uses it while the thread runs.
+    // Of File. Nobody else uses it while the thread runs.
     file: *store.File,
     // Of ReadFile and WriteFile: the path in `text`, the bytes in `more`, and whether it worked.
     good: bool,
@@ -139,9 +139,9 @@ fn forget(w: *Worker, gone: Gone, address: []const u8, from: i64, until: i64) {
     if j != null { j.gone = gone; j.time = from; j.until = until }
     give(w,j)
 }
-// The bytes of the bookmarks go to the thread, and `bytes` is empty after it.
-fn save_marks(w: *Worker, file: *store.File, bytes: *room.Bytes) {
-    let j = job(What.Marks,""[..],""[..])
+// Bookmarks or settings. The bytes go to the thread, and `bytes` is empty after it.
+fn save_file(w: *Worker, file: *store.File, bytes: *room.Bytes) {
+    let j = job(What.File,""[..],""[..])
     if j != null { j.file = file; j.text = *bytes; *bytes = room.Bytes {} }
     give(w,j)
 }
@@ -239,7 +239,7 @@ fn run(w: *Worker, j: *Job) -> bool {
             tell(w,j)
             return true
         }
-        What.Marks => { let _ = store.save(j.file,&j.text) }
+        What.File => { let _ = store.save(j.file,&j.text) }
         What.ReadFile => { j.good = read(text,&j.more); tell(w,j); return true }
         What.WriteFile => {
             var path: store.Path

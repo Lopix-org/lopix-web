@@ -50,6 +50,8 @@ var scale: i64
 var views: u64
 var log: [4096]u8
 var log_len: i64
+// The settings that the engine was told.
+var update: room.Bytes
 
 fn word(s: *const u8) { let n = str_len(s); if log_len+n < 4000 { mem_copy_bytes(&log[log_len],s,n); log_len += n } }
 fn num(v: u64) { var d: [20]u8; let n = frame.digits(&d[0],v as i64); d[n] = 0; word(&d[0]) }
@@ -82,6 +84,7 @@ fn on_call(to: *void, number: i32, rd: *wire.Reader) {
         return
     }
     let name = to_hub.name_of(number)
+    if str_equal(name,"update_settings") { let _ = wire.get[u64](rd); room.add(&update,wire.get_text(rd)); return }
     for want in ["destroy_view","view_load","view_reload"] {
         if !str_equal(want,name) { continue }
         word(want); word(" "); num(wire.get[u64](rd))
@@ -103,6 +106,11 @@ fn state(id: u64, where: *const u8, title: *const u8, loading: bool, back: bool)
         is_loading:loading,zoom_level:1.0,can_navigate_back:back,page_background_color:0xfffbf9f4 }
     t.write_ViewState(say("view_state_changed",id),&s)
     let _ = wire.end(&fake.out)
+}
+fn act_with(kind: kit.ActionKind, id: i64, value: i64) {
+    let f = front()
+    let a = kit.Action { kind:kind,id:id,row:1,value:value,key:kit.key(id,1) }
+    frame.act(f as *void,f.w,&a)
 }
 fn act(kind: kit.ActionKind, id: i64, row: i64) {
     let f = front()
@@ -152,6 +160,7 @@ fn close() {
     heap_free(b as *u8)
     views = 0
     log_len = 0
+    room.drop(&update)
 }
 fn picture(name: *const u8) {
     pump()
