@@ -1,0 +1,234 @@
+// What plays now, as every desktop knows it: org.mpris.MediaPlayer2 on the bus of the session.
+// Titles are of websites: only text, of limited length.
+import std.mem
+import engine.desktop as desktop
+import engine.events as ev
+import engine.text as text
+import lopix.bus as bus
+import lopix.cover as cover
+
+const NAME = "org.mpris.MediaPlayer2.lopixweb"
+const PATH = "/org/mpris/MediaPlayer2"
+const ROOT = "org.mpris.MediaPlayer2"
+const PLAYER = "org.mpris.MediaPlayer2.Player"
+const PROPERTIES = "org.freedesktop.DBus.Properties"
+// The entry of the program without its ending, which also groups its windows.
+const ENTRY = "org.lopix.Web"
+const SOURCES = 8
+const LONG = 256
+
+// What one engine plays. It chooses among its own tabs: the one that began last.
+struct Source {
+    used: bool, seat: u64, order: u64, song: u64, playing: bool, play: bool, pause: bool, next: bool, previous: bool,
+    title: [LONG]u8, artist: [LONG]u8, album: [LONG]u8, cover: cover.Cover,
+}
+struct Player { all: [SOURCES]Source, order: u64, changed: bool }
+
+fn same(a: *const u8, b: *const u8) -> bool { return str_equal(a,b) }
+// Whole letters, one line, ending in zero. The bus refuses anything that is no text.
+fn cut(to: *u8, s: []const u8) {
+    var n = s.len
+    if n > LONG-1 { n = LONG-1; while n > 0 && (s[n]&0xc0) == 0x80 { n -= 1 } }
+    if !text.is_utf8(s[..n]) { n = 0 }
+    for i in 0..n { to[i] = s[i]; if s[i] < 32 { to[i] = ' ' } }
+    to[n] = 0
+}
+fn find(p: *Player, seat: u64) -> *Source {
+    for &s in p.all { if s.used && s.seat == seat { return s } }
+    return null
+}
+// The one that began last, or null.
+fn shown(p: *Player) -> *Source {
+    var best: *Source
+    for &s in p.all { if s.used && (best == null || s.order > best.order) { best = s } }
+    return best
+}
+fn heard(p: *Player, seat: u64, q: *const ev.Playing) {
+    // Nothing of a private window leaves it.
+    if !q.any || q.private { gone(p,seat); return }
+    var s = find(p,seat)
+    let fresh = s == null
+    if fresh {
+        for &x in p.all { if !x.used { s = x; break } }
+        if s == null { return }
+        *s = Source { used:true,seat:seat }
+    }
+    var t: [LONG]u8
+    cut(&t[0],q.title)
+    if fresh || !same(&t[0],&s.title[0]) { p.order += 1; s.song = p.order; if q.playing { s.order = p.order } }
+    if fresh || (q.playing && !s.playing) { p.order += 1; s.order = p.order }
+    mem_copy_bytes(&s.title[0],&t[0],LONG)
+    cut(&s.artist[0],q.artist)
+    cut(&s.album[0],q.album)
+    s.playing = q.playing; s.play = q.play; s.pause = q.pause; s.next = q.next; s.previous = q.previous
+    cover.put(&s.cover,((s as i64)-(&p.all[0]) as i64)/sizeof(Source),&q.picture)
+    p.changed = true
+}
+fn gone(p: *Player, seat: u64) {
+    let s = find(p,seat)
+    if s == null { return }
+    cover.drop(&s.cover)
+    *s = Source { used:false }
+    p.changed = true
+}
+
+// ---- What others read ----
+
+const ROOT_COUNT = 7
+fn root_name(i: i64) -> *const u8 {
+    match i {
+        0 => { return "CanQuit" }
+        1 => { return "CanRaise" }
+        2 => { return "HasTrackList" }
+        3 => { return "Identity" }
+        4 => { return "DesktopEntry" }
+        5 => { return "SupportedUriSchemes" }
+        _ => { return "SupportedMimeTypes" }
+    }
+}
+const COUNT = 13
+fn name_of(i: i64) -> *const u8 {
+    match i {
+        0 => { return "PlaybackStatus" }
+        1 => { return "Metadata" }
+        2 => { return "CanControl" }
+        3 => { return "CanPlay" }
+        4 => { return "CanPause" }
+        5 => { return "CanGoNext" }
+        6 => { return "CanGoPrevious" }
+        7 => { return "CanSeek" }
+        8 => { return "Position" }
+        9 => { return "Rate" }
+        10 => { return "MinimumRate" }
+        11 => { return "MaximumRate" }
+        _ => { return "Volume" }
+    }
+}
+// The volume stays out of the list: we cannot change it.
+const LISTED = 12
+
+fn root_value(m: *void, i: i64) {
+    match i {
+        1 => { bus.flag(m,true) }
+        3 => { bus.value(m,"s","Lopix Web" as *const void) }
+        4 => { bus.value(m,"s",ENTRY as *const void) }
+        5,6 => { bus.begin(m,'v',"as"); bus.begin(m,'a',"s"); bus.end(m); bus.end(m) }
+        _ => { bus.flag(m,false) }
+    }
+}
+fn value(m: *void, p: *Player, i: i64) {
+    let s = shown(p)
+    let one = 1.0
+    let none = 0
+    match i {
+        0 => {
+            var word = "Stopped"
+            if s != null { word = "Paused"; if s.playing { word = "Playing" } }
+            bus.value(m,"s",word as *const void)
+        }
+        1 => { metadata(m,s) }
+        2 => { bus.flag(m,true) }
+        3 => { bus.flag(m,s != null && s.play) }
+        4 => { bus.flag(m,s != null && s.pause) }
+        5 => { bus.flag(m,s != null && s.next) }
+        6 => { bus.flag(m,s != null && s.previous) }
+        7 => { bus.flag(m,false) }
+        8 => { bus.value(m,"x",(&none) as *const void) }
+        _ => { bus.value(m,"d",(&one) as *const void) }
+    }
+}
+fn line(m: *void, key: *const u8, kind: *const u8, v: *const u8) { bus.begin(m,'e',"sv"); bus.word(m,key); bus.value(m,kind,v as *const void); bus.end(m) }
+fn metadata(m: *void, s: *const Source) {
+    bus.begin(m,'v',"a{sv}")
+    bus.begin(m,'a',"{sv}")
+    if s != null {
+        // Another number is another song.
+        var path: [64]u8
+        let head = "/org/lopix/Web/song/"
+        var n = str_len(head)
+        mem_copy_bytes(&path[0],head,n)
+        for i in 0..16 rev { path[n] = "0123456789abcdef"[(s.song>>(i*4)&15) as i64]; n += 1 }
+        line(m,"mpris:trackid","o",&path[0])
+        line(m,"xesam:title","s",&s.title[0])
+        if s.artist[0] != 0 {
+            bus.begin(m,'e',"sv"); bus.word(m,"xesam:artist"); bus.begin(m,'v',"as"); bus.begin(m,'a',"s")
+            bus.word(m,&s.artist[0])
+            bus.end(m); bus.end(m); bus.end(m)
+        }
+        if s.album[0] != 0 { line(m,"xesam:album","s",&s.album[0]) }
+        if s.cover.address[0] != 0 { line(m,"mpris:artUrl","s",&s.cover.address[0]) }
+    }
+    bus.end(m)
+    bus.end(m)
+}
+fn list(m: *void, p: *Player, root: bool) {
+    bus.begin(m,'a',"{sv}")
+    if root { for i in 0..ROOT_COUNT { bus.begin(m,'e',"sv"); bus.word(m,root_name(i)); root_value(m,i); bus.end(m) } }
+    else { for i in 0..LISTED { bus.begin(m,'e',"sv"); bus.word(m,name_of(i)); value(m,p,i); bus.end(m) } }
+    bus.end(m)
+}
+// Everybody hears the whole state: it is small, and nothing can be forgotten.
+fn tell(b: *bus.Bus, p: *Player) {
+    var m: *void
+    if bus.sd_bus_message_new_signal(b.bus,&m,PATH,PROPERTIES,"PropertiesChanged") < 0 { return }
+    bus.word(m,PLAYER)
+    list(m,p,false)
+    bus.begin(m,'a',"s"); bus.end(m)
+    bus.send(b,m)
+    p.changed = false
+}
+
+// ---- What others want ----
+
+enum Want { None, Play, Pause, Next, Previous, Stop, Raise }
+
+fn refuse(m: *void, name: *const u8, why: *const u8) -> i32 {
+    let e = bus.Error { name:name,message:why }
+    return bus.sd_bus_reply_method_error(m,&e)
+}
+fn is(m: *void, interface: *const u8, member: *const u8) -> bool { return bus.sd_bus_message_is_method_call(m,interface,member) > 0 }
+// Answers questions here. Other calls come back as a wish. False: it is no call of ours.
+fn answer(b: *bus.Bus, p: *Player, m: *void, want: *Want) -> bool {
+    var back: *void
+    if is(m,PROPERTIES,"GetAll") || is(m,PROPERTIES,"Get") {
+        var interface: *const u8
+        if bus.sd_bus_message_read_basic(m,'s',&interface) <= 0 { return false }
+        let root = same(interface,ROOT)
+        if !root && !same(interface,PLAYER) { let _ = refuse(m,"org.freedesktop.DBus.Error.UnknownInterface","There is no such interface"); return true }
+        var which = -1
+        if is(m,PROPERTIES,"Get") {
+            var name: *const u8
+            if bus.sd_bus_message_read_basic(m,'s',&name) <= 0 { return false }
+            if root { for i in 0..ROOT_COUNT { if same(root_name(i),name) { which = i } } } else { for i in 0..COUNT { if same(name_of(i),name) { which = i } } }
+            if which < 0 { let _ = refuse(m,"org.freedesktop.DBus.Error.UnknownProperty","There is no such property"); return true }
+        }
+        if bus.sd_bus_message_new_method_return(m,&back) < 0 { return true }
+        if which < 0 { list(back,p,root) } else if root { root_value(back,which) } else { value(back,p,which) }
+        bus.send(b,back)
+        return true
+    }
+    if is(m,PROPERTIES,"Set") { let _ = refuse(m,"org.freedesktop.DBus.Error.PropertyReadOnly","This cannot be changed"); return true }
+    let s = shown(p)
+    if is(m,ROOT,"Raise") { *want = Want.Raise }
+    else if is(m,PLAYER,"Play") { *want = Want.Play }
+    else if is(m,PLAYER,"Pause") { *want = Want.Pause }
+    else if is(m,PLAYER,"PlayPause") { *want = Want.Play; if s != null && s.playing { *want = Want.Pause } }
+    else if is(m,PLAYER,"Next") { *want = Want.Next }
+    else if is(m,PLAYER,"Previous") { *want = Want.Previous }
+    else if is(m,PLAYER,"Stop") { *want = Want.Stop }
+    // They have no effect when CanQuit and CanSeek are false.
+    else if !is(m,ROOT,"Quit") && !is(m,PLAYER,"Seek") && !is(m,PLAYER,"SetPosition") { return false }
+    if bus.sd_bus_message_new_method_return(m,&back) >= 0 { bus.send(b,back) }
+    if s == null { *want = Want.None }
+    return true
+}
+fn play_of(w: Want) -> desktop.Play {
+    match w {
+        Want.Pause => { return desktop.Play.Pause }
+        Want.Next => { return desktop.Play.Next }
+        Want.Previous => { return desktop.Play.Previous }
+        Want.Stop => { return desktop.Play.Stop }
+        _ => { return desktop.Play.Play }
+    }
+}
+fn empty(p: *Player) { for &s in p.all { if s.used { cover.drop(&s.cover) } }; *p = Player { order:0 } }

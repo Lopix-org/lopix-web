@@ -27,7 +27,7 @@ ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind 
 	--ro-bind $(abspath $(BUILD)) /suite
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-crash window-ask window-extensions window-look look-pages window-pages site-window
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-crash window-ask window-sound window-extensions window-look look-pages window-pages site-window
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
@@ -184,6 +184,10 @@ window-crash: $(BUILD)/tests/window/crash $(BUILD)/lopix-web
 window-ask: $(BUILD)/tests/window/ask $(BUILD)/lopix-web
 	mkdir -p build/ask
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/ask) /output /usr/bin/timeout -k 3 60 /suite/tests/window/ask
+# A page that plays, and what the desktop hears of it on a private bus. Pictures are in build/sound.
+window-sound: $(BUILD)/tests/window/sound $(BUILD)/lopix-web
+	mkdir -p build/sound
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/sound) /output /usr/bin/timeout -k 3 60 /suite/tests/window/sound
 # Only our own pages and a website that wants to open them: make window-pages
 window-pages: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 	mkdir -p build/window

@@ -46,6 +46,7 @@ import window.icons as pictures
 import window.join as join
 import window.keep as keep
 import window.menus as menus
+import window.outside as outside
 import window.own as own
 import window.own_pages as own_pages
 import window.page as page
@@ -69,7 +70,7 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Mark, Find, Fin
     AskPanel, AskNo, AskYes, AskAlways, AskQuiet, AskName, AskSecret, AskHex, AskColour, AskText, AskScroll, AskSpot, AskList, AskFile, AskTurn, AskClose,
     Site, SitePanel, SiteCamera, SitePlace, SiteMicrophone, SiteNotices, SiteChoice,
     LoadsPanel, LoadsFolder, Load, LoadShow, LoadStop, LoadGo, LoadForget,
-    FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Engine }
+    FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Outside, Engine }
 const COMMANDS = 1000
 const WIDTH = 1280
 const HEIGHT = 800
@@ -236,7 +237,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         kit.ActionKind.Open => { top.open_word(f,a.text) }
         kit.ActionKind.Paste => { if a.id == Id.Clipboard { pasted(b,a.text) }; if a.id == Id.AskSecret { secret.pasted(w,a.id,a.text) } }
         kit.ActionKind.File => { if a.id == Id.AskFile { asks.file_chosen(b,a) } }
-        kit.ActionKind.Ready => { if a.id >= Id.Engine { browser.pump(b); return } }
+        kit.ActionKind.Ready => { if a.id == Id.Outside { outside.round(b) }; if a.id >= Id.Engine { browser.pump(b); return } }
         kit.ActionKind.Timer => { timer(f,a.id); return }
         kit.ActionKind.Message => { if a.id == Id.Found { found(b) }; return }
         kit.ActionKind.Undo => { own_commands.undo(f) }
@@ -276,6 +277,7 @@ fn timer(f: *browser.Frame, id: i64) {
         Id.Begin => { browser.start(b) }
         Id.Pump => { browser.pump(b) }
         Id.Due,Id.Hold => { browser.settle(b) }
+        Id.Outside => { outside.round(b); browser.settle(b) }
         Id.Save => { keep.save(b) }
         Id.AskTurn => { asks.turned_away(f); browser.settle(b) }
         Id.AskClose => { asks.close_late(b); browser.settle(b) }

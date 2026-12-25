@@ -1,0 +1,200 @@
+// What the desktop hears, on a private bus: titles of websites, two engines, private windows,
+// buttons, downloads, and a bus that is missing, starts again or never answers.
+import std.env
+import std.fs
+import std.io
+import std.mem
+import std.os
+import std.process
+import std.testing
+import engine.desktop as desktop
+import engine.events as ev
+import lopix.extras as extras
+import lopix.listen as listen
+import sandbox
+
+const PLAYER = "org.mpris.MediaPlayer2.Player"
+const PROPERTIES = "org.freedesktop.DBus.Properties"
+var x: extras.Extras
+var l: listen.Listener
+var pressed: desktop.Play
+var pressed_in: u64
+var presses: i64
+var raised: u64
+// The longest that one turn took, in nanoseconds.
+var longest: i64
+var dots: [262144]u32
+
+fn on_act(to: *void, seat: u64, what: desktop.Play) { pressed = what; pressed_in = seat; presses += 1 }
+fn on_raise(to: *void, seat: u64) { raised = seat }
+fn now() -> i64 { return os_clock_ns()/1000000 }
+fn turn(at: i64) -> i64 {
+    let from = os_clock_ns()
+    let wait = extras.turn(&x,at)
+    let took = os_clock_ns()-from
+    if took > longest { longest = took }
+    listen.read(&l)
+    return wait
+}
+fn until(what: *const u8) -> bool {
+    for i in 0..400 { let _ = turn(now()); if listen.has(&l,what) { return true }; os_sleep_ms(5) }
+    io_print("  not heard: "); io_println(what); listen.show(&l)
+    return false
+}
+fn ask(interface: *const u8, member: *const u8, one: *const u8, two: *const u8) -> bool { listen.clear(&l); listen.call(&l,interface,member,one,two); return until("answer: ") }
+fn song(title: *const u8, artist: *const u8, playing: bool) -> ev.Playing {
+    return ev.Playing { any:true,title:title[..str_len(title)],artist:artist[..str_len(artist)],playing:playing,play:true,pause:true,next:true }
+}
+fn tell(seat: u64, p: *const ev.Playing) { listen.clear(&l); extras.playing(&x,seat,p) }
+
+fn titles() {
+    var p = song("Ridge\nwalk","Anna",true)
+    tell(1,&p)
+    test_expect(until("NameOwnerChanged"),"the name of a player")
+    test_expect(ask(PROPERTIES,"GetAll",PLAYER,null) && listen.has(&l,"PlaybackStatus Playing") && listen.has(&l,"xesam:title Ridge walk xesam:artist Anna"),"title, artist and that it plays")
+    test_expect(listen.has(&l,"CanGoNext 1 CanGoPrevious 0") && !listen.has(&l,"artUrl"),"what it can do, and no picture")
+    test_expect(ask(PROPERTIES,"GetAll","org.mpris.MediaPlayer2",null) && listen.has(&l,"CanRaise 1") && listen.has(&l,"Identity Lopix Web DesktopEntry org.lopix.Web"),"whose it is")
+    test_expect(ask(PROPERTIES,"Get",PLAYER,"Rate") && listen.has(&l,"100%"),"one property")
+    test_expect(ask(PROPERTIES,"Get",PLAYER,"Nothing") && listen.has(&l,"UnknownProperty"),"one that is not there")
+    test_expect(ask(PLAYER,"Dance",null,null) && listen.has(&l,"Unknown"),"a call that is not there")
+    p.playing = false
+    tell(1,&p)
+    test_expect(until("PlaybackStatus Paused"),"a pause is told")
+    // A long title ends at a whole letter, and what is no text is left out.
+    var long: [3000]u8
+    for i in 0..1500 { long[i*2] = 0xc3; long[i*2+1] = 0xa4 }
+    p.title = long[..]
+    tell(1,&p)
+    test_expect(until("ää xesam:artist") && l.len < 900,"a long title is cut")
+    long[3] = 0xff
+    p.title = long[..200]
+    tell(1,&p)
+    test_expect(until("xesam:title  xesam:artist"),"no text, no title")
+}
+fn buttons() {
+    let p = song("Song","",true)
+    tell(1,&p)
+    test_expect(until("Playing"),"it plays")
+    for name in ["PlayPause","Next","Previous","Pause","Play","Stop"] { presses = 0; test_expect(ask(PLAYER,name,null,null) && presses == 1 && pressed_in == 1,name) }
+    test_expect(pressed == desktop.Play.Stop,"the last one")
+    presses = 0
+    test_expect(ask(PLAYER,"PlayPause",null,null) && pressed == desktop.Play.Pause,"the other of play and pause")
+    test_expect(ask("org.mpris.MediaPlayer2","Raise",null,null) && raised == 1,"the way to the page")
+    test_expect(ask("org.mpris.MediaPlayer2","Quit",null,null) && !listen.has(&l,"rror"),"nobody ends the browser from there")
+}
+fn several() {
+    var a = song("First","",true)
+    var b = song("Second","",true)
+    tell(1,&a)
+    tell(2,&b)
+    test_expect(until("xesam:title Second"),"the one that began last")
+    // Another state of the first is no new beginning, a new start is one.
+    a.next = false
+    tell(1,&a)
+    test_expect(until("xesam:title Second"),"stays")
+    a.playing = false; tell(1,&a); a.playing = true; tell(1,&a)
+    test_expect(until("xesam:title First"),"until another begins")
+    // The private one begins last. Nothing of it goes out, and its keys go to nobody.
+    var secret = ev.Playing { any:true,private:true,title:"Secret"[..],playing:true,play:true }
+    tell(1,&secret)
+    test_expect(until("xesam:title Second") && !listen.has(&l,"Secret") && !listen.has(&l,"Ladybird"),"a private window is not there")
+    tell(2,&secret)
+    test_expect(until("NameOwnerChanged") && !listen.has(&l,"Secret"),"and alone there is no player at all")
+    test_expect(ask(PLAYER,"Play",null,null) && listen.has(&l,"rror"),"nobody answers")
+    tell(2,&b)
+    test_expect(until("NameOwnerChanged"),"the next song brings it back")
+    extras.gone(&x,2)
+    listen.clear(&l)
+    test_expect(until("NameOwnerChanged"),"an engine that ended plays nothing")
+}
+fn covers() {
+    var p = song("Song","",true)
+    for &d in dots { *d = 0xff3366cc }
+    p.picture = ev.Image { width:4,height:4,pixels:&dots[0] }
+    tell(1,&p)
+    test_expect(until("artUrl file:///tmp/run/lopix-web-cover-a1.png"),"a picture as a file")
+    let args = ["/usr/bin/magick","/tmp/run/lopix-web-cover-a1.png","-format","%[fx:w==4&&h==4&&int(p{2,3}.g*255+.5)==0x66]","info:/tmp/run/said"]
+    let c = proc_spawn(args[..],null)
+    var one: [2]u8
+    if c != null { let _ = proc_wait(c,null) }
+    let f = os_open("/tmp/run/said",0,0)
+    test_expect(f >= 0 && os_read(f,&one[0],1) == 1 && one[0] == '1',"that others can read")
+    if f >= 0 { os_close(f) }
+    dots[0] = 0xffffffff
+    tell(1,&p)
+    test_expect(until("artUrl file:///tmp/run/lopix-web-cover-a0.png") && !fs_exists("/tmp/run/lopix-web-cover-a1.png"),"the next one has another name")
+    // The largest that the engine gives.
+    p.picture = ev.Image { width:512,height:512,pixels:&dots[0] }
+    let from = os_clock_ns()
+    tell(1,&p)
+    let took = os_clock_ns()-from
+    io_print("  picture of 512 dots, microseconds: "); io_print_i64(took/1000); io_println("")
+    if took > longest { longest = took }
+    test_expect(until("artUrl file:///tmp/run/lopix-web-cover-a1.png"),"a large one")
+    p.picture = ev.Image { width:0 }
+    tell(1,&p)
+    test_expect(until("Playing") && !listen.has(&l,"artUrl") && !fs_exists("/tmp/run/lopix-web-cover-a1.png"),"and goes with the song")
+}
+fn downloads() {
+    listen.clear(&l)
+    extras.progress(&x,40)
+    test_expect(until("Update: application://org.lopix.Web.desktop progress 40% progress-visible 1"),"how far downloads are")
+    let before = l.signals
+    for i in 0..20 { let _ = turn(now()) }
+    test_expect(l.signals == before,"only when it changed")
+    extras.progress(&x,-1)
+    test_expect(until("progress-visible 0"),"and that none runs")
+}
+// Missing, started again, and one that takes the connection and never answers.
+fn faults(first: *Process) {
+    extras.progress(&x,70)
+    let p = song("Still here","",true)
+    extras.playing(&x,1,&p)
+    test_expect(until("70%"),"before the bus ends")
+    proc_kill(first); proc_close(first)
+    listen.close(&l)
+    for i in 0..100 { if turn(now()) > 100 { break }; os_sleep_ms(5) }
+    test_expect(x.bus.bus == null && turn(now()) > 0,"without a bus it waits")
+    let _ = fs_unlink("/tmp/run/bus")
+    let second = listen.start_bus()
+    test_expect(second != null && listen.open(&l),"the bus is back")
+    test_expect(until("Still here") && until("progress 70%"),"and hears everything again")
+    if second != null { proc_kill(second); proc_close(second) }
+    listen.close(&l)
+    for i in 0..100 { if x.bus.bus == null { break }; let _ = turn(now()); os_sleep_ms(5) }
+    // A socket that nobody reads.
+    let _ = fs_unlink("/tmp/run/bus")
+    let s = @syscall(41,1,0x80001,0)
+    var address: [110]u8
+    address[0] = 1
+    let path = "/tmp/run/bus"
+    mem_copy_bytes(&address[2],path,str_len(path))
+    test_expect(@syscall(49,s,&address[0],110) == 0 && @syscall(50,s,8) == 0,"a silent bus")
+    var at = now()+100000
+    let _ = turn(at)
+    test_expect(x.bus.bus != null && turn(at) > 0,"it is called")
+    for i in 0..100 { at += 100; let _ = turn(at); if x.bus.bus == null { break } }
+    test_expect(x.bus.bus == null && turn(at) >= 1000,"and given up, until later")
+    extras.gone(&x,1); extras.progress(&x,-1)
+    test_expect(turn(at+100000) == -1 && x.bus.bus == null,"with nothing to say nobody is called")
+    os_close(s)
+}
+fn main() -> i64 {
+    sandbox.only()
+    let _ = env_set("DBUS_SESSION_BUS_ADDRESS",listen.ADDRESS)
+    extras.begin(&x,null,on_act,on_raise)
+    test_expect(turn(now()) == -1 && x.bus.bus == null,"a quiet browser does not call the bus")
+    let daemon = listen.start_bus()
+    if daemon == null || !listen.open(&l) { io_eprintln("no bus"); return 1 }
+    titles()
+    buttons()
+    several()
+    covers()
+    downloads()
+    faults(daemon)
+    extras.end(&x)
+    listen.close(&l)
+    // The machine may be busy.
+    test_expect(longest < 50000000,"no turn holds the window")
+    return test_finish()
+}

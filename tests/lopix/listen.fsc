@@ -1,0 +1,98 @@
+// A desktop that listens: everything on the bus as one line of text, and calls to the player.
+import std.env
+import std.fs
+import std.io
+import std.mem
+import std.os
+import std.process
+import lopix.bus as bus
+
+extern "libsystemd.so.0" fn sd_bus_add_match(bus: *void, slot: **void, rule: *const u8, heard: bus.Handler, data: *void) -> i32
+extern "libsystemd.so.0" fn sd_bus_message_new_method_call(bus: *void, m: **void, to: *const u8, path: *const u8, interface: *const u8, member: *const u8) -> i32
+extern "libsystemd.so.0" fn sd_bus_call_async(bus: *void, slot: **void, m: *void, done: bus.Handler, data: *void, us: u64) -> i32
+extern "libsystemd.so.0" fn sd_bus_message_peek_type(m: *void, code: *u8, contents: **u8) -> i32
+extern "libsystemd.so.0" fn sd_bus_message_enter_container(m: *void, code: u8, contents: *const u8) -> i32
+extern "libsystemd.so.0" fn sd_bus_message_exit_container(m: *void) -> i32
+extern "libsystemd.so.0" fn sd_bus_message_get_member(m: *void) -> *const u8
+
+const NAME = "org.mpris.MediaPlayer2.lopixweb"
+const PATH = "/org/mpris/MediaPlayer2"
+const MOST = 65536
+const ADDRESS = "unix:path=/tmp/run/bus"
+struct Listener { bus: *void, text: [MOST]u8, len: i64, signals: i64, answers: i64 }
+
+fn start_bus() -> *Process {
+    // Without the services of the computer, which a bus would start when somebody asks for them.
+    let rules = "<busconfig><type>session</type><listen>unix:path=/tmp/run/bus</listen><policy context='default'><allow send_destination='*'/><allow receive_sender='*'/><allow own='*'/></policy></busconfig>"
+    let f = os_open("/tmp/run/bus.conf",OS_O_WRONLY_CREAT_TRUNC,0x180)
+    if f < 0 || io_write_all(f,rules,str_len(rules)) != 0 { return null }
+    os_close(f)
+    let args = ["/usr/bin/dbus-daemon","--config-file=/tmp/run/bus.conf","--nofork","--nopidfile","--nosyslog"]
+    return proc_spawn(args[..],null)
+}
+fn put(l: *Listener, s: *const u8) { let n = str_len(s); if l.len+n < MOST-1 { mem_copy_bytes(&l.text[l.len],s,n); l.len += n; l.text[l.len] = 0 } }
+fn whole(l: *Listener, v: i64) { var d: [24]u8; var n = 23; var x = v; loop { n -= 1; d[n] = (48+x%10) as u8; x = x/10; if x == 0 { break } }; put(l,&d[n]) }
+fn all_of(l: *Listener, m: *void) {
+    var code: u8
+    var inside: *u8
+    while sd_bus_message_peek_type(m,&code,&inside) > 0 {
+        if code == 'a' || code == 'v' || code == 'e' || code == 'r' {
+            // The text belongs to the message and may go when it is read on.
+            var kind: [256]u8
+            mem_copy_bytes(&kind[0],inside,str_len(inside)+1)
+            if sd_bus_message_enter_container(m,code,&kind[0]) <= 0 { return }
+            all_of(l,m)
+            if sd_bus_message_exit_container(m) < 0 { return }
+            continue
+        }
+        var v: [2]u64
+        if bus.sd_bus_message_read_basic(m,code,(&v[0]) as *void) <= 0 { return }
+        if code == 's' || code == 'o' { put(l,v[0] as *const u8) }
+        else if code == 'd' { let d = ((&v[0]) as *f64)[0]; whole(l,(d*100.0+0.5) as i64); put(l,"%") }
+        else { whole(l,v[0] as i64) }
+        put(l," ")
+    }
+}
+fn heard(m: *void, data: *void, err: *void) -> i32 {
+    let l = data as *Listener
+    l.signals += 1
+    put(l,sd_bus_message_get_member(m)); put(l,": "); all_of(l,m); put(l,"\n")
+    return 0
+}
+fn answered(m: *void, data: *void, err: *void) -> i32 {
+    let l = data as *Listener
+    l.answers += 1
+    let e = bus.sd_bus_message_get_error(m)
+    put(l,"answer: ")
+    if e != null { put(l,e.name) } else { all_of(l,m) }
+    put(l,"\n")
+    return 1
+}
+fn clear(l: *Listener) { l.len = 0; l.text[0] = 0; l.signals = 0; l.answers = 0 }
+fn has(l: *const Listener, what: *const u8) -> bool {
+    let n = str_len(what)
+    for i in 0..l.len-n+1 { if mem_cmp_bytes(&l.text[i],what,n) == 0 { return true } }
+    return false
+}
+fn open(l: *Listener) -> bool {
+    for i in 0..300 {
+        if l.bus == null && bus.sd_bus_open_user(&l.bus) < 0 { l.bus = null; os_sleep_ms(10); continue }
+        for rule in ["type='signal',interface='org.freedesktop.DBus.Properties'","type='signal',interface='com.canonical.Unity.LauncherEntry'",
+            "type='signal',member='NameOwnerChanged',arg0='org.mpris.MediaPlayer2.lopixweb'"] {
+            if sd_bus_add_match(l.bus,null,rule,heard,l as *void) < 0 { return false }
+        }
+        return true
+    }
+    return false
+}
+fn close(l: *Listener) { if l.bus != null { bus.sd_bus_close_unref(l.bus) }; *l = Listener { len:0 } }
+fn call(l: *Listener, interface: *const u8, member: *const u8, one: *const u8, two: *const u8) {
+    var m: *void
+    if sd_bus_message_new_method_call(l.bus,&m,NAME,PATH,interface,member) < 0 { return }
+    if one != null { bus.word(m,one) }
+    if two != null { bus.word(m,two) }
+    let _ = sd_bus_call_async(l.bus,null,m,answered,l as *void,3000000)
+    bus.sd_bus_message_unref(m)
+}
+fn read(l: *Listener) { for i in 0..64 { if l.bus == null || bus.sd_bus_process(l.bus,null) <= 0 { return } } }
+fn show(l: *const Listener) { io_println(&l.text[0]) }
