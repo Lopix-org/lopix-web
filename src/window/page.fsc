@@ -1,0 +1,210 @@
+// The place of the page: pictures from the engine to the surface of the kit, and pointer, keys
+// and text the other way. Every loaded page has a surface of its own, the shown one is placed.
+import std.math
+import std.mem
+import core.model as model
+import core.pages as pages
+import engine.engine as engine
+import engine.events as ev
+import engine.input as input
+import engine.pictures as pictures
+import engine.view as view
+import lopix.app.kit as kit
+import lopix.app.reel
+import lopix.app.stage as stages
+import lopix.draw.canvas
+import lopix.ui.layout
+import window.browser as browser
+import window.commands as commands
+import window.frame as frame
+import window.join as join
+
+// How long the page before stays while the new one has no picture yet. This avoids a flash.
+const HOLD_MS = 300
+const ESCAPE = 0xff1bu32
+
+// ---- Size ----
+
+fn wide(f: *const browser.Frame) -> i32 { if f == null || f.page_box.w < 1 { return 1000 }; return min_i64(pictures.SIDE,f.page_box.w) as i32 }
+fn high(f: *const browser.Frame) -> i32 { if f == null || f.page_box.h < 1 { return 700 }; return min_i64(pictures.SIDE,f.page_box.h) as i32 }
+fn scale(f: *const browser.Frame) -> f64 { if f == null || f.percent == 0 { return 1.0 }; return f.percent as f64/100.0 }
+
+// ---- The surface of a page ----
+
+// A surface belongs to one window. In another one it is made again with the same pictures.
+fn bind(p: *browser.Page, f: *browser.Frame) {
+    if p.frame == f || f.w == null { return }
+    var files: [BUFFER_LIMIT]i64
+    var old: Reel
+    if p.frame != null {
+        old = p.stage.reel
+        for i, s in old.slots { files[i] = -1; if s.used && !s.gone && s.file > 0 { files[i] = @syscall(32,s.file-1) } }
+        unbind(p)
+    }
+    // Dark until the page says its colour, so that a dark window does not flash.
+    var ground = f.w.theme.deep
+    if p.about.background != 0 { ground = p.about.background&0xffffff }
+    let spec = stages.StageSpec { name:"Page",background:ground,hear:hear,first:first,data:p as *void }
+    if kit.open_stage(f.w,&p.stage,&spec) { p.frame = f }
+    for i, s in old.slots {
+        if !s.used || s.gone { continue }
+        if files[i] >= 0 {
+            let b = stages.StageBuffer { number:s.number,file:files[i],offset:s.offset,width:s.width,height:s.height,stride:s.stride }
+            if p.frame != null { let _ = kit.stage_buffer(&p.stage,&b) }
+            @syscall(3,files[i])
+        }
+        if old.front == i+1 && p.frame != null && kit.stage_present(&p.stage,s.number,old.width,old.height,(null as *const Box)[0..0]) { continue }
+        if s.held { give_back(p,s.number as u64) }
+    }
+}
+fn unbind(p: *browser.Page) {
+    if p.frame == null { return }
+    if p.frame.placed == p { p.frame.placed = null }
+    kit.close_stage(&p.stage)
+    p.frame = null
+}
+// The window of this frame closes.
+fn leave(f: *browser.Frame) {
+    var p = f.of.pages
+    while p != null { if p.frame == f { p.stage = stages.Stage {}; p.frame = null }; p = p.next }
+    f.placed = null
+}
+fn give_back(p: *browser.Page, number: u64) { if join.runs(p.seat) { pictures.free(p.seat.e,p.view,number) } }
+
+// Which page stands in the window: the chosen one as soon as it has a picture.
+fn follow(f: *browser.Frame) {
+    if f.w == null { return }
+    let now = browser.page_of(f)
+    if now == f.placed { return }
+    let time = kit.now()
+    if now != null && !now.painted && !now.blank && f.placed != null && !f.placed.blank {
+        if f.wait_until == 0 { f.wait_until = time+HOLD_MS; let _ = kit.after(f.w,frame.Id.Hold as i64,HOLD_MS) }
+        if time < f.wait_until { return }
+    }
+    f.wait_until = 0
+    f.placed = now
+    if f.finding { commands.end_find(f) }
+    if now != null && now.blank { frame.to_address(f) } else if !f.editing { frame.to_page(f) }
+}
+
+// ---- Pictures ----
+
+fn on_buffer(to: *void, number: u64, b: *const ev.Buffer) {
+    let p = join.of_view(to as *browser.Seat,number)
+    if p == null || p.frame == null || b.card { return }
+    let s = stages.StageBuffer { number:b.number as i64,file:b.file,width:b.width as i64,height:b.height as i64,stride:b.stride as i64 }
+    let _ = kit.stage_buffer(&p.stage,&s)
+}
+fn on_buffer_gone(to: *void, number: u64, buffer: u64) {
+    let p = join.of_view(to as *browser.Seat,number)
+    if p != null && p.frame != null { let _ = kit.stage_drop_buffer(&p.stage,buffer as i64) }
+}
+fn on_picture(to: *void, number: u64, i: *const ev.Picture) {
+    let p = join.of_view(to as *browser.Seat,number)
+    if p == null { return }
+    let d = i.damage
+    let damage = [Box { x:d.x as i64,y:d.y as i64,w:d.width as i64,h:d.height as i64 }]
+    var list = damage[..]
+    if d.width < 1 || d.height < 1 || !p.painted { list = damage[..0] }
+    // A picture that cannot be shown goes back at once, or the engine waits for ever.
+    if p.frame == null || !kit.stage_present(&p.stage,i.number as i64,i.width as i64,i.height as i64,list) { give_back(p,i.number); return }
+    if !p.painted { p.painted = true; follow(p.frame); kit.refresh(p.frame.w) }
+}
+fn heard(p: *browser.Page, what: ev.Change) {
+    let f = p.frame
+    if f == null || f.w == null { return }
+    match what {
+        ev.Change.Background => { if (p.about.background>>24) == 255 { kit.stage_background(&p.stage,p.about.background&0xffffff) } }
+        ev.Change.Pointer => { kit.stage_pointer(&p.stage,pointer_name(p.about.pointer)) }
+        ev.Change.Typing => {
+            let c = p.about.caret
+            var box: Box
+            if p.about.typing { box = Box { x:c.x as i64,y:c.y as i64,w:c.width as i64,h:max_i64(1,c.height as i64) } }
+            kit.stage_caret(&p.stage,box)
+        }
+        ev.Change.FullScreen => {
+            let on = p.about.full && browser.page_of(f) == p && kit.full_screen(f.w,true)
+            if !p.about.full { let _ = kit.full_screen(f.w,false) }
+            view.full(p.seat.e,p.view,on)
+            kit.refresh(f.w)
+        }
+        _ => {}
+    }
+}
+fn pointer_name(p: ev.Pointer) -> *const u8 {
+    let names = ["default","none","crosshair","text","ew-resize","ns-resize","nwse-resize","nesw-resize","col-resize","row-resize",
+        "pointer","help","grab","grabbing","copy","alias","move","wait","progress","not-allowed","zoom-in","zoom-out"]
+    return names[p as i64]
+}
+
+// ---- What a person does ----
+
+fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
+    let p = e.data as *browser.Page
+    let f = p.frame
+    if f == null { return false }
+    let b = f.of
+    if e.kind == stages.StageKind.Released { give_back(p,e.number as u64); browser.wake(b); return true }
+    if e.kind == stages.StageKind.Size {
+        f.page_box = Box { w:e.width,h:e.height }
+        f.percent = e.percent
+    }
+    if !join.runs(p.seat) { return false }
+    let g = p.seat.e
+    match e.kind {
+        stages.StageKind.Size => { view.resize(g,p.view,wide(f),high(f),scale(f)) }
+        stages.StageKind.Move => { mouse(p,w,e,ev.Press.Move) }
+        stages.StageKind.Down => {
+            // Back and forward on the mouse.
+            if e.button == 8 { join.act(p,view.Act.Back); return true }
+            if e.button == 9 { join.act(p,view.Act.Forward); return true }
+            mouse(p,w,e,ev.Press.Down)
+        }
+        stages.StageKind.Up => { if e.button < 8 { mouse(p,w,e,ev.Press.Up) } }
+        stages.StageKind.Leave => { mouse(p,w,e,ev.Press.Leave) }
+        stages.StageKind.Wheel => {
+            if (e.mods&input.CONTROL) != 0 && e.wheel_y != 0 {
+                if e.wheel_y < 0 { join.act(p,view.Act.ZoomIn) } else { join.act(p,view.Act.ZoomOut) }
+                return true
+            }
+            let m = ev.Wheel { x:e.x as i32,y:e.y as i32,screen_x:w.drag.rx as i32,screen_y:w.drag.ry as i32,right:e.wheel_x as f64,down:e.wheel_y as f64,state:e.state }
+            input.wheel(g,p.view,&m)
+        }
+        stages.StageKind.KeyDown,stages.StageKind.KeyUp => {
+            // A page that ended says nothing back, so its keys belong to the window.
+            if p.about.crashed { return false }
+            let k = ev.Key { up:e.kind == stages.StageKind.KeyUp,repeat:e.repeat,keysym:e.sym,plain:frame.plain(e.sym),code:e.code as i64,state:e.state,text:e.text }
+            input.key(g,p.view,&k)
+        }
+        stages.StageKind.Compose => { input.compose(g,p.view,e.text) }
+        stages.StageKind.Commit => { input.commit(g,p.view,e.text) }
+        stages.StageKind.FocusIn => { f.editing = false; view.focus(g,p.view,true); b.report = true; kit.refresh(w) }
+        stages.StageKind.FocusOut => { view.focus(g,p.view,false); b.report = true }
+        _ => {}
+    }
+    browser.wake(b)
+    return true
+}
+fn mouse(p: *browser.Page, w: *kit.Window, e: *const stages.StageEvent, press: ev.Press) {
+    let m = ev.Mouse { press:press,x:e.x as i32,y:e.y as i32,screen_x:w.drag.rx as i32,screen_y:w.drag.ry as i32,button:e.button as i32,clicks:max_i64(1,e.count) as i32,state:e.state }
+    input.mouse(p.seat.e,p.view,&m)
+}
+// Before the page: what no website may take away.
+fn first(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
+    let p = e.data as *browser.Page
+    let f = p.frame
+    if f == null { return false }
+    if e.sym == ESCAPE && e.mods == 0 && kit.is_full_screen(w) {
+        let _ = kit.full_screen(w,false)
+        if join.runs(p.seat) { view.full(p.seat.e,p.view,false) }
+        kit.refresh(w)
+        browser.wake(f.of)
+        return true
+    }
+    return commands.reserved(f,e.sym,e.mods)
+}
+fn on_unused_key(to: *void, number: u64, k: *const ev.Key) {
+    let p = join.of_view(to as *browser.Seat,number)
+    if p == null || p.frame == null || p.frame.w == null || browser.page_of(p.frame) != p { return }
+    if !k.up { let _ = kit.unused_key(p.frame.w,k.keysym,k.state&(input.SHIFT|input.CONTROL|input.ALT)) }
+}

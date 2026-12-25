@@ -1,0 +1,211 @@
+// All menus: the program, a tab, a folder, a space, and the page. They are made of the
+// commands of core, so name, shortcut and what is possible are the same everywhere.
+import std.math
+import std.mem
+import core.commands as commands
+import core.edit as edit
+import core.model as model
+import core.text as words
+import data.room as room
+import data.bookmarks as bookmarks
+import engine.events as ev
+import engine.menu as page_menu
+import engine.view as view
+import lopix.app.kit as kit
+import lopix.draw.icons as icons
+import lopix.ui.menu as items
+import lopix.ui.state
+import window.browser as browser
+import window.commands as own
+import window.frame as frame
+import window.join as join
+
+const MOST = 40
+// Row 1 of a command is about the shown tab, row 2 about what the menu was opened on.
+const SHOWN = 1
+const ABOUT = 2
+
+struct List { items: [MOST]items.MenuItem, count: i64 }
+fn add(l: *List, i: items.MenuItem) { if l.count < MOST { l.items[l.count] = i; l.count += 1 } }
+fn line(l: *List) { add(l,items.MenuItem { role:items.MenuRole.Separator }) }
+fn command(f: *browser.Frame, l: *List, act: commands.Do, name: *const u8, icon: icons.Icon, about: bool) {
+    let c = commands.command(act)
+    var row = SHOWN
+    var target: u64
+    if about { row = ABOUT; target = f.about }
+    var i = items.MenuItem { target:kit.key(frame.id_of(act),row),name:name,shortcut:c.keys,icon:icon as i64 }
+    if name == null { i.name = c.title }
+    if own.missing(act) { i.reason = "This comes later" }
+    else if !own.possible(f,act,target) { i.reason = "Not possible now" }
+    add(l,i)
+}
+
+fn program(f: *browser.Frame) {
+    var l: List
+    command(f,&l,commands.Do.NewWindow,null,icons.Icon.Windows,false)
+    command(f,&l,commands.Do.NewPrivate,null,icons.Icon.EyeOff,false)
+    command(f,&l,commands.Do.Reopen,null,icons.Icon.Undo,false)
+    line(&l)
+    command(f,&l,commands.Do.History,null,icons.Icon.Clock,false)
+    command(f,&l,commands.Do.Bookmarks,null,icons.Icon.Star,false)
+    command(f,&l,commands.Do.Downloads,null,icons.Icon.Download,false)
+    command(f,&l,commands.Do.Extensions,null,icons.Icon.Layers,false)
+    line(&l)
+    command(f,&l,commands.Do.Find,"Find in page…",icons.Icon.Search,false)
+    add(&l,items.MenuItem { target:kit.key(frame.Id.ZoomMenu as i64,1),role:items.MenuRole.Submenu,name:"Zoom",icon:icons.Icon.Maximize as i64 })
+    command(f,&l,commands.Do.Print,"Print…",icons.Icon.Printer,false)
+    line(&l)
+    command(f,&l,commands.Do.Settings,null,icons.Icon.Settings,false)
+    command(f,&l,commands.Do.About,null,icons.Icon.Info,false)
+    kit.menu(f.w,frame.Id.More as i64,l.items[..l.count])
+}
+fn zoom(f: *browser.Frame) {
+    var l: List
+    command(f,&l,commands.Do.ZoomIn,null,icons.Icon.Plus,false)
+    command(f,&l,commands.Do.ZoomOut,null,icons.Icon.Minus,false)
+    command(f,&l,commands.Do.ZoomNormal,null,icons.Icon.Reset,false)
+    kit.submenu(f.w,frame.Id.ZoomMenu as i64,1,l.items[..l.count])
+}
+fn tab(f: *browser.Frame, id: u64) {
+    let t = model.tab(&f.of.m,id)
+    if t == null { return }
+    f.about = id
+    var l: List
+    if model.pinned(t) { command(f,&l,commands.Do.Unpin,null,icons.Icon.Pin,true) } else { command(f,&l,commands.Do.Pin,null,icons.Icon.Pin,true) }
+    var star = "Add a bookmark"
+    if t.face.address.len > 0 && bookmarks.has(&f.of.bookmarks,words.read(&t.face.address)) != null { star = "Remove the bookmark" }
+    command(f,&l,commands.Do.Bookmark,star,icons.Icon.Star,true)
+    if !browser.private(f) {
+        add(&l,items.MenuItem { target:kit.key(frame.Id.SpaceMenu as i64,1),role:items.MenuRole.Submenu,name:"Move to space",icon:icons.Icon.Layers as i64 })
+        command(f,&l,commands.Do.ToNewWindow,null,icons.Icon.Windows,true)
+    }
+    line(&l)
+    command(f,&l,commands.Do.CopyAddress,null,icons.Icon.Copy,true)
+    command(f,&l,commands.Do.Duplicate,null,icons.Icon.Plus,true)
+    if t.muted { command(f,&l,commands.Do.Mute,"Unmute",icons.Icon.VolumeMuted,true) } else { command(f,&l,commands.Do.Mute,"Mute",icons.Icon.Volume,true) }
+    command(f,&l,commands.Do.NewFolder,"New folder with this tab…",icons.Icon.Files,true)
+    line(&l)
+    if model.pinned(t) { command(f,&l,commands.Do.RemoveTab,null,icons.Icon.Trash,true) } else { command(f,&l,commands.Do.CloseBelow,null,icons.Icon.Close,true) }
+    command(f,&l,commands.Do.CloseTab,null,icons.Icon.Close,true)
+    kit.menu(f.w,0,l.items[..l.count])
+}
+// The spaces that a tab can go to.
+fn spaces(f: *browser.Frame) {
+    var l: List
+    var n = f.of.m.spaces.first
+    while n != null && l.count < MOST-3 {
+        let s = n as *model.Space
+        if s.node.id != model.space_id(model.find(&f.of.m,f.about)) {
+            add(&l,items.MenuItem { target:kit.key(frame.Id.ToSpace as i64,s.node.id as i64),name:kit.text(f.w,words.read(&s.name)),icon:s.icon })
+        }
+        n = n.next
+    }
+    if l.count > 0 { line(&l) }
+    command(f,&l,commands.Do.NewSpace,"New space…",icons.Icon.Plus,true)
+    kit.submenu(f.w,frame.Id.SpaceMenu as i64,1,l.items[..l.count])
+}
+fn to_space(f: *browser.Frame, space: u64) {
+    browser.begin(f.of)
+    let _ = edit.move(&f.of.m,f.about,edit.Place { into:space,before:edit.FIRST })
+    browser.settle(f.of)
+}
+fn folder(f: *browser.Frame, id: u64) {
+    f.about = id
+    var l: List
+    command(f,&l,commands.Do.RenameFolder,"Rename…",icons.Icon.Edit,true)
+    line(&l)
+    command(f,&l,commands.Do.FolderDissolve,null,icons.Icon.OpenFolder,true)
+    command(f,&l,commands.Do.FolderRemove,null,icons.Icon.Trash,true)
+    kit.menu(f.w,0,l.items[..l.count])
+}
+fn space(f: *browser.Frame) {
+    let s = browser.space_of(f)
+    if s == null { return }
+    f.about = s.node.id
+    var l: List
+    if !s.private {
+        command(f,&l,commands.Do.RenameSpace,"Name and icon…",icons.Icon.Edit,true)
+        command(f,&l,commands.Do.NewFolder,"New folder…",icons.Icon.Files,false)
+        line(&l)
+    }
+    command(f,&l,commands.Do.Clear,null,icons.Icon.Close,true)
+    if !s.private { command(f,&l,commands.Do.RemoveSpace,null,icons.Icon.Trash,true) }
+    kit.menu(f.w,frame.Id.TitleMenu as i64,l.items[..l.count])
+}
+
+// ---- The page ----
+
+enum Do { OpenLink = 1, OpenWindow, OpenPrivate, CopyLink, OpenPicture, CopyPicture, Undo, Cut, Copy, Paste, All, Play, Mute, Loop }
+
+fn on_menu(to: *void, m: *const ev.Menu) {
+    let p = join.of_view(to as *browser.Seat,m.view)
+    if p == null || p.frame == null || p.frame.w == null || browser.page_of(p.frame) != p { return }
+    let f = p.frame
+    f.link.len = 0
+    room.add(&f.link,m.link)
+    var l: List
+    if m.link.len > 0 {
+        of_page(&l,Do.OpenLink,"Open link in new tab",icons.Icon.Plus)
+        of_page(&l,Do.OpenWindow,"Open link in new window",icons.Icon.Windows)
+        of_page(&l,Do.OpenPrivate,"Open link in private window",icons.Icon.EyeOff)
+        line(&l)
+        of_page(&l,Do.CopyLink,"Copy link",icons.Icon.Link)
+    }
+    if m.picture.len > 0 {
+        if l.count > 0 { line(&l) }
+        of_page(&l,Do.OpenPicture,"Open picture in new tab",icons.Icon.Plus)
+        if m.can_copy_picture { of_page(&l,Do.CopyPicture,"Copy picture",icons.Icon.Copy) }
+    }
+    if m.media.len > 0 {
+        if l.count > 0 { line(&l) }
+        if m.playing { of_page(&l,Do.Play,"Pause",icons.Icon.Pause) } else { of_page(&l,Do.Play,"Play",icons.Icon.Play) }
+        if m.muted { of_page(&l,Do.Mute,"Unmute",icons.Icon.VolumeMuted) } else { of_page(&l,Do.Mute,"Mute",icons.Icon.Volume) }
+        of_page(&l,Do.Loop,"Repeat",icons.Icon.Restart)
+    }
+    if m.editable {
+        if l.count > 0 { line(&l) }
+        of_page(&l,Do.Undo,"Undo",icons.Icon.Undo)
+        of_page(&l,Do.Cut,"Cut",icons.Icon.Cut)
+        of_page(&l,Do.Copy,"Copy",icons.Icon.Copy)
+        of_page(&l,Do.Paste,"Paste",icons.Icon.Paste)
+        of_page(&l,Do.All,"Select all",icons.Icon.SelectArea)
+    } else if m.selected.len > 0 {
+        if l.count > 0 { line(&l) }
+        of_page(&l,Do.Copy,"Copy",icons.Icon.Copy)
+    }
+    if l.count == 0 {
+        command(f,&l,commands.Do.Back,null,icons.Icon.Back,false)
+        command(f,&l,commands.Do.Forward,null,icons.Icon.Forward,false)
+        command(f,&l,commands.Do.Reload,null,icons.Icon.Restart,false)
+        line(&l)
+        command(f,&l,commands.Do.Bookmark,null,icons.Icon.Star,false)
+        command(f,&l,commands.Do.CopyAddress,null,icons.Icon.Copy,false)
+        of_page(&l,Do.All,"Select all",icons.Icon.SelectArea)
+    }
+    kit.menu(f.w,0,l.items[..l.count])
+    kit.refresh(f.w)
+}
+fn of_page(l: *List, what: Do, name: *const u8, icon: icons.Icon) { add(l,items.MenuItem { target:kit.key(frame.Id.PageMenu as i64,what as i64),name:name,icon:icon as i64 }) }
+fn act(f: *browser.Frame, what: Do) {
+    let p = f.placed
+    if p == null || !join.runs(p.seat) { return }
+    let e = p.seat.e
+    let v = p.view
+    match what {
+        Do.OpenLink => { page_menu.act(e,v,page_menu.Act.OpenLinkBehind) }
+        Do.OpenWindow => { page_menu.act(e,v,page_menu.Act.OpenLinkWindow) }
+        Do.OpenPrivate => { page_menu.act(e,v,page_menu.Act.OpenLinkPrivate) }
+        Do.CopyLink => { let _ = kit.copy(f.w,room.all(&f.link)) }
+        Do.OpenPicture => { page_menu.act(e,v,page_menu.Act.OpenPicture) }
+        Do.CopyPicture => { page_menu.act(e,v,page_menu.Act.CopyPicture) }
+        Do.Undo => { view.act(e,v,view.Act.Undo) }
+        Do.Cut => { view.act(e,v,view.Act.Cut) }
+        Do.Copy => { view.act(e,v,view.Act.Copy) }
+        Do.Paste => { view.act(e,v,view.Act.Paste) }
+        Do.All => { view.act(e,v,view.Act.SelectAll) }
+        Do.Play => { page_menu.act(e,v,page_menu.Act.PlayPause) }
+        Do.Mute => { page_menu.act(e,v,page_menu.Act.Mute) }
+        Do.Loop => { page_menu.act(e,v,page_menu.Act.Loop) }
+    }
+    browser.wake(f.of)
+}

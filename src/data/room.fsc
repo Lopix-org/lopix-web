@@ -1,0 +1,125 @@
+// Memory for the browser's data: rooms that are given back in one go, and bytes that grow.
+import std.math
+import std.mem
+
+const ROOM_LIMIT = 268435456
+const PIECE = 16384
+
+fn grab(bytes: i64) -> *u8 {
+    if bytes < 1 || bytes > 1 << 30 { return null }
+    return heap_alloc(bytes)
+}
+fn give(@consume p: *u8) { if p != null { heap_free(p) } }
+
+struct Piece { next: *Piece, size: i64, used: i64 }
+// `bad` stays true after memory was missing, so that a caller can ask once at the end.
+struct Room { first: *Piece, total: i64, bad: bool }
+
+// Cleared memory, or null.
+fn take(r: *Room, bytes: i64) -> *u8 {
+    if bytes < 0 || bytes > ROOM_LIMIT-16 { r.bad = true; return null }
+    let size = (bytes+15)/16*16
+    if size > ROOM_LIMIT-r.total { r.bad = true; return null }
+    if r.first == null || r.first.size-r.first.used < size {
+        let most = max_i64(size,PIECE)
+        let p = grab(sizeof(Piece)+most) as *Piece
+        if p == null { r.bad = true; return null }
+        *p = Piece { next:r.first,size:most }
+        r.first = p
+    }
+    let at = (r.first as *u8)+sizeof(Piece)+r.first.used
+    r.first.used += size
+    r.total += size
+    mem_set_bytes(at,0,size)
+    return at
+}
+fn many[T](r: *Room, count: i64) -> []T {
+    var none: []T
+    if count < 1 { return none }
+    if count > ROOM_LIMIT/sizeof(T) { r.bad = true; return none }
+    let p = take(r,count*sizeof(T)) as *T
+    if p == null { return none }
+    return p[0..count]
+}
+// A copy with a zero behind it.
+fn copy(r: *Room, text: []const u8) -> []const u8 {
+    if text.len < 1 { return ""[..] }
+    let p = take(r,text.len+1)
+    if p == null { return ""[..] }
+    mem_copy_bytes(p,text.ptr,text.len)
+    return p[0..text.len]
+}
+fn empty(r: *Room) {
+    while r.first != null { let p = r.first; r.first = p.next; heap_free(p as *u8) }
+    r.total = 0
+    r.bad = false
+}
+
+struct Bytes { data: *u8, len: i64, cap: i64, bad: bool }
+fn grow(b: *Bytes, need: i64) -> bool {
+    if need < 1 || need > ROOM_LIMIT { return false }
+    let cap = max_i64(256,need*2)
+    let p = grab(cap)
+    if p == null { return false }
+    if b.data != null { mem_copy_bytes(p,b.data,b.len); heap_free(b.data) }
+    b.data = p
+    b.cap = cap
+    return true
+}
+fn add(b: *Bytes, text: []const u8) {
+    if text.len < 1 || b.bad { return }
+    if text.len > ROOM_LIMIT-b.len { b.bad = true; return }
+    if b.len+text.len > b.cap && !grow(b,b.len+text.len) { b.bad = true; return }
+    mem_copy_bytes(b.data+b.len,text.ptr,text.len)
+    b.len += text.len
+}
+fn add_byte(b: *Bytes, c: u8) {
+    if b.bad { return }
+    if b.len+1 > b.cap && !grow(b,b.len+1) { b.bad = true; return }
+    b.data[b.len] = c
+    b.len += 1
+}
+fn add_number(b: *Bytes, value: i64) {
+    var digits: [24]u8
+    var at = 24
+    var rest = value as u64
+    if value < 0 { rest = 0u64-rest }
+    loop {
+        at -= 1
+        digits[at] = ('0' as u64+rest%10) as u8
+        rest /= 10
+        if rest == 0 { break }
+    }
+    if value < 0 { at -= 1; digits[at] = '-' }
+    add(b,digits[at..])
+}
+fn all(b: *const Bytes) -> []const u8 {
+    if b.len < 1 { return ""[..] }
+    return b.data[0..b.len]
+}
+fn drop(b: *Bytes) {
+    if b.data != null { heap_free(b.data) }
+    *b = Bytes { len:0 }
+}
+
+fn same(a: []const u8, b: []const u8) -> bool {
+    return a.len == b.len && (a.len == 0 || mem_cmp_bytes(a.ptr,b.ptr,a.len) == 0)
+}
+fn starts(a: []const u8, b: []const u8) -> bool { return a.len >= b.len && same(a[..b.len],b) }
+fn ends(a: []const u8, b: []const u8) -> bool { return a.len >= b.len && same(a[a.len-b.len..],b) }
+fn find(a: []const u8, b: []const u8) -> i64 {
+    if b.len == 0 { return 0 }
+    for i in 0..a.len-b.len+1 { if a[i] == b[0] && same(a[i..i+b.len],b) { return i } }
+    return -1
+}
+fn find_byte(a: []const u8, c: u8) -> i64 {
+    for i in 0..a.len { if a[i] == c { return i } }
+    return -1
+}
+// A whole number without a sign, or -1.
+fn number(text: []const u8) -> i64 {
+    if text.len < 1 || text.len > 18 { return -1 }
+    var n: i64
+    for c in text { if c < '0' || c > '9' { return -1 }; n = n*10+(c-'0') as i64 }
+    return n
+}

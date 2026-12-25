@@ -1,0 +1,146 @@
+// One thread for the disk: the history and the session file. Nobody else touches either of them
+// while it runs. What it finds comes back to the window as a message of the kit.
+import std.mem
+import std.sync
+import data.history as history
+import data.room as room
+import data.session as session
+import data.suggest as suggest
+import lopix.app.kit as kit
+import window.frame as frame
+
+const WAITING = 4096
+
+enum What { Visit, Title, Icon, WantIcon, Look, Save, Steady }
+struct Job { next: *Job, what: What, text: room.Bytes, more: room.Bytes, time: i64, search: *suggest.Search }
+struct Worker {
+    history: history.History, opened: history.Opened, keeper: *session.Keeper, app: *kit.App,
+    // The newest text in the address field. Older searches stop by themselves.
+    newest: i64,
+    runs: bool, thread: Thread,
+    // Shared by both threads, under the lock.
+    lock: Mutex, wake: CondVar, first: *Job, last: *Job, count: i64, ending: bool,
+}
+
+// ---- The window's side ----
+
+fn start(w: *Worker, folder: []const u8, keeper: *session.Keeper, app: *kit.App) {
+    w.keeper = keeper
+    w.app = app
+    w.opened = history.open(&w.history,folder)
+    w.thread = thread_spawn(work,w)
+    w.runs = thread_valid(w.thread)
+}
+// Finishes what waits.
+fn stop(w: *Worker) {
+    if w.runs {
+        mutex_lock(&w.lock)
+        w.ending = true
+        cond_notify_all(&w.wake)
+        mutex_unlock(&w.lock)
+        let _ = thread_join(&w.thread)
+        w.runs = false
+        history.close(&w.history)
+    }
+}
+fn job(what: What, text: []const u8, more: []const u8) -> *Job {
+    let j = heap_alloc_zeroed(sizeof(Job)) as *Job
+    if j == null { return null }
+    j.what = what
+    room.add(&j.text,text)
+    room.add(&j.more,more)
+    if j.text.bad || j.more.bad { free_job(j); return null }
+    return j
+}
+fn free_job(@consume j: *Job) {
+    room.drop(&j.text)
+    room.drop(&j.more)
+    if j.search != null { suggest.clear(j.search); heap_free(j.search as *u8) }
+    heap_free(j as *u8)
+}
+fn give(w: *Worker, @consume j: *Job) {
+    if j == null { return }
+    if !w.runs { free_job(j); return }
+    mutex_lock(&w.lock)
+    let full = w.count >= WAITING
+    if !full {
+        if w.last != null { w.last.next = j } else { w.first = j }
+        w.last = j
+        w.count += 1
+        cond_notify_one(&w.wake)
+    }
+    mutex_unlock(&w.lock)
+    if full { free_job(j) }
+}
+fn visit(w: *Worker, address: []const u8, title: []const u8, time: i64, only_title: bool) {
+    var what = What.Visit
+    if only_title { what = What.Title }
+    let j = job(what,address,title)
+    if j != null { j.time = time }
+    give(w,j)
+}
+fn icon(w: *Worker, address: []const u8, picture: []const u8) { if picture.len > 0 { give(w,job(What.Icon,address,picture)) } }
+// Answer: a message Id.IconCame with the job as its data, for free_job.
+fn want_icon(w: *Worker, address: []const u8) { if w.runs { give(w,job(What.WantIcon,address,""[..])) } }
+// Answer: a message Id.Looked. The search belongs to this thread until then.
+fn look(w: *Worker, s: *suggest.Search, newest: i64) -> bool {
+    @atomic_store(&w.newest,newest,release)
+    if !w.runs { return false }
+    let j = job(What.Look,""[..],""[..])
+    if j == null { return false }
+    j.search = s
+    give(w,j)
+    return true
+}
+// The bytes go to the thread, and `bytes` is empty after it.
+fn save(w: *Worker, bytes: *room.Bytes) {
+    let j = job(What.Save,""[..],""[..])
+    if j != null { j.text = *bytes; *bytes = room.Bytes {} }
+    give(w,j)
+}
+fn steady(w: *Worker) { give(w,job(What.Steady,""[..],""[..])) }
+
+// ---- The thread ----
+
+fn work(w: *Worker) {
+    loop {
+        mutex_lock(&w.lock)
+        while w.first == null && !w.ending { cond_wait(&w.wake,&w.lock) }
+        let j = w.first
+        if j != null { w.first = j.next; if w.first == null { w.last = null }; w.count -= 1 }
+        mutex_unlock(&w.lock)
+        if j == null { return }
+        j.next = null
+        if !run(w,j) { free_job(j) }
+    }
+}
+// True when the job went back to the window.
+fn run(w: *Worker, j: *Job) -> bool {
+    let h = &w.history
+    let text = room.all(&j.text)
+    match j.what {
+        What.Visit => {
+            let v = history.Visit { address:text,title:room.all(&j.more),time:j.time,how:history.How.Link }
+            if !history.add(h,&v) && history.damaged(h) { w.opened = history.replace(h) }
+        }
+        What.Title => { let _ = history.set_title(h,text,room.all(&j.more)) }
+        What.Icon => { let _ = history.set_icon(h,text,room.all(&j.more)) }
+        What.WantIcon => {
+            let number = history.icon_for(h,text)
+            if number == 0 { return false }
+            var r: room.Room
+            room.add(&j.more,history.icon(h,&r,number))
+            room.empty(&r)
+            let m = kit.Message { id:frame.Id.IconCame as i64,data:j as *void }
+            return kit.post(w.app,&m)
+        }
+        What.Look => {
+            if !suggest.look(j.search,h,&w.newest) { return false }
+            let m = kit.Message { id:frame.Id.Looked as i64,data:j as *void }
+            return kit.post(w.app,&m)
+        }
+        What.Save => { let _ = session.save(w.keeper,&j.text) }
+        What.Steady => { session.steady(w.keeper) }
+    }
+    return false
+}

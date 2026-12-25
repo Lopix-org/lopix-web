@@ -1,0 +1,230 @@
+// Every action by its name in core/commands: shortcuts, and what core leaves to the window.
+import std.mem
+import core.commands as commands
+import core.edit as edit
+import core.model as model
+import core.steps as steps
+import core.text as words
+import data.bookmarks as bookmarks
+import data.settings as settings
+import engine.view as view
+import lopix.app.kit as kit
+import lopix.ui.commands as strip
+import lopix.ui.edit as edits
+import window.browser as browser
+import window.frame as frame
+import window.join as join
+import window.top as top
+
+const TAB = 0xff09u32
+const BACK_TAB = 0xfe20u32
+
+struct Keys { sym: u32, mods: u32 }
+// "Ctrl+Shift+T" as the numbers of the keyboard. Zero for what has no key.
+fn keys(text: *const u8) -> Keys {
+    var k: Keys
+    var s = text[..str_len(text)]
+    loop {
+        if takes(&s,"Ctrl+") { k.mods |= strip.COMMAND_CTRL; continue }
+        if takes(&s,"Shift+") { k.mods |= strip.COMMAND_SHIFT; continue }
+        if takes(&s,"Alt+") { k.mods |= strip.COMMAND_ALT; continue }
+        break
+    }
+    let names = ["Tab","Left","Up","Right","Down"]
+    let numbers = [TAB,0xff51u32,0xff52,0xff53,0xff54]
+    for i, n in names { if words.same(s,n[..str_len(n)]) { k.sym = numbers[i] } }
+    if s.len == 1 { k.sym = s[0] as u32; if s[0] >= 'A' && s[0] <= 'Z' { k.sym += 32 } }
+    if k.sym == TAB && (k.mods&strip.COMMAND_SHIFT) != 0 { k.sym = BACK_TAB }
+    return k
+}
+fn takes(s: *[]const u8, name: *const u8) -> bool {
+    let n = str_len(name)
+    let t = *s
+    if t.len <= n || mem_cmp_bytes(t.ptr,name,n) != 0 { return false }
+    *s = t[n..]
+    return true
+}
+// All shortcuts of the window. The kit asks for them after the page.
+fn place(w: *kit.Window) {
+    for i in 0..commands.COMMAND_COUNT {
+        let c = commands.command(i as commands.Do)
+        let k = keys(c.keys)
+        if k.sym != 0 { kit.shortcut(w,frame.id_of(c.act),k.sym,k.mods) }
+    }
+    // The same places without Shift, and what other browsers have, too.
+    kit.shortcut(w,frame.id_of(commands.Do.ZoomIn),'=',strip.COMMAND_CTRL)
+    kit.shortcut(w,frame.id_of(commands.Do.Reload),0xffc2,0)
+    kit.shortcut(w,frame.id_of(commands.Do.Address),0xffc3,0)
+    kit.shortcut(w,frame.id_of(commands.Do.PreviousTab),TAB,strip.COMMAND_CTRL|strip.COMMAND_SHIFT)
+}
+// Works in every page, also in one that wants to keep the keyboard.
+fn reserved(f: *browser.Frame, sym: u32, mods: u32) -> bool {
+    if (mods&(strip.COMMAND_CTRL|strip.COMMAND_ALT)) == 0 { return false }
+    var low = sym
+    if low >= 'A' && low <= 'Z' { low += 32 }
+    if low == TAB && (mods&strip.COMMAND_SHIFT) != 0 { low = BACK_TAB }
+    let all = [commands.Do.NewTab,commands.Do.NewWindow,commands.Do.NewPrivate,commands.Do.CloseWindow,commands.Do.CloseTab,
+        commands.Do.Reopen,commands.Do.NextTab,commands.Do.PreviousTab,commands.Do.NextSpace,commands.Do.PreviousSpace,commands.Do.Address]
+    for act in all { if is(act,low,mods) { run(f,act,0); return true } }
+    for i in commands.Do.Tab1 as i64..commands.Do.TabLast as i64+1 { if is(i as commands.Do,low,mods) { run(f,i as commands.Do,0); return true } }
+    return false
+}
+fn is(act: commands.Do, sym: u32, mods: u32) -> bool { let k = keys(commands.command(act).keys); return k.sym == sym && k.mods == mods }
+
+// What is not there yet, and which task brings it. Menus show it grey.
+fn missing(act: commands.Do) -> bool {
+    match act {
+        commands.Do.Print,commands.Do.History,commands.Do.Bookmarks,commands.Do.Downloads,commands.Do.Extensions,commands.Do.Settings => { return true }
+        _ => { return false }
+    }
+}
+fn possible(f: *browser.Frame, act: commands.Do, target: u64) -> bool {
+    if missing(act) { return false }
+    if act == commands.Do.CloseWindow { return true }
+    return commands.possible(&f.of.m,act,f.window,target)
+}
+
+// `target` is the tab, folder or space of a menu, 0 the shown one.
+fn run(f: *browser.Frame, act: commands.Do, target: u64) {
+    let b = f.of
+    let m = &b.m
+    if missing(act) { return }
+    browser.begin(b)
+    // The engine counts the zoom, for each website, and tells it to core.
+    if act == commands.Do.ZoomIn || act == commands.Do.ZoomOut || act == commands.Do.ZoomNormal {
+        var way = view.Act.ZoomReset
+        if act == commands.Do.ZoomIn { way = view.Act.ZoomIn }
+        if act == commands.Do.ZoomOut { way = view.Act.ZoomOut }
+        join.act(of(f,target),way)
+        return
+    }
+    // The kit asks the window first, and the last one keeps its tabs.
+    if act == commands.Do.CloseWindow { kit.close(f.w); return }
+    match commands.run(m,act,f.window,target) {
+        commands.Ran.Outside => { outside(f,act,target) }
+        commands.Ran.Done => { if act == commands.Do.NewTab { frame.to_address(f) } }
+        commands.Ran.Refused => {}
+    }
+    browser.settle(b)
+}
+fn of(f: *browser.Frame, target: u64) -> *browser.Page {
+    if target == 0 { return browser.page_of(f) }
+    let t = model.tab(&f.of.m,target)
+    if t == null { return null }
+    return join.find(f.of,t.face.node.id)
+}
+fn outside(f: *browser.Frame, act: commands.Do, target: u64) {
+    let b = f.of
+    let m = &b.m
+    let w = f.w
+    var t = browser.tab_of(f)
+    if target != 0 { t = model.tab(m,target) }
+    let p = of(f,target)
+    match act {
+        commands.Do.Address => { frame.to_address(f) }
+        commands.Do.CopyAddress => { if t != null { let _ = kit.copy(w,words.read(&t.face.address)) } }
+        commands.Do.Back => { join.act(p,view.Act.Back) }
+        commands.Do.Forward => { join.act(p,view.Act.Forward) }
+        commands.Do.Reload => { reload(f,t,p) }
+        commands.Do.Find => { find(f) }
+        commands.Do.Bookmark => { if t != null { bookmark(f,t) } }
+        commands.Do.Sidebar => { f.beside = !f.beside; f.peek = false; browser.refresh(b) }
+        commands.Do.BookmarksBar => {
+            settings.set_number(&b.settings,settings.Key.BookmarksBar,1-settings.number(&b.settings,settings.Key.BookmarksBar))
+            if !b.keep.off { let _ = settings.save(&b.settings) }
+            browser.refresh(b)
+        }
+        commands.Do.NewSpace => { ask(f,browser.Panel.NewSpace,target,"") }
+        commands.Do.RenameSpace,commands.Do.SpaceIcon => {
+            var s = browser.space_of(f)
+            if target != 0 { s = model.space(m,target) }
+            if s != null { f.icon = s.icon; ask(f,browser.Panel.RenameSpace,s.node.id,kit.text(w,words.read(&s.name))) }
+        }
+        commands.Do.NewFolder => { ask(f,browser.Panel.NewFolder,target,"") }
+        commands.Do.RenameFolder => { let d = model.folder(m,target); if d != null { ask(f,browser.Panel.RenameFolder,target,kit.text(w,words.read(&d.name))) } }
+        commands.Do.About => { let _ = kit.notice(w,frame.Id.Message as i64,frame.ABOUT,null) }
+        _ => {}
+    }
+}
+fn reload(f: *browser.Frame, t: *model.Tab, p: *browser.Page) {
+    if p == null || t == null { return }
+    if t.face.loading { join.act(p,view.Act.Stop) } else { join.act(p,view.Act.Reload) }
+}
+fn bookmark(f: *browser.Frame, t: *model.Tab) {
+    let b = f.of
+    let address = words.read(&t.face.address)
+    if address.len == 0 { return }
+    let old = bookmarks.has(&b.bookmarks,address)
+    if old != null { let _ = bookmarks.remove(&b.bookmarks,old.id) }
+    else { let _ = bookmarks.add(&b.bookmarks,bookmarks.BAR,0,top.title_of(t),address,browser.now()) }
+    if !b.keep.off { let _ = bookmarks.save(&b.bookmarks) }
+    browser.refresh(b)
+}
+
+// ---- A name for a space or folder ----
+
+fn ask(f: *browser.Frame, what: browser.Panel, about: u64, name: *const u8) {
+    f.panel = what
+    f.panel_about = about
+    f.separate = false
+    if what == browser.Panel.NewSpace { f.icon = frame.SPACE_ICONS[0] as i64 }
+    let _ = edits.edit_splice(&f.name.edit,0,f.name.edit.line.text.len,name[..str_len(name)])
+    let _ = edits.edit_select_all(&f.name.edit)
+    kit.open_panel(f.w,frame.Id.NamePanel as i64,frame.Id.Address as i64,frame.Id.Name as i64)
+}
+fn named(f: *browser.Frame) {
+    let m = &f.of.m
+    let text = &f.name.edit.line.text
+    let name = (&text.bytes[0] as *const u8)[..text.len]
+    browser.begin(f.of)
+    match f.panel {
+        browser.Panel.NewSpace => {
+            let id = edit.new_space(m,f.window,name,f.icon,f.separate)
+            // From the menu of a tab: it goes along.
+            if id != 0 && f.panel_about != 0 { let _ = edit.move(m,f.panel_about,edit.Place { into:id,before:edit.LAST }) }
+        }
+        browser.Panel.RenameSpace => { let _ = edit.rename(m,f.panel_about,name); let _ = edit.set_space_icon(m,f.panel_about,f.icon) }
+        browser.Panel.RenameFolder => { let _ = edit.rename(m,f.panel_about,name) }
+        browser.Panel.NewFolder => {
+            let s = browser.space_of(f)
+            if s != null {
+                let id = edit.new_folder(m,s.node.id,name)
+                if id != 0 && f.panel_about != 0 { let _ = edit.move(m,f.panel_about,edit.Place { into:id,before:edit.LAST }) }
+            }
+        }
+        browser.Panel.None => {}
+    }
+    close_name(f)
+    browser.settle(f.of)
+}
+fn close_name(f: *browser.Frame) { f.panel = browser.Panel.None; kit.close_panel(f.w) }
+
+// ---- Find in the page ----
+
+fn find(f: *browser.Frame) {
+    f.finding = true
+    f.found_of = 0
+    let _ = edits.edit_select_all(&f.find.edit)
+    kit.focus(f.w,frame.Id.Find as i64)
+    look_for(f)
+}
+fn look_for(f: *browser.Frame) {
+    let p = f.placed
+    let text = &f.find.edit.line.text
+    if p == null || !join.runs(p.seat) { return }
+    if text.len == 0 { view.act(p.seat.e,p.view,view.Act.FindEnd); f.found_of = 0 }
+    else { view.find(p.seat.e,p.view,(&text.bytes[0] as *const u8)[..text.len],false) }
+    browser.wake(f.of)
+}
+fn end_find(f: *browser.Frame) {
+    f.finding = false
+    let p = f.placed
+    if p != null && !p.blank { join.act(p,view.Act.FindEnd) }
+    frame.to_page(f)
+}
+// Undo in the message.
+fn undo(f: *browser.Frame) {
+    browser.begin(f.of)
+    let _ = steps.undo(&f.of.m,f.undo)
+    browser.settle(f.of)
+}

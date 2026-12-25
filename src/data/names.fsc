@@ -1,0 +1,206 @@
+// International names of websites: their encoded form, and whether the readable one may be shown.
+import data.letters as letters
+import data.room as room
+
+const LABEL = 63
+
+fn step(delta: i64, count: i64, first: bool) -> i64 {
+    var d = delta/2
+    if first { d = delta/700 }
+    d += d/count
+    var k: i64
+    while d > 455 { d /= 35; k += 36 }
+    return k+36*d/(d+38)
+}
+fn edge(k: i64, bias: i64) -> i64 {
+    if k <= bias { return 1 }
+    if k >= bias+26 { return 26 }
+    return k-bias
+}
+// RFC 3492. One label without its "xn--". False when it is damaged.
+fn decode(text: []const u8, out: []u32, count: *i64) -> bool {
+    var n: i64
+    var from: i64
+    if text.len > LABEL { return false }
+    for i in 0..text.len { if text[i] == '-' { from = i+1 } }
+    for i in 0..from-1 {
+        if text[i] > 127 { return false }
+        out[n] = text[i] as u32
+        n += 1
+    }
+    var c = 128
+    var at: i64
+    var bias = 72
+    var i = from
+    while i < text.len {
+        let old = at
+        var w = 1
+        var k = 36
+        loop {
+            if i >= text.len { return false }
+            let b = text[i]|32
+            i += 1
+            var digit = 99
+            if b >= 'a' && b <= 'z' { digit = (b-'a') as i64 }
+            else if text[i-1] >= '0' && text[i-1] <= '9' { digit = (text[i-1]-'0') as i64+26 }
+            if digit > 35 || digit*w > (1<<31)-at { return false }
+            at += digit*w
+            let t = edge(k,bias)
+            if digit < t { break }
+            w *= 36-t
+            if w > 1<<31 { return false }
+            k += 36
+        }
+        bias = step(at-old,n+1,old == 0)
+        c += at/(n+1)
+        at = at%(n+1)
+        if c > 0x10FFFF || (c >= 0xD800 && c < 0xE000) || n >= LABEL { return false }
+        for m in at..n rev { out[m+1] = out[m] }
+        out[at] = c as u32
+        n += 1
+        at += 1
+    }
+    *count = n
+    return n > 0
+}
+fn encode(out: *room.Bytes, text: []const u32) {
+    var plain: i64
+    for c in text { if c < 128 { room.add_byte(out,c as u8); plain += 1 } }
+    if plain > 0 { room.add_byte(out,'-') }
+    var c = 128
+    var delta: i64
+    var bias = 72
+    var h = plain
+    while h < text.len {
+        var m = 0x7FFFFFFF
+        for x in text { if x as i64 >= c && (x as i64) < m { m = x as i64 } }
+        delta += (m-c)*(h+1)
+        c = m
+        for x in text {
+            if (x as i64) < c { delta += 1 }
+            if x as i64 != c { continue }
+            var q = delta
+            var k = 36
+            loop {
+                let t = edge(k,bias)
+                if q < t { break }
+                add_digit(out,t+(q-t)%(36-t))
+                q = (q-t)/(36-t)
+                k += 36
+            }
+            add_digit(out,q)
+            bias = step(delta,h+1,h == plain)
+            delta = 0
+            h += 1
+        }
+        delta += 1
+        c += 1
+    }
+}
+fn add_digit(out: *room.Bytes, d: i64) {
+    if d < 26 { room.add_byte(out,('a' as i64+d) as u8) } else { room.add_byte(out,('0' as i64+d-26) as u8) }
+}
+
+// The form that the network uses: small letters, others encoded. False for an impossible name.
+fn to_wire(out: *room.Bytes, host: []const u8) -> bool {
+    var label: [LABEL]u32
+    var n: i64
+    var plain = true
+    var at: i64
+    loop {
+        var c = '.' as u32
+        if at < host.len { c = letters.small(letters.next(host,&at)) } else { at += 1 }
+        if c == 0x3002 || c == 0xFF0E { c = '.' as u32 }
+        if c == '.' as u32 {
+            if n == 0 { return false }
+            if plain { for x in label[..n] { room.add_byte(out,x as u8) } }
+            else {
+                let from = out.len
+                room.add(out,"xn--"[..])
+                encode(out,label[..n])
+                if out.len-from > LABEL { return false }
+            }
+            n = 0
+            plain = true
+            if at > host.len { return !out.bad && out.len <= 253 }
+            room.add_byte(out,'.')
+            continue
+        }
+        if n >= LABEL || letters.hidden(c) || c == letters.DAMAGED { return false }
+        if c < 128 && !plain_letter(c) { return false }
+        if c > 127 { plain = false }
+        label[n] = c
+        n += 1
+    }
+    return false
+}
+fn plain_letter(c: u32) -> bool {
+    return (c >= 'a' as u32 && c <= 'z' as u32) || (c >= '0' as u32 && c <= '9' as u32) || c == '-' as u32 || c == '_' as u32
+}
+
+// Scripts as bits. Zero is a letter that we do not show.
+fn script(c: u32) -> i64 {
+    if c < 128 { if c >= 'a' as u32 && c <= 'z' as u32 { return 1 }; if plain_letter(c) { return 1023 }; return 0 }
+    // Without letters that pass for others: dotless i, long s, kra, middle dots, eth, thorn.
+    if (c >= 0xDF && c <= 0x17E && c != 0xF7) || (c >= 0x1E00 && c <= 0x1EFF) || c == 0x219 || c == 0x21B {
+        if c == 0x131 || c == 0x138 || c == 0x140 || c == 0x142 || c == 0x149 || c == 0xF0 || c == 0xFE { return 0 }
+        return 1
+    }
+    if c >= 0x3AC && c <= 0x3CE { return 2 }
+    if (c >= 0x430 && c <= 0x45F) || c == 0x491 { return 4 }
+    if c >= 0x561 && c <= 0x586 { return 8 }
+    if c >= 0x5D0 && c <= 0x5EA { return 16 }
+    if (c >= 0x620 && c <= 0x64A) || c == 0x67E || c == 0x686 || c == 0x698 || c == 0x6A9 || c == 0x6AF || c == 0x6CC { return 32 }
+    if c >= 0x904 && c <= 0x94D { return 64 }
+    if c >= 0xE01 && c <= 0xE4E { return 128 }
+    if (c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30FA) || c == 0x30FC || c == 0x3005 { return 256 }
+    if c >= 0xAC00 && c <= 0xD7A3 { return 512 }
+    if c >= 0x4E00 && c <= 0x9FFF { return 768 } // Han goes with Japanese and Korean, and alone
+    return 0
+}
+// Cyrillic and Greek letters that look like Latin ones.
+fn twin(c: u32) -> bool {
+    match c {
+        0x430, 0x435, 0x43E, 0x440, 0x441, 0x443, 0x445, 0x455, 0x456, 0x457, 0x458, 0x451, 0x44C, 0x433, 0x43A, 0x438 => { return true }
+        0x3B1, 0x3B3, 0x3B9, 0x3BA, 0x3BD, 0x3BF, 0x3C1, 0x3C3, 0x3C4, 0x3C5, 0x3C7, 0x3C9, 0x3AF, 0x3CC, 0x3CD, 0x3AC => { return true }
+        _ => { return false }
+    }
+}
+// Adds the readable form of one label from the network, or the label itself when somebody
+// could take it for another name: mixed scripts, only look-alikes, letters we do not know.
+fn show(out: *room.Bytes, label: []const u8) {
+    var text: [LABEL]u32
+    var count: i64
+    if !room.starts(label,"xn--"[..]) || !decode(label[4..],text[..],&count) { room.add(out,label); return }
+    var scripts = 1023
+    var latin = false
+    var twins = true
+    var fair = false
+    for c in text[..count] { if script(c) == 1 { latin = true } }
+    for c in text[..count] {
+        let s = script(c)
+        if s != 1 { scripts &= s }
+        if s == 0 { room.add(out,label); return }
+        // Beside Latin these pass for a slash or a hyphen.
+        if latin && (c == 0x30CE || c == 0x30FC || c == 0x30BD || c == 0x30F3) { room.add(out,label); return }
+        if c > 127 { fair = true; if !twin(c) { twins = false } }
+    }
+    // Latin beside Chinese, Japanese and Korean is common there.
+    if latin && scripts != 1023 && (scripts&768) == 0 { fair = false }
+    if !fair || scripts == 0 || twins { room.add(out,label); return }
+    // Two spellings of one name would be a trick as well.
+    var back: room.Bytes
+    defer room.drop(&back)
+    encode(&back,text[..count])
+    if back.bad || !room.same(room.all(&back),label[4..]) { room.add(out,label); return }
+    for c in text[..count] { letters.add(out,c) }
+}
+fn show_all(out: *room.Bytes, host: []const u8) {
+    var from: i64
+    for i in 0..host.len+1 {
+        if i < host.len && host[i] != '.' { continue }
+        show(out,host[from..i])
+        if i < host.len { room.add_byte(out,'.') }
+        from = i+1
+    }
+}

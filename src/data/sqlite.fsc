@@ -1,0 +1,124 @@
+// The system's SQLite. The only file that knows it.
+import std.mem
+import data.room as room
+
+extern "libsqlite3.so.0" fn sqlite3_open_v2(@reads_cstr path: *const u8, db: **void, flags: i32, vfs: *const u8) -> i32
+extern "libsqlite3.so.0" fn sqlite3_close_v2(db: *void) -> i32
+extern "libsqlite3.so.0" fn sqlite3_exec(db: *void, @reads_cstr sql: *const u8, call: *void, to: *void, error: *void) -> i32
+extern "libsqlite3.so.0" fn sqlite3_prepare_v2(db: *void, sql: *const u8, size: i32, out: **void, tail: *void) -> i32
+extern "libsqlite3.so.0" fn sqlite3_step(s: *void) -> i32
+extern "libsqlite3.so.0" fn sqlite3_finalize(s: *void) -> i32
+extern "libsqlite3.so.0" fn sqlite3_reset(s: *void) -> i32
+extern "libsqlite3.so.0" fn sqlite3_clear_bindings(s: *void) -> i32
+extern "libsqlite3.so.0" fn sqlite3_bind_int64(s: *void, at: i32, v: i64) -> i32
+extern "libsqlite3.so.0" fn sqlite3_bind_double(s: *void, at: i32, v: f64) -> i32
+extern "libsqlite3.so.0" fn sqlite3_bind_text(s: *void, at: i32, v: *const u8, size: i32, done: *void) -> i32
+extern "libsqlite3.so.0" fn sqlite3_bind_blob(s: *void, at: i32, v: *const u8, size: i32, done: *void) -> i32
+extern "libsqlite3.so.0" fn sqlite3_column_int64(s: *void, at: i32) -> i64
+extern "libsqlite3.so.0" fn sqlite3_column_double(s: *void, at: i32) -> f64
+extern "libsqlite3.so.0" fn sqlite3_column_blob(s: *void, at: i32) -> *const u8
+extern "libsqlite3.so.0" fn sqlite3_column_bytes(s: *void, at: i32) -> i32
+extern "libsqlite3.so.0" fn sqlite3_extended_errcode(db: *void) -> i32
+extern "libsqlite3.so.0" fn sqlite3_last_insert_rowid(db: *void) -> i64
+extern "libsqlite3.so.0" fn sqlite3_limit(db: *void, what: i32, most: i32) -> i32
+
+const FAULT_FULL = 13
+const FAULT_DAMAGED = 11
+const FAULT_NO_DATABASE = 26
+
+// `fault` is the first result that was neither a row nor an end. Zero is well.
+struct Database { db: *void, fault: i64 }
+
+fn open(d: *Database, path: *const u8) -> bool {
+    *d = Database { fault:0 }
+    var db: *void
+    // READWRITE, CREATE, NOMUTEX, NOFOLLOW: one thread at a time uses a connection.
+    let e = sqlite3_open_v2(path,&db,0x1008006,null)
+    d.db = db
+    if e != 0 { d.fault = (e&255) as i64; return false }
+    sqlite3_limit(db,0,16777216) // The longest value. A damaged file cannot make us take more
+    return true
+}
+fn close(d: *Database) {
+    if d.db != null { sqlite3_close_v2(d.db) }
+    d.db = null
+}
+fn failed(d: *Database, e: i32) {
+    if d.fault == 0 { d.fault = (e&255) as i64 }
+}
+fn run(d: *Database, sql: *const u8) -> bool {
+    if d.db == null { return false }
+    let e = sqlite3_exec(d.db,sql,null,null,null)
+    if e != 0 { failed(d,e) }
+    return e == 0
+}
+fn damaged(d: *const Database) -> bool { return d.fault == FAULT_DAMAGED || d.fault == FAULT_NO_DATABASE }
+fn last(d: *const Database) -> i64 { return sqlite3_last_insert_rowid(d.db) }
+
+// One statement: `ask`, then `bind`, then `row` until it is false, then `done`.
+// Bound text must stay until `done`. Text from a row lives until the next `row`.
+struct Query { d: *Database, s: *void, at: i32 }
+fn ask(d: *Database, sql: *const u8) -> Query {
+    var q = Query { d:d }
+    if d.db == null { return q }
+    var s: *void
+    let e = sqlite3_prepare_v2(d.db,sql,-1,&s,null)
+    if e != 0 { failed(d,e) }
+    q.s = s
+    return q
+}
+fn bind(q: *Query, v: i64) {
+    q.at += 1
+    if q.s != null && sqlite3_bind_int64(q.s,q.at,v) != 0 { failed(q.d,1) }
+}
+fn bind_real(q: *Query, v: f64) {
+    q.at += 1
+    if q.s != null && sqlite3_bind_double(q.s,q.at,v) != 0 { failed(q.d,1) }
+}
+fn bind_text(q: *Query, v: []const u8) {
+    q.at += 1
+    if q.s != null && (v.len > 1<<24 || sqlite3_bind_text(q.s,q.at,v.ptr,v.len as i32,null) != 0) { failed(q.d,1) }
+}
+fn bind_bytes(q: *Query, v: []const u8) {
+    q.at += 1
+    if q.s != null && (v.len > 1<<24 || sqlite3_bind_blob(q.s,q.at,v.ptr,v.len as i32,null) != 0) { failed(q.d,1) }
+}
+fn row(q: *Query) -> bool {
+    if q.s == null { return false }
+    let e = sqlite3_step(q.s)
+    if e == 100 { return true }
+    if e != 101 { failed(q.d,e) }
+    return false
+}
+// For the next use with other values.
+fn again(q: *Query) {
+    q.at = 0
+    if q.s != null { sqlite3_reset(q.s); sqlite3_clear_bindings(q.s) }
+}
+fn done(q: *Query) {
+    if q.s != null { sqlite3_finalize(q.s) }
+    q.s = null
+}
+// Runs a statement without rows to its end.
+fn finish(q: *Query) -> bool {
+    let ready = q.s != null
+    while row(q) {}
+    done(q)
+    return ready && q.d.fault == 0
+}
+fn number(q: *Query, at: i64) -> i64 { return sqlite3_column_int64(q.s,at as i32) }
+fn real(q: *Query, at: i64) -> f64 { return sqlite3_column_double(q.s,at as i32) }
+fn bytes(q: *Query, at: i64) -> []const u8 {
+    let p = sqlite3_column_blob(q.s,at as i32)
+    let size = sqlite3_column_bytes(q.s,at as i32) as i64
+    if p == null || size < 1 { return ""[..] }
+    return p[0..size]
+}
+// The first number of the first row, or `other`.
+fn value(d: *Database, sql: *const u8, other: i64) -> i64 {
+    var q = ask(d,sql)
+    var v = other
+    if row(&q) { v = number(&q,0) }
+    done(&q)
+    return v
+}

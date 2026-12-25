@@ -1,0 +1,230 @@
+// What the address bar offers. Three steps, so that the window never waits:
+//   start   on the window's thread: what the text means, open tabs, bookmarks
+//   look    on the thread of the history
+//   finish  on the window's thread, also before `look` for a first answer
+// Order, choice and completion are decided apart from each other.
+import data.address as address
+import data.bookmarks as bookmarks
+import data.history as history
+import data.letters as letters
+import data.room as room
+
+const ROWS = 10
+const MOST = 32
+const TABS = 3
+
+struct Tab { id: i64, address: []const u8, title: []const u8 }
+struct Ask {
+    number: i64,           // counts up with every change of the text
+    text: []const u8,
+    complete: bool,        // false after deleting, or when the cursor is not at the end
+    now: i64,
+    home: []const u8,      // the user's folder, for "~/"
+    template: []const u8,  // the search address with "%s"
+}
+enum Kind { Open, Search, Tab, Page }
+struct Result {
+    kind: Kind, address: []const u8, title: []const u8, tab: i64, bookmark: i64,
+    time: i64, icon: i64, score: f64, key: []const u8,
+}
+// With `chosen` the first row is what Enter does. `completion` goes behind the text, marked.
+struct Answer { number: i64, rows: [ROWS]Result, count: i64, chosen: bool, completion: []const u8 }
+// Owns all texts of its answers. `clear` before the next use.
+struct Search {
+    // `other` is the search for a text that is an address.
+    room: room.Room, ask: Ask, typed: address.Typed, other: []const u8, key: []const u8, words: []const u8,
+    tabs: [MOST]Result, tab_count: i64, pages: [MOST]Result, page_count: i64,
+    hits: [MOST]history.Hit, hit_count: i64, ends: [4]history.Hit, end_count: i64,
+}
+
+fn clear(s: *Search) { room.empty(&s.room); *s = Search { tab_count:0 } }
+
+fn start(s: *Search, ask: *const Ask, open: []const Tab, b: *const bookmarks.Bookmarks) {
+    clear(s)
+    let r = &s.room
+    s.ask = *ask
+    s.ask.text = room.copy(r,ask.text)
+    if ask.text.len > address.LONGEST || !letters.valid(ask.text) { s.ask.text = ""[..] }
+    s.ask.home = ""[..]
+    s.ask.template = ""[..]
+    s.typed = address.decide(r,s.ask.text,ask.home,ask.template)
+    var t: room.Bytes
+    defer room.drop(&t)
+    if s.typed.meaning == address.Meaning.Address && address.search(&t,address.trim(s.ask.text),ask.template) { s.other = room.copy(r,room.all(&t)) }
+    t.len = 0
+    address.add_typed_key(&t,address.trim(s.ask.text))
+    s.key = room.copy(r,room.all(&t))
+    t.len = 0
+    var w: history.Words
+    // What people copy from an address bar has a scheme, which `words` of a page has not.
+    var text = s.ask.text
+    if s.key.len > 0 && address.split(address.trim(text)).site { text = s.key }
+    history.split_words(&t,text,&w)
+    s.words = room.copy(r,room.all(&t))
+    if w.count == 0 { return }
+    var all: room.Bytes
+    defer room.drop(&all)
+    for o in open {
+        all.len = 0
+        address.add_key(&all,o.address)
+        history.add_words(&all,""[..],o.title)
+        // The key may hold capital letters.
+        var small: room.Bytes
+        letters.fold(&small,room.all(&all))
+        if history.has_words(room.all(&small),s.words,&w) {
+            keep(s.tabs[..],&s.tab_count,Result { kind:Kind.Tab,tab:o.id,address:room.copy(r,o.address),title:room.copy(r,o.title),
+                score:fit(room.all(&small),s.words,&w,s.key) })
+        }
+        room.drop(&small)
+    }
+    look_in(s,b.root,&w)
+}
+fn look_in(s: *Search, folder: *const bookmarks.Node, w: *const history.Words) {
+    if folder == null { return }
+    var n = folder.first
+    while n != null {
+        if n.folder { look_in(s,n,w) }
+        else if history.has_words(n.text.words,s.words,w) {
+            let r = &s.room
+            keep(s.pages[..],&s.page_count,Result { kind:Kind.Page,bookmark:n.id,address:room.copy(r,n.text.address),title:room.copy(r,n.text.title),
+                score:2.0+fit(n.text.words,s.words,w,s.key) })
+        }
+        n = n.after
+    }
+}
+// Slow, for the history's thread. False when `newest` moved on: nobody wants this any more.
+fn look(s: *Search, h: *history.History, newest: *const i64) -> bool {
+    let r = &s.room
+    let number = s.ask.number
+    s.hit_count = history.by_words(h,s.words,r,s.hits[..],newest,number)
+    if @atomic_load(newest,acquire) != number { return false }
+    if s.key.len > 0 && !address.spaced(s.ask.text) {
+        let home = room.find_byte(s.key,'/') < 0
+        s.end_count = history.by_key(h,s.key,home,r,s.ends[..])
+    }
+    return @atomic_load(newest,acquire) == number
+}
+
+// ---- Order ----
+// How well the text fits, on the same scale as the rank: one point is half a month of age,
+// or twice the visits.
+fn fit(all: []const u8, text: []const u8, w: *const history.Words, key: []const u8) -> f64 {
+    var score = 0.0
+    if key.len > 0 && room.starts(all,key) { score = 6.0 }
+    for i in 0..w.count {
+        let word = text[w.from[i]..w.to[i]]
+        for k in 0..all.len-word.len+1 {
+            if (k == 0 || !letter(all[k-1])) && all[k] == word[0] && room.same(all[k..k+word.len],word) { score += 2.0; break }
+        }
+    }
+    return score
+}
+fn letter(c: u8) -> bool { return address.letter(c) || address.digit(c) || c > 127 }
+// Keeps the best, in order.
+fn keep(rows: []Result, count: *i64, x: Result) {
+    var at = *count
+    while at > 0 && rows[at-1].score < x.score { at -= 1 }
+    if at >= rows.len { return }
+    if *count < rows.len { *count += 1 }
+    for i in at+1..*count rev { rows[i] = rows[i-1] }
+    rows[at] = x
+}
+
+fn finish(s: *Search, out: *Answer) {
+    *out = Answer { number:s.ask.number,completion:""[..] }
+    var pages: [MOST]Result
+    var count: i64
+    var w: history.Words
+    var t: room.Bytes
+    defer room.drop(&t)
+    history.split_words(&t,s.words,&w)
+    for h in s.hits[..s.hit_count] {
+        t.len = 0
+        history.add_words(&t,h.key,h.title)
+        var x = page(h)
+        x.score = h.rank-s.ask.now as f64/history.HALF+fit(room.all(&t),s.words,&w,s.key)
+        // The bookmark's own name is the one that the user knows.
+        for b in s.pages[..s.page_count] {
+            if room.same(b.address,h.address) { x.bookmark = b.bookmark; x.title = b.title; x.score += 2.0; break }
+        }
+        keep(pages[..],&count,x)
+    }
+    for b in s.pages[..s.page_count] {
+        var known = false
+        for h in s.hits[..s.hit_count] { if room.same(b.address,h.address) { known = true; break } }
+        if !known { keep(pages[..],&count,b) }
+    }
+    choose(s,out,pages[..count])
+    var tabs: i64
+    for x in s.tabs[..s.tab_count] { if tabs < TABS && put(out,x) { tabs += 1 } }
+    for x in pages[..count] { if !out.chosen || !room.same(x.address,out.rows[0].address) { let _ = put(out,x) } }
+}
+fn page(h: history.Hit) -> Result {
+    return Result { kind:Kind.Page,address:h.address,title:h.title,time:h.time,icon:h.icon,key:h.key }
+}
+@must_use
+fn put(out: *Answer, x: Result) -> bool {
+    if out.count == ROWS { return false }
+    out.rows[out.count] = x
+    out.count += 1
+    return true
+}
+
+// ---- Choice ----
+// The first row is the text itself, or the visited page that it completes to or equals.
+// Nothing else is ever chosen, however good it looks.
+fn choose(s: *Search, out: *Answer, pages: []const Result) {
+    var first = Result { address:s.typed.address,title:""[..] }
+    match s.typed.meaning {
+        address.Meaning.Nothing => {}
+        address.Meaning.Address => { out.chosen = true }
+        address.Meaning.Search => { out.chosen = true; first.kind = Kind.Search; first.title = s.typed.words }
+    }
+    let end = complete(s)
+    if end >= 0 {
+        let h = s.ends[end]
+        let rest = suffix(s,h.key)
+        // Equal without completing counts only for what is an address already.
+        if rest.len > 0 || first.kind == Kind.Open {
+            out.chosen = true
+            out.completion = rest
+            first = page(h)
+            first.kind = Kind.Open
+        }
+    }
+    if !out.chosen { return }
+    if first.kind == Kind.Open {
+        for x in pages { if room.same(x.address,first.address) { first.title = x.title; first.bookmark = x.bookmark; first.icon = x.icon; first.time = x.time; break } }
+    }
+    let _ = put(out,first)
+    // Searching stays one step away.
+    if first.kind == Kind.Open && !address.split(address.trim(s.ask.text)).site {
+        let words = address.trim(s.ask.text)
+        if s.typed.meaning == address.Meaning.Search { let _ = put(out,Result { kind:Kind.Search,address:s.typed.address,title:s.typed.words }) }
+        else if s.other.len > 0 { let _ = put(out,Result { kind:Kind.Search,address:s.other,title:words }) }
+    }
+}
+
+// ---- Completion ----
+// Only pages that the user has been to. Without a slash only a site's first page, so that
+// nobody lands somewhere deep by typing a name.
+fn complete(s: *const Search) -> i64 {
+    let typed = address.trim(s.ask.text)
+    if s.key.len == 0 || typed.len != s.ask.text.len || address.spaced(typed) || typed[0] == '?' { return -1 }
+    let sign = room.find(typed,"://"[..])
+    for i in 0..s.end_count {
+        let h = s.ends[i]
+        let p = address.split(h.address)
+        if sign > 0 && !address.like(p.scheme,typed[..sign]) { continue }
+        if !p.web || address.spaced(h.key) || !room.starts(h.key,s.key) { continue }
+        let exact = suffix(s,h.key).len == 0
+        if exact || s.ask.complete { return i }
+    }
+    return -1
+}
+fn suffix(s: *const Search, key: []const u8) -> []const u8 {
+    let rest = key[s.key.len..]
+    // "example.com" is complete without its slash.
+    if room.find_byte(key,'/') == key.len-1 && rest.len > 0 { return rest[..rest.len-1] }
+    return rest
+}

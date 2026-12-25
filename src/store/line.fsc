@@ -1,0 +1,35 @@
+// Text of a fixed largest size, for everything that comes from the store.
+import std.mem
+import data.letters as letters
+import data.room as room
+
+struct Line[const N: u32] { data: [N]u8, len: i64 }
+
+fn show[const N: u32](l: *const Line[N]) -> []const u8 { return l.data[..l.len] }
+// Whole or not at all: half an address or name of an extension means another one.
+fn set[const N: u32](l: *Line[N], text: []const u8) -> bool {
+    l.len = 0
+    if text.len > N as i64 { return false }
+    if text.len > 0 { mem_copy_bytes(&l.data[0],text.ptr,text.len) }
+    l.len = text.len
+    return true
+}
+// Printable letters of ASCII without a space, and at least one.
+fn set_plain[const N: u32](l: *Line[N], text: []const u8) -> bool {
+    l.len = 0
+    for c in text { if c <= ' ' || c > '~' { return false } }
+    return text.len > 0 && set(l,text)
+}
+// For people: one line, nothing hidden, cut where it is too long.
+fn set_clean[const N: u32](l: *Line[N], text: []const u8) {
+    var b: room.Bytes
+    defer room.drop(&b)
+    letters.clean(&b,text,N as i64)
+    if b.bad || !set(l,room.all(&b)) { l.len = 0 }
+}
+fn add[const N: u32](l: *Line[N], text: []const u8) -> bool {
+    if text.len > N as i64-l.len { return false }
+    if text.len > 0 { mem_copy_bytes(&l.data[l.len],text.ptr,text.len) }
+    l.len += text.len
+    return true
+}

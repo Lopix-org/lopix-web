@@ -1,0 +1,588 @@
+// Installs and updates, one at a time. No input or output: the caller tells what happened,
+// then takes every action with `next` and does it.
+// `now` is milliseconds since 1970.
+import std.math
+import std.mem
+import data.letters as letters
+import data.room as room
+import store.ledger as ledger
+import store.line as line
+import store.manifest as manifest
+import store.parcel as parcel
+import store.shop as shop
+
+const ITEMS = 128
+const ACTIONS = 64
+const PATH = 4096
+const HOUR = 3600000
+const DAY = 86400000
+const FIRST_CHECK_MS = 30000
+// How long a step may take. Fetching: without any progress.
+const DETAILS_MS = 40000
+const FETCH_MS = 90000
+const READ_MS = 60000
+const ENGINE_MS = 60000
+// How late a question may still come after that.
+const LATE_MS = 600000
+// A failure after "yes" comes at once. Success is silent.
+const SETTLE_MS = 3000
+const CHECK_MS = 60000
+// What the IDs of one request may take of its address.
+const CHECK_ROOM = 7000
+
+enum Kind { Install, Update, File }
+enum Stage { Waiting, Details, Fetching, Reading, Offered, Asking, Settling }
+struct Item {
+    number: i64, kind: Kind, stage: Stage, since: i64,
+    asked: bool, // by the user, who then hears how it ends
+    key: line.Line[256], // ID, or the name in the address of the store
+    id: line.Line[256], name: line.Line[320], version: line.Line[64], sum: [32]u8,
+    address: line.Line[512], size: i64,
+    path: line.Line[PATH], got: i64,
+    names: [manifest.NAMES]line.Line[320], name_count: i64,
+    request: u64,
+}
+// Why something ended, for the text that the user sees.
+enum Why {
+    Installed, Updated,
+    Unavailable,  // the store does not answer
+    NotFound,     // it does not have this one
+    NotForUs,     // no extension for Firefox, or not public
+    WontWork,     // the engine cannot run it, or our test says so
+    Damaged,      // size, checksum or content of the file
+    Unfit,        // the engine's question names something else, or no signature of Mozilla
+    Refused,      // by the engine. Its own words are in the notice
+    NoAnswer, EngineGone,
+    Removed,      // an update of something that is not there any more
+    Current,      // nothing newer
+    WantsMore,    // the update waits for the user
+    Disk,
+}
+enum Do {
+    Details,  // shop.details(item.key), then on_details or on_no_details
+    Fetch,    // fetch.save of item.address, size and sum, then on_file or on_no_file
+    Stop,     // whatever runs for this item in the shop or the helper
+    Read,     // manifest.read(item.path) away from the window's thread, then on_manifest
+    Offer,    // item.path to the engine, then on_question or on_notice
+    Ask,      // the user, with the engine's text of `request`, then on_answer
+    AskOther, // a question that is not from us: ask, and give the answer to the engine
+    Answer,   // `yes` for `request` to the engine
+    Close,    // the question to the user: it is no longer waited for
+    Save,     // ledger.save
+    Delete,   // the file at `path`
+    Tell,     // `why`, about `name`
+    Check,    // shop.many(ledger), then on_checked or on_no_check
+}
+struct Action { what: Do, item: i64, request: u64, yes: bool, why: Why, name: line.Line[320], path: line.Line[PATH] }
+// The engine's question, without its groups of permissions: keep those by `request`.
+struct Question {
+    request: u64, title: []const u8, version_line: []const u8,
+    signed: bool, update: bool, again: bool, replaces: bool, // is_signed, is_update, is_reapproval, replaces_folder_copy
+    added: i64, // how many groups
+}
+struct Queue {
+    ledger: *ledger.Ledger, now: i64, next: i64,
+    items: [ITEMS]Item, count: i64, // in their order, the first one runs
+    actions: [ACTIONS]Action, first: i64, len: i64,
+    // Checking for updates
+    check_at: i64, checking: bool, check_since: i64, round_from: i64, slowed: i64, failures: i64,
+    // A question that came too late belongs to this.
+    late: Item,
+}
+
+// The ledger is open already. The first check waits an hour after the last one, also of the last run.
+fn begin(q: *Queue, l: *ledger.Ledger, now: i64) {
+    q.ledger = l
+    q.now = now
+    var last: i64
+    for i in 0..l.count { if l.rows[i].checked <= now { last = max_i64(last,l.rows[i].checked) } }
+    q.check_at = max_i64(now+FIRST_CHECK_MS,last+HOUR)
+}
+
+// ---- Actions ----
+fn next(q: *Queue, out: *Action) -> bool {
+    if q.len == 0 { return false }
+    *out = q.actions[q.first]
+    q.first = (q.first+1)%ACTIONS
+    q.len -= 1
+    return true
+}
+fn act(q: *Queue, what: Do, i: *const Item) -> *Action {
+    // The caller takes them after every event, and no event makes nearly as many.
+    if q.len == ACTIONS { q.first = (q.first+1)%ACTIONS; q.len -= 1 }
+    let a = &q.actions[(q.first+q.len)%ACTIONS]
+    q.len += 1
+    a.what = what
+    a.item = 0
+    a.request = 0
+    a.yes = false
+    a.name.len = 0
+    a.path.len = 0
+    if i != null { a.item = i.number; a.name = i.name; a.request = i.request; if a.name.len == 0 { line.set_clean(&a.name,line.show(&i.key)) } }
+    return a
+}
+fn reply(q: *Queue, request: u64, yes: bool) {
+    let a = act(q,Do.Answer,null)
+    a.request = request
+    a.yes = yes
+}
+fn keep(q: *Queue) { q.ledger.changed = true; act(q,Do.Save,null) }
+fn get(q: *Queue, number: i64) -> *Item {
+    for i in 0..q.count { if q.items[i].number == number && number != 0 { return &q.items[i] } }
+    return null
+}
+// The one that runs, when it has this number and is there.
+fn at(q: *Queue, number: i64, s: Stage) -> *Item {
+    if q.count == 0 || q.items[0].number != number || q.items[0].stage != s { return null }
+    return &q.items[0]
+}
+
+// ---- What the user wants ----
+// By ID or by the name in the store's address. Also for an update that waits for the user. The number, or 0.
+fn install(q: *Queue, key: []const u8, now: i64) -> i64 {
+    if key.len < 1 || key.len > 256 { return 0 }
+    var kind = Kind.Install
+    let r = ledger.find(q.ledger,key)
+    if r != null && r.from_store && r.wants.len > 0 { kind = Kind.Update }
+    for i in 0..q.count {
+        let o = &q.items[i]
+        if o.kind == Kind.File || !(room.same(line.show(&o.key),key) || room.same(line.show(&o.id),key)) { continue }
+        // One that runs quietly goes on, and now says how it ends.
+        o.asked = true
+        return o.number
+    }
+    let i = add(q,kind,true)
+    if i == null { return 0 }
+    line.set(&i.key,key)
+    let number = i.number
+    go(q,now)
+    return number
+}
+fn install_file(q: *Queue, path: []const u8, now: i64) -> i64 {
+    if path.len < 1 || path.len >= PATH || room.find_byte(path,0) >= 0 { return 0 }
+    let i = add(q,Kind.File,true)
+    if i == null { return 0 }
+    line.set(&i.path,path)
+    var from: i64
+    for k in 0..path.len { if path[k] == '/' { from = k+1 } }
+    line.set_clean(&i.name,path[from..])
+    let number = i.number
+    go(q,now)
+    return number
+}
+fn add(q: *Queue, kind: Kind, asked: bool) -> *Item {
+    if q.count == ITEMS { return null }
+    // What the user wants comes before quiet updates, but never before the one that runs.
+    var place = q.count
+    while asked && place > 1 && !q.items[place-1].asked { place -= 1 }
+    for k in place..q.count rev { q.items[k+1] = q.items[k] }
+    q.count += 1
+    q.next += 1
+    q.items[place] = Item { number:q.next,kind:kind,asked:asked }
+    return &q.items[place]
+}
+fn cancel(q: *Queue, number: i64, now: i64) {
+    let i = get(q,number)
+    if i == null { return }
+    match i.stage {
+        Stage.Details, Stage.Fetching => { act(q,Do.Stop,i) }
+        Stage.Offered => { q.late = *i }
+        Stage.Asking => { reply(q,i.request,false); act(q,Do.Close,i) }
+        // It was accepted. The engine cannot take that back.
+        Stage.Settling => { return }
+        _ => {}
+    }
+    leave(q,i,now)
+}
+// The user removed it, or the engine says that it is gone.
+fn forget(q: *Queue, id: []const u8) { if ledger.drop(q.ledger,id) { keep(q) } }
+
+// ---- One item, step by step ----
+fn go(q: *Queue, now: i64) {
+    set_time(q,now)
+    if q.count == 0 { return }
+    let i = &q.items[0]
+    if i.stage != Stage.Waiting { return }
+    if i.kind == Kind.File { step(q,i,Stage.Reading,Do.Read); return }
+    // An update that a check found brings everything with it. The row may be gone since.
+    if i.address.len == 0 { step(q,i,Stage.Details,Do.Details); return }
+    if ledger.find(q.ledger,line.show(&i.id)) == null { leave(q,i,now); return }
+    step(q,i,Stage.Fetching,Do.Fetch)
+}
+fn step(q: *Queue, i: *Item, s: Stage, what: Do) {
+    i.stage = s
+    i.since = q.now
+    let a = act(q,what,i)
+    if what == Do.Read || what == Do.Offer { a.path = i.path }
+}
+// Ends it. Its file goes too, unless it is the user's own.
+fn leave(q: *Queue, i: *Item, now: i64) {
+    drop_file(q,i)
+    let place = (i as *u8-(&q.items[0]) as *u8)/sizeof(Item)
+    q.count -= 1
+    for k in place..q.count { q.items[k] = q.items[k+1] }
+    go(q,now)
+}
+fn drop_file(q: *Queue, i: *Item) {
+    if i.kind != Kind.File && i.path.len > 0 { act(q,Do.Delete,i).path = i.path }
+    i.path.len = 0
+}
+fn finish(q: *Queue, i: *Item, why: Why, now: i64) {
+    // A quiet update speaks only when the user has to know.
+    if i.asked || why == Why.Updated || why == Why.Unfit { act(q,Do.Tell,i).why = why }
+    leave(q,i,now)
+}
+// This version will not do. A newer one gets its chance.
+fn refuse(q: *Queue, i: *Item, why: Why, now: i64) {
+    if i.kind == Kind.Update {
+        let r = ledger.find(q.ledger,line.show(&i.id))
+        if r != null { r.refused = i.version; r.wants.len = 0; keep(q) }
+    }
+    finish(q,i,why,now)
+}
+fn on_details(q: *Queue, number: i64, c: *const shop.Card, tested: shop.Tested, now: i64) {
+    set_time(q,now)
+    let i = at(q,number,Stage.Details)
+    if i == null { return }
+    // Asked by ID, answered with another one?
+    let key = line.show(&i.key)
+    let by_id = room.find_byte(key,'@') >= 0 || room.find_byte(key,'{') >= 0
+    if by_id && !room.same(key,line.show(&c.id)) { finish(q,i,Why.Unavailable,now); return }
+    take_card(i,c)
+    if !c.fits { finish(q,i,Why.NotForUs,now); return }
+    if tested == shop.Tested.Fails { finish(q,i,Why.WontWork,now); return }
+    if i.kind == Kind.Update {
+        let r = ledger.find(q.ledger,line.show(&i.id))
+        if r == null { finish(q,i,Why.Removed,now); return }
+        if !ledger.newer(line.show(&i.version),line.show(&r.version)) { r.wants.len = 0; keep(q); finish(q,i,Why.Current,now); return }
+    }
+    step(q,i,Stage.Fetching,Do.Fetch)
+}
+fn take_card(i: *Item, c: *const shop.Card) {
+    i.id = c.id
+    i.name = c.name
+    i.version = c.version
+    i.address = c.file
+    i.size = c.size
+    i.sum = c.sum
+}
+// `found` is false when the store answered that it has no such extension.
+fn on_no_details(q: *Queue, number: i64, found: bool, now: i64) {
+    set_time(q,now)
+    let i = at(q,number,Stage.Details)
+    if i == null { return }
+    if found { finish(q,i,Why.Unavailable,now) } else { finish(q,i,Why.NotFound,now) }
+}
+fn on_progress(q: *Queue, number: i64, got: i64, now: i64) {
+    let i = at(q,number,Stage.Fetching)
+    if i != null { i.got = got; i.since = now }
+}
+fn on_file(q: *Queue, number: i64, path: []const u8, now: i64) {
+    set_time(q,now)
+    let i = at(q,number,Stage.Fetching)
+    // Cancelled meanwhile. The file is ours.
+    if i == null || !line.set(&i.path,path) { line.set(&act(q,Do.Delete,null).path,path); return }
+    step(q,i,Stage.Reading,Do.Read)
+}
+fn on_no_file(q: *Queue, number: i64, why: parcel.Reason, seconds: i64, now: i64) {
+    set_time(q,now)
+    let i = at(q,number,Stage.Fetching)
+    if i == null { return }
+    if i.kind == Kind.Update && !i.asked { slower(q,seconds) }
+    match why {
+        parcel.Reason.Wrong => { finish(q,i,Why.Damaged,now) }
+        parcel.Reason.Disk => { finish(q,i,Why.Disk,now) }
+        _ => { finish(q,i,Why.Unavailable,now) }
+    }
+}
+// `good` is what manifest.read said.
+fn on_manifest(q: *Queue, number: i64, good: bool, m: *const manifest.Info, now: i64) {
+    set_time(q,now)
+    let i = at(q,number,Stage.Reading)
+    if i == null { return }
+    if !good { refuse(q,i,Why.Damaged,now); return }
+    if m.refused { refuse(q,i,Why.WontWork,now); return }
+    if i.kind == Kind.File {
+        i.id = m.id
+        i.name = m.names[0]
+        i.version = m.version
+        i.sum = m.sum
+    }
+    else if !room.same(line.show(&m.version),line.show(&i.version)) || (m.id.len > 0 && !room.same(line.show(&m.id),line.show(&i.id))) {
+        refuse(q,i,Why.Unfit,now)
+        return
+    }
+    i.names = m.names
+    i.name_count = m.name_count
+    step(q,i,Stage.Offered,Do.Offer)
+}
+
+// ---- The engine ----
+// Name and version of the question are those of this item?
+fn fits(i: *const Item, w: *const Question) -> bool {
+    return version_fits(i,w) && name_fits(i,w)
+}
+// "Version 1.2", or "Version 1.1 to 1.2" for an update.
+fn version_fits(i: *const Item, w: *const Question) -> bool {
+    let v = line.show(&i.version)
+    let text = w.version_line
+    let start = "Version "[..]
+    if v.len == 0 || !room.starts(text,start) || !room.ends(text,v) { return false }
+    let before = text[..text.len-v.len]
+    if !w.update { return before.len == start.len }
+    return before.len > start.len+4 && room.ends(before," to "[..])
+}
+// Add “Name”?, Update “Name”?. The engine cuts names after 75 letters and ends them with "…".
+fn name_fits(i: *const Item, w: *const Question) -> bool {
+    var start = "Add \xE2\x80\x9C"
+    if w.update { start = "Update \xE2\x80\x9C" }
+    let s = start[..str_len(start)]
+    let end = "\xE2\x80\x9D?"[..]
+    if w.title.len <= s.len+end.len || !room.starts(w.title,s) || !room.ends(w.title,end) { return false }
+    // Both go through the same cleaning, so that a hidden letter does not matter.
+    var asked: line.Line[320]
+    line.set_clean(&asked,w.title[s.len..w.title.len-end.len])
+    if asked.len == 0 { return false }
+    if same_name(&asked,&i.name) { return true }
+    for k in 0..i.name_count { if same_name(&asked,&i.names[k]) { return true } }
+    return false
+}
+fn same_name(asked: *const line.Line[320], ours: *const line.Line[320]) -> bool {
+    let a = line.show(asked)
+    let o = line.show(ours)
+    if room.same(a,o) { return true }
+    if a.len < 70 || !room.ends(a,"\xE2\x80\xA6"[..]) { return false }
+    return o.len > a.len-3 && room.starts(o,a[..a.len-3])
+}
+fn on_question(q: *Queue, w: *const Question, now: i64) {
+    set_time(q,now)
+    var i: *Item
+    if q.count > 0 && q.items[0].stage == Stage.Offered { i = &q.items[0] }
+    // The answer to something that we gave up. It may not decide about the one that runs now.
+    if q.late.number != 0 && now-q.late.since < LATE_MS && fits(&q.late,w) && (i == null || !fits(i,w)) {
+        q.late.number = 0
+        reply(q,w.request,false)
+        return
+    }
+    // Somebody installs in the engine's own page, or allows an old one again.
+    if i == null || w.again { act(q,Do.AskOther,null).request = w.request; return }
+    i.request = w.request
+    // The engine has its own copy now.
+    drop_file(q,i)
+    // A file of the user may be unsigned, if the engine's settings allow that. The question shows it.
+    if !fits(i,w) || (!w.signed && i.kind != Kind.File) { reply(q,w.request,false); refuse(q,i,Why.Unfit,now); return }
+    if i.kind == Kind.Update {
+        if !w.update {
+            reply(q,w.request,false)
+            ledger.drop(q.ledger,line.show(&i.id))
+            keep(q)
+            finish(q,i,Why.Removed,now)
+            return
+        }
+        if w.added == 0 && !w.replaces { accept(q,i); return }
+        if !i.asked {
+            reply(q,w.request,false)
+            let r = ledger.find(q.ledger,line.show(&i.id))
+            if r != null { r.wants = i.version; keep(q) }
+            act(q,Do.Tell,i).why = Why.WantsMore
+            leave(q,i,now)
+            return
+        }
+    }
+    i.stage = Stage.Asking
+    i.since = q.now
+    act(q,Do.Ask,i)
+}
+fn accept(q: *Queue, i: *Item) {
+    reply(q,i.request,true)
+    i.stage = Stage.Settling
+    i.since = q.now
+}
+fn on_answer(q: *Queue, number: i64, yes: bool, now: i64) {
+    set_time(q,now)
+    let i = at(q,number,Stage.Asking)
+    if i == null { return }
+    if yes { accept(q,i); return }
+    reply(q,i.request,false)
+    leave(q,i,now)
+}
+// A notice of the engine. True when it is the end of an install of ours: show nothing but what
+// `Tell` says. The title is all that tells a failure from news.
+fn on_notice(q: *Queue, title: []const u8, now: i64) -> bool {
+    set_time(q,now)
+    let failure = "Couldn\xE2\x80\x99t install"
+    if q.count == 0 || !room.starts(title,failure[..str_len(failure)]) { return false }
+    let i = &q.items[0]
+    if i.stage != Stage.Offered && i.stage != Stage.Settling { return false }
+    refuse(q,i,Why.Refused,now)
+    return true
+}
+fn installed(q: *Queue, i: *Item) {
+    var why = Why.Installed
+    if i.kind == Kind.Update { why = Why.Updated; q.failures = 0 }
+    // Without an ID in the file only the engine knows it.
+    let old = ledger.find(q.ledger,line.show(&i.id))
+    let r = ledger.put(q.ledger,line.show(&i.id))
+    if r != null {
+        if old == null { r.installed = q.now } else { r.updated = q.now }
+        r.name = i.name
+        r.version = i.version
+        r.sum = i.sum
+        r.from_store = i.kind != Kind.File
+        if r.from_store { r.checked = q.now }
+        r.gone = false
+        r.wants.len = 0
+        r.refused.len = 0
+        keep(q)
+    }
+    finish(q,i,why,q.now)
+}
+// The engine ended. What it had accepted is there after its next start.
+fn engine_gone(q: *Queue, now: i64) {
+    set_time(q,now)
+    q.late.number = 0
+    if q.count == 0 { return }
+    let i = &q.items[0]
+    match i.stage {
+        Stage.Settling => { installed(q,i) }
+        Stage.Offered => { finish(q,i,Why.EngineGone,now) }
+        Stage.Asking => { act(q,Do.Close,i); finish(q,i,Why.EngineGone,now) }
+        _ => {}
+    }
+}
+
+// ---- Time ----
+// A clock that was set back would stop everything, so all times move with it.
+fn set_time(q: *Queue, now: i64) {
+    if now < q.now {
+        let back = q.now-now
+        for i in 0..q.count { q.items[i].since -= back }
+        q.check_at -= back
+        q.check_since -= back
+        q.round_from -= back
+        q.slowed -= back
+    }
+    q.now = now
+}
+// Milliseconds until `tick` has something to do, at most an hour.
+fn wait(q: *const Queue) -> i64 {
+    var end = q.now+HOUR
+    if q.checking { end = min_i64(end,q.check_since+CHECK_MS) }
+    else if has_any(q) { end = min_i64(end,q.check_at) }
+    if q.count > 0 { let l = limit(q.items[0].stage); if l > 0 { end = min_i64(end,q.items[0].since+l) } }
+    return max_i64(0,end-q.now)
+}
+fn limit(s: Stage) -> i64 {
+    match s {
+        Stage.Details => { return DETAILS_MS }
+        Stage.Fetching => { return FETCH_MS }
+        Stage.Reading => { return READ_MS }
+        Stage.Offered => { return ENGINE_MS }
+        Stage.Settling => { return SETTLE_MS }
+        // The user takes the time that it takes.
+        Stage.Waiting, Stage.Asking => { return 0 }
+    }
+}
+fn tick(q: *Queue, now: i64) {
+    set_time(q,now)
+    if q.count > 0 {
+        let i = &q.items[0]
+        let l = limit(i.stage)
+        if l > 0 && now-i.since >= l {
+            match i.stage {
+                Stage.Settling => { installed(q,i) }
+                Stage.Offered => {
+                    q.late = *i
+                    if !i.asked { slower(q,0) }
+                    finish(q,i,Why.NoAnswer,now)
+                }
+                Stage.Reading => { finish(q,i,Why.Damaged,now) }
+                _ => {
+                    act(q,Do.Stop,i)
+                    if i.kind == Kind.Update && !i.asked { slower(q,0) }
+                    finish(q,i,Why.Unavailable,now)
+                }
+            }
+        }
+    }
+    if q.checking { if now-q.check_since >= CHECK_MS { on_no_check(q,0,now) } }
+    else if now >= q.check_at && has_any(q) { q.round_from = now; ask_for(q) }
+}
+
+// ---- Updates ----
+fn checks(r: *const ledger.Row) -> bool { return r.from_store && !r.manual }
+// Without any there is no request at all.
+fn has_any(q: *const Queue) -> bool {
+    for i in 0..q.ledger.count { if checks(&q.ledger.rows[i]) { return true } }
+    return false
+}
+fn check_now(q: *Queue, now: i64) { set_time(q,now); if !q.checking && has_any(q) { q.round_from = now; ask_for(q) } }
+// One request for all of them, or for as many as Mozilla takes at once.
+fn ask_for(q: *Queue) {
+    var count: i64
+    var size: i64
+    for i in 0..q.ledger.count {
+        let r = &q.ledger.rows[i]
+        r.asked = false
+        if !checks(r) || (r.checked >= q.round_from && r.checked <= q.now) || count == shop.MANY { continue }
+        let more = shop.room_for(line.show(&r.id))+2
+        if size+more > CHECK_ROOM { continue }
+        size += more
+        count += 1
+        r.asked = true
+    }
+    if count == 0 { q.checking = false; q.check_at = q.now+HOUR; return }
+    q.checking = true
+    q.check_since = q.now
+    act(q,Do.Check,null)
+}
+// `skipped` is how many entries could not be read: then a missing one may be one of them.
+fn on_checked(q: *Queue, cards: []const shop.Card, skipped: i64, now: i64) {
+    set_time(q,now)
+    if !q.checking { return }
+    for i in 0..q.ledger.count {
+        let r = &q.ledger.rows[i]
+        if !r.asked { continue }
+        r.asked = false
+        r.checked = now
+        var c: *const shop.Card
+        for &o in cards { if room.same(line.show(&o.id),line.show(&r.id)) { c = o; break } }
+        if c == null { if skipped == 0 { r.gone = true }; continue }
+        r.gone = false
+        if c.fits { offer_update(q,r,c) }
+    }
+    keep(q)
+    // Not before the updates themselves arrive, or one that cannot be fetched would be tried every hour.
+    var quiet = false
+    for i in 0..q.count { if !q.items[i].asked { quiet = true } }
+    if !quiet { q.failures = 0 }
+    // The rest of a long list.
+    ask_for(q)
+    go(q,now)
+}
+fn offer_update(q: *Queue, r: *ledger.Row, c: *const shop.Card) {
+    let v = line.show(&c.version)
+    if !ledger.newer(v,line.show(&r.version)) || room.same(v,line.show(&r.refused)) || room.same(v,line.show(&r.wants)) { return }
+    for i in 0..q.count { if room.same(line.show(&q.items[i].id),line.show(&r.id)) || room.same(line.show(&q.items[i].key),line.show(&r.id)) { return } }
+    // When the queue is full the next check finds it again.
+    let i = add(q,Kind.Update,false)
+    if i == null { return }
+    line.set(&i.key,line.show(&r.id))
+    take_card(i,c)
+}
+// `seconds` is how long Mozilla asks us to wait, or 0.
+fn on_no_check(q: *Queue, seconds: i64, now: i64) {
+    set_time(q,now)
+    if !q.checking { return }
+    q.checking = false
+    for i in 0..q.ledger.count { q.ledger.rows[i].asked = false }
+    slower(q,seconds)
+}
+// Two hours, four, and so on up to a day.
+fn slower(q: *Queue, seconds: i64) {
+    // Several updates that fail after the same check count once.
+    if q.slowed != q.round_from { q.failures = min_i64(q.failures+1,5) }
+    q.slowed = q.round_from
+    let own = min_i64(HOUR<<q.failures,DAY)
+    q.check_at = q.now+max_i64(own,min_i64(max_i64(seconds,0),DAY/1000)*1000)
+}

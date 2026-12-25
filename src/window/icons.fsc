@@ -1,0 +1,119 @@
+// Small pictures of websites. The engine and the history give them, core only knows a number.
+// The number comes from the pixels, so the same picture is there once.
+import std.math
+import std.mem
+import data.room as room
+import engine.events as ev
+import lopix.draw.canvas
+import window.worker as worker
+import lopix.ui.paint
+
+const MOST = 2048
+const PLACES = 4096 // twice as many, a power of two
+const SIDE = 48
+const HEAD = 8
+
+struct Icon { number: u64, dots: *u32, wide: i64, high: i64 }
+// Which address has which picture. Zero with `asked`: the history was asked and knows none yet.
+struct Known { address: u64, number: u64, asked: bool }
+struct Icons { list: [PLACES]Icon, count: i64, known: [PLACES]Known, known_count: i64 }
+
+fn slot(all: *const Icons, number: u64) -> i64 {
+    var i = number as i64&(PLACES-1)
+    while all.list[i].number != 0 && all.list[i].number != number { i = (i+1)&(PLACES-1) }
+    return i
+}
+fn find(all: *const Icons, number: u64) -> Dots {
+    if number == 0 { return Dots {} }
+    let i = &all.list[slot(all,number)]
+    return Dots { dots:i.dots as *const u32,wide:i.wide,high:i.high }
+}
+// A website may send any size. The picture is made small once, by the mean of the dots.
+fn learn(all: *Icons, from: *const ev.Image) -> u64 {
+    let w = from.width as i64
+    let h = from.height as i64
+    if from.pixels == null || w < 1 || h < 1 || w > 4096 || h > 4096 { return 0 }
+    var wide = w
+    var high = h
+    let most = max_i64(w,h)
+    if most > SIDE { wide = max_i64(1,w*SIDE/most); high = max_i64(1,h*SIDE/most) }
+    var small: [SIDE*SIDE]u32
+    for y in 0..high {
+        for x in 0..wide {
+            var sum: [4]i64
+            let x0 = x*w/wide
+            let y0 = y*h/high
+            let x1 = max_i64(x0+1,(x+1)*w/wide)
+            let y1 = max_i64(y0+1,(y+1)*h/high)
+            for sy in y0..y1 { for sx in x0..x1 { let d = from.pixels[sy*w+sx]; for c in 0..4 { sum[c] += ((d>>((c*8) as u32))&255) as i64 } } }
+            let n = (x1-x0)*(y1-y0)
+            var out: u32
+            for c in 0..4 { out |= (((sum[c]+n/2)/n) as u32)<<((c*8) as u32) }
+            small[y*wide+x] = out
+        }
+    }
+    return keep(all,&small[0],wide,high)
+}
+fn keep(all: *Icons, dots: *const u32, wide: i64, high: i64) -> u64 {
+    let bytes = wide*high*4
+    if bytes < 4 || bytes > SIDE*SIDE*4 { return 0 }
+    // Core keeps numbers below 2^53.
+    let number = ((hash_fnv1a(dots as *const u8,bytes)^(wide as u64*31))&0xfffffffffffff)|1
+    let i = &all.list[slot(all,number)]
+    if i.number != 0 { return number }
+    // None is given back while the program runs, because a menu or a row may still show it.
+    if all.count == MOST { return 0 }
+    let own = heap_alloc(bytes) as *u32
+    if own == null { return 0 }
+    mem_copy_bytes(own as *u8,dots as *const u8,bytes)
+    *i = Icon { number:number,dots:own,wide:wide,high:high }
+    all.count += 1
+    return number
+}
+fn close(all: *Icons) { for &i in all.list { if i.dots != null { heap_free(i.dots as *u8) }; *i = Icon {} }; all.count = 0 }
+
+// ---- For the history: width, height, dots ----
+
+fn pack(all: *const Icons, number: u64, out: []u8) -> i64 {
+    let d = find(all,number)
+    let bytes = d.wide*d.high*4
+    if d.dots == null || out.len < HEAD+bytes { return 0 }
+    let head = [d.wide as u32,d.high as u32]
+    mem_copy_bytes(out.ptr,(&head[0]) as *const u8,HEAD)
+    mem_copy_bytes(&out[HEAD],d.dots as *const u8,bytes)
+    return HEAD+bytes
+}
+fn unpack(all: *Icons, from: []const u8) -> u64 {
+    if from.len < HEAD+4 { return 0 }
+    var head: [2]u32
+    mem_copy_bytes((&head[0]) as *u8,from.ptr,HEAD)
+    let w = head[0] as i64
+    let h = head[1] as i64
+    if w < 1 || h < 1 || w > SIDE || h > SIDE || from.len != HEAD+w*h*4 { return 0 }
+    var dots: [SIDE*SIDE]u32
+    mem_copy_bytes((&dots[0]) as *u8,&from[HEAD],w*h*4)
+    return keep(all,&dots[0],w,h)
+}
+
+// ---- By address, for what has no page now ----
+
+fn known(all: *Icons, address: []const u8) -> *Known {
+    if address.len == 0 { return null }
+    let hash = hash_fnv1a(address.ptr,address.len)|1
+    var i = hash as i64&(PLACES-1)
+    while all.known[i].address != 0 && all.known[i].address != hash { i = (i+1)&(PLACES-1) }
+    if all.known[i].address == 0 {
+        if all.known_count == MOST { return null }
+        all.known_count += 1
+        all.known[i].address = hash
+    }
+    return &all.known[i]
+}
+// Asks the history once and answers with nothing until then.
+fn of_address(all: *Icons, w: *worker.Worker, address: []const u8) -> Dots {
+    let k = known(all,address)
+    if k == null { return Dots {} }
+    if !k.asked { k.asked = true; worker.want_icon(w,address) }
+    return find(all,k.number)
+}
+fn note(all: *Icons, address: []const u8, number: u64) { let k = known(all,address); if k != null { k.number = number; k.asked = true } }

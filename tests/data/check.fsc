@@ -1,0 +1,37 @@
+// Shared by the tests of the browser's data: counting faults, and raw files in the sandbox.
+import std.io
+import std.os
+import data.room as room
+import data.store as store
+
+var g_faults: i64 = 0
+fn ok(good: bool, what: *const u8) { if !good { g_faults += 1; io_print("FAIL "); io_println(what) } }
+fn same(a: []const u8, b: *const u8, what: *const u8) {
+    var n: i64
+    while b[n] != 0 { n += 1 }
+    if room.same(a,b[..n]) { return }
+    ok(false,what)
+    io_print("  got ")
+    let _ = io_write_all(1,a.ptr,a.len)
+    io_println("")
+}
+fn end() -> i64 { if g_faults > 0 { return 1 }; return 0 }
+
+const HOME = "/tmp/home/web"
+fn write(name: []const u8, data: []const u8) {
+    var p: store.Path
+    ok(store.join(&p,HOME[..],name) && store.put(&p,data),"a file for the test")
+}
+// The bytes of a file. Empty when there is none.
+fn read(r: *room.Room, name: []const u8) -> []const u8 {
+    var p: store.Path
+    if !store.join(&p,HOME[..],name) { return ""[..] }
+    let fd = os_open(&p.text[0],0,0)
+    if fd < 0 { return ""[..] }
+    let data = room.many[u8](r,16777216)
+    var n: i64
+    if data.len > 0 { n = store.all_of(fd,data.ptr,data.len) }
+    let _ = os_close(fd)
+    if n < 1 { return ""[..] }
+    return data[..n]
+}

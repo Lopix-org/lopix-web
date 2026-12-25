@@ -1,0 +1,381 @@
+// The only place that connects core and engine. Core's changes become calls for the views of the
+// engine, and what the engine tells becomes news for core. It works without a window, too.
+import std.mem
+import core.edit as edit
+import core.model as model
+import core.pages as pages
+import core.text as words
+import data.store as store
+import engine.desktop as desktop
+import engine.engine as engine
+import engine.events as ev
+import engine.hub as hub
+import engine.pictures as pictures
+import engine.view as view
+import engine.windows as reports
+import lopix.app.kit as kit
+import window.asks as asks
+import window.browser as browser
+import window.frame as frame
+import window.icons as icons
+import window.keep as keep
+import window.menus as menus
+import window.page as page
+import window.worker as worker
+
+const NOTHING = "about:blank"
+
+// ---- Finding ----
+
+fn find(b: *browser.Browser, id: u64) -> *browser.Page {
+    var p = b.pages
+    while p != null && (p.id != id || id == 0) { p = p.next }
+    return p
+}
+fn of_view(s: *browser.Seat, number: u64) -> *browser.Page {
+    var p = s.of.pages
+    while p != null && (p.seat != s || p.view != number) { p = p.next }
+    return p
+}
+fn seat(b: *browser.Browser, number: u64) -> *browser.Seat {
+    for &s in b.seats { if s.used && s.number == number { return s } }
+    return null
+}
+fn runs(s: *const browser.Seat) -> bool { return s != null && s.used && engine.fd(s.e) >= 0 }
+
+// ---- Engines ----
+
+// Starts the engine with this number, unless it runs. False: `stage` of its seat says why.
+fn start(b: *browser.Browser, number: u64) -> bool {
+    var s = seat(b,number)
+    if s == null {
+        for &q in b.seats { if !q.used { s = q; break } }
+        if s == null { return false }
+        let e = heap_alloc_zeroed(sizeof(engine.Engine)) as *engine.Engine
+        if e == null { return false }
+        *s = browser.Seat { of:b,used:true,number:number,e:e }
+    }
+    if runs(s) { return true }
+    var folder: store.Path
+    if !profile(b,number,&folder) { s.stage = ev.Stage.Failed; return false }
+    var how = hub.Setup { engine:&b.engine[0],profile:&folder.text[0] }
+    var spoken: [8][]const u8
+    var spoken_text: [128]u8
+    how.languages = spoken[..frame.languages(spoken_text[..],spoken[..])]
+    var colours: [hub.ROLES]u32
+    let f = browser.any(b)
+    if f != null { frame.colours(&f.w.theme,&how,colours[..]) }
+    let on = events(s)
+    s.stage = ev.Stage.Starting
+    if !engine.start(s.e,&how,&colours[0],&on) { s.stage = ev.Stage.Failed; return false }
+    browser.watch(b)
+    all(b)
+    return true
+}
+// Each engine has a profile of its own, so logins stay apart.
+fn profile(b: *const browser.Browser, number: u64, out: *store.Path) -> bool {
+    var name: [40]u8
+    let base = "engine"
+    var n = str_len(base)
+    mem_copy_bytes(&name[0],base,n)
+    if number != 0 { name[n] = '-'; n += 1; n += frame.digits(&name[n],number as i64) }
+    return store.join(out,browser.folder_of(b),name[..n]) && store.folder(out.text[..out.len])
+}
+// After the rounds of an engine, because it cannot be stopped inside one of its events.
+fn tidy(s: *browser.Seat) {
+    let b = s.of
+    if !s.used || s.stage == ev.Stage.Off || s.stage == ev.Stage.Starting || s.stage == ev.Stage.Ready { return }
+    if s.e.stage == ev.Stage.Off { return }
+    engine.stop(s.e)
+    drop_pages(s)
+    pages.engine_lost(&b.m,s.number)
+    s.ends += 1
+    s.ended_at = browser.now()
+    browser.watch(b)
+    if s.stage == ev.Stage.InUse && s.number == 0 {
+        // The other copy was asked to open a window. This one says nothing and writes nothing.
+        keep.leave(b)
+        for f in b.frames[..b.frame_count] { browser.close_frame(b,f) }
+    }
+}
+fn drop_pages(s: *browser.Seat) {
+    var p = s.of.pages
+    while p != null { let next = p.next; if p.seat == s { drop(p) }; p = next }
+}
+// The last thing: the engines save what they have.
+fn stop(b: *browser.Browser) {
+    for &s in b.seats {
+        if !s.used { continue }
+        engine.stop(s.e)
+        drop_pages(s)
+        heap_free(s.e as *u8)
+        *s = browser.Seat { of:b }
+    }
+}
+fn events(s: *browser.Seat) -> ev.Events {
+    return ev.Events { to:s as *void,stage:on_stage,page:on_page,icon:on_icon,opened:on_opened,wanted:on_wanted,found:on_found,
+        history:on_history,visited:on_visited,buffer:page.on_buffer,buffer_gone:page.on_buffer_gone,picture:page.on_picture,
+        unused_key:page.on_unused_key,question:asks.on_question,question_gone:asks.on_question_gone,menu:menus.on_menu,
+        download:asks.on_download,window:asks.on_window,copied:on_copied,paste:on_paste,notice:asks.on_notice,message:on_message,program:asks.on_program }
+}
+fn on_stage(to: *void, stage: ev.Stage) { let s = to as *browser.Seat; s.stage = stage; browser.refresh(s.of) }
+
+// ---- What core changed ----
+
+fn follow(b: *browser.Browser) {
+    var c: model.Change
+    loop {
+        match model.next_change(&b.m,&b.join_at,&c) {
+            model.News.Nothing => { break }
+            model.News.Late => { all(b) }
+            model.News.Change => { apply(b,&c) }
+        }
+    }
+}
+fn apply(b: *browser.Browser, c: *const model.Change) {
+    match c.what {
+        model.What.PageNew => { open(b,c.id,0,null) }
+        model.What.PageEnd => { end(b,find(b,c.page)) }
+        model.What.Shown => { show(find(b,c.old),false); let f = browser.frame_of(b,c.id); if f != null { shown(b,f) } }
+        model.What.Changed => { if c.kind == model.Kind.Tab && (c.parts&model.STATE) != 0 { mute(b,c.id) } }
+        model.What.Forgotten => {
+            if c.kind == model.Kind.Tab { keep.forget_tab(b,c.id) }
+            if c.kind == model.Kind.Space && c.page != 0 { leave_engine(b,c.page) }
+        }
+        _ => {}
+    }
+}
+// Reads everything: at the start of an engine, and when too much has happened to follow it.
+fn all(b: *browser.Browser) {
+    var p = b.pages
+    while p != null { let next = p.next; if model.page(&b.m,p.id) == null { end(b,p) }; p = next }
+    var n = b.m.spaces.first
+    while n != null { all_in(b,n); n = n.next }
+    n = b.m.windows.first
+    while n != null {
+        let own = (n as *model.Window).own.first
+        if own != null { all_in(b,own) }
+        n = n.next
+    }
+    p = b.pages
+    while p != null { show(p,false); p = p.next }
+    for f in b.frames[..b.frame_count] { shown(b,f) }
+}
+fn all_in(b: *browser.Browser, top: *model.Node) {
+    var t = model.first_tab(top)
+    while t != null { open(b,t.node.id,0,null); t = model.next_tab(t,top) }
+}
+fn leave_engine(b: *browser.Browser, number: u64) {
+    let s = seat(b,number)
+    if s == null { return }
+    engine.stop(s.e)
+    drop_pages(s)
+    heap_free(s.e as *u8)
+    *s = browser.Seat { of:b }
+    browser.watch(b)
+}
+fn show(p: *browser.Page, on: bool) { if p != null && runs(p.seat) { view.show(p.seat.e,p.view,on) } }
+fn shown(b: *browser.Browser, f: *browser.Frame) {
+    let p = browser.page_of(f)
+    if p == null { return }
+    page.bind(p,f)
+    if runs(p.seat) { view.resize(p.seat.e,p.view,page.wide(f),page.high(f),page.scale(f)) }
+    show(p,true)
+}
+// Core counts muted, the engine only knows a switch.
+fn mute(b: *browser.Browser, id: u64) {
+    let t = model.tab(&b.m,id)
+    if t == null { return }
+    let p = find(b,t.face.node.id)
+    if p == null || p.about.muted == t.muted || !runs(p.seat) { return }
+    p.about.muted = t.muted
+    view.act(p.seat.e,p.view,view.Act.ToggleMute)
+}
+
+// ---- Pages ----
+
+// The page of this tab, with a view of the engine. `made` is a view that the engine has opened
+// by itself. `at` gets the page, for whoever loads something else than the address.
+fn open(b: *browser.Browser, tab: u64, made: u64, by: *browser.Seat) -> *browser.Page {
+    let t = model.tab(&b.m,tab)
+    if t == null || t.face.node.id == 0 || find(b,t.face.node.id) != null { return null }
+    let space = model.space_of(&t.node)
+    var s = by
+    if s == null {
+        s = seat(b,t.face.engine)
+        // A space with logins of its own gets its engine when it is first needed.
+        if s == null && t.face.engine != 0 && b.opened { let _ = start(b,t.face.engine); return find(b,t.face.node.id) }
+    }
+    if !runs(s) { return null }
+    let p = heap_alloc_zeroed(sizeof(browser.Page)) as *browser.Page
+    if p == null { return null }
+    *p = browser.Page { next:b.pages,id:t.face.node.id,tab:tab,seat:s,view:made,private:space != null && space.private }
+    var f = browser.any(b)
+    let w = model.window_of(&b.m,model.space_id(&t.node))
+    if w != null && browser.frame_of(b,w.node.id) != null { f = browser.frame_of(b,w.node.id) }
+    let address = words.read(&t.face.address)
+    if made == 0 {
+        let o = view.Open { width:page.wide(f),height:page.high(f),scale:page.scale(f),private:p.private }
+        p.view = view.open(s.e,&o)
+        if p.view == 0 { heap_free(p as *u8); return null }
+        p.blank = address.len == 0
+    }
+    b.pages = p
+    if made == 0 && by == null && address.len > 0 {
+        let old = keep.past_of(b,tab)
+        if old.len == 0 || !view.restore(s.e,p.view,old) { let _ = view.load(s.e,p.view,address) }
+    }
+    if t.muted { mute(b,tab) }
+    return p
+}
+fn end(b: *browser.Browser, p: *browser.Page) {
+    if p == null { return }
+    if runs(p.seat) { view.close(p.seat.e,p.view) }
+    drop(p)
+}
+fn drop(p: *browser.Page) {
+    let b = p.seat.of
+    page.unbind(p)
+    if b.pages == p { b.pages = p.next }
+    else { var q = b.pages; while q != null { if q.next == p { q.next = p.next }; q = q.next } }
+    heap_free(p as *u8)
+}
+// What a person typed or chose, in the tab that is shown. `address` comes from data/address.
+fn load(p: *browser.Page, address: []const u8) -> bool {
+    if p == null || !runs(p.seat) || !view.load(p.seat.e,p.view,address) { return false }
+    // Only an empty tab says at once where it goes. Elsewhere the old page is still there, and
+    // its address must not be another one.
+    if p.blank { p.blank = false; let _ = pages.set_address(&p.seat.of.m,p.id,address); let _ = pages.set_loading(&p.seat.of.m,p.id,true,5) }
+    return true
+}
+fn act(p: *browser.Page, what: view.Act) { if p != null && runs(p.seat) { view.act(p.seat.e,p.view,what); browser.wake(p.seat.of) } }
+
+// ---- What the engine tells ----
+
+fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []const u8) {
+    let own = to as *browser.Seat
+    let b = own.of
+    let m = &b.m
+    let p = of_view(own,number)
+    if p == null { return }
+    p.about = *about
+    match what {
+        ev.Change.Address => {
+            // A new view first tells of the empty page in it.
+            if words.same(s,NOTHING[..]) && (p.blank || waits(m,p.id)) { return }
+            p.blank = false
+            let _ = pages.set_address(m,p.id,s)
+        }
+        ev.Change.Title => { if !p.blank { let _ = pages.set_title(m,p.id,s) } }
+        ev.Change.Loading => { if !p.blank { let _ = pages.set_loading(m,p.id,about.loading,about.progress as i64) } }
+        ev.Change.Moves => { let _ = pages.set_history(m,p.id,about.back,about.forward) }
+        ev.Change.Sound => { let _ = pages.set_sound(m,p.id,about.sound) }
+        ev.Change.Zoom => { let _ = edit.set_zoom(m,p.tab,(about.zoom*100.0+0.5) as i64) }
+        ev.Change.Crashed => { if about.crashed { let _ = pages.set_crashed(m,p.id) } }
+        ev.Change.Raise => { let _ = pages.set_attention(m,p.id,true) }
+        ev.Change.Committed => { if !p.private { view.save(own.e,p.view) } }
+        ev.Change.Close => { let t = model.tab(m,p.tab); if t != null && t.face.node.id == p.id { let _ = edit.close_tab(m,p.tab) } }
+        _ => { page.heard(p,what) }
+    }
+}
+// Core has an address, and the view has not come to it yet.
+fn waits(m: *model.Model, id: u64) -> bool {
+    let f = model.page(m,id)
+    return f != null && f.address.len > 0 && !words.same(words.read(&f.address),NOTHING[..]) && !f.back
+}
+fn on_icon(to: *void, number: u64, i: *const ev.Image) {
+    let s = to as *browser.Seat
+    let p = of_view(s,number)
+    if p == null { return }
+    let f = model.page(&s.of.m,p.id)
+    if f == null { return }
+    let icon = icons.learn(&s.of.icons,i)
+    let _ = pages.set_icon(&s.of.m,p.id,icon)
+    if icon == 0 { return }
+    let address = words.read(&f.address)
+    icons.note(&s.of.icons,address,icon)
+    var bytes: [icons.HEAD+icons.SIDE*icons.SIDE*4]u8
+    if !p.private { worker.icon(&s.of.worker,address,bytes[..icons.pack(&s.of.icons,icon,bytes[..])]) }
+}
+fn on_history(to: *void, number: u64, bytes: []const u8) {
+    let s = to as *browser.Seat
+    let p = of_view(s,number)
+    if p != null && !p.private { keep.past(s.of,p.tab,bytes) }
+}
+fn on_visited(to: *void, number: u64, address: []const u8, title: []const u8, only_title: bool) {
+    let s = to as *browser.Seat
+    let p = of_view(s,number)
+    if p == null || p.private { return }
+    worker.visit(&s.of.worker,address,title,browser.now(),only_title)
+}
+// A page or the engine opens a tab.
+fn on_opened(to: *void, o: *const ev.Opened) {
+    let s = to as *browser.Seat
+    let b = s.of
+    let from = of_view(s,o.from)
+    var window: u64
+    var opener: u64
+    if from != null {
+        opener = from.tab
+        let t = model.tab(&b.m,from.tab)
+        if t != null { let w = model.window_of(&b.m,model.space_id(&t.node)); if w != null { window = w.node.id } }
+    }
+    let first = browser.any(b)
+    if window == 0 && first != null { window = first.window }
+    let w = model.window(&b.m,window)
+    if w == null || w.private != o.private || (o.window && !o.popup) {
+        window = edit.new_window(&b.m,o.private)
+        opener = 0
+    }
+    // A view that nobody takes is closed again.
+    if window == 0 { if o.view != 0 { view.close(s.e,o.view) }; return }
+    var how = edit.Open { window:window,opener:opener,address:o.address,background:!o.front,beside:opener != 0 }
+    if opener != 0 { let t = model.tab(&b.m,opener); if t != null { how.space = model.space_id(&t.node) } }
+    let id = edit.open_tab(&b.m,how)
+    if id == 0 { if o.view != 0 { view.close(s.e,o.view) }; return }
+    let p = open(b,id,o.view,s)
+    if p == null { if o.view != 0 { view.close(s.e,o.view) }; return }
+    p.blank = false
+    if o.view == 0 {
+        // The way of the click itself, with its origin and form, or the plain address.
+        if o.start.len > 0 { view.follow(s.e,p.view,o.start) } else if !view.load(s.e,p.view,o.address) { p.blank = true }
+    }
+}
+fn on_wanted(to: *void, addresses: []const []const u8, window: bool, private: bool) {
+    let b = (to as *browser.Seat).of
+    let f = browser.any(b)
+    if f == null { return }
+    var into = f.window
+    if window || private || browser.private(f) { into = edit.new_window(&b.m,private) }
+    if into == 0 { return }
+    for a in addresses { let _ = edit.open_tab(&b.m,edit.Open { window:into,address:a }) }
+    if addresses.len == 0 && !window && !private { let _ = edit.open_tab(&b.m,edit.Open { window:into,address:""[..] }) }
+}
+fn on_found(to: *void, number: u64, at: i64, count: i64) {
+    let s = to as *browser.Seat
+    let p = of_view(s,number)
+    if p == null || p.frame == null { return }
+    p.frame.found = at
+    p.frame.found_of = count
+    if p.frame.w != null { kit.refresh(p.frame.w) }
+}
+fn on_copied(to: *void, s: []const u8, selected: bool) {
+    let f = browser.any((to as *browser.Seat).of)
+    if f == null { return }
+    if selected { let _ = kit.copy_selected(f.w,s) } else { let _ = kit.copy(f.w,s) }
+}
+fn on_paste(to: *void, number: u64, selected: bool) {
+    let s = to as *browser.Seat
+    let f = browser.any(s.of)
+    if f == null || s.of.paste != 0 { desktop.clipboard(s.e,number,""[..]); return }
+    s.of.paste_from = s
+    s.of.paste = number
+    if selected { kit.paste_selected(f.w,frame.Id.Clipboard as i64) } else { kit.paste(f.w,frame.Id.Clipboard as i64) }
+}
+fn on_message(to: *void, title: []const u8, s: []const u8) {
+    let f = browser.any((to as *browser.Seat).of)
+    if f == null { return }
+    var line = s
+    if line.len == 0 { line = title }
+    let _ = kit.notice(f.w,frame.Id.Message as i64,kit.text(f.w,line),null)
+}

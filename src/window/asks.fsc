@@ -1,0 +1,37 @@
+// What a website or the engine asks for, and has no panel yet. Everything is answered with no,
+// in this one place.  puts questions, downloads, notices and other programs here.
+import std.mem
+import engine.desktop as desktop
+import engine.events as ev
+import engine.questions as questions
+import engine.windows as windows
+import lopix.app.kit as kit
+import window.browser as browser
+import window.frame as frame
+
+const NO = "This browser does not do that yet."
+// The state of the open questions goes here.
+struct Asks { count: i64 }
+
+fn on_question(to: *void, q: *const ev.Question) {
+    let s = to as *browser.Seat
+    // An alert has only one answer. All others: all zero is no.
+    let a = ev.Answer { yes:q.ask == ev.Ask.Alert }
+    let _ = questions.answer(s.e,q.number,&a)
+}
+fn on_question_gone(to: *void, number: u64) {}
+fn on_download(to: *void, d: *const ev.Download) {
+    if d.state != ev.Load.Done && d.state != ev.Load.Failed { return }
+    var line = "A download has ended"
+    if d.state == ev.Load.Failed { line = "A download has failed" }
+    tell(to,line)
+}
+fn on_notice(to: *void, n: *const ev.Notice) { desktop.notice((to as *browser.Seat).e,n.number,desktop.Fate.Failed) }
+fn on_program(to: *void, address: []const u8) { tell(to,"This link needs another program, which cannot be opened from here yet") }
+fn on_window(to: *void, w: *const ev.WindowWish) { windows.done((to as *browser.Seat).e,w.number,NO[..],0) }
+fn tell(to: *void, line: *const u8) {
+    let f = browser.any((to as *browser.Seat).of)
+    if f != null { let _ = kit.notice(f.w,frame.Id.Message as i64,line,null) }
+}
+// The panel of a question, in `view`, after the address that it hangs from.
+fn place(f: *browser.Frame) {}

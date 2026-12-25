@@ -1,0 +1,297 @@
+// The helper program against a small server in this test. The real program is asked only for
+// addresses that it must refuse.
+import std.fs
+import std.mem
+import std.net
+import std.os
+import std.process
+import std.sync
+import data.check as check
+import data.room as room
+import store.fetch as fetch
+import store.parcel as parcel
+import store.sha256 as sha256
+
+const HELPER = "/suite/tests/store/helper"
+const REAL = "/suite/fetch/lopix-web-fetch"
+const FOLDER = "/tmp/home/store"
+const PORT = 8099
+const BIG = 300000
+const MINUTE = 60000
+
+// ---- The server ----
+var big: [BIG]u8
+var listener: i64
+struct Guest { fd: i64 }
+var guests: [512]Guest
+var guest_count: i64
+var open_slow: AtomicI64
+
+fn serve(nothing: *Guest) {
+    loop {
+        let fd = net_tcp_accept(listener)
+        if fd < 0 { return }
+        if guest_count == 512 { net_close(fd); return }
+        guests[guest_count].fd = fd
+        var t = thread_spawn(talk,&guests[guest_count])
+        guest_count += 1
+        if thread_valid(t) { let _ = thread_detach(&t) }
+    }
+}
+fn out(fd: i64, text: []const u8) {
+    var at: i64
+    while at < text.len { let n = net_send(fd,text.ptr+at,text.len-at); if n <= 0 { return }; at += n }
+}
+fn talk(g: *Guest) {
+    let fd = g.fd
+    var ask: [8192]u8
+    var n: i64
+    while n < 8192 && room.find(ask[..n],"\r\n\r\n"[..]) < 0 {
+        let got = net_recv(fd,&ask[n],8192-n)
+        if got <= 0 { net_close(fd); return }
+        n += got
+    }
+    let text = ask[..n]
+    var path = text[4..room.find(text," HTTP"[..])]
+    // Through a proxy the whole address is there.
+    let host = "http://127.0.0.1:8099"[..]
+    if room.starts(path,host) { path = path[host.len..] }
+    let ok = "HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: public, max-age=360\r\nSet-Cookie: a=b\r\n\r\n"[..]
+    if room.same(path,"/ok"[..]) { out(fd,ok); out(fd,"hello"[..]) }
+    else if room.same(path,"/echo"[..]) { out(fd,ok); out(fd,text) }
+    else if room.same(path,"/big"[..]) { out(fd,ok); out(fd,big[..]) }
+    else if room.same(path,"/to/echo"[..]) { out(fd,"HTTP/1.1 302 Found\r\nLocation: /echo\r\nConnection: close\r\n\r\nmoved"[..]) }
+    else if room.same(path,"/to/big"[..]) { out(fd,"HTTP/1.1 302 Found\r\nLocation: /big\r\nConnection: close\r\n\r\nmoved"[..]) }
+    else if room.same(path,"/loop"[..]) { out(fd,"HTTP/1.1 302 Found\r\nLocation: /loop\r\nConnection: close\r\n\r\n"[..]) }
+    else if room.same(path,"/away"[..]) { out(fd,"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.2:8099/ok\r\nConnection: close\r\n\r\n"[..]) }
+    else if room.same(path,"/file"[..]) { out(fd,"HTTP/1.1 302 Found\r\nLocation: file:///etc/passwd\r\nConnection: close\r\n\r\n"[..]) }
+    else if room.same(path,"/busy"[..]) { out(fd,"HTTP/1.1 429 Slow down\r\nRetry-After: 120\r\nConnection: close\r\n\r\n"[..]) }
+    else if room.same(path,"/slow"[..]) {
+        out(fd,ok); out(fd,big[..1000])
+        ai64_fetch_add(&open_slow,1)
+        // Until the other side goes.
+        while net_recv(fd,&ask[0],8192) > 0 {}
+        ai64_fetch_sub(&open_slow,1)
+    }
+    else { out(fd,"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\nno"[..]) }
+    net_close(fd)
+}
+
+// ---- The browser ----
+struct Heard { number: i64, what: fetch.What, reason: parcel.Reason, status: i64, seconds: i64, body: [4096]u8, body_len: i64, path: [256]u8, path_len: i64, sound: bool }
+var heard: [64]Heard
+var count: i64
+var progress: i64
+var f: fetch.Fetch
+var again: i64
+
+fn hear(to: *void, e: *const fetch.Event) {
+    if e.what == fetch.What.Progress { progress += 1; return }
+    if count == 64 { return }
+    let h = &heard[count]
+    count += 1
+    *h = Heard { number:e.number,what:e.what,reason:e.reason,status:e.status,seconds:e.seconds,body_len:e.body.len,path_len:e.path.len }
+    h.sound = e.body.len == BIG && mem_cmp_bytes(e.body.ptr,&big[0],BIG) == 0
+    if e.body.len > 0 && e.body.len <= 4096 { mem_copy_bytes(&h.body[0],e.body.ptr,e.body.len) }
+    if e.path.len > 0 && e.path.len <= 255 { mem_copy_bytes(&h.path[0],e.path.ptr,e.path.len) }
+    // Asking from inside an event.
+    if again > 0 { again -= 1; get("/ok",100) }
+}
+fn begin(program: *const u8) {
+    fetch.stop(&f)
+    f = fetch.Fetch { program:program,folder:FOLDER,heard:hear }
+    count = 0
+}
+fn at(path: *const u8, b: *room.Bytes) { room.add(b,"http://127.0.0.1:8099"[..]); room.add(b,path[..str_len(path)]) }
+fn get(path: *const u8, most: i64) -> i64 {
+    var b: room.Bytes
+    defer room.drop(&b)
+    at(path,&b)
+    return fetch.get(&f,room.all(&b),most,MINUTE)
+}
+fn save(path: *const u8, size: i64, sum: *const u8) -> i64 {
+    var b: room.Bytes
+    defer room.drop(&b)
+    at(path,&b)
+    return fetch.save(&f,room.all(&b),size,sum,MINUTE)
+}
+struct Poll { fd: i32, events: i16, back: i16 }
+fn once() {
+    if fetch.round(&f) { return }
+    var p = Poll { fd:fetch.fd(&f) as i32,events:1 }
+    if fetch.waits(&f) { p.events = 5 }
+    if p.fd > 0 { @syscall(7,&p,1,20) } else { os_sleep_ms(2) }
+}
+// The end of this request, at most ten seconds away.
+fn end_of(number: i64) -> *Heard {
+    check.ok(number > 0,"a number")
+    let end = os_clock_ns()+10000000000
+    while os_clock_ns() < end {
+        for &h in heard[..count] { if h.number == number { return h } }
+        once()
+    }
+    check.ok(false,"no end of a request")
+    return &heard[63]
+}
+fn fails(number: i64, why: parcel.Reason, name: *const u8) { let h = end_of(number); check.ok(h.what == fetch.What.Failed && h.reason == why,name) }
+fn slow_ones(n: i64) -> bool {
+    let end = os_clock_ns()+10000000000
+    while ai64_load(&open_slow) != n && os_clock_ns() < end { once() }
+    return ai64_load(&open_slow) == n
+}
+fn files() -> i64 {
+    var n: i64
+    let d = fs_dir_open(FOLDER)
+    if d == null { return -1 }
+    var e: FsDirEntry
+    while fs_dir_next(d,&e) { n += 1 }
+    fs_dir_close(d)
+    return n
+}
+
+fn answers() {
+    begin(HELPER)
+    check.ok(fetch.fd(&f) == 0,"nothing runs before it is needed")
+    var h = end_of(get("/ok",100))
+    check.ok(h.what == fetch.What.Body && h.seconds == 360,"an answer, and how long it may be kept")
+    check.same(h.body[..h.body_len],"hello","its text")
+    h = end_of(get("/to/echo",4096))
+    let text = h.body[..h.body_len]
+    check.ok(room.starts(text,"GET /echo"[..]) && room.find(text,"User-Agent: extension-fetch\r\n"[..]) > 0,"after a redirect, with our plain name")
+    check.ok(room.find(text,"Cookie"[..]) < 0 && room.find(text,"Referer"[..]) < 0 && room.find(text,"Language"[..]) < 0,"no cookie, no referer, nothing about the user")
+    h = end_of(get("/big",BIG))
+    check.ok(h.what == fetch.What.Body && h.sound,"an answer of many parcels")
+    fails(get("/big",BIG-1),parcel.Reason.Large,"an answer above the limit")
+    fails(get("/ok",parcel.BODY_LIMIT+1),parcel.Reason.Large,"a limit above the helper's own")
+    fails(get("/away",100),parcel.Reason.Address,"a redirect to another place")
+    fails(get("/file",100),parcel.Reason.Address,"a redirect to a file")
+    fails(get("/loop",100),parcel.Reason.Refused,"redirects without end")
+    h = end_of(get("/none",100))
+    check.ok(h.reason == parcel.Reason.Refused && h.status == 404,"not there")
+    h = end_of(get("/busy",100))
+    check.ok(h.reason == parcel.Reason.Busy && h.seconds == 120,"the server wants us to wait")
+    fails(fetch.get(&f,"http://127.0.0.1:1/ok"[..],100,MINUTE),parcel.Reason.Network,"no server")
+    fails(fetch.get(&f,"http://127.0.0.1:8099/slow"[..],5000,300),parcel.Reason.Time,"too slow")
+    // Many at once, more than the helper takes, and new ones from inside an event.
+    var numbers: [40]i64
+    for &n in numbers { *n = get("/ok",100) }
+    for n in numbers { check.ok(end_of(n).body_len == 5,"many at once") }
+    count = 0
+    again = 5
+    get("/ok",100)
+    let end = os_clock_ns()+10000000000
+    while count < 6 && os_clock_ns() < end { once() }
+    check.ok(count == 6 && again == 0,"asking from inside an event")
+}
+fn on_disk() {
+    begin(HELPER)
+    var s: sha256.Sum
+    sha256.begin(&s)
+    sha256.add(&s,big[..])
+    var sum = sha256.end(&s)
+    let h = end_of(save("/to/big",BIG,&sum[0]))
+    check.ok(h.what == fetch.What.File && h.path_len > 0,"a file")
+    var st: FsStat
+    check.ok(fs_lstat(&h.path[0],&st) == 0 && st.size == BIG && (st.mode&511) == 384 && files() == 1,"private and whole")
+    fs_unlink(&h.path[0])
+    fails(save("/big",BIG+1,&sum[0]),parcel.Reason.Wrong,"smaller than it should be")
+    fails(save("/big",BIG-1,&sum[0]),parcel.Reason.Large,"larger than it should be")
+    fails(save("/big",parcel.FILE_LIMIT+1,&sum[0]),parcel.Reason.Large,"larger than any file may be")
+    sum[3] ^= 1
+    fails(save("/big",BIG,&sum[0]),parcel.Reason.Wrong,"another checksum")
+    check.ok(files() == 0,"nothing stays of a failure")
+    // Cancel one of two.
+    let slow = save("/slow",BIG,&sum[0])
+    let other = save("/slow",BIG,&sum[0])
+    check.ok(slow_ones(2) && files() == 2,"two are on their way")
+    fetch.cancel(&f,slow)
+    check.ok(slow_ones(1),"one is cancelled")
+    check.ok(end_of(get("/ok",100)).body_len == 5 && files() == 1,"its file is gone, the other goes on")
+    for &x in heard[..count] { if x.number == slow || x.number == other { check.ok(false,"no event of a cancelled one") } }
+    // The browser ends: so does the helper, and it cleans up.
+    fetch.stop(&f)
+    check.ok(files() == 0 && f.last == null,"the helper cleans up and ends with its parent")
+    check.ok(slow_ones(0),"and its connections are closed")
+}
+fn alone() {
+    begin(HELPER)
+    end_of(get("/ok",100))
+    check.ok(fetch.fd(&f) > 0,"it stays for the next request")
+    let end = os_clock_ns()+10000000000
+    while (fetch.fd(&f) > 0 || f.last != null) && os_clock_ns() < end { once() }
+    check.ok(fetch.fd(&f) == 0 && f.last == null && count == 1,"it ends by itself, without an event")
+    check.ok(end_of(get("/ok",100)).body_len == 5,"and starts again")
+    // Asked in the moment in which it ends: nothing may be lost.
+    for i in 0..6 {
+        os_sleep_ms(116+i*2)
+        check.ok(end_of(get("/ok",100)).body_len == 5,"asked while it ends")
+    }
+    // Killed: what runs fails, the next one works.
+    let n = get("/slow",5000)
+    check.ok(slow_ones(1),"one runs")
+    if f.process != null { proc_kill(f.process) }
+    fails(n,parcel.Reason.Gone,"the helper was killed")
+    check.ok(end_of(get("/ok",100)).body_len == 5,"a new one works")
+    begin("/suite/none")
+    fails(get("/ok",100),parcel.Reason.Missing,"no program")
+}
+fn proxies() {
+    begin(HELPER)
+    fetch.set_proxy(&f,"http://127.0.0.1:8099"[..])
+    let h = end_of(get("/echo",4096))
+    check.ok(room.starts(h.body[..h.body_len],"GET http://127.0.0.1:8099/echo"[..]),"through the proxy")
+    fetch.set_proxy(&f,"http://127.0.0.1:1"[..])
+    fails(get("/ok",100),parcel.Reason.Network,"a proxy that is not there is not passed by")
+    for bad in ["ftp://127.0.0.1"[..],"127.0.0.1:8099"[..],"http://a b"[..]] { fetch.set_proxy(&f,bad); fails(get("/ok",100),parcel.Reason.Proxy,"no proxy that we know") }
+    fetch.set_proxy(&f,""[..])
+    check.ok(end_of(get("/ok",100)).body_len == 5,"without one again")
+}
+// The program that is shipped. Without a network an address that it took would give Network.
+fn real() {
+    begin(REAL)
+    let bad = ["http://127.0.0.1:8099/ok","http://addons.mozilla.org/","https://addons.mozilla.org","https://addons.mozilla.org.example/","https://addons.mozilla.org@127.0.0.1/",
+        "https://addons.mozilla.org:444/","https://example.org/","https://addons.mozilla.org\\@127.0.0.1/","file:///etc/passwd","HTTPS://addons.mozilla.org/","https://addons.mozilla.org/a b"]
+    for b in bad { fails(fetch.get(&f,b[..str_len(b)],100,MINUTE),parcel.Reason.Address,b) }
+    fails(fetch.get(&f,"https://addons.mozilla.org/x"[..],100,MINUTE),parcel.Reason.Network,"only this one goes to the network")
+}
+fn sums() {
+    // Known ones of the standard, in pieces of every size.
+    var hexes: [64]u8
+    let long = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"[..]
+    for piece in 1..57 {
+        var s: sha256.Sum
+        sha256.begin(&s)
+        var i: i64
+        while i < long.len { var to = i+piece; if to > long.len { to = long.len }; sha256.add(&s,long[i..to]); i = to }
+        let sum = sha256.end(&s)
+        sha256.write(&sum[0],&hexes[0])
+        check.same(hexes[..],"248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1","SHA-256")
+    }
+    var s: sha256.Sum
+    sha256.begin(&s)
+    let sum = sha256.end(&s)
+    sha256.write(&sum[0],&hexes[0])
+    check.same(hexes[..],"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","SHA-256 of nothing")
+}
+fn main() -> i64 {
+    @syscall(83,FOLDER,448)
+    for i in 0..BIG { big[i] = (i*7+i/256) as u8 }
+    listener = net_tcp_listen(net_ipv4(127,0,0,1),PORT as u16,64)
+    if listener < 0 { check.ok(false,"a server"); return 1 }
+    var t = thread_spawn(serve,&guests[0])
+    if thread_valid(t) { let _ = thread_detach(&t) }
+    sums()
+    answers()
+    on_disk()
+    alone()
+    proxies()
+    real()
+    fetch.stop(&f)
+    // A folder that others can read is refused.
+    @syscall(90,FOLDER,493)
+    begin(HELPER)
+    fails(get("/ok",100),parcel.Reason.Gone,"a folder that is not private")
+    fetch.stop(&f)
+    net_close(listener)
+    return check.end()
+}

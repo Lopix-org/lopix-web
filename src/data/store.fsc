@@ -1,0 +1,164 @@
+// Files of our own that are never lost: written whole, kept when they are damaged, left
+// alone when they come from a newer Lopix Web.
+import std.fs
+import std.mem
+import std.os
+import data.json as json
+import data.room as room
+
+const PATH = 4096
+
+enum State {
+    Unread,
+    Good,
+    Missing,
+    Damaged, // kept under the name in `aside`
+    Newer,   // left alone, and `save` refuses
+    Failed,  // could not be read or put aside. Left alone too
+}
+struct Path { text: [PATH]u8, len: i64 }
+// Zero until `file`. `read` comes before `save`, so that nothing unknown is overwritten.
+struct File { path: Path, format: i64, limit: i64, state: State, found: i64, aside: Path }
+
+fn join(p: *Path, folder: []const u8, name: []const u8) -> bool {
+    p.len = 0
+    p.text[0] = 0
+    if folder.len < 1 || folder.len+name.len+2 > PATH-32 || room.find_byte(folder,0) >= 0 { return false }
+    mem_copy_bytes(&p.text[0],folder.ptr,folder.len)
+    p.len = folder.len
+    if name.len > 0 {
+        p.text[p.len] = '/'
+        mem_copy_bytes(&p.text[p.len+1],name.ptr,name.len)
+        p.len += name.len+1
+    }
+    p.text[p.len] = 0
+    return true
+}
+// Only for us. Folders that are there already get private rights too.
+fn folder(path: []const u8) -> bool {
+    var p: Path
+    if !join(&p,path,""[..]) { return false }
+    if fs_mkdir_p(&p.text[0],0x1C0) != 0 && !fs_exists(&p.text[0]) { return false }
+    return @syscall(90,&p.text[0],0x1C0) == 0 // chmod 0700
+}
+fn file(f: *File, folder: []const u8, name: []const u8, format: i64, limit: i64) -> bool {
+    *f = File { format:format,limit:limit }
+    return join(&f.path,folder,name)
+}
+
+// The object in the file, or null. `state` tells why. May be slow.
+fn read(f: *File, r: *room.Room) -> *json.Node {
+    f.state = State.Failed
+    f.found = 0
+    if f.path.len == 0 { return null }
+    let fd = os_open(&f.path.text[0],0xA0800,0) // NOFOLLOW, NONBLOCK, CLOEXEC
+    if fd < 0 {
+        if fd == -2 { f.state = State.Missing }
+        return null
+    }
+    var st: FsStat
+    if fs_fstat(fd,&st) != 0 || st.kind != FS_KIND_FILE { let _ = os_close(fd); return null }
+    var data: *u8
+    var size: i64
+    var broken = st.size > f.limit || st.size < 1
+    if !broken {
+        data = room.grab(st.size)
+        if data == null { let _ = os_close(fd); return null }
+        size = all_of(fd,data,st.size)
+    }
+    let _ = os_close(fd)
+    if size < 0 { room.give(data); return null }
+    var root: *json.Node
+    if !broken {
+        root = json.read(r,data[0..size])
+        // Missing memory is no fault of the file.
+        if r.bad { room.give(data); return null }
+        f.found = json.number(root,"format"[..],0,1,1<<40)
+        broken = f.found == 0
+    }
+    room.give(data)
+    if broken {
+        if put_aside(&f.path,&f.aside) { f.state = State.Damaged }
+        return null
+    }
+    if f.found > f.format { f.state = State.Newer; return null }
+    f.state = State.Good
+    return root
+}
+fn all_of(fd: i64, data: *u8, size: i64) -> i64 {
+    var at: i64
+    while at < size {
+        let n = os_read(fd,data+at,size-at)
+        if n == -4 { continue }
+        if n < 0 { return -1 }
+        if n == 0 { break }
+        at += n
+    }
+    return at
+}
+// "a.json" becomes "a.json.damaged-1", or the next free number.
+fn put_aside(path: *const Path, aside: *Path) -> bool {
+    for i in 1..1000 {
+        *aside = *path
+        var b: room.Bytes
+        room.add(&b,".damaged-"[..])
+        room.add_number(&b,i)
+        room.add_byte(&b,0)
+        let fits = !b.bad && aside.len+b.len <= PATH
+        if fits { mem_copy_bytes(&aside.text[aside.len],b.data,b.len); aside.len += b.len-1 }
+        room.drop(&b)
+        if !fits { return false }
+        let e = @syscall(316,-100,&path.text[0],-100,&aside.text[0],1) // renameat2, NOREPLACE
+        if e == 0 { return true }
+        if e != -17 { return false }
+    }
+    return false
+}
+
+// Starts what `save` expects.
+fn begin(f: *const File, b: *room.Bytes) {
+    b.len = 0
+    room.add_byte(b,'{')
+    json.put_number(b,"format"[..],f.format)
+}
+// Closes the object and puts it in place of the old file. False changes nothing. May be slow.
+@must_use
+fn save(f: *File, b: *room.Bytes) -> bool {
+    room.add(b,"}\n"[..])
+    if b.bad || b.len > f.limit || !may_save(f) { return false }
+    if !put(&f.path,room.all(b)) { return false }
+    f.state = State.Good
+    return true
+}
+fn may_save(f: *const File) -> bool {
+    return f.state == State.Good || f.state == State.Missing || f.state == State.Damaged
+}
+fn put(path: *const Path, data: []const u8) -> bool {
+    var fresh = *path
+    if path.len < 1 || path.len > PATH-8 { return false }
+    mem_copy_bytes(&fresh.text[fresh.len],".new",5)
+    // One process owns the profile, so one name is enough and nothing piles up after a crash.
+    fs_unlink(&fresh.text[0])
+    let fd = os_open(&fresh.text[0],0xA00C1,0x180) // WRONLY, CREAT, EXCL, NOFOLLOW, CLOEXEC. 0600
+    if fd < 0 { return false }
+    var at: i64
+    while at < data.len {
+        let n = os_write(fd,data.ptr+at,data.len-at)
+        if n == -4 { continue }
+        if n <= 0 { break }
+        at += n
+    }
+    let synced = at == data.len && fs_fsync(fd) == 0
+    let closed = os_close(fd) == 0
+    if !synced || !closed || fs_rename(&fresh.text[0],&path.text[0]) != 0 { fs_unlink(&fresh.text[0]); return false }
+    sync_folder(path)
+    return true
+}
+// Without this a power cut may bring the old name back.
+fn sync_folder(path: *const Path) {
+    var p = *path
+    while p.len > 0 && p.text[p.len] != '/' { p.len -= 1 }
+    p.text[p.len+1] = 0
+    let fd = os_open(&p.text[0],0x90000,0)
+    if fd >= 0 { let _ = fs_fsync(fd); let _ = os_close(fd) }
+}

@@ -1,0 +1,117 @@
+// The tabs at the side: the name of the space, its tabs and folders, and the other spaces.
+// The list itself is a control of the kit, and the order is core's.
+import std.math
+import std.mem
+import core.commands as commands
+import core.edit as edit
+import core.model as model
+import core.text as words
+import lopix.app.kit as kit
+import lopix.app.side as kit_side
+import lopix.app.tab_list
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.ui.push_button
+import lopix.ui.layout
+import lopix.ui.tab_rows
+import window.browser as browser
+import window.commands as own_commands
+import window.frame as frame
+import window.icons as pictures
+import window.menus as menus
+import window.top as top
+
+const WIDTH = 268
+// Two rows that core does not count. Core stays below 2^53.
+const LINE = 1152921504606846977
+const NEW = 1152921504606846978
+
+fn place(f: *browser.Frame, box: Box) {
+    let w = f.w
+    let s = browser.space_of(f)
+    if s == null { return }
+    var room = box
+    var name = kit.text(w,words.read(&s.name))
+    var icon = s.icon
+    if s.private { name = "Private window"; icon = icons.Icon.EyeOff as i64 }
+    let more = kit_side.title(w,frame.Id.Title as i64,&room,icon,name)
+    kit.button(w,frame.Id.TitleMenu as i64,more,PushButton { name:"More for these tabs",icon:icons.Icon.Dots as i64,plain:true,symbol:true,quiet:true },null)
+    if s.private { kit.cut_bottom(w,&room,8) } else { spaces(f,s,kit_side.foot(w,&room)) }
+    let spec = TabSpec { name:"Tabs",rows:rows_of(f,s),chosen:s.chosen as i64 }
+    kit.tab_list(w,frame.Id.Tabs as i64,room,&spec,&f.tabs)
+}
+fn spaces(f: *browser.Frame, now: *const model.Space, box: Box) {
+    let w = f.w
+    var foot = box
+    let last = kit.cut_end(w,&foot,34)
+    kit.button(w,frame.Id.NewSpace as i64,last,PushButton { name:"New space",icon:icons.Icon.Plus as i64,plain:true,symbol:true,quiet:true },null)
+    var n = f.of.m.spaces.first
+    // The rest is in the menu of a tab and on Ctrl+Alt+Right.
+    while n != null && foot.w >= 36 {
+        let s = n as *model.Space
+        let b = kit.cut_start(w,&foot,34)
+        kit.cut_start(w,&foot,2)
+        kit.place_button(w,kit.key(frame.Id.Space as i64,n.id as i64),b,PushButton { name:kit.text(w,words.read(&s.name)),icon:s.icon,plain:true,symbol:true,quiet:true,on:s == now },null)
+        n = n.next
+    }
+}
+fn rows_of(f: *browser.Frame, s: *model.Space) -> []const SideRow {
+    let m = &f.of.m
+    let out = kit.many[SideRow](f.w,m.tabs+m.folders+2)
+    var n: i64
+    var d = s.pinned.first
+    while d != null && n < out.len {
+        if d.kind == model.Kind.Folder {
+            let folder = d as *model.Folder
+            out[n] = SideRow { kind:TabKind.Folder,row:d.id as i64,name:kit.text(f.w,words.read(&folder.name)),open:folder.open }
+            n += 1
+            var t = folder.tabs.first
+            while folder.open && t != null && n < out.len { out[n] = row(f,t as *model.Tab,true); n += 1; t = t.next }
+        } else { out[n] = row(f,d as *model.Tab,false); n += 1 }
+        d = d.next
+    }
+    if !s.private && n < out.len {
+        out[n] = SideRow { kind:TabKind.Line,row:LINE }
+        if s.open.count > 0 { out[n].tail = "Clear" }
+        n += 1
+    }
+    if n < out.len { out[n] = SideRow { kind:TabKind.New,row:NEW,name:"New tab" }; n += 1 }
+    d = s.open.first
+    while d != null && n < out.len { out[n] = row(f,d as *model.Tab,false); n += 1; d = d.next }
+    return out[..n]
+}
+fn row(f: *browser.Frame, t: *model.Tab, inside: bool) -> SideRow {
+    let b = f.of
+    let q = t.face
+    var r = SideRow { kind:TabKind.Tab,row:t.node.id as i64,name:kit.text(f.w,top.title_of(t)),inside:inside,
+        asleep:q.node.id == 0,busy:q.loading,calls:q.attention,icon:frame.SITE_ICON }
+    if q.address.len == 0 { r.icon = icons.Icon.Plus as i64; r.asleep = false }
+    r.picture = pictures.find(&b.icons,q.icon)
+    if r.picture.dots == null && q.address.len > 0 { r.picture = pictures.of_address(&b.icons,&b.worker,words.read(&q.address)) }
+    if q.sound { r.sound = TabSound.Playing }
+    if t.muted { r.sound = TabSound.Muted }
+    return r
+}
+
+fn press(f: *browser.Frame, row: i64) {
+    let b = f.of
+    if row == NEW { own_commands.run(f,commands.Do.NewTab,0); f.peek = false; return }
+    if row == LINE { own_commands.run(f,commands.Do.Clear,0); return }
+    let t = model.tab(&b.m,row as u64)
+    if t == null { return }
+    if edit.choose(&b.m,f.window,row as u64) && t.face.address.len > 0 { f.editing = false; if f.placed != null && f.placed.tab == t.node.id { frame.to_page(f) } }
+    f.peek = false
+}
+fn context(f: *browser.Frame, row: i64) {
+    if model.tab(&f.of.m,row as u64) != null { menus.tab(f,row as u64) }
+    else if model.folder(&f.of.m,row as u64) != null { menus.folder(f,row as u64) }
+}
+fn move(f: *browser.Frame, to: *const TabMove) {
+    let s = browser.space_of(f)
+    if s == null || !to.ok { return }
+    // Without a line above it the row stays with the pinned ones. A private window has only open tabs.
+    var p = edit.Place { into:s.node.id,pinned:to.line == 0 && !s.private,before:edit.LAST }
+    if to.folder != 0 { p.into = to.folder as u64 }
+    if to.before != 0 && to.before != LINE && to.before != NEW { p.before = to.before as u64 }
+    let _ = edit.move(&f.of.m,to.row as u64,p)
+}

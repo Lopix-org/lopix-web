@@ -1,0 +1,334 @@
+// The whole state of the program: tabs (core), engines, what is remembered (data) and windows.
+// One Browser for each process. Everything here lives on the window's thread.
+import std.math
+import std.mem
+import std.os
+import core.commands as commands
+import core.edit as edit
+import core.model as model
+import core.saved as saved
+import core.steps as steps
+import core.text as words
+import data.bookmarks as bookmarks
+import data.room as room
+import data.session as session
+import data.settings as settings
+import engine.engine as engine
+import engine.events as ev
+import engine.windows as reports
+import lopix.app.drops as drops
+import lopix.app.kit as kit
+import lopix.app.stage as stages
+import lopix.app.tab_list
+import lopix.ui.fields
+import window.asks as asks
+import window.icons as pictures
+import window.join as join
+import window.keep as keep
+import window.frame as frame
+import window.page as page
+import window.side as side
+import window.suggestions as suggestions
+import window.top as top
+import window.worker as worker
+import lopix.draw.canvas
+
+const SEATS = 8
+const FRAMES = kit.WINDOW_LIMIT
+const PATH = 4096
+
+// One engine. Core counts them by `engine` of a space: 0 is the common one.
+struct Seat {
+    of: *Browser, used: bool, number: u64, e: *engine.Engine, stage: ev.Stage,
+    // How often it ended by itself, and when the last time.
+    ends: i64, ended_at: i64,
+}
+// One loaded page: its number in core, its view in the engine, and its place in the window.
+struct Page {
+    next: *Page, id: u64, tab: u64, seat: *Seat, view: u64, private: bool,
+    // Nothing was asked for yet, so the new tab page shows in its place.
+    blank: bool,
+    about: ev.Page,
+    // It has shown something, so there is a picture to switch to.
+    painted: bool, stage: stages.Stage, frame: *Frame,
+}
+enum Panel { None, NewSpace, RenameSpace, RenameFolder, NewFolder }
+struct Frame {
+    of: *Browser, window: u64, w: *kit.Window, program: kit.Program, closed: bool,
+    // The top. `editing`: the field stands in the place of the drawn address, `entered`: with the keyboard.
+    address: FieldState, editing: bool, entered: bool, typed: room.Bytes, shown: room.Bytes, list: drops.DropState, ask: suggestions.Asking,
+    // The side.
+    tabs: TabState, beside: bool, peek: bool, side_width: i64, about: u64,
+    // The page: the one on the screen, which may be the one before for a moment.
+    placed: *Page, wait_until: i64, page_box: Box, percent: i64, link: room.Bytes,
+    finding: bool, find: FieldState, found: i64, found_of: i64,
+    panel: Panel, panel_about: u64, name: FieldState, icon: i64, separate: bool,
+    // The step that the message on the screen can undo.
+    undo: u64,
+}
+struct Browser {
+    m: model.Model, app: *kit.App,
+    seats: [SEATS]Seat, pages: *Page, frames: [FRAMES]*Frame, frame_count: i64,
+    // How far join and the windows have read the changes of core.
+    join_at: u64, frame_at: u64,
+    // Folders, each ending in zero.
+    data: [PATH]u8, config: [PATH]u8, engine: [PATH]u8, home: [PATH]u8,
+    settings: settings.Settings, bookmarks: bookmarks.Bookmarks, icons: pictures.Icons, worker: worker.Worker,
+    keep: keep.Keep, asks: asks.Asks,
+    // `opened`: the first window is on the screen. `armed`: the timer for the engines runs.
+    opened: bool, armed: bool, ending: bool,
+    // Tabs or windows are others now, which the extensions have to hear.
+    report: bool, asked: i64,
+    // The page that waits for the clipboard.
+    paste_from: *Seat, paste: u64,
+}
+
+// Milliseconds since 1970, as core and data count.
+fn now() -> i64 {
+    var t: [2]i64
+    @syscall(228,0,&t)
+    return t[0]*1000+t[1]/1000000
+}
+fn zero_ended(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+fn folder_of(b: *const Browser) -> []const u8 { return zero_ended(&b.data[0]) }
+
+// ---- Windows ----
+
+fn frame_of(b: *Browser, window: u64) -> *Frame {
+    for f in b.frames[..b.frame_count] { if f.window == window { return f } }
+    return null
+}
+fn window_of(f: *Frame) -> *model.Window { return model.window(&f.of.m,f.window) }
+fn space_of(f: *Frame) -> *model.Space {
+    let w = window_of(f)
+    if w == null { return null }
+    return model.space(&f.of.m,w.space)
+}
+fn tab_of(f: *Frame) -> *model.Tab {
+    let w = window_of(f)
+    if w == null { return null }
+    return model.shown_tab(&f.of.m,w)
+}
+fn page_of(f: *Frame) -> *Page {
+    let w = window_of(f)
+    if w == null { return null }
+    return join.find(f.of,w.panes[0].page)
+}
+fn private(f: *Frame) -> bool { let w = window_of(f); return w != null && w.private }
+// Any window that lives, for timers and watches that belong to the whole program.
+fn any(b: *Browser) -> *Frame {
+    for f in b.frames[..b.frame_count] { if f.w != null && !f.closed { return f } }
+    return null
+}
+fn others(f: *Frame) -> *Frame {
+    for g in f.of.frames[..f.of.frame_count] { if g != f && g.w != null && !g.closed { return g } }
+    return null
+}
+fn new_frame(b: *Browser, window: u64) -> *Frame {
+    if b.frame_count == FRAMES { return null }
+    let f = heap_alloc_zeroed(sizeof(Frame)) as *Frame
+    if f == null { return null }
+    f.of = b
+    f.window = window
+    f.beside = true
+    f.side_width = side.WIDTH
+    f.program = frame.program()
+    b.frames[b.frame_count] = f
+    b.frame_count += 1
+    return f
+}
+fn drop_frame(b: *Browser, f: *Frame) {
+    page.leave(f)
+    suggestions.stop(f)
+    room.drop(&f.typed); room.drop(&f.shown); room.drop(&f.link)
+    var to: i64
+    for i in 0..b.frame_count { if b.frames[i] != f { b.frames[to] = b.frames[i]; to += 1 } }
+    b.frame_count = to
+    heap_free(f as *u8)
+}
+fn open_frame(b: *Browser, window: u64) {
+    let f = new_frame(b,window)
+    if f == null { let _ = edit.close_window(&b.m,window); return }
+    keep.place(b,f)
+    // The size of the program is that of the last window that closed.
+    if kit.open_window(b.app,&f.program,f as *void) == null {
+        drop_frame(b,f)
+        let _ = edit.close_window(&b.m,window)
+    }
+}
+fn refresh(b: *Browser) { for f in b.frames[..b.frame_count] { if f.w != null { kit.refresh(f.w) } } }
+
+// What core changed about the windows themselves.
+fn follow_windows(b: *Browser) {
+    var c: model.Change
+    loop {
+        match model.next_change(&b.m,&b.frame_at,&c) {
+            model.News.Nothing => { break }
+            model.News.Late => { match_windows(b); b.report = true; keep.changed(b) }
+            model.News.Change => {
+                if c.kind == model.Kind.Window && c.what == model.What.Added && b.opened && frame_of(b,c.id) == null { open_frame(b,c.id) }
+                if c.kind == model.Kind.Window && c.what == model.What.Removed { close_frame(b,frame_of(b,c.id)) }
+                if c.what == model.What.Raised { let f = frame_of(b,c.id); if f != null && f.w != null { frame.raise(f.w) } }
+                if c.what == model.What.Step { step(b) }
+                if c.what != model.What.Changed || (c.parts&~model.STATE) != 0 { keep.changed(b) }
+                if c.what != model.What.Changed && c.what != model.What.Step { b.report = true }
+            }
+        }
+    }
+}
+fn match_windows(b: *Browser) {
+    for f in b.frames[..b.frame_count] { if model.window(&b.m,f.window) == null { close_frame(b,f) } }
+    if !b.opened { return }
+    var n = b.m.windows.first
+    while n != null { let id = n.id; n = n.next; if frame_of(b,id) == null { open_frame(b,id) } }
+}
+fn close_frame(b: *Browser, f: *Frame) {
+    if f == null || f.closed { return }
+    f.closed = true
+    if f.w != null { kit.close_now(f.w) }
+}
+// Something can be undone now. The message is only for what is gone from the sight.
+fn step(b: *Browser) {
+    let s = steps.last_step(&b.m)
+    if s == null || s.act == model.Act.Move { return }
+    var f = any(b)
+    for g in b.frames[..b.frame_count] { if g.w != null && !g.closed && frame.active(g.w) { f = g } }
+    if f == null || f.undo == s.number { return }
+    if s.private != 0 && (space_of(f) == null || space_of(f).node.id != s.private) { return }
+    if s.act == model.Act.CloseWindow && s.private != 0 { return }
+    f.undo = s.number
+    top.tell_step(f,s)
+}
+
+// ---- Every round ----
+
+// Before the commands of one event.
+fn begin(b: *Browser) { steps.tick(&b.m,now()) }
+// After whatever a person or the engine did: everybody hears what is new.
+fn settle(b: *Browser) {
+    if b.ending { return }
+    // Opening a window may change core again.
+    for i in 0..8 {
+        if b.join_at == b.m.change_count && b.frame_at == b.m.change_count { break }
+        join.follow(b)
+        follow_windows(b)
+        for f in b.frames[..b.frame_count] { page.follow(f) }
+        if b.report { report(b) }
+        refresh(b)
+    }
+    wake(b)
+}
+// The engines get what was written for them at the end of this round of the window.
+fn wake(b: *Browser) {
+    if b.armed { return }
+    let f = any(b)
+    if f != null { b.armed = kit.after(f.w,frame.Id.Pump as i64,0) }
+}
+fn pump(b: *Browser) {
+    b.armed = false
+    var more = false
+    var write = false
+    for &s in b.seats {
+        if !s.used { continue }
+        // Bounded, so that a loud page does not stop the window.
+        for i in 0..64 { if !engine.round(s.e) { break }; if i == 63 { more = true } }
+        if engine.wants_write(s.e) { write = true }
+        join.tidy(s)
+    }
+    settle(b)
+    if more { return }
+    b.armed = false
+    let f = any(b)
+    if f == null { return }
+    if write { b.armed = kit.after(f.w,frame.Id.Pump as i64,4) }
+    let due = steps.due(&b.m)
+    if due > 0 { let _ = kit.after(f.w,frame.Id.Due as i64,max_i64(1,due-now())) }
+}
+// The window that heard the engines may be gone.
+fn watch(b: *Browser) {
+    let f = any(b)
+    b.armed = false
+    if f == null { return }
+    for i, &s in b.seats {
+        let fd = seat_fd(s)
+        if fd >= 0 { let _ = kit.watch(f.w,frame.Id.Engine as i64+i,fd) } else { kit.unwatch(f.w,frame.Id.Engine as i64+i) }
+    }
+    keep.again(b)
+    wake(b)
+}
+fn seat_fd(s: *const Seat) -> i64 { if !s.used { return -1 }; return engine.fd(s.e) }
+
+// Extensions hear of our windows and tabs only through this.
+fn report(b: *Browser) {
+    b.report = false
+    var r: room.Room
+    defer room.empty(&r)
+    for f in b.frames[..b.frame_count] {
+        let w = window_of(f)
+        let s = space_of(f)
+        if w == null || s == null { continue }
+        let views = room.many[u64](&r,max_i64(1,b.m.tabs))
+        if views.len == 0 { continue }
+        var n: i64
+        var out = reports.Window { key:f.window,current:-1,focused:f.w != null && frame.active(f.w),private:w.private }
+        var t = model.first_tab(&s.node)
+        while t != null && n < views.len {
+            let p = join.find(b,t.face.node.id)
+            if p != null { views[n] = p.view }
+            if t.node.id == w.panes[0].tab { out.current = n }
+            n += 1
+            t = model.next_tab(t,&s.node)
+        }
+        out.views = views[..n]
+        let seat = join.seat(b,s.engine)
+        if seat != null && seat_fd(seat) >= 0 { reports.report(seat.e,&out) }
+    }
+}
+
+// ---- Start and end ----
+
+// Folders, settings and the session of the last time. Draws nothing and starts no engine.
+fn open(b: *Browser) -> bool {
+    if !keep.open(b) { return false }
+    b.join_at = b.m.change_count
+    b.frame_at = b.m.change_count
+    return true
+}
+// The first window is there: now the engine and the other windows.
+fn start(b: *Browser) {
+    if b.opened { return }
+    b.opened = true
+    join.start(b,0)
+    match_windows(b)
+    settle(b)
+    watch(b)
+}
+// The last window is gone, but the program that ran it is still there: nothing may be posted later.
+fn leave(b: *Browser) {
+    if b.ending { return }
+    b.ending = true
+    worker.stop(&b.worker)
+    keep.close(b)
+}
+// After the windows, because an engine may need a moment to save.
+fn stop(b: *Browser) {
+    leave(b)
+    join.stop(b)
+    keep.unlock(b)
+    pictures.close(&b.icons)
+    saved.stop(&b.m)
+}
+// The last window closes. Everything stays in the session, nothing is closed in core.
+fn may_close(f: *Frame) -> bool {
+    let b = f.of
+    begin(b)
+    if b.m.windows.count > 1 && window_of(f) != null {
+        // Undo must not bring back a window that the kit cannot open any more.
+        let _ = commands.run(&b.m,commands.Do.CloseWindow,f.window,0)
+        f.closed = true
+        settle(b)
+        return true
+    }
+    f.closed = true
+    return true
+}

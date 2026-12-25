@@ -1,0 +1,407 @@
+// One window: what lies where, every event of the kit, and the keyboard between the address
+// and the page. The parts are in top, side, own and page.
+import std.env
+import std.math
+import std.mem
+import core.commands as commands
+import core.edit as edit
+import core.model as model
+import core.steps as steps
+import core.text as words
+import data.address as address
+import data.history as history
+import data.room as room
+import data.settings as settings
+import data.suggest as suggest
+import engine.desktop as desktop
+import engine.engine as engine
+import engine.hub as hub
+import engine.view as view_of
+import lopix.app.drops as drops
+import lopix.app.kit as kit
+import lopix.app.side as kit_side
+import lopix.app.surface as surface
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.theme.index
+import lopix.theme.roles
+import lopix.ui.commands as strip
+import lopix.ui.edit as edits
+import lopix.ui.fields
+import lopix.ui.layout
+import lopix.ui.paint
+import lopix.ui.tab_rows
+import window.asks as asks
+import window.browser as browser
+import window.commands as own_commands
+import window.icons as pictures
+import window.join as join
+import window.keep as keep
+import window.menus as menus
+import window.own as own
+import window.page as page
+import window.side as side
+import window.suggestions as suggestions
+import window.top as top
+import window.worker as worker
+
+// Everything in the window has a number. A command of core stands at COMMANDS plus its own.
+enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Mark, Find, FindPanel, FindNext, FindBack, FindEnd,
+    Name, NamePanel, NameText, Choice, Separate, Cancel, Done,
+    ZoomMenu, SpaceMenu, ToSpace, Title, TitleMenu, PageMenu, Tabs, Space, NewSpace, Edge, Peek,
+    Page, Again, Shut, Text,
+    Clipboard, Message, IconCame, Looked, Begin, Pump, Due, Save, Steady, Hold, Engine }
+const COMMANDS = 1000
+const WIDTH = 1280
+const HEIGHT = 800
+// Core keeps these numbers of the kit's pictures.
+const HOME_ICON = icons.Icon.Home as i64
+const SITE_ICON = icons.Icon.Browser as i64
+const SPACE_ICONS: [9]icons.Icon = [icons.Icon.Camera,icons.Icon.Home,icons.Icon.Files,icons.Icon.Leaf,icons.Icon.Mail,icons.Icon.Music,icons.Icon.Heart,icons.Icon.Star,icons.Icon.Code]
+const ABOUT = "Lopix Web 0.1, with the engine of Ladybird"
+const BAR = 36
+// Below this height the page needs the room of the bookmarks more.
+const LOW = 440
+
+fn id_of(act: commands.Do) -> i64 { return COMMANDS+act as i64 }
+fn program() -> kit.Program {
+    return kit.Program { id:"org.lopix.Web",name:"Lopix Web",width:WIDTH,height:HEIGHT,least_width:480,least_height:320,view:view,act:act,closing:closing }
+}
+fn closing(data: *void, w: *kit.Window) -> bool { return browser.may_close(data as *browser.Frame) }
+fn raise(w: *kit.Window) { surface.activate(w,0) }
+fn active(w: *const kit.Window) -> bool { return w.native.active }
+
+// ---- What lies where ----
+
+fn view(data: *void, w: *kit.Window) {
+    let f = data as *browser.Frame
+    f.w = w
+    if browser.window_of(f) == null { own.place(f,w.area); return }
+    let p = f.placed
+    if kit.is_full_screen(w) && p != null && !p.blank && p.frame == f { measure(f,w.area); kit.stage(w,Id.Page as i64,w.area,&p.stage); return }
+    let t = browser.tab_of(f)
+    top.retitle(f,t)
+    own_commands.place(w)
+    var room = w.area
+    kit.begin_ground(w,room)
+    kit.cut_top(w,&room,4)
+    var bar = kit.cut_top(w,&room,BAR)
+    kit.cut_start(w,&bar,8)
+    kit.cut_end(w,&bar,8)
+    kit.cut_top(w,&room,2)
+    top.place(f,t,bar)
+    if f.beside && !w.private && w.area.h > LOW && settings.flag(&f.of.settings,settings.Key.BookmarksBar) { top.bookmarks_bar(f,kit.cut_top(w,&room,top.MARKS)) }
+    kit.cut_top(w,&room,3)
+    let line_top = room
+    if f.beside {
+        // The page keeps some room.
+        side.place(f,kit.cut_start(w,&room,min_i64(f.side_width,room.w/2)))
+        kit.cut_end(w,&room,8)
+        kit.cut_bottom(w,&room,8)
+    }
+    kit.end_ground(w)
+    content(f,t,room)
+    top.loading(f,t,room)
+    if !f.beside {
+        kit_side.edge(w,Id.Edge as i64,room)
+        var sheet: Box
+        if f.peek && kit_side.peek(w,Id.Peek as i64,"Tabs",room,f.side_width,&sheet) {
+            side.place(f,sheet)
+            kit_side.end_peek(w)
+        }
+    }
+    top.find_bar(f)
+    top.name_panel(f)
+    asks.place(f)
+}
+// The page with a line around it, or what stands there while there is none.
+fn content(f: *browser.Frame, t: *model.Tab, box: Box) {
+    let w = f.w
+    var b = box
+    if f.beside {
+        kit.drawing(w,box,draw_edge,null)
+        b = inset(box,1)
+    }
+    measure(f,b)
+    let p = f.placed
+    if p != null && !p.blank && p.frame == f && !p.about.crashed { kit.stage(w,Id.Page as i64,b,&p.stage) } else { own.place(f,b) }
+}
+// The first view of a page has the right size at once.
+fn measure(f: *browser.Frame, b: Box) {
+    f.percent = f.w.view.percent
+    let d = snapped(b,f.percent)
+    f.page_box = Box { w:d.w,h:d.h }
+}
+fn draw_edge(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    edge_fill(c,v.box,v.percent,0,1,wash(v.theme,v.theme.deep,Wash.Line),v.theme.deep)
+}
+
+// ---- What a person does ----
+
+fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
+    let f = data as *browser.Frame
+    f.w = w
+    let b = f.of
+    if a.kind == kit.ActionKind.Start { started(f); return }
+    if a.kind == kit.ActionKind.Stop { stopped(f); return }
+    if browser.window_of(f) == null { return }
+    let m = &b.m
+    browser.begin(b)
+    match a.kind {
+        kit.ActionKind.Press => { press(f,a) }
+        kit.ActionKind.Change => {
+            if a.id == Id.Address { typed(f) }
+            if a.id == Id.Find { own_commands.look_for(f) }
+        }
+        kit.ActionKind.Choose => { chosen(f,a.row) }
+        kit.ActionKind.Pick => { suggestions.pick(f,a.row,a.mods) }
+        kit.ActionKind.Submit => {
+            if a.id == Id.Address { submit(f,a.mods) }
+            if a.id == Id.Find { join.act(f.placed,view_of.Act.FindNext) }
+            if a.id == Id.Name { own_commands.named(f) }
+        }
+        kit.ActionKind.Escape => {
+            if a.id == Id.Peek { f.peek = false }
+            else if f.finding && kit.focused(w) != Id.Address { own_commands.end_find(f) }
+            else if f.editing { back_to_page(f) }
+        }
+        kit.ActionKind.Close => { let _ = edit.close_tab(m,a.row as u64) }
+        kit.ActionKind.Toggle => {
+            if a.id == Id.Separate { f.separate = a.value == 1 }
+            else if model.folder(m,a.row as u64) != null { let _ = commands.run(m,commands.Do.FolderToggle,f.window,a.row as u64) }
+            else { let _ = edit.set_muted(m,a.row as u64,a.value == 1) }
+        }
+        kit.ActionKind.Context => { if a.id == Id.Tabs { side.context(f,a.row) } }
+        kit.ActionKind.Move => { side.move(f,&a.move) }
+        kit.ActionKind.Open => { top.open_word(f,a.text) }
+        kit.ActionKind.Paste => { if a.id == Id.Clipboard { pasted(b,a.text) } }
+        kit.ActionKind.Ready => { if a.id >= Id.Engine { browser.pump(b); return } }
+        kit.ActionKind.Timer => { timer(f,a.id); return }
+        kit.ActionKind.Message => { message(b,a); return }
+        kit.ActionKind.Answer => { if a.id == Id.Message { own_commands.undo(f) } }
+        _ => {}
+    }
+    browser.settle(b)
+}
+fn started(f: *browser.Frame) {
+    let w = f.w
+    let b = f.of
+    if b.app == null {
+        // The kit has made sure that this is the only copy. Only now the files are read.
+        b.app = w.app
+        if !browser.open(b) { return }
+        let first = b.m.windows.first
+        if first == null { return }
+        f.window = first.id
+        keep.place(b,f)
+        let _ = kit.after(w,Id.Begin as i64,0)
+    }
+    kit.private_window(w,browser.private(f))
+    if browser.page_of(f) == null || browser.page_of(f).blank { to_address_if_empty(f) }
+    kit.refresh(w)
+}
+fn to_address_if_empty(f: *browser.Frame) {
+    let t = browser.tab_of(f)
+    if t == null || t.face.address.len == 0 { to_address(f) }
+}
+fn stopped(f: *browser.Frame) {
+    let b = f.of
+    if browser.others(f) == null { browser.leave(b); f.closed = true; page.leave(f); return }
+    browser.drop_frame(b,f)
+    browser.watch(b)
+}
+fn timer(f: *browser.Frame, id: i64) {
+    let b = f.of
+    match id {
+        Id.Begin => { browser.start(b) }
+        Id.Pump => { browser.pump(b) }
+        Id.Due,Id.Hold => { browser.settle(b) }
+        Id.Save => { keep.save(b) }
+        Id.Steady => { worker.steady(&b.worker); keep.again(b) }
+        _ => {}
+    }
+}
+fn message(b: *browser.Browser, a: *const kit.Action) {
+    let j = a.data as *worker.Job
+    if a.id == Id.Looked { suggestions.came(b,j); return }
+    if a.id != Id.IconCame { return }
+    pictures.note(&b.icons,room.all(&j.text),pictures.unpack(&b.icons,room.all(&j.more)))
+    worker.free_job(j)
+    browser.refresh(b)
+}
+fn pasted(b: *browser.Browser, s: []const u8) {
+    if b.paste != 0 && join.runs(b.paste_from) { desktop.clipboard(b.paste_from.e,b.paste,s) }
+    b.paste = 0
+}
+fn press(f: *browser.Frame, a: *const kit.Action) {
+    let b = f.of
+    let m = &b.m
+    if a.id >= COMMANDS && a.id < COMMANDS+commands.COMMAND_COUNT {
+        var target: u64
+        if a.row == menus.ABOUT { target = f.about }
+        own_commands.run(f,(a.id-COMMANDS) as commands.Do,target)
+        return
+    }
+    match a.id {
+        Id.Address => { to_address(f) }
+        Id.Star => { own_commands.run(f,commands.Do.Bookmark,0) }
+        Id.More => { menus.program(f) }
+        Id.ZoomMenu => { menus.zoom(f) }
+        Id.SpaceMenu => { menus.spaces(f) }
+        Id.ToSpace => { menus.to_space(f,a.row as u64) }
+        Id.TitleMenu => { menus.space(f) }
+        Id.PageMenu => { menus.act(f,a.row as menus.Do) }
+        Id.Links => { top.press_link(f,a.row,a.mods) }
+        Id.Mark => { top.press_mark(f,a.row,a.mods) }
+        Id.Tabs => { side.press(f,a.row) }
+        Id.Space => { let _ = edit.switch_space(m,f.window,a.row as u64) }
+        Id.NewSpace => { f.about = 0; own_commands.run(f,commands.Do.NewSpace,0) }
+        Id.Edge => { f.peek = true }
+        Id.FindNext => { join.act(f.placed,view_of.Act.FindNext) }
+        Id.FindBack => { join.act(f.placed,view_of.Act.FindPrevious) }
+        Id.FindEnd => { own_commands.end_find(f) }
+        Id.Choice => { f.icon = SPACE_ICONS[min_i64(8,max_i64(0,a.row-1))] as i64 }
+        Id.Cancel => { own_commands.close_name(f) }
+        Id.Done => { own_commands.named(f) }
+        Id.Shut => { own_commands.run(f,commands.Do.CloseTab,0) }
+        Id.Again => { own.again(f) }
+        Id.Message => { own_commands.undo(f) }
+        _ => {}
+    }
+}
+
+// ---- The address and the page share the keyboard ----
+
+fn field_text(s: *const FieldState) -> []const u8 { let t = &s.edit.line.text; return (&t.bytes[0] as *const u8)[..t.len] }
+fn put(s: *FieldState, text: []const u8) { let _ = edits.edit_splice(&s.edit,0,s.edit.line.text.len,text) }
+fn to_address(f: *browser.Frame) {
+    var all = ""[..]
+    let t = browser.tab_of(f)
+    if t != null { all = words.read(&t.face.address) }
+    if all.len > edits.EDIT_LIMIT { var n = edits.EDIT_LIMIT; while n > 0 && (all[n]&0xc0) == 0x80 { n -= 1 }; all = all[..n] }
+    suggestions.stop(f)
+    f.list = drops.DropState {}
+    f.editing = true
+    f.entered = false
+    put(&f.address,all)
+    f.shown.len = 0
+    room.add(&f.shown,all)
+    f.typed.len = 0
+    let _ = edits.edit_select_all(&f.address.edit)
+    if f.w != null { kit.focus(f.w,Id.Address as i64); kit.refresh(f.w) }
+}
+fn to_page(f: *browser.Frame) {
+    if f.w == null { return }
+    let p = f.placed
+    if p != null && !p.blank { kit.focus(f.w,Id.Page as i64) }
+    kit.refresh(f.w)
+}
+fn leave_address(f: *browser.Frame) {
+    f.editing = false
+    suggestions.stop(f)
+    f.list = drops.DropState {}
+    to_page(f)
+}
+// Escape: first the text as it was, then the page.
+fn back_to_page(f: *browser.Frame) {
+    let same = words.same(field_text(&f.address),room.all(&f.shown))
+    if !same { to_address(f); return }
+    if f.placed != null && !f.placed.blank { leave_address(f) }
+}
+fn typed(f: *browser.Frame) {
+    let text = field_text(&f.address)
+    let longer = text.len > f.typed.len
+    f.typed.len = 0
+    room.add(&f.typed,text)
+    f.list.chosen = 0
+    suggestions.ask(f,room.all(&f.typed),longer)
+    suggestions.choose(f)
+}
+// The field shows where the chosen row leads.
+fn chosen(f: *browser.Frame, row: i64) {
+    let x = suggestions.row(f,row)
+    var s = room.all(&f.typed)
+    if x != null && x.address.len > 0 && x.address.len <= edits.EDIT_LIMIT && x.kind != suggest.Kind.Search { s = x.address }
+    let _ = kit.complete(&f.address,s,s.len)
+}
+fn submit(f: *browser.Frame, mods: u32) {
+    let text = field_text(&f.address)
+    let t = browser.tab_of(f)
+    // The field may hold less than the whole address.
+    if t != null && t.face.address.len > 0 && words.same(text,room.all(&f.shown)) { go(f,words.read(&t.face.address),mods); return }
+    var r: room.Room
+    defer room.empty(&r)
+    let d = address.decide(&r,text,browser.zero_ended(&f.of.home[0]),settings.text(&f.of.settings,settings.Key.SearchAddress))
+    if d.meaning != address.Meaning.Nothing { go(f,d.address,mods) }
+}
+// Alt or Control opens a new tab.
+fn go(f: *browser.Frame, to: []const u8, mods: u32) {
+    let b = f.of
+    let p = browser.page_of(f)
+    if p == null || (mods&(strip.COMMAND_ALT|strip.COMMAND_CTRL)) != 0 { let _ = edit.open_tab(&b.m,edit.Open { window:f.window,address:to }) }
+    else if !join.load(p,to) { let _ = kit.notice(f.w,Id.Message as i64,"This address cannot be opened",null) }
+    leave_address(f)
+    browser.settle(b)
+}
+
+// ---- Small things for the others ----
+
+fn plain(sym: u32) -> u32 {
+    if sym >= 'A' && sym <= 'Z' { return sym+32 }
+    if sym >= ' ' && sym <= '~' { return sym }
+    return 0
+}
+fn digits(to: *u8, value: i64) -> i64 {
+    var v = max_i64(0,value)
+    var small: [20]u8
+    var n: i64
+    loop { small[n] = ('0' as i64+v%10) as u8; n += 1; v = v/10; if v == 0 || n == 20 { break } }
+    for i in 0..n { to[i] = small[n-1-i] }
+    return n
+}
+fn number(w: *kit.Window, value: i64, after: *const u8) -> *const u8 {
+    var b: [64]u8
+    var n = digits(&b[0],value)
+    let more = min_i64(43,str_len(after))
+    mem_copy_bytes(&b[n],after,more)
+    return kit.text(w,b[..n+more])
+}
+fn day(w: *kit.Window, time: i64, now: i64) -> *const u8 {
+    let n = history.day_of(now)-history.day_of(time)
+    if n <= 0 { return "Today" }
+    if n == 1 { return "Yesterday" }
+    if n < 14 { return number(w,n," days ago") }
+    if n < 60 { return number(w,n/7," weeks ago") }
+    if n < 730 { return number(w,n/30," months ago") }
+    return number(w,n/365," years ago")
+}
+// From "de_AT.UTF-8": de-AT, de. English is always the last.
+fn languages(buf: []u8, out: [][]const u8) -> i64 {
+    var n: i64
+    var used: i64
+    var text: [64]u8
+    var len: i64
+    for name in ["LC_ALL","LC_MESSAGES","LANG"] { if len <= 0 { len = env_get(name,text[..]) } }
+    var end: i64
+    while end < len && end < 5 && (address.letter(text[end]) || text[end] == '_') { end += 1 }
+    if (end == 2 || (end == 5 && text[2] == '_')) && buf.len >= 16 && out.len >= 4 {
+        mem_copy_bytes(buf.ptr,&text[0],end)
+        if end == 5 { buf[2] = '-'; out[n] = buf[..5]; n += 1; used = 5 }
+        mem_copy_bytes(&buf[used],&text[0],2)
+        out[n] = buf[used..used+2]
+        n += 1
+    }
+    if n > 0 && words.same(out[n-1],"en"[..]) { return n }
+    for s in ["en-US","en"] { if n < out.len { out[n] = s[..str_len(s)]; n += 1 } }
+    return n
+}
+// The colours for forms, menus and own pages of the engine, in its order of roles.
+fn colours(t: *const Theme, how: *hub.Setup, out: []u32) {
+    let all = [0u32,t.action,t.deep,t.ink,0x000000,0x5588ff,t.control,t.ink,t.deep,t.ink,0x44c0c0,0x44b060,t.base,
+        t.field_edge,tint(t.deep,t.action,60),tint(t.deep,t.action,110),t.key,0xc060c0,t.sub,t.error,t.action,
+        t.sub,t.key,t.ink,t.key,t.key,t.ink,t.sub,t.ink,t.ok,t.key,t.field_edge,t.control,t.ink,0xffffff,t.face,0xe0c040]
+    for i in 0..min_i64(out.len,hub.ROLES) { out[i] = all[i]|0xff000000 }
+    how.dark = !light_theme(t)
+    how.less_motion = t.motion_ms == 0
+    how.more_contrast = t.ring >= 3
+}

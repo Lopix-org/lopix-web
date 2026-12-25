@@ -9,7 +9,7 @@ LIBS := build/lopix-libs-$(LOPIX_LIBS_REV)
 AUDIT := --mem-warnings-as-errors --mem-strict-static -Wmem-unchecked-alloc
 FLAGS ?= -O2 --memory=$(MEMORY)
 COMPILE = $(FICSHC) -I src -I tests -I engine -I $(LIBS)/src -I $(FICSH_ROOT) $(FLAGS)
-SOURCES = $(shell find src -name '*.fsc')
+SOURCES = $(shell find src fetch -name '*.fsc')
 # engine/pin.tsv is the only place that names the engine.
 pin = $(shell sed -n 's/^$(1)\t//p' engine/pin.tsv)
 ENGINE_VERSION := $(call pin,version)
@@ -25,8 +25,8 @@ ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind 
 	--ro-bind $(abspath $(BUILD)) /suite
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two
-all: $(BUILD)/tests/engine/site
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try
+all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
 	$< write $(ENGINE_SOURCE) src/protocol
@@ -109,6 +109,9 @@ $(EXTENSIONS)/.ready: tests/engine/extensions.tsv
 		curl -fsSL --proto =https --max-filesize 4000000 -A Mozilla/5.0 -o $(@D)/$$name.xpi "$$address" && \
 		echo "$$sum  $(@D)/$$name.xpi" | sha256sum -c - || exit 1; done
 	touch $@
+# The real store by hand: a search, an entry, a download. No test uses it.
+store-try: $(BUILD)/tests/store/try $(BUILD)/fetch/lopix-web-fetch
+	$(ISOLATE) --share-net --ro-bind-try /run/systemd/resolve /run/systemd/resolve /usr/bin/timeout 90 /suite/tests/store/try
 # Two engines with a profile each in one process: logins, start, memory, crashes.
 two: $(BUILD)/tests/engine/two
 	$(ISOLATE) $(WITH_ENGINE) /usr/bin/timeout 120 /suite/tests/engine/two /opt/ladybird $(TWO)

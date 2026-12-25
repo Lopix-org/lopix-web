@@ -1,0 +1,106 @@
+// The session: what comes back, damaged files, and crashes.
+import std.fs
+import data.room as room
+import data.session as session
+import data.store as store
+import check as check
+
+fn put(k: *session.Keeper, s: *const session.Session) -> bool {
+    var b: room.Bytes
+    session.write(k,s,&b)
+    let good = session.save(k,&b)
+    room.drop(&b)
+    return good
+}
+// Saves one session with this name of its tab.
+fn save(k: *session.Keeper, title: []const u8, history: []const u8) {
+    var spaces = [session.Space { id:3,name:"Work"[..],icon:6,engine:11,window:1,chosen:9 },session.Space { id:4,name:"Home"[..],window:99,chosen:8 }]
+    var windows = [session.Window { id:1,space:3,x:-5,y:7,width:900,height:700,sidebar:session.Sidebar.Hidden,sidebar_width:300 }]
+    var folders = [session.Folder { id:5,space:3,name:"Plans"[..],place:2,open:false }]
+    var tabs = [
+        session.Tab { id:9,space:3,folder:5,place:1,pinned:true,muted:true,zoom:125,used:77,opener:10,address:"https://a.example/x"[..],title:title,saved:"https://a.example/"[..],saved_title:"A"[..],history:history },
+        session.Tab { id:10,space:4,zoom:100,address:"https://b.example/"[..],title:""[..],saved:""[..],saved_title:""[..],history:"x"[..] }]
+    let s = session.Session { time:123,next:12,window:1,windows:windows[..],spaces:spaces[..],folders:folders[..],tabs:tabs[..] }
+    check.ok(put(k,&s),"save")
+}
+fn opens(k: *session.Keeper, r: *room.Room, s: *session.Session, state: store.State, older: bool, crashed: bool, load: bool, title: *const u8) {
+    let start = session.open(k,check.HOME[..],r,s)
+    check.ok(start.state == state && start.older == older && start.crashed == crashed && start.load_pages == load,title)
+    if title[0] != 0 { check.ok(s.tabs.len == 2,title); if s.tabs.len == 2 { check.same(s.tabs[0].title,title,"title") } }
+}
+fn test_runs() {
+    var r: room.Room
+    defer room.empty(&r)
+    var k: session.Keeper
+    var s: session.Session
+    var bytes: [256]u8
+    for i in 0..256 { bytes[i] = i as u8 }
+    opens(&k,&r,&s,store.State.Missing,false,false,true,"")
+    save(&k,"one"[..],bytes[..254])
+    save(&k,"two"[..],bytes[..])
+    session.ended(&k)
+    opens(&k,&r,&s,store.State.Good,false,false,true,"two")
+    if s.tabs.len == 2 && s.windows.len == 1 && s.spaces.len == 2 && s.folders.len == 1 {
+        let t = s.tabs[0]
+        check.ok(t.id == 9 && t.folder == 5 && t.pinned && t.muted && t.zoom == 125 && t.used == 77 && t.opener == 10 && room.same(t.saved_title,"A"[..]) && room.same(t.history,bytes[..]),"a tab")
+        check.ok(s.tabs[1].space == 4 && s.tabs[1].zoom == 100 && room.same(s.tabs[1].history,"x"[..]),"another tab")
+        let w = s.windows[0]
+        check.ok(w.x == -5 && w.width == 900 && w.sidebar == session.Sidebar.Hidden && w.sidebar_width == 300 && s.window == 1,"a window")
+        check.ok(s.next == 12 && s.spaces[0].engine == 11 && s.spaces[0].icon == 6 && s.spaces[0].window == 1 && s.spaces[0].chosen == 9 && s.spaces[1].chosen == 0 && s.spaces[1].window == 0 && !s.folders[0].open,"spaces and folders")
+    }
+    else { check.ok(false,"all parts") }
+    save(&k,"three"[..],bytes[..255])
+    // No end: a crash. The one before is still "two".
+    check.write("session.json"[..],"{\"format\":1,\"tabs\":["[..])
+    opens(&k,&r,&s,store.State.Damaged,true,true,true,"two")
+    opens(&k,&r,&s,store.State.Missing,true,true,false,"two")
+    session.steady(&k)
+    opens(&k,&r,&s,store.State.Missing,true,true,true,"two")
+    // An empty session does not push out the good one.
+    let empty = session.Session { time:1 }
+    check.ok(put(&k,&empty),"an empty session")
+    session.ended(&k)
+    opens(&k,&r,&s,store.State.Good,true,false,true,"two")
+    check.ok(put(&k,&empty),"again")
+    session.ended(&k)
+    opens(&k,&r,&s,store.State.Good,true,false,true,"two")
+    check.write("session.json"[..],"{\"format\":2}"[..])
+    opens(&k,&r,&s,store.State.Newer,false,true,true,"")
+    check.ok(!put(&k,&empty),"a newer session stays")
+    check.write("running.json"[..],"nonsense"[..])
+    opens(&k,&r,&s,store.State.Newer,false,true,true,"")
+}
+fn test_hostile() {
+    var r: room.Room
+    defer room.empty(&r)
+    var k: session.Keeper
+    var s: session.Session
+    check.write("session.json"[..],"{\"format\":1,\"window\":77,\"spaces\":[{\"id\":2,\"name\":\"a\\nb\",\"chosen\":1},{\"id\":2},{\"id\":0},5],\"windows\":[{\"id\":1,\"space\":99,\"width\":99999999},{\"id\":1}],\"folders\":[{\"id\":4,\"space\":-1}],\"tabs\":[{\"id\":1,\"space\":88,\"folder\":4,\"zoom\":0,\"address\":\"https://a.example/\",\"history\":\"AAA\"},{\"id\":1,\"address\":\"x\"},{\"id\":3},{\"id\":5,\"pinned\":true,\"folder\":4,\"address\":\"y\",\"history\":\"QUJD=A==\"},{\"id\":6,\"pinned\":true,\"folder\":9,\"address\":\"z\",\"history\":\"QUI=\"}]}"[..])
+    let start = session.open(&k,check.HOME[..],&r,&s)
+    check.ok(start.state == store.State.Good && s.spaces.len == 1 && s.windows.len == 1 && s.folders.len == 1 && s.tabs.len == 3,"only what fits")
+    if s.tabs.len == 3 && s.windows.len == 1 && s.spaces.len == 1 {
+        check.same(s.spaces[0].name,"a b","names are one line")
+        check.ok(s.spaces[0].chosen == 1 && s.windows[0].space == 2 && s.windows[0].width == 1200 && s.window == 0,"numbers that point nowhere")
+        check.ok(s.tabs[0].space == 2 && s.tabs[0].folder == 0 && s.tabs[0].zoom == 100 && s.tabs[1].folder == 4 && s.tabs[2].folder == 0,"tabs")
+        check.ok(s.tabs[0].history.len == 0 && s.tabs[1].history.len == 0,"damaged history is left out")
+        check.same(s.tabs[2].history,"AB","good history")
+    }
+    // More history than fits: the largest are left out, all tabs stay.
+    let big = room.many[u8](&r,session.HISTORY)
+    let small = room.many[u8](&r,session.HISTORY/2)
+    let tabs = room.many[session.Tab](&r,60)
+    for i in 0..tabs.len {
+        tabs[i] = session.Tab { id:i+1,address:"a"[..],title:""[..],saved:""[..],saved_title:""[..],history:big }
+        if i < 5 { tabs[i].history = small }
+    }
+    let spaces = [session.Space { id:1,name:""[..] }]
+    let full = session.Session { spaces:spaces[..] as []session.Space,tabs:tabs }
+    check.ok(session.history_limit(&full) == session.HISTORY/2 && put(&k,&full),"a limit for all")
+}
+fn main() -> i64 {
+    check.ok(store.folder(check.HOME[..]),"folder")
+    test_runs()
+    check.ok(fs_unlink("/tmp/home/web/session.before.json") == 0,"the one before is there")
+    test_hostile()
+    return check.end()
+}

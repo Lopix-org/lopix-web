@@ -1,0 +1,72 @@
+// What lopix-web and lopix-web-fetch say to each other. The socket keeps parcels whole
+// (SOCK_SEQPACKET), so one read is one parcel: a head and at most TEXT bytes.
+import std.mem
+
+const TEXT = 32768
+const HEAD = 72
+// Limits that the helper keeps whatever it is asked for. The engine takes files up to 128 MiB.
+const BODY_LIMIT = 2097152
+const FILE_LIMIT = 134217728
+const ADDRESS_LIMIT = 8192
+const JOBS = 16
+
+enum Word {
+    // To the helper. `text` is the address
+    Get = 1, // a: most bytes, b: most milliseconds
+    Save,    // a: size, b: most milliseconds, sum
+    Cancel,
+    Proxy,   // text: its address, or nothing. Before the first request
+    // Back
+    Data,     // text: the next bytes of an answer
+    Progress, // a: bytes so far, b: of these
+    Done,     // a: seconds that the answer may be kept. text: the path of the file
+    Failed,   // a: Reason, b: status of the server, c: seconds that it asks us to wait
+    _
+}
+enum Reason {
+    Address = 1, // not one of Mozilla's store
+    Proxy,       // cannot be used. We never go around it
+    Network, Time, Large,
+    Wrong,       // size or checksum differ
+    Disk,
+    Refused,     // the server answered, but not with what we asked for
+    Busy,        // the server wants us to wait
+    Gone,        // the helper ended
+    Missing,     // the helper cannot be started
+    _
+}
+struct Head { word: i64, number: i64, a: i64, b: i64, c: i64, sum: [32]u8 }
+struct Parcel { head: Head, text: [TEXT]u8, len: i64 }
+struct Vector { data: *const u8, len: i64 }
+struct Packet { address: *u8, address_len: u32, parts: *Vector, count: i64, control: *u8, control_len: i64, flags: u32 }
+
+enum Sent { Yes, Full, Gone }
+fn send(socket: i64, h: *const Head, text: []const u8) -> Sent {
+    var parts: [2]Vector
+    parts[0] = Vector { data:h as *const u8,len:HEAD }
+    parts[1] = Vector { data:text.ptr,len:text.len }
+    let p = Packet { parts:&parts[0],count:2 }
+    loop {
+        let n = @syscall(46,socket,&p,0x4040) // sendmsg: DONTWAIT, NOSIGNAL
+        if n == -4 { continue }
+        // Too little memory of the system passes too.
+        if n == -11 || n == -105 { return Sent.Full }
+        if n != HEAD+text.len { return Sent.Gone }
+        return Sent.Yes
+    }
+}
+enum Got { Parcel, Nothing, Gone }
+fn receive(socket: i64, p: *Parcel) -> Got {
+    var parts: [2]Vector
+    parts[0] = Vector { data:(&p.head) as *const u8,len:HEAD }
+    parts[1] = Vector { data:&p.text[0],len:TEXT }
+    loop {
+        var packet = Packet { parts:&parts[0],count:2 }
+        let n = @syscall(47,socket,&packet,0x40) // recvmsg: DONTWAIT
+        if n == -4 { continue }
+        if n == -11 { return Got.Nothing }
+        if n < HEAD || (packet.flags&0x20) != 0 { return Got.Gone } // the end, or not ours
+        p.len = n-HEAD
+        return Got.Parcel
+    }
+}

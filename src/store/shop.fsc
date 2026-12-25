@@ -1,0 +1,419 @@
+// Mozilla's store: the only file that knows its addresses and its answers. No input or output.
+// Everything in an answer is a stranger's text. Unknown fields are ignored. When one that we
+// need is missing, the answer counts as "not available right now".
+import std.math
+import std.mem
+import data.json as json
+import data.letters as letters
+import data.room as room
+import store.ledger as ledger
+import store.line as line
+import store.sha256 as sha256
+
+const SITE = "https://addons.mozilla.org/"
+const API = "https://addons.mozilla.org/api/v5/addons/"
+const ADDRESS = 8000
+const ANSWER_LIMIT = 2097152
+const FILE_LIMIT = 134217728
+const PAGE = 25
+// The most that Mozilla gives at once.
+const MANY = 50
+const QUERY = 100
+const PICTURES = 10
+const PERMISSIONS = 100
+const PAUSE_MS = 300
+const KEEP_MOST_MS = 21600000
+
+type Address = line.Line[8000]
+
+// What a list shows and an install needs.
+struct Card {
+    id: line.Line[256], slug: line.Line[256], name: line.Line[320], author: line.Line[160], summary: line.Line[1024],
+    icon: line.Line[512], page: line.Line[512],
+    rating: i64, ratings: i64, users: i64, // rating in hundredths
+    recommended: bool,
+    fits: bool, // an extension, for Firefox on a computer, public
+    version: line.Line[64], updated: line.Line[16], // YYYY-MM-DD
+    file: line.Line[512], size: i64, sum: [32]u8,
+    licence: line.Line[160], least: line.Line[32], most: line.Line[32], strict: bool,
+    unknown: i64, // permissions that the engine does not know
+}
+struct Picture { address: line.Line[512], small: line.Line[512], width: i64, height: i64 }
+struct Details {
+    card: Card, about: line.Line[8192],
+    pictures: [PICTURES]Picture, picture_count: i64,
+    permissions: [PERMISSIONS]line.Line[128], permission_count: i64, permissions_all: i64,
+}
+// `total` is what the store has, `skipped` what we could not read.
+struct Found { count: i64, total: i64, skipped: i64, more: bool }
+
+// ---- Addresses ----
+fn language(user: []const u8) -> []const u8 {
+    if user.len < 2 || user.len > 16 { return "en-US"[..] }
+    for c in user { if !plain(c) || c == '.' || c == '_' || c == '~' { return "en-US"[..] } }
+    return user
+}
+fn plain(c: u8) -> bool {
+    return ((c|32) >= 'a' && (c|32) <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~'
+}
+fn encode(a: *Address, text: []const u8) -> bool {
+    let hexes = "0123456789ABCDEF"[..]
+    for c in text {
+        let three = ['%',hexes[(c>>4) as i64],hexes[(c&15) as i64]]
+        let one = [c]
+        if plain(c) { if !line.add(a,one[..]) { return false } }
+        else if !line.add(a,three[..]) { return false }
+    }
+    return true
+}
+fn begin(a: *Address, size: i64, page: i64, user: []const u8) -> bool {
+    var b: room.Bytes
+    defer room.drop(&b)
+    room.add(&b,"search/?app=firefox&type=extension&page_size="[..]); room.add_number(&b,size)
+    if page > 1 { room.add(&b,"&page="[..]); room.add_number(&b,page) }
+    room.add(&b,"&lang="[..]); room.add(&b,language(user))
+    a.len = 0
+    return !b.bad && line.add(a,API[..]) && line.add(a,room.all(&b))
+}
+// Without words there is nothing to search.
+fn search(a: *Address, words: []const u8, page: i64, user: []const u8) -> bool {
+    var b: room.Bytes
+    defer room.drop(&b)
+    letters.clean(&b,words,QUERY)
+    return b.len > 0 && !b.bad && begin(a,PAGE,page,user) && line.add(a,"&q="[..]) && encode(a,room.all(&b))
+}
+// The buttons above the list. Mozilla has no category for passwords and none for reading.
+enum Group { Recommended, Privacy, Passwords, Appearance, Reading, Video }
+fn group(a: *Address, g: Group, page: i64, user: []const u8) -> bool {
+    var what = "&sort=users&promoted=recommended"
+    match g {
+        Group.Recommended => {}
+        Group.Privacy => { what = "&sort=users&category=privacy-security" }
+        Group.Passwords => { what = "&sort=users&tag=password%20manager" }
+        Group.Appearance => { what = "&sort=users&category=appearance" }
+        Group.Reading => { what = "&sort=users&category=feeds-news-blogging" }
+        Group.Video => { what = "&sort=users&category=photos-music-videos" }
+    }
+    return begin(a,PAGE,page,user) && line.add(a,what[..str_len(what)])
+}
+// By ID, or by the name that an address of the website has.
+fn details(a: *Address, key: []const u8, user: []const u8) -> bool {
+    a.len = 0
+    if key.len < 1 || key.len > 255 || room.same(key,"."[..]) || room.same(key,".."[..]) { return false }
+    return line.add(a,API[..]) && line.add(a,"addon/"[..]) && encode(a,key) && line.add(a,"/?app=firefox&lang="[..]) && line.add(a,language(user))
+}
+// All rows of the ledger that are `asked`. The caller of `ask_for` made sure that they fit.
+fn many(a: *Address, l: *const ledger.Ledger, user: []const u8) -> bool {
+    if !begin(a,MANY,1,user) || !line.add(a,"&guid="[..]) { return false }
+    var first = true
+    for i in 0..l.count {
+        let r = &l.rows[i]
+        if !r.asked { continue }
+        if !first && !line.add(a,","[..]) { return false }
+        first = false
+        if !encode(a,line.show(&r.id)) { return false }
+    }
+    return !first
+}
+// What an ID takes in an address at most.
+fn room_for(id: []const u8) -> i64 { var n = 1; for c in id { if plain(c) { n += 1 } else { n += 3 } }; return n }
+// The extension that a page of the website shows, or "": /de/firefox/addon/NAME/
+fn on_page(address: []const u8) -> []const u8 {
+    let site = SITE[..]
+    if !room.starts(address,site) { return ""[..] }
+    var rest = address[site.len..]
+    for i in 0..rest.len { if rest[i] == '?' || rest[i] == '#' { rest = rest[..i]; break } }
+    for i in 0..4 {
+        var n = room.find_byte(rest,'/')
+        if n < 0 { n = rest.len }
+        let word = rest[..n]
+        if n < rest.len { rest = rest[n+1..] } else { rest = ""[..] }
+        if room.same(word,"addon"[..]) {
+            n = room.find_byte(rest,'/')
+            if n < 0 { n = rest.len }
+            // Behind the name there may be reviews and versions. They belong to it too.
+            for c in rest[..n] { if !plain(c) && c != '@' && c != '{' && c != '}' && c != '+' { return ""[..] } }
+            return rest[..n]
+        }
+        // A language and "firefox" may stand before. "android" is another store.
+        if !room.same(word,"firefox"[..]) && (i > 0 || !room.same(language(word),word)) { return ""[..] }
+    }
+    return ""[..]
+}
+
+// ---- Answers ----
+// Text in the user's language, else in that of the author, else the first there is.
+fn say(n: *const json.Node, name: *const u8, user: []const u8) -> []const u8 {
+    let v = json.get(n,name[..str_len(name)])
+    if v == null { return ""[..] }
+    if v.kind == json.Kind.Text { return v.text }
+    if v.kind != json.Kind.Object { return ""[..] }
+    let mine = json.text(v,language(user))
+    if mine.len > 0 { return mine }
+    let theirs = json.text(v,json.text(v,"_default"[..]))
+    if theirs.len > 0 && !room.same(theirs,json.text(v,"_default"[..])) { return theirs }
+    var c = v.first
+    while c != null {
+        if c.kind == json.Kind.Text && c.text.len > 0 && !room.same(c.name,"_default"[..]) { return c.text }
+        c = c.next
+    }
+    return ""[..]
+}
+fn here[const N: u32](l: *line.Line[N], address: []const u8) -> bool {
+    if room.starts(address,SITE[..]) && line.set_plain(l,address) { return true }
+    l.len = 0
+    return false
+}
+// "4.481" as 448.
+fn hundredths(n: *const json.Node) -> i64 {
+    if n == null || n.kind != json.Kind.Number { return 0 }
+    var v: i64
+    var after = -1
+    for c in n.text {
+        if c == '.' && after < 0 { after = 0; continue }
+        if c < '0' || c > '9' || after == 2 || v > 1000 { break }
+        v = v*10+(c-'0') as i64
+        if after >= 0 { after += 1 }
+    }
+    for i in max_i64(after,0)..2 { v *= 10 }
+    return min_i64(v,500)
+}
+fn read_card(c: *Card, n: *const json.Node, user: []const u8) -> bool {
+    *c = Card { size:0 }
+    let v = json.get(n,"current_version"[..])
+    let f = json.get(v,"file"[..])
+    let id = json.text(n,"guid"[..])
+    if !ledger.is_id(id) || !line.set(&c.id,id) || !line.set_plain(&c.version,json.text(v,"version"[..])) { return false }
+    line.set_clean(&c.name,say(n,"name",user))
+    if c.name.len == 0 || !here(&c.file,json.text(f,"url"[..])) { return false }
+    c.size = json.number(f,"size"[..],0,1,1<<40)
+    let sum = json.text(f,"hash"[..])
+    if c.size == 0 || !room.starts(sum,"sha256:"[..]) || !sha256.read(sum[7..],&c.sum[0]) { return false }
+    let fit = json.get(v,"compatibility"[..])
+    let kind = json.text(n,"type"[..])
+    let status = json.text(n,"status"[..])
+    if fit == null || kind.len == 0 || status.len == 0 { return false }
+    let firefox = json.get(fit,"firefox"[..])
+    c.fits = firefox != null && room.same(kind,"extension"[..]) && room.same(status,"public"[..]) && room.same(json.text(f,"status"[..]),"public"[..]) && !json.flag(n,"is_disabled"[..],false) && c.size <= FILE_LIMIT
+    // From here on everything may be missing.
+    line.set_plain(&c.least,json.text(firefox,"min"[..]))
+    line.set_plain(&c.most,json.text(firefox,"max"[..]))
+    c.strict = json.flag(v,"is_strict_compatibility_enabled"[..],false)
+    line.set_plain(&c.slug,json.text(n,"slug"[..]))
+    line.set_clean(&c.summary,say(n,"summary",user))
+    var count: i64
+    line.set_clean(&c.author,json.text(json.list(n,"authors"[..],&count),"name"[..]))
+    if !here(&c.icon,json.text(json.get(n,"icons"[..]),"128"[..])) { here(&c.icon,json.text(n,"icon_url"[..])) }
+    here(&c.page,json.text(n,"url"[..]))
+    let r = json.get(n,"ratings"[..])
+    c.rating = hundredths(json.get(r,"average"[..]))
+    c.ratings = json.number(r,"count"[..],0,0,1<<40)
+    c.users = json.number(n,"average_daily_users"[..],0,0,1<<40)
+    let day = json.text(n,"last_updated"[..])
+    if day.len >= 10 { line.set_plain(&c.updated,day[..10]) }
+    let licence = json.get(v,"license"[..])
+    line.set_clean(&c.licence,say(licence,"name",user))
+    if c.licence.len == 0 { line.set_clean(&c.licence,json.text(licence,"slug"[..])) }
+    var p = json.list(n,"promoted"[..],&count)
+    while p != null { if room.same(json.text(p,"category"[..]),"recommended"[..]) { c.recommended = true }; p = p.next }
+    p = json.list(f,"permissions"[..],&count)
+    while p != null { if !known(p.text) { c.unknown += 1 }; p = p.next }
+    return true
+}
+fn read_details(d: *Details, body: []const u8, user: []const u8) -> bool {
+    var r: room.Room
+    defer room.empty(&r)
+    d.picture_count = 0
+    d.permission_count = 0
+    d.permissions_all = 0
+    d.about.len = 0
+    if body.len > ANSWER_LIMIT { return false }
+    let n = json.read(&r,body)
+    if !read_card(&d.card,n,user) { return false }
+    set_about(&d.about,say(n,"description",user))
+    var count: i64
+    var p = json.list(n,"previews"[..],&count)
+    while p != null && d.picture_count < PICTURES {
+        let to = &d.pictures[d.picture_count]
+        *to = Picture { width:0 }
+        if here(&to.address,json.text(p,"image_url"[..])) {
+            here(&to.small,json.text(p,"thumbnail_url"[..]))
+            let size = json.list(p,"image_size"[..],&count)
+            if count == 2 && size.whole && size.next.whole { to.width = clamp(size.number); to.height = clamp(size.next.number) }
+            d.picture_count += 1
+        }
+        p = p.next
+    }
+    let file = json.get(json.get(n,"current_version"[..]),"file"[..])
+    let lists = ["permissions"[..],"host_permissions"[..]]
+    for name in lists {
+        p = json.list(file,name,&count)
+        d.permissions_all += count
+        while p != null && d.permission_count < PERMISSIONS {
+            line.set_clean(&d.permissions[d.permission_count],p.text)
+            if d.permissions[d.permission_count].len > 0 { d.permission_count += 1 }
+            p = p.next
+        }
+    }
+    return true
+}
+fn clamp(v: i64) -> i64 { return max_i64(0,min_i64(v,16384)) }
+fn read_list(out: []Card, body: []const u8, user: []const u8, found: *Found) -> bool {
+    var r: room.Room
+    defer room.empty(&r)
+    *found = Found { count:0 }
+    if body.len > ANSWER_LIMIT { return false }
+    let root = json.read(&r,body)
+    let results = json.get(root,"results"[..])
+    if results == null || results.kind != json.Kind.List { return false }
+    found.total = json.number(root,"count"[..],0,0,1<<40)
+    found.more = json.text(root,"next"[..]).len > 0
+    var n = results.first
+    while n != null {
+        if found.count < out.len && read_card(&out[found.count],n,user) { found.count += 1 }
+        else { found.skipped += 1 }
+        n = n.next
+    }
+    // One strange entry is left out. When all are strange, the store has changed.
+    return found.count > 0 || found.skipped == 0
+}
+// The description may hold simple tags. We show its text only.
+fn set_about(out: *line.Line[8192], text: []const u8) {
+    var b: room.Bytes
+    defer room.drop(&b)
+    var at: i64
+    var lines = 2
+    while at < text.len && b.len < 8180 {
+        if text[at] == '<' {
+            let end = room.find_byte(text[at..],'>')
+            if end > 0 {
+                if room.starts(text[at..],"<li"[..]) || room.starts(text[at..],"</ul"[..]) || room.starts(text[at..],"</ol"[..]) || room.starts(text[at..],"<br"[..]) || room.starts(text[at..],"</p"[..]) {
+                    if lines == 0 { room.add_byte(&b,'\n'); lines = 1 }
+                }
+                at += end+1
+                continue
+            }
+        }
+        var c = letters.next(text,&at)
+        if c == '&' as u32 { c = entity(text,&at) }
+        if c == 10 { if lines < 2 { room.add_byte(&b,'\n'); lines += 1 }; continue }
+        if c == 9 { c = 32 }
+        if letters.hidden(c) || (c == 32 && lines > 0) { continue }
+        letters.add(&b,c)
+        lines = 0
+    }
+    if b.bad { return }
+    while b.len > 0 && b.data[b.len-1] <= ' ' { b.len -= 1 }
+    line.set(out,room.all(&b))
+}
+fn entity(text: []const u8, at: *i64) -> u32 {
+    let names = ["amp;","lt;","gt;","quot;","#39;","#x27;","nbsp;"]
+    let means = ['&','<','>','"','\'','\'',' ']
+    for i, name in names {
+        let n = name[..str_len(name)]
+        if room.starts(text[*at..],n) { *at += n.len; return means[i] as u32 }
+    }
+    return '&' as u32
+}
+
+// ---- Will it work? ----
+// From our own list of tested extensions, by the caller.
+enum Tested { No, Works, Fails }
+enum Label { Works, NotTested, MayNotWork, DoesNotWork }
+// `firefox` is the version that the engine matches.
+fn label(c: *const Card, tested: Tested, firefox: []const u8) -> Label {
+    if tested == Tested.Works { return Label.Works }
+    if tested == Tested.Fails || !c.fits { return Label.DoesNotWork }
+    if c.unknown > 0 || (c.least.len > 0 && ledger.newer(line.show(&c.least),firefox)) { return Label.MayNotWork }
+    // Mozilla ignores the largest version unless this is set. "162.*" includes all of 162.
+    if c.strict && c.most.len > 0 && !room.same(line.show(&c.most),"*"[..]) {
+        var most = line.show(&c.most)
+        if room.ends(most,".*"[..]) {
+            most = most[..most.len-2]
+            if room.same(firefox,most) || (room.starts(firefox,most) && firefox[most.len] == '.') { return Label.NotTested }
+        }
+        if ledger.newer(firefox,most) { return Label.MayNotWork }
+    }
+    return Label.NotTested
+}
+// What the engine has words for (FEATURES in permission_text.rs, 2026.52.0), and addresses.
+// To be compared at an engine update. A missing name only gives a careful label.
+fn known(p: []const u8) -> bool {
+    if room.find_byte(p,':') > 0 || room.same(p,"<all_urls>"[..]) { return true }
+    let names = ["activeTab","alarms","bookmarks","browsingData","clipboardRead","clipboardWrite","contextMenus","cookies",
+        "declarativeNetRequest","declarativeNetRequestFeedback","declarativeNetRequestWithHostAccess","dns","downloads","history",
+        "identity","idle","management","menus","nativeMessaging","notifications","privacy","proxy","scripting","search","sessions",
+        "storage","tabs","topSites","unlimitedStorage","webNavigation","webRequest","webRequestBlocking"]
+    for n in names { if room.same(p,n[..str_len(n)]) { return true } }
+    return false
+}
+
+// ---- Answers that may be used again ----
+const KEPT = 16
+const KEPT_BYTES = 4194304
+struct Kept { address: Address, body: room.Bytes, since: i64, until: i64 }
+struct Shelf { kept: [KEPT]Kept, bytes: i64 }
+
+// The body, or "" when there is none that may still be used. It lives until the next `keep`.
+fn kept(s: *const Shelf, address: []const u8, now: i64) -> []const u8 {
+    for &k in s.kept {
+        if k.body.len > 0 && now >= k.since && now < k.until && room.same(line.show(&k.address),address) { return room.all(&k.body) }
+    }
+    return ""[..]
+}
+fn keep(s: *Shelf, address: []const u8, body: []const u8, seconds: i64, now: i64) {
+    if body.len < 1 || body.len > ANSWER_LIMIT || seconds < 1 { return }
+    var place: *Kept
+    for &k in s.kept { if k.body.len > 0 && (now < k.since || now >= k.until || room.same(line.show(&k.address),address)) { lose(s,k) } }
+    loop {
+        var oldest: *Kept
+        place = null
+        for &k in s.kept {
+            if k.body.len == 0 { place = k }
+            else if oldest == null || k.since < oldest.since { oldest = k }
+        }
+        if place != null && s.bytes+body.len <= KEPT_BYTES { break }
+        lose(s,oldest)
+    }
+    if !line.set(&place.address,address) { return }
+    room.add(&place.body,body)
+    if place.body.bad { room.drop(&place.body); return }
+    s.bytes += body.len
+    place.since = now
+    place.until = now+min_i64(seconds,KEEP_MOST_MS/1000)*1000
+}
+fn lose(s: *Shelf, k: *Kept) {
+    if k == null { return }
+    s.bytes -= k.body.len
+    room.drop(&k.body)
+}
+fn clear(s: *Shelf) { for &k in s.kept { lose(s,k) } }
+
+// ---- Searching while typing ----
+// Each change of the text makes everything before it old.
+struct Search { words: line.Line[QUERY], due: i64, waiting: bool, number: i64 }
+// The request to cancel, or 0.
+fn typed(s: *Search, words: []const u8, now: i64) -> i64 {
+    var fresh: line.Line[QUERY]
+    line.set_clean(&fresh,words)
+    if room.same(line.show(&fresh),line.show(&s.words)) { return 0 }
+    s.words = fresh
+    s.waiting = fresh.len > 0
+    s.due = now+PAUSE_MS
+    let old = s.number
+    s.number = 0
+    return old
+}
+// True once, when typing has paused. Then ask for `search(words)` and call `sent`.
+fn due(s: *Search, now: i64) -> bool {
+    if !s.waiting || (now < s.due && s.due-now <= PAUSE_MS) { return false }
+    s.waiting = false
+    return true
+}
+fn sent(s: *Search, number: i64) { s.number = number }
+// False for the answer of an old text.
+fn mine(s: *Search, number: i64) -> bool {
+    if number == 0 || number != s.number { return false }
+    s.number = 0
+    return true
+}

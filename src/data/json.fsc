@@ -1,0 +1,253 @@
+// JSON for our own files. The reader makes a tree in a room and accepts nothing unusual.
+import std.mem
+import data.letters as letters
+import data.room as room
+
+const DEPTH = 80
+
+enum Kind { Null, Flag, Number, Text, List, Object }
+// `text` is the string, or a number as it was written: unknown values go back unchanged.
+struct Node { kind: Kind, name: []const u8, text: []const u8, number: i64, whole: bool, flag: bool, first: *Node, next: *Node }
+
+struct Reader { text: []const u8, at: i64, room: *room.Room, word: room.Bytes, bad: bool }
+
+// Null when the text is damaged or memory is missing.
+fn read(r: *room.Room, text: []const u8) -> *Node {
+    if !letters.valid(text) { return null }
+    var j = Reader { text:text,room:r }
+    defer room.drop(&j.word)
+    let n = value(&j,0)
+    blank(&j)
+    if j.bad || j.at != text.len || r.bad { return null }
+    return n
+}
+fn blank(j: *Reader) {
+    while j.at < j.text.len {
+        let c = j.text[j.at]
+        if c != ' ' && c != '\n' && c != '\t' && c != '\r' { return }
+        j.at += 1
+    }
+}
+fn peek(j: *Reader) -> u8 {
+    if j.at < j.text.len { return j.text[j.at] }
+    return 0
+}
+fn wants(j: *Reader, c: u8) -> bool {
+    blank(j)
+    if peek(j) != c { return false }
+    j.at += 1
+    return true
+}
+fn word(j: *Reader, w: []const u8) {
+    if room.starts(j.text[j.at..],w) { j.at += w.len } else { j.bad = true }
+}
+fn value(j: *Reader, depth: i64) -> *Node {
+    blank(j)
+    if depth > DEPTH { j.bad = true }
+    if j.bad { return null }
+    let n = room.take(j.room,sizeof(Node)) as *Node
+    if n == null { j.bad = true; return null }
+    let c = peek(j)
+    if c == '{' || c == '[' {
+        j.at += 1
+        var close = ']' as u8
+        n.kind = Kind.List
+        if c == '{' { close = '}'; n.kind = Kind.Object }
+        if wants(j,close) { return n }
+        var last: *Node
+        while !j.bad {
+            var name = ""[..]
+            if c == '{' {
+                blank(j)
+                name = string(j)
+                if !wants(j,':') { j.bad = true }
+            }
+            let child = value(j,depth+1)
+            if child == null { j.bad = true; break }
+            child.name = name
+            if last == null { n.first = child } else { last.next = child }
+            last = child
+            if wants(j,close) { break }
+            if !wants(j,',') { j.bad = true }
+        }
+        return n
+    }
+    if c == '"' { n.kind = Kind.Text; n.text = string(j) }
+    else if c == 't' { n.kind = Kind.Flag; n.flag = true; word(j,"true"[..]) }
+    else if c == 'f' { n.kind = Kind.Flag; word(j,"false"[..]) }
+    else if c == 'n' { word(j,"null"[..]) }
+    else { numeral(j,n) }
+    return n
+}
+fn digits(j: *Reader) -> i64 {
+    let from = j.at
+    while peek(j) >= '0' && peek(j) <= '9' { j.at += 1 }
+    if j.at == from { j.bad = true }
+    return j.at-from
+}
+fn numeral(j: *Reader, n: *Node) {
+    let from = j.at
+    let minus = peek(j) == '-'
+    if minus { j.at += 1 }
+    let lead = peek(j)
+    let count = digits(j)
+    if j.bad || (count > 1 && lead == '0') { j.bad = true; return }
+    let v = room.number(j.text[j.at-count..j.at])
+    n.whole = v >= 0
+    if n.whole { n.number = v; if minus { n.number = -v } }
+    if peek(j) == '.' { j.at += 1; digits(j); n.whole = false }
+    if peek(j) == 'e' || peek(j) == 'E' {
+        j.at += 1
+        if peek(j) == '+' || peek(j) == '-' { j.at += 1 }
+        digits(j)
+        n.whole = false
+    }
+    n.kind = Kind.Number
+    n.text = room.copy(j.room,j.text[from..j.at])
+}
+fn hex(j: *Reader) -> u32 {
+    var v: u32
+    for i in 0..4 {
+        let c = peek(j)
+        j.at += 1
+        if c >= '0' && c <= '9' { v = v<<4|(c-'0') as u32 }
+        else if (c|32) >= 'a' && (c|32) <= 'f' { v = v<<4|((c|32)-'a'+10) as u32 }
+        else { j.bad = true; return 0 }
+    }
+    return v
+}
+fn string(j: *Reader) -> []const u8 {
+    if peek(j) != '"' { j.bad = true; return ""[..] }
+    j.at += 1
+    let from = j.at
+    // Most strings have nothing to decode.
+    while j.at < j.text.len && j.text[j.at] != '"' && j.text[j.at] != '\\' && j.text[j.at] >= 32 { j.at += 1 }
+    if peek(j) == '"' { j.at += 1; return room.copy(j.room,j.text[from..j.at-1]) }
+    j.word.len = 0
+    room.add(&j.word,j.text[from..j.at])
+    loop {
+        if j.at >= j.text.len || j.bad { break }
+        let c = j.text[j.at]
+        j.at += 1
+        if c == '"' {
+            if j.word.bad { j.bad = true }
+            return room.copy(j.room,room.all(&j.word))
+        }
+        if c < 32 { break }
+        if c != '\\' { room.add_byte(&j.word,c); continue }
+        let e = peek(j)
+        j.at += 1
+        match e {
+            'n' => { room.add_byte(&j.word,'\n') }
+            't' => { room.add_byte(&j.word,'\t') }
+            'r' => { room.add_byte(&j.word,'\r') }
+            'b' => { room.add_byte(&j.word,8) }
+            'f' => { room.add_byte(&j.word,12) }
+            '"', '\\', '/' => { room.add_byte(&j.word,e) }
+            'u' => {
+                var u = hex(j)
+                if u >= 0xD800 && u < 0xDC00 && room.starts(j.text[min_at(j)..],"\\u"[..]) {
+                    let back = j.at
+                    j.at += 2
+                    let low = hex(j)
+                    if low >= 0xDC00 && low < 0xE000 { u = 0x10000+((u-0xD800)<<10)+(low-0xDC00) } else { j.at = back }
+                }
+                if u >= 0xD800 && u < 0xE000 { u = letters.DAMAGED }
+                letters.add(&j.word,u)
+            }
+            _ => { j.bad = true }
+        }
+    }
+    j.bad = true
+    return ""[..]
+}
+fn min_at(j: *Reader) -> i64 { if j.at > j.text.len { return j.text.len }; return j.at }
+
+// ---- Asking the tree. A missing or wrong value is the given one. ----
+fn get(n: *const Node, name: []const u8) -> *Node {
+    if n == null || n.kind != Kind.Object { return null }
+    var c = n.first
+    while c != null { if room.same(c.name,name) { return c }; c = c.next }
+    return null
+}
+fn number(n: *const Node, name: []const u8, other: i64, least: i64, most: i64) -> i64 {
+    let c = get(n,name)
+    if c == null || c.kind != Kind.Number || !c.whole || c.number < least || c.number > most { return other }
+    return c.number
+}
+fn flag(n: *const Node, name: []const u8, other: bool) -> bool {
+    let c = get(n,name)
+    if c == null || c.kind != Kind.Flag { return other }
+    return c.flag
+}
+fn text(n: *const Node, name: []const u8) -> []const u8 {
+    let c = get(n,name)
+    if c == null || c.kind != Kind.Text { return ""[..] }
+    return c.text
+}
+// The first member of a list or null, and how many there are.
+fn list(n: *const Node, name: []const u8, count: *i64) -> *Node {
+    *count = 0
+    let c = get(n,name)
+    if c == null || c.kind != Kind.List { return null }
+    var m = c.first
+    while m != null { *count += 1; m = m.next }
+    return c.first
+}
+
+// ---- Writing. Names are ours, `""` for a member of a list. ----
+fn start(b: *room.Bytes, name: []const u8) {
+    if b.len > 0 {
+        let last = b.data[b.len-1]
+        if last != '{' && last != '[' { room.add_byte(b,',') }
+    }
+    if name.len > 0 { quote(b,name); room.add_byte(b,':') }
+}
+fn put_number(b: *room.Bytes, name: []const u8, v: i64) { start(b,name); room.add_number(b,v) }
+fn put_flag(b: *room.Bytes, name: []const u8, v: bool) {
+    start(b,name)
+    if v { room.add(b,"true"[..]) } else { room.add(b,"false"[..]) }
+}
+fn put_text(b: *room.Bytes, name: []const u8, v: []const u8) { start(b,name); quote(b,v) }
+fn open(b: *room.Bytes, name: []const u8, bracket: u8) {
+    start(b,name)
+    // One entry in each line keeps the files readable and easy to compare.
+    if name.len == 0 && b.len > 0 && bracket == '{' { room.add_byte(b,'\n') }
+    room.add_byte(b,bracket)
+}
+fn close(b: *room.Bytes, bracket: u8) { room.add_byte(b,bracket) }
+fn quote(b: *room.Bytes, v: []const u8) {
+    room.add_byte(b,'"')
+    var at: i64
+    while at < v.len {
+        let c = v[at]
+        if c > 127 { letters.add(b,letters.next(v,&at)); continue }
+        at += 1
+        if c == '"' || c == '\\' { room.add_byte(b,'\\'); room.add_byte(b,c) }
+        else if c < 32 {
+            let hexes = "0123456789abcdef"[..]
+            room.add(b,"\\u00"[..])
+            room.add_byte(b,hexes[(c>>4) as i64])
+            room.add_byte(b,hexes[(c&15) as i64])
+        }
+        else { room.add_byte(b,c) }
+    }
+    room.add_byte(b,'"')
+}
+fn put_node(b: *room.Bytes, name: []const u8, n: *const Node) {
+    match n.kind {
+        Kind.Null => { start(b,name); room.add(b,"null"[..]) }
+        Kind.Flag => { put_flag(b,name,n.flag) }
+        Kind.Number => { start(b,name); room.add(b,n.text) }
+        Kind.Text => { put_text(b,name,n.text) }
+        Kind.List, Kind.Object => {
+            var a = '[' as u8
+            var z = ']' as u8
+            if n.kind == Kind.Object { a = '{'; z = '}' }
+            open(b,name,a)
+            var c = n.first
+            while c != null { put_node(b,c.name,c); c = c.next }
+            close(b,z)
+        }
+    }
+}

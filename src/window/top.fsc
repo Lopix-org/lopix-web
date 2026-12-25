@@ -1,0 +1,395 @@
+// What stands above the page: buttons, address, bookmarks, the loading line, the bar for finding,
+// and the panel that asks for a name.
+import std.math
+import std.mem
+import std.os
+import core.commands as commands
+import core.edit as edit
+import core.model as model
+import core.steps as steps
+import core.text as words
+import data.address as address
+import data.bookmarks as bookmarks
+import data.room as room
+import data.settings as settings
+import engine.events as ev
+import lopix.access.bridge as at
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.app.links
+import lopix.app.panels as panels
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.draw.text as drawn
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.theme.roles
+import lopix.ui.fields
+import lopix.ui.layout
+import lopix.ui.menu as items
+import lopix.ui.paint
+import lopix.ui.push_button
+import lopix.ui.switch
+import window.browser as browser
+import window.commands as own_commands
+import window.frame as frame
+import window.icons as pictures
+import window.join as join
+import window.suggestions as suggestions
+import lopix.ui.state
+
+const BUTTON = 34
+const MARKS = LINK_ROW
+const MANY_MARKS = 200
+
+fn title_of(t: *const model.Tab) -> []const u8 {
+    let title = words.read(&t.face.title)
+    if title.len > 0 { return title }
+    let a = words.read(&t.face.address)
+    if a.len == 0 { return "New tab"[..] }
+    return a
+}
+fn retitle(f: *browser.Frame, t: *const model.Tab) {
+    var name = "Private window"[..]
+    if !f.w.private { name = ""[..]; if t != null { name = title_of(t) } }
+    if name.len == 0 { kit.title(f.w,"Lopix Web"); return }
+    kit.title(f.w,layouts.join(f.w,kit.text(f.w,name),layouts.join(f.w," – ","Lopix Web")))
+}
+
+// ---- The bar ----
+
+fn place(f: *browser.Frame, t: *const model.Tab, box: Box) {
+    let w = f.w
+    var bar = box
+    button(f,&bar,frame.id_of(commands.Do.Sidebar),"Tabs at the side",icons.Icon.SidePanel,null)
+    var none = "Nothing to go back to"
+    if t != null && t.face.back { none = null }
+    button(f,&bar,frame.id_of(commands.Do.Back),"Back",icons.Icon.Back,none)
+    none = "Nothing to go forward to"
+    if t != null && t.face.forward { none = null }
+    button(f,&bar,frame.id_of(commands.Do.Forward),"Forward",icons.Icon.Forward,none)
+    none = null
+    if t == null || t.face.address.len == 0 { none = "There is no page yet" }
+    if t != null && t.face.loading { button(f,&bar,frame.id_of(commands.Do.Reload),"Stop",icons.Icon.Close,null) }
+    else { button(f,&bar,frame.id_of(commands.Do.Reload),"Reload",icons.Icon.Restart,none) }
+    kit.cut_start(w,&bar,8)
+    end_button(f,&bar,frame.Id.More as i64,"More",icons.Icon.Dots,null)
+    end_button(f,&bar,frame.Id.Downloads as i64,"Downloads",icons.Icon.Download,"Downloads come later")
+    extensions(f,&bar)
+    kit.cut_end(w,&bar,8)
+    let b = Box { x:bar.x,y:bar.y+1,w:bar.w,h:BUTTON }
+    if f.editing && f.entered && kit.focused(w) != frame.Id.Address { f.editing = false; suggestions.stop(f) }
+    if f.editing {
+        f.entered = kit.focused(w) == frame.Id.Address
+        kit.field_as(w,b,FieldSpec { key:kit.key(frame.Id.Address as i64,1),name:"Address",placeholder:"Search or enter an address",icon:icons.Icon.Search as i64 },&f.address)
+        suggestions.place(f)
+    } else { at_rest(f,t,b) }
+}
+//  puts the pictures of the extensions before this one.
+fn extensions(f: *browser.Frame, bar: *Box) { end_button(f,bar,frame.Id.Extensions as i64,"Extensions",icons.Icon.Layers,"Extensions come later") }
+fn button(f: *browser.Frame, bar: *Box, id: i64, name: *const u8, icon: icons.Icon, reason: *const u8) {
+    let b = kit.cut_start(f.w,bar,BUTTON)
+    kit.cut_start(f.w,bar,2)
+    symbol(f.w,kit.key(id,1),b,name,icon,reason)
+}
+fn end_button(f: *browser.Frame, bar: *Box, id: i64, name: *const u8, icon: icons.Icon, reason: *const u8) {
+    let b = kit.cut_end(f.w,bar,BUTTON)
+    kit.cut_end(f.w,bar,2)
+    symbol(f.w,kit.key(id,1),b,name,icon,reason)
+}
+fn symbol(w: *kit.Window, k: ControlKey, b: Box, name: *const u8, icon: icons.Icon, reason: *const u8) {
+    kit.place_button(w,k,Box { x:b.x,y:b.y+1,w:BUTTON,h:BUTTON },PushButton { name:name,icon:icon as i64,plain:true,symbol:true },reason)
+}
+
+// ---- The address while nobody types ----
+
+struct Rest { before: *const u8, site: *const u8, after: *const u8, icon: i64, bad: bool, hot: bool }
+fn at_rest(f: *browser.Frame, t: *const model.Tab, b: Box) {
+    let w = f.w
+    let d = kit.take[Rest](w)
+    if d == null { return }
+    *d = Rest { before:"",site:"",after:"Search or enter an address",icon:icons.Icon.Search as i64 }
+    var value = ""
+    if t != null && t.face.address.len > 0 {
+        var r: room.Room
+        let s = address.show(&r,words.read(&t.face.address))
+        d.before = kit.text(w,s.before); d.site = kit.text(w,s.site); d.after = kit.text(w,s.after)
+        value = kit.text(w,s.text)
+        d.icon = icons.Icon.File as i64
+        if s.web { d.icon = icons.Icon.Lock as i64; if !s.secure { d.icon = icons.Icon.Info as i64 } }
+        let p = f.placed
+        if p != null && p.about.safety == ev.Safety.Broken { d.icon = icons.Icon.Warning as i64; d.bad = true }
+        room.empty(&r)
+    }
+    let a = kit.Area { name:"Address",draw:draw_rest,input:enter,keys:kit.Keys.Some,role:at.NativeRole.Entry,value:value,data:d as *void }
+    kit.area(w,frame.Id.Address as i64,b,&a)
+    if t == null || t.face.address.len == 0 { return }
+    // Later than the area, so it is above it.
+    let known = bookmarks.has(&f.of.bookmarks,words.read(&t.face.address)) != null
+    var name = "Add a bookmark"
+    if known { name = "Remove the bookmark" }
+    kit.place_button(w,kit.key(frame.Id.Star as i64,1),leading_part(w.view,b,b.w-4-28,b.y+3,28,28).logical,
+        PushButton { name:name,icon:icons.Icon.Star as i64,plain:true,symbol:true,quiet:!known,on:known },null)
+}
+fn draw_rest(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let d = v.data as *const Rest
+    let t = v.theme
+    let m = native_metrics(t,0,false)
+    let ink = field_well(c,t,w.view,&m,v.box,FieldLook { hovered:same_key(w.state.hover,kit.key(frame.Id.Address as i64,1)) })
+    let b = v.box
+    var color_of = readable_ink(ink.bg,t.sub)
+    let mark = leading_part(w.view,b,m.search_pad,b.y+(b.h-m.toolbar_icon)/2,m.toolbar_icon,m.toolbar_icon).logical
+    if d.bad { color_of = readable_ink(ink.bg,t.error) }
+    icons.paint_icon(c,d.icon,icons.measure_icon(mark.x,mark.y,m.toolbar_icon,v.percent),color_of,w.view.rtl)
+    // An address runs from left to right in every language.
+    var x = b.x+m.search_pad+m.toolbar_icon+m.search_gap
+    let end = b.x+b.w-40
+    if w.view.rtl { x = b.x+40 }
+    let style = text_style(t,TypeRole.Body)
+    let parts = [d.before,d.site,d.after]
+    for i, s in parts {
+        if s[0] == 0 || end-x < 8 { continue }
+        var rgb = readable_ink(ink.bg,t.sub)
+        if i == 1 { rgb = ink.fg }
+        let room_left = Box { x:x,y:b.y,w:end-x,h:b.h }
+        let q = drawn.paint_text_centered(c,room_left,x,s,style,drawn.TextOptions { width:end-x },rgb)
+        x += q.logical.w
+    }
+}
+fn enter(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
+    let f = w.data as *browser.Frame
+    match e.kind {
+        kit.AreaKind.Move => { kit.still(w); return true }
+        kit.AreaKind.Down => { if e.button == 1 { frame.to_address(f) }; return true }
+        kit.AreaKind.Focus => { frame.to_address(f); return true }
+        _ => { return false }
+    }
+}
+
+// ---- Bookmarks ----
+
+fn bookmarks_bar(f: *browser.Frame, box: Box) {
+    let w = f.w
+    let b = f.of
+    let row = Box { x:box.x+10,y:box.y,w:box.w-14,h:box.h }
+    let bar = bookmarks.get(&b.bookmarks,bookmarks.BAR)
+    if bar == null || bar.first == null {
+        layouts.mark(w,Box { x:row.x+6,y:row.y,w:row.w-6,h:row.h-4 },layouts.Mark { name:"Bookmarks you add appear here",style:TypeRole.Auxiliary,ink:layouts.Ink.Sub })
+        return
+    }
+    let out = kit.many[LinkRow](w,MANY_MARKS)
+    var n: i64
+    var i = bar.first
+    while i != null && n < out.len {
+        out[n] = LinkRow { name:kit.text(w,mark_name(i)),folder:i.folder }
+        if !i.folder {
+            out[n].icon = frame.SITE_ICON
+            out[n].picture = pictures.of_address(&b.icons,&b.worker,i.text.address)
+            if out[n].picture.dots != null { out[n].icon = 0 }
+        }
+        n += 1
+        i = i.after
+    }
+    let spec = LinkSpec { name:"More bookmarks",rows:out[..n],inside:in_folder }
+    kit.link_row(w,frame.Id.Links as i64,row,&spec)
+}
+fn mark_name(n: *const bookmarks.Node) -> []const u8 { if n.text.title.len > 0 { return n.text.title }; return n.text.address }
+fn nth(f: *browser.Frame, row: i64) -> *bookmarks.Node {
+    let bar = bookmarks.get(&f.of.bookmarks,bookmarks.BAR)
+    if bar == null { return null }
+    var i = bar.first
+    var left = row
+    while i != null && left > 1 { i = i.after; left -= 1 }
+    return i
+}
+// One level: folders in folders come with the page of bookmarks.
+fn in_folder(data: *void, w: *kit.Window, row: i64) -> []const items.MenuItem {
+    let f = w.data as *browser.Frame
+    let out = kit.many[items.MenuItem](w,40)
+    let folder = nth(f,row)
+    if folder == null { return out[..0] }
+    var n: i64
+    var i = folder.first
+    while i != null && n < out.len {
+        if !i.folder {
+            out[n] = items.MenuItem { target:kit.key(frame.Id.Mark as i64,i.id),name:kit.text(w,mark_name(i)),dots:pictures.of_address(&f.of.icons,&f.of.worker,i.text.address) }
+            if out[n].dots.dots == null { out[n].icon = frame.SITE_ICON }
+            n += 1
+        }
+        i = i.after
+    }
+    return out[..n]
+}
+fn press_link(f: *browser.Frame, row: i64, mods: u32) { go_mark(f,nth(f,row),mods) }
+fn press_mark(f: *browser.Frame, id: i64, mods: u32) { go_mark(f,bookmarks.get(&f.of.bookmarks,id),mods) }
+fn go_mark(f: *browser.Frame, n: *bookmarks.Node, mods: u32) { if n != null && !n.folder { frame.go(f,n.text.address,mods) } }
+
+// ---- Loading ----
+
+// On the edge of the page and not on it, because the kit shows nothing but panels above a page.
+fn loading(f: *browser.Frame, t: *const model.Tab, page: Box) {
+    if t == null || !t.face.loading || f.placed == null || f.placed.tab != t.node.id { return }
+    let part = layout_clamp(t.face.progress,5,100)
+    var y = page.y-1
+    if !f.beside { y = page.y-2 }
+    kit.drawing(f.w,leading_part(f.w.view,page,0,y,page.w*part/100,2).logical,draw_loading,null)
+}
+fn draw_loading(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) { device_fill(c,snapped(v.box,v.percent),v.percent,v.theme.action) }
+
+// ---- Undo ----
+
+fn tell_step(f: *browser.Frame, s: *const model.Step) {
+    let w = f.w
+    var line = "Tabs closed"
+    let n = model.find(&f.of.m,s.id)
+    match s.act {
+        model.Act.Close,model.Act.Clear => {
+            if s.count > 1 { line = frame.number(w,s.count," tabs closed") }
+            else if s.act == model.Act.Clear { line = "1 tab closed" }
+            else {
+                line = "Tab closed"
+                if n != null && n.kind == model.Kind.Tab { line = quoted(w,title_of(n as *model.Tab)," closed") }
+            }
+        }
+        model.Act.RemoveFolder => { line = "Folder removed" }
+        model.Act.RemoveSpace => { line = "Space removed" }
+        model.Act.CloseWindow => { line = "Window closed" }
+        model.Act.Move => { return }
+    }
+    let _ = kit.notice(w,frame.Id.Message as i64,line,"Undo")
+}
+fn quoted(w: *kit.Window, name: []const u8, after: *const u8) -> *const u8 {
+    var end = min_i64(60,name.len)
+    while end > 0 && end < name.len && (name[end]&0xc0) == 0x80 { end -= 1 }
+    var cut = "”"
+    if end < name.len { cut = "…”" }
+    return layouts.join(w,layouts.join(w,"“",kit.text(w,name[..end])),layouts.join(w,cut,after))
+}
+
+// ---- Find in the page ----
+
+fn find_bar(f: *browser.Frame) {
+    let w = f.w
+    if !f.finding { return }
+    let place_of = panels.PanelAt { id:frame.Id.FindPanel as i64,name:"Find in page",at:frame.Id.More as i64,width:400,height:46,end:true }
+    var room_of: Box
+    if !kit.asking_panel(w,&place_of,&room_of) { return }
+    var b = Box { x:room_of.x+6,y:room_of.y+(room_of.h-BUTTON)/2,w:room_of.w-12,h:BUTTON }
+    small(w,frame.Id.FindEnd,kit.cut_end(w,&b,BUTTON),"Close",icons.Icon.Close,null)
+    var none = "Nothing found"
+    if f.found_of != 0 { none = null }
+    small(w,frame.Id.FindNext,kit.cut_end(w,&b,BUTTON),"Next",icons.Icon.Expand,none)
+    small(w,frame.Id.FindBack,kit.cut_end(w,&b,BUTTON),"Previous",icons.Icon.Up,none)
+    kit.cut_end(w,&b,6)
+    var s = FieldSpec { key:kit.key(frame.Id.Find as i64,1),name:"Find in page",placeholder:"Find in page" }
+    if f.find.edit.line.text.len > 0 {
+        if f.found_of > 0 { s.note = layouts.join(w,frame.number(w,f.found," of "),frame.number(w,f.found_of,"")) }
+        else if f.found_of == 0 { s.note = "Not found"; s.wrong = true }
+    }
+    kit.field_as(w,b,s,&f.find)
+    kit.end_panel(w)
+}
+fn small(w: *kit.Window, id: frame.Id, b: Box, name: *const u8, icon: icons.Icon, reason: *const u8) {
+    kit.button(w,id as i64,b,PushButton { name:name,icon:icon as i64,plain:true,symbol:true },reason)
+}
+
+// ---- A name for a space or folder ----
+
+fn name_panel(f: *browser.Frame) {
+    let w = f.w
+    if !kit.panel_open(w,frame.Id.NamePanel as i64) { f.panel = browser.Panel.None; return }
+    var title = "New space"
+    var text = ""
+    var done = "Create"
+    match f.panel {
+        browser.Panel.NewSpace => { text = "A space has its own tabs. You switch between spaces at the bottom of the tabs." }
+        browser.Panel.RenameSpace => { title = "Name and icon"; done = "Save" }
+        browser.Panel.RenameFolder => { title = "Rename folder"; done = "Save" }
+        browser.Panel.NewFolder => { title = "New folder" }
+        browser.Panel.None => { return }
+    }
+    let space = f.panel == browser.Panel.NewSpace || f.panel == browser.Panel.RenameSpace
+    let pad = 24
+    let wide = min_i64(458,w.area.w-16)
+    let inner = wide-2*pad
+    let text_high = layouts.measure(w,text,TypeRole.Body,inner).h
+    var high = pad+24+16+20+7+BUTTON+20+BUTTON+pad-4
+    if text_high > 0 { high += text_high+4 }
+    if space { high += 16+20+7+36 }
+    if f.panel == browser.Panel.NewSpace { high += 16+72 }
+    let box = Box { x:w.area.x+(w.area.w-wide)/2,y:w.area.y+max_i64(0,(w.area.h-high)/2),w:wide,h:min_i64(high,w.area.h) }
+    if !kit.question_panel(w,frame.Id.NamePanel as i64,box) { return }
+    let x = box.x+pad
+    var y = box.y+pad-4
+    let head = Box { x:x,y:y,w:inner,h:24 }
+    layouts.mark(w,head,layouts.Mark { name:title,style:TypeRole.Module,tone:layouts.Tone.Face })
+    layouts.speak(w,frame.Id.NameText as i64,1,at.NativeRole.Heading,title,head)
+    y += 28
+    if text_high > 0 {
+        let b = Box { x:x,y:y+4,w:inner,h:text_high }
+        layouts.mark(w,b,layouts.Mark { name:text,style:TypeRole.Body,ink:layouts.Ink.Sub,tone:layouts.Tone.Face,wrap:true })
+        layouts.speak(w,frame.Id.NameText as i64,2,at.NativeRole.Label,text,b)
+        y += text_high+4
+    }
+    y += 12
+    layouts.mark(w,Box { x:x,y:y,w:inner,h:20 },layouts.Mark { name:"Name",style:TypeRole.Body,tone:layouts.Tone.Face })
+    y += 27
+    kit.field(w,frame.Id.Name as i64,Box { x:x,y:y,w:inner,h:BUTTON },"Name",&f.name)
+    y += BUTTON
+    if space {
+        y += 16
+        layouts.mark(w,Box { x:x,y:y,w:inner,h:20 },layouts.Mark { name:"Icon",style:TypeRole.Body,tone:layouts.Tone.Face })
+        y += 27
+        var row = Box { x:x,y:y,w:inner,h:36 }
+        let names = ["Camera","Home","Files","Leaf","Mail","Music","Heart","Star","Code"]
+        for i, icon in frame.SPACE_ICONS {
+            if row.w < 36 { break }
+            kit.place_button(w,kit.key(frame.Id.Choice as i64,i+1),kit.cut_start(w,&row,36),PushButton { name:names[i],icon:icon as i64,plain:true,symbol:true,on:f.icon == icon as i64 },null)
+            kit.cut_start(w,&row,6)
+        }
+        y += 36
+    }
+    if f.panel == browser.Panel.NewSpace {
+        y += 16
+        kit.toggle(w,frame.Id.Separate as i64,Box { x:x,y:y,w:inner,h:28 },"Keep logins separate",f.separate)
+        layouts.mark(w,Box { x:x,y:y+30,w:inner-60,h:40 },layouts.Mark { name:"For a second account on the same website. Uses more memory, and extensions are added separately.",
+            style:TypeRole.Auxiliary,ink:layouts.Ink.Sub,tone:layouts.Tone.Face,wrap:true })
+        y += 72
+    }
+    var foot = Box { x:x,y:box.y+box.h-pad+4-BUTTON,w:inner,h:BUTTON }
+    var none = "It needs a name"
+    if f.name.edit.line.text.len > 0 { none = null }
+    let main = PushButton { name:done,primary:true }
+    let other = PushButton { name:"Cancel" }
+    let last = kit.cut_end(w,&foot,kit.button_width(w,main))
+    kit.cut_end(w,&foot,10)
+    kit.button(w,frame.Id.Cancel as i64,kit.cut_end(w,&foot,kit.button_width(w,other)),other,null)
+    kit.button(w,frame.Id.Done as i64,last,main,none)
+    kit.end_panel(w)
+}
+
+// ---- Words of the command line ----
+
+// main puts "//web/" before what is no file, because the kit makes whole paths of all others.
+fn open_word(f: *browser.Frame, word: []const u8) {
+    let b = f.of
+    let m = &b.m
+    if room.same(word,"//private"[..]) { let _ = edit.new_window(m,true); return }
+    if room.same(word,"//window"[..]) { if b.opened { let _ = edit.new_window(m,false) }; return }
+    var r: room.Room
+    defer room.empty(&r)
+    var typed = word
+    if room.starts(word,"//web/"[..]) { typed = word[6..] }
+    let d = address.decide(&r,typed,browser.zero_ended(&b.home[0]),settings.text(&b.settings,settings.Key.SearchAddress))
+    if d.meaning == address.Meaning.Nothing { return }
+    var into = f.window
+    // A private window never gets something from outside.
+    if browser.private(f) {
+        into = 0
+        for g in b.frames[..b.frame_count] { if !browser.private(g) && !g.closed { into = g.window } }
+        if into == 0 { into = edit.new_window(m,false) }
+    }
+    f.editing = false
+    let _ = edit.open_tab(m,edit.Open { window:into,address:d.address })
+    frame.raise(f.w)
+}

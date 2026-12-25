@@ -1,0 +1,54 @@
+// Lopix Web: lopix-web [--window | --private] [ADDRESS or FILE]...
+// Where the engine is stands in LOPIX_WEB_ENGINE, else it is the installed one.
+import std.env
+import std.fs
+import std.mem
+import std.os
+import lopix.app.kit as kit
+import window.browser as browser
+import window.frame as frame
+
+const ENGINE = "/opt/lopix-web/engine"
+const WORDS = 64
+const LONGEST = 4096
+
+var all: browser.Browser
+var room: [65536]u8
+
+// The kit hands the words to a copy that runs already, and makes whole paths of all that do not
+// begin with a slash. What is no file gets a mark that top.open_word takes off again.
+fn mark(word: *const u8, used: *i64) -> *const u8 {
+    if str_equal(word,"--private") { return "//private" }
+    if str_equal(word,"--window") { return "//window" }
+    if word[0] == '/' || fs_exists(word) { return word }
+    let head = "//web/"
+    let h = str_len(head)
+    let n = str_len(word)
+    if n > LONGEST || *used+h+n+1 > 65536 { return null }
+    let to = &room[*used]
+    mem_copy_bytes(to,head,h)
+    mem_copy_bytes(to+h,word,n+1)
+    *used += h+n+1
+    return to
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    kit.picture_helper()
+    let given = kit.files(argc,argv)
+    var words: [WORDS]*const u8
+    var count: i64
+    var used: i64
+    for word in given {
+        if count == WORDS || word[0] == 0 { continue }
+        let m = mark(word,&used)
+        if m != null { words[count] = m; count += 1 }
+    }
+    if env_get("LOPIX_WEB_ENGINE",all.engine[..]) <= 0 { mem_copy_bytes(&all.engine[0],ENGINE,str_len(ENGINE)+1) }
+    // Its number in core is known when the files are read, which is after the kit has made sure
+    // that no other copy runs.
+    let f = browser.new_frame(&all,0)
+    if f == null { return 1 }
+    let p = frame.program()
+    let rc = kit.run(&p,f as *void,words[..count])
+    browser.stop(&all)
+    return rc
+}

@@ -1,0 +1,131 @@
+// Archives made here, whole and damaged in every place.
+import std.mem
+import std.os
+import data.check as check
+import data.room as room
+import store.line as line
+import store.manifest as manifest
+
+extern "libz.so.1" fn compress2(to: *u8, size: *u64, from: *const u8, len: u64, level: i32) -> i32
+
+const LIMIT = 4194304
+const PATH = "/tmp/home/a.xpi"
+var info: manifest.Info
+var file: [LIMIT]u8
+var list: [65536]u8
+var packed: [LIMIT]u8
+var plain: [2097152]u8
+var len: i64
+var list_len: i64
+var count: i64
+
+fn number(to: *u8, at: i64, v: i64, bytes: i64) { for i in 0..bytes { to[at+i] = (v>>(i*8)) as u8 } }
+fn begin() { len = 0; list_len = 0; count = 0 }
+fn add(name: *const u8, text: []const u8, deflate: bool) {
+    let n = str_len(name)
+    var how = 0
+    var data = text
+    if deflate {
+        // Without the two bytes before and the four behind of the zlib form.
+        var size = LIMIT as u64
+        check.ok(compress2(&packed[0],&size,text.ptr,text.len as u64,9) == 0,"packing")
+        data = packed[2..size as i64-4]
+        how = 8
+    }
+    let sum = manifest.crc32(0,text.ptr,text.len as u32) as i64
+    let at = len
+    number(&file[at],0,0x04034B50,4); number(&file[at],4,20,4); number(&file[at],8,how,2); number(&file[at],10,0,4)
+    number(&file[at],14,sum,4); number(&file[at],18,data.len,4); number(&file[at],22,text.len,4); number(&file[at],26,n,4)
+    mem_copy_bytes(&file[at+30],name,n)
+    if data.len > 0 { mem_copy_bytes(&file[at+30+n],data.ptr,data.len) }
+    len = at+30+n+data.len
+    let e = &list[list_len]
+    number(e,0,0x02014B50,4); number(e,4,20,2); number(e,6,20,4); number(e,10,how,2); number(e,12,0,4)
+    number(e,16,sum,4); number(e,20,data.len,4); number(e,24,text.len,4); number(e,28,n,4); number(e,32,0,8); number(e,40,0,2); number(e,42,at,4)
+    mem_copy_bytes(e+46,name,n)
+    list_len += 46+n
+    count += 1
+}
+fn end() -> []const u8 {
+    mem_copy_bytes(&file[len],&list[0],list_len)
+    let e = &file[len+list_len]
+    number(e,0,0x06054B50,4); number(e,4,0,4); number(e,8,count,2); number(e,10,count,2); number(e,12,list_len,4); number(e,16,len,4); number(e,20,0,2)
+    return file[..len+list_len+22]
+}
+fn look(data: []const u8) -> bool { info = manifest.Info { name_count:0 }; return manifest.look(data,"de-AT"[..],&info) }
+fn alone(text: *const u8) -> bool { begin(); add("manifest.json",text[..str_len(text)],true); return look(end()) }
+fn refused(background: *const u8) -> bool {
+    var b: room.Bytes
+    defer room.drop(&b)
+    room.add(&b,"{\"manifest_version\":3,\"name\":\"A\",\"version\":\"1\",\"background\":"[..])
+    room.add(&b,background[..str_len(background)]); room.add_byte(&b,'}'); room.add_byte(&b,0)
+    check.ok(alone(b.data),background)
+    return info.refused
+}
+const MAIN = "\xEF\xBB\xBF{ // a comment with \" in it\n\"manifest_version\":2,\"name\":\"__MSG_appName__ // Pro\",\"version\":\"1.2\",\"default_locale\":\"en_US\",\"permissions\":[\"tabs\",\"theme\",\"https://*/*\"],\"browser_specific_settings\":{\"gecko\":{\"id\":\"a@b\",\"strict_min_version\":\"99.0\"}}}"
+fn normal() -> []const u8 {
+    begin()
+    add("icon.png","1234"[..],false)
+    add("manifest.json",MAIN[..],true)
+    add("_locales/en_US/messages.json","{\"appname\":{\"message\":\"Good\"}}"[..],true)
+    add("_locales/de/messages.json","{\"appName\":{\"message\":\"Gut\"}}"[..],false)
+    add("_locales/fr/messages.json","{\"appName\":{\"message\":\"Bon\"}}"[..],false)
+    return end()
+}
+fn main() -> i64 {
+    let data = normal()
+    check.ok(look(data),"a whole file")
+    check.same(line.show(&info.id),"a@b","ID")
+    check.same(line.show(&info.version),"1.2","version")
+    check.same(line.show(&info.least),"99.0","least Firefox")
+    check.ok(info.name_count == 2 && info.unknown == 1 && !info.refused,"two names, one unknown permission")
+    check.same(line.show(&info.names[0]),"Gut // Pro","the name in German, which Austria shares")
+    check.same(line.show(&info.names[1]),"Good // Pro","the author's name")
+
+    // From the disk.
+    let f = os_open(PATH,OS_O_WRONLY_CREAT_TRUNC,384)
+    if f < 0 { return 1 }
+    let good = os_write(f,data.ptr,data.len) == data.len
+    os_close(f)
+    check.ok(good && manifest.read(PATH,"de"[..],&info) && info.names[0].len == 10,"read from the disk")
+    check.ok(!manifest.read("/tmp/home","de"[..],&info) && !manifest.read("/dev/zero","de"[..],&info) && !manifest.read("/tmp/home/none","de"[..],&info),"no plain file")
+
+    // Every length, and every byte changed in three ways: no crash, and never a wrong text.
+    let size = data.len
+    for n in 0..size { if look(data[..n]) { check.ok(false,"a file that was cut off"); break } }
+    for i in 0..size {
+        for flip in [255u8,128u8,1u8] {
+            file[i] ^= flip
+            if look(file[..size]) && (info.version.len != 3 || info.id.len != 3) { check.ok(false,"a changed file with another text") }
+            file[i] ^= flip
+        }
+    }
+
+    // Two of the same name.
+    begin(); add("manifest.json","{\"manifest_version\":2,\"name\":\"A\",\"version\":\"1\"}"[..],false); add("manifest.json","{\"manifest_version\":2,\"name\":\"B\",\"version\":\"2\"}"[..],false)
+    check.ok(!look(end()),"two manifests")
+    // A bomb: a good manifest with 2 MiB of spaces, and just under the limit with a wild ratio.
+    mem_set_bytes(&plain[0],' ',2097152)
+    let small = "{\"manifest_version\":2,\"name\":\"A\",\"version\":\"1\"}"[..]
+    mem_copy_bytes(&plain[0],small.ptr,small.len)
+    begin(); add("manifest.json",plain[..60000],true)
+    check.ok(look(end()),"a few spaces are fine")
+    begin(); add("manifest.json",plain[..],true)
+    check.ok(!look(end()),"a manifest of 2 MiB")
+    begin(); add("manifest.json",plain[..1000000],true)
+    check.ok(!look(end()),"packed a thousand times")
+    // More in the data than the size says, and less.
+    for wrong in [46,48] {
+        begin(); add("manifest.json","{\"manifest_version\":2,\"name\":\"A\",\"version\":\"1\"}"[..],true)
+        number(&list[0],24,wrong,4)
+        check.ok(!look(end()),"a wrong size")
+    }
+
+    check.ok(alone("{\"manifest_version\":2,\"name\":\"A\",\"version\":\"1\"}") && info.id.len == 0 && !info.refused,"without an ID")
+    check.ok(!alone("{\"manifest_version\":2,\"version\":\"1\"}") && !alone("{\"manifest_version\":2,\"name\":\"A\"}") && !alone("[]") && !alone("{"),"without a name, a version, or no object")
+    check.ok(!alone("{\"manifest_version\":2,\"name\":\"__MSG_x__\",\"version\":\"1\",\"default_locale\":\"../..\"}"),"a name that is nowhere")
+    check.ok(refused("{\"service_worker\":\"a.js\"}"),"only a service worker")
+    check.ok(!refused("{\"service_worker\":\"a.js\",\"scripts\":[\"b.js\"]}"),"a service worker for others")
+    check.ok(!refused("{\"page\":\"a.html\"}"),"a page")
+    return check.end()
+}

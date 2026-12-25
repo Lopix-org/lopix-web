@@ -1,0 +1,509 @@
+// Where the user has been. One connection, used by one thread at a time, and no other
+// state. Every call may wait for the disk, so none belongs on the window's thread.
+import std.fs
+import std.math
+import std.mem
+import data.address as address
+import data.letters as letters
+import data.room as room
+import data.sqlite as sqlite
+import data.store as store
+
+extern "libm.so.6" fn log2(v: f64) -> f64
+extern "libm.so.6" fn exp2(v: f64) -> f64
+extern "libc.so.6" fn localtime_r(time: *const i64, out: *Calendar) -> *void
+struct Calendar { second: i32, minute: i32, hour: i32, day: i32, month: i32, year: i32, week_day: i32, year_day: i32, summer: i32, east: i64, zone: *void }
+
+const SCHEMA = 1
+const TITLE = 512
+const ICON = 262144
+const WORDS = 8
+const PAGE = 200
+const DAY = 86400000
+// A visit counts half after this time. Shorter forgets weekly habits, longer keeps old ones on top.
+const HALF = 2592000000.0
+
+enum Opened { Good, New, Replaced, Newer, Failed }
+// The numbers are in the file. The names follow the engine's.
+enum How { Typed, Link, Redirect, Reload, Restore, Other }
+struct History { data: sqlite.Database, path: store.Path, aside: store.Path }
+
+// All times are milliseconds since 1970.
+struct Visit { address: []const u8, title: []const u8, time: i64, how: How }
+
+// AUTOINCREMENT: the window remembers pictures by number, so none may mean another one later.
+const TABLES = "CREATE TABLE icons(id INTEGER PRIMARY KEY AUTOINCREMENT, hash INTEGER NOT NULL, picture BLOB NOT NULL);
+CREATE INDEX icons_hash ON icons(hash);
+CREATE TABLE pages(id INTEGER PRIMARY KEY, address TEXT NOT NULL UNIQUE, title TEXT NOT NULL, host TEXT NOT NULL,
+ key TEXT NOT NULL, words TEXT NOT NULL, home INTEGER NOT NULL, icon INTEGER, count INTEGER NOT NULL, last INTEGER NOT NULL, rank REAL NOT NULL);
+CREATE INDEX pages_key ON pages(key, rank);
+CREATE INDEX pages_home ON pages(key, rank) WHERE home=1;
+CREATE INDEX pages_rank ON pages(rank DESC, words);
+CREATE INDEX pages_icon ON pages(icon);
+CREATE INDEX pages_host ON pages(host);
+CREATE TABLE visits(id INTEGER PRIMARY KEY, page INTEGER NOT NULL, time INTEGER NOT NULL, day INTEGER NOT NULL, how INTEGER NOT NULL);
+CREATE INDEX visits_time ON visits(time, id);
+CREATE INDEX visits_page ON visits(page, day, time);
+PRAGMA user_version=1;"
+
+// ---- Opening ----
+fn open(h: *History, folder: []const u8) -> Opened {
+    *h = History { data:sqlite.Database { fault:0 } }
+    if !store.join(&h.path,folder,"history.db"[..]) { return Opened.Failed }
+    let there = fs_exists(&h.path.text[0])
+    let first = start(h)
+    if first != Opened.Replaced { if first == Opened.Good && !there { return Opened.New }; return first }
+    return replace(h)
+}
+// Good, Newer, Failed, or Replaced when the file is damaged and must go aside.
+fn start(h: *History) -> Opened {
+    let d = &h.data
+    if !sqlite.open(d,&h.path.text[0]) {
+        let e = damaged(h)
+        close(h)
+        if e { return Opened.Replaced }
+        return Opened.Failed
+    }
+    // Before anything is written, because SQLite gives its other files the same rights.
+    @syscall(90,&h.path.text[0],0x180) // chmod 0600
+    let version = sqlite.value(d,"PRAGMA user_version",-1)
+    if d.fault == 0 && version > SCHEMA { close(h); return Opened.Newer }
+    let ready = d.fault == 0 && version >= 0 &&
+        sqlite.run(d,"PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32768; PRAGMA journal_size_limit=4194304;") &&
+        upgrade(h,version) && sound(h)
+    if ready { return Opened.Good }
+    // A full disk or a missing right is no damage. Tables that are not ours are.
+    let gone = damaged(h) || d.fault == 1 || d.fault == 0
+    close(h)
+    if gone { return Opened.Replaced }
+    return Opened.Failed
+}
+// Each step brings the file from `version` to the next one. Later formats add theirs here.
+fn upgrade(h: *History, version: i64) -> bool {
+    if version == SCHEMA { return true }
+    if !sqlite.run(&h.data,"BEGIN IMMEDIATE") { return false }
+    var good = true
+    if version < 1 { good = sqlite.run(&h.data,TABLES) }
+    if good && sqlite.run(&h.data,"COMMIT") { return true }
+    let _ = sqlite.run(&h.data,"ROLLBACK")
+    return false
+}
+// Finds missing pages and tables. A full check of a large file would take too long at each start.
+fn sound(h: *History) -> bool {
+    var q = sqlite.ask(&h.data,"SELECT p.id,p.address,p.title,p.host,p.key,p.words,p.home,p.icon,p.count,p.last,p.rank,v.id,v.time,v.day,v.how,i.hash,i.picture FROM visits v JOIN pages p ON p.id=v.page LEFT JOIN icons i ON i.id=p.icon ORDER BY v.time DESC LIMIT 20")
+    while sqlite.row(&q) {}
+    sqlite.done(&q)
+    return h.data.fault == 0
+}
+fn close(h: *History) { sqlite.close(&h.data) }
+// True after a call met damage. Then `replace` puts the file aside and starts a new one.
+fn damaged(h: *const History) -> bool { return sqlite.damaged(&h.data) }
+fn replace(h: *History) -> Opened {
+    close(h)
+    if fs_exists(&h.path.text[0]) && !store.put_aside(&h.path,&h.aside) { return Opened.Failed }
+    // What was not yet in the file itself belongs beside it.
+    var log = h.path
+    mem_copy_bytes(&log.text[log.len],"-wal",5)
+    var to = h.aside
+    mem_copy_bytes(&to.text[to.len],"-wal",5)
+    let _ = fs_rename(&log.text[0],&to.text[0])
+    mem_copy_bytes(&log.text[log.len],"-shm",5)
+    let _ = fs_unlink(&log.text[0])
+    if start(h) != Opened.Good { close(h); return Opened.Failed }
+    return Opened.Replaced
+}
+
+// ---- Writing ----
+fn weight(how: How) -> f64 {
+    match how {
+        How.Typed => { return 2.0 }
+        How.Link, How.Other => { return 1.0 }
+        // The user did not ask for these.
+        How.Redirect, How.Reload, How.Restore => { return 0.01 }
+    }
+}
+// Frequency and age in one number that never needs an update: the logarithm of all visits,
+// where each counts twice as much as one HALF earlier.
+fn ranked(rank: f64, time: i64, how: How) -> f64 {
+    let fresh = time as f64/HALF+log2(weight(how))
+    var high = fresh
+    var low = rank
+    if rank > fresh { high = rank; low = fresh }
+    if high-low > 50.0 { return high }
+    return high+log2(1.0+exp2(low-high))
+}
+// Days since 1970 on the user's clock.
+fn day_of(time: i64) -> i64 {
+    var c: Calendar
+    let seconds = time/1000
+    localtime_r(&seconds,&c)
+    return (seconds+c.east)/86400
+}
+// Only websites and files. Everything else is ours, or too long to be useful.
+fn wanted(a: []const u8) -> bool {
+    let p = address.split(a)
+    return a.len <= address.LONGEST && letters.valid(a) && room.find_byte(a,0) < 0 && ((p.web && p.site) || address.like(p.scheme,"file"[..]))
+}
+// The address without the name and password that somebody put in it.
+fn add_safe(b: *room.Bytes, a: []const u8) {
+    let p = address.split(a)
+    if p.user.len == 0 { room.add(b,a); return }
+    room.add(b,a[..p.scheme.len+3])
+    room.add(b,a[p.scheme.len+3+p.user.len+1..])
+}
+// What `words` holds: everything to search in, small.
+fn add_words(b: *room.Bytes, key: []const u8, title: []const u8) {
+    letters.fold(b,key)
+    room.add_byte(b,' ')
+    letters.fold(b,title)
+}
+fn add(h: *History, v: *const Visit) -> bool {
+    if h.data.db == null || !wanted(v.address) || v.time < 0 { return false }
+    if !sqlite.run(&h.data,"BEGIN IMMEDIATE") { return false }
+    let good = add_now(h,v)
+    return end(h,good)
+}
+fn end(h: *History, good: bool) -> bool {
+    if good && sqlite.run(&h.data,"COMMIT") { return true }
+    let _ = sqlite.run(&h.data,"ROLLBACK")
+    forgive(h)
+    return false
+}
+// A full disk today must not stop the history tomorrow. Damage stays known.
+fn forgive(h: *History) { if !damaged(h) { h.data.fault = 0 } }
+fn add_now(h: *History, v: *const Visit) -> bool {
+    var safe: room.Bytes
+    defer room.drop(&safe)
+    var title: room.Bytes
+    defer room.drop(&title)
+    add_safe(&safe,v.address)
+    letters.clean(&title,v.title,TITLE)
+    let a = room.all(&safe)
+    var q = sqlite.ask(&h.data,"SELECT id,rank FROM pages WHERE address=?")
+    sqlite.bind_text(&q,a)
+    var page: i64
+    var rank = -1.0e9
+    if sqlite.row(&q) { page = sqlite.number(&q,0); rank = sqlite.real(&q,1) }
+    sqlite.done(&q)
+    if page == 0 {
+        page = add_page(h,a,room.all(&title))
+        if page == 0 { return false }
+    }
+    else if title.len > 0 && !retitle(h,page,a,room.all(&title)) { return false }
+    q = sqlite.ask(&h.data,"UPDATE pages SET count=count+1,last=max(last,?),rank=? WHERE id=?")
+    sqlite.bind(&q,v.time)
+    sqlite.bind_real(&q,ranked(rank,v.time,v.how))
+    sqlite.bind(&q,page)
+    if !sqlite.finish(&q) { return false }
+    q = sqlite.ask(&h.data,"INSERT INTO visits(page,time,day,how) VALUES(?,?,?,?)")
+    sqlite.bind(&q,page)
+    sqlite.bind(&q,v.time)
+    sqlite.bind(&q,day_of(v.time))
+    sqlite.bind(&q,v.how as i64)
+    return sqlite.finish(&q) && !safe.bad && !title.bad
+}
+fn add_page(h: *History, a: []const u8, title: []const u8) -> i64 {
+    var key: room.Bytes
+    defer room.drop(&key)
+    var words: room.Bytes
+    defer room.drop(&words)
+    var host: room.Bytes
+    defer room.drop(&host)
+    address.add_key(&key,a)
+    add_words(&words,room.all(&key),title)
+    address.add_host(&host,a)
+    if key.bad || words.bad || host.bad { return 0 }
+    var home: i64
+    if host.len > 0 && room.find_byte(room.all(&key),'/') == key.len-1 { home = 1 }
+    var q = sqlite.ask(&h.data,"INSERT INTO pages(address,title,host,key,words,home,count,last,rank) VALUES(?,?,?,?,?,?,0,0,0)")
+    sqlite.bind_text(&q,a)
+    sqlite.bind_text(&q,title)
+    sqlite.bind_text(&q,room.all(&host))
+    sqlite.bind_text(&q,room.all(&key))
+    sqlite.bind_text(&q,room.all(&words))
+    sqlite.bind(&q,home)
+    if !sqlite.finish(&q) { return 0 }
+    return sqlite.last(&h.data)
+}
+fn retitle(h: *History, page: i64, a: []const u8, title: []const u8) -> bool {
+    var words: room.Bytes
+    defer room.drop(&words)
+    var key: room.Bytes
+    defer room.drop(&key)
+    address.add_key(&key,a)
+    add_words(&words,room.all(&key),title)
+    var q = sqlite.ask(&h.data,"UPDATE pages SET title=?1,words=?2 WHERE id=?3 AND title<>?1")
+    sqlite.bind_text(&q,title)
+    sqlite.bind_text(&q,room.all(&words))
+    sqlite.bind(&q,page)
+    return sqlite.finish(&q) && !words.bad && !key.bad
+}
+// Pages often get their title after the visit. Does nothing for an unknown address.
+fn set_title(h: *History, a: []const u8, title: []const u8) -> bool {
+    var clean: room.Bytes
+    defer room.drop(&clean)
+    letters.clean(&clean,title,TITLE)
+    let page = page_of(h,a)
+    if page == 0 || clean.len == 0 { return false }
+    let good = retitle(h,page,a,room.all(&clean))
+    forgive(h)
+    return good
+}
+fn page_of(h: *History, a: []const u8) -> i64 {
+    if h.data.db == null || a.len > address.LONGEST { return 0 }
+    var safe: room.Bytes
+    defer room.drop(&safe)
+    add_safe(&safe,a)
+    var q = sqlite.ask(&h.data,"SELECT id FROM pages WHERE address=?")
+    sqlite.bind_text(&q,room.all(&safe))
+    var page: i64
+    if sqlite.row(&q) { page = sqlite.number(&q,0) }
+    sqlite.done(&q)
+    return page
+}
+// The picture as the engine gave it. The same picture is stored once for all pages.
+fn set_icon(h: *History, a: []const u8, picture: []const u8) -> bool {
+    if picture.len < 1 || picture.len > ICON { return false }
+    let page = page_of(h,a)
+    if page == 0 || !sqlite.run(&h.data,"BEGIN IMMEDIATE") { return false }
+    let hash = hash_fnv1a(picture.ptr,picture.len) as i64
+    // Only equal bytes are the same picture: a site could make two with one hash.
+    var q = sqlite.ask(&h.data,"SELECT id FROM icons WHERE hash=? AND picture=?")
+    sqlite.bind(&q,hash)
+    sqlite.bind_bytes(&q,picture)
+    var icon: i64
+    if sqlite.row(&q) { icon = sqlite.number(&q,0) }
+    sqlite.done(&q)
+    if icon == 0 {
+        q = sqlite.ask(&h.data,"INSERT INTO icons(hash,picture) VALUES(?,?)")
+        sqlite.bind(&q,hash)
+        sqlite.bind_bytes(&q,picture)
+        if !sqlite.finish(&q) { return end(h,false) }
+        icon = sqlite.last(&h.data)
+    }
+    q = sqlite.ask(&h.data,"UPDATE pages SET icon=?1 WHERE id=?2 AND icon IS NOT ?1")
+    sqlite.bind(&q,icon)
+    sqlite.bind(&q,page)
+    return end(h,sqlite.finish(&q) && drop_icons(h))
+}
+fn drop_icons(h: *History) -> bool {
+    return sqlite.run(&h.data,"DELETE FROM icons WHERE NOT EXISTS (SELECT 1 FROM pages WHERE pages.icon=icons.id)")
+}
+
+// ---- Reading ----
+// Icons by the number in a row. Empty when it is gone.
+fn icon(h: *History, r: *room.Room, number: i64) -> []const u8 {
+    var q = sqlite.ask(&h.data,"SELECT picture FROM icons WHERE id=?")
+    sqlite.bind(&q,number)
+    var out = ""[..]
+    if sqlite.row(&q) { let b = sqlite.bytes(&q,0); if b.len <= ICON { out = room.copy(r,b) } }
+    sqlite.done(&q)
+    forgive(h)
+    return out
+}
+// The icon for a bookmark or tab: of the page, or of the page of that site with the best rank.
+fn icon_for(h: *History, a: []const u8) -> i64 {
+    if h.data.db == null || a.len > address.LONGEST { return 0 }
+    var safe: room.Bytes
+    defer room.drop(&safe)
+    var host: room.Bytes
+    defer room.drop(&host)
+    add_safe(&safe,a)
+    address.add_host(&host,a)
+    var q = sqlite.ask(&h.data,"SELECT icon FROM pages WHERE address=? AND icon IS NOT NULL")
+    sqlite.bind_text(&q,room.all(&safe))
+    var out: i64
+    if sqlite.row(&q) { out = sqlite.number(&q,0) }
+    sqlite.done(&q)
+    if out == 0 && host.len > 0 {
+        q = sqlite.ask(&h.data,"SELECT icon FROM pages WHERE host=? AND icon IS NOT NULL ORDER BY rank DESC LIMIT 1")
+        sqlite.bind_text(&q,room.all(&host))
+        if sqlite.row(&q) { out = sqlite.number(&q,0) }
+        sqlite.done(&q)
+    }
+    forgive(h)
+    return out
+}
+
+// One row for each page and day, at its last visit then. `day` starts a new heading when it changes.
+struct Row { visit: i64, address: []const u8, title: []const u8, time: i64, day: i64, icon: i64 }
+// Continue after the last row of the page before with its `time` and `visit`. Zero starts at the newest.
+struct Ask { words: []const u8, before: i64, before_visit: i64, limit: i64 }
+fn list(h: *History, r: *room.Room, ask: *const Ask) -> []Row {
+    var none: []Row
+    let limit = min_i64(max_i64(ask.limit,1),PAGE)
+    let rows = room.many[Row](r,limit)
+    if h.data.db == null || rows.len == 0 { return none }
+    var b: room.Bytes
+    defer room.drop(&b)
+    var w: Words
+    split_words(&b,ask.words,&w)
+    var before = ask.before
+    var visit = ask.before_visit
+    if before == 0 { before = 1<<62; visit = 1<<62 }
+    var q = sqlite.ask(&h.data,"SELECT v.id,p.address,p.title,v.time,v.day,p.icon,p.words FROM visits v JOIN pages p ON p.id=v.page WHERE (v.time,v.id)<(?,?) AND NOT EXISTS (SELECT 1 FROM visits n WHERE n.page=v.page AND n.day=v.day AND (n.time,n.id)>(v.time,v.id)) ORDER BY v.time DESC,v.id DESC")
+    sqlite.bind(&q,before)
+    sqlite.bind(&q,visit)
+    var n: i64
+    while n < limit && sqlite.row(&q) {
+        if !has_words(sqlite.bytes(&q,6),room.all(&b),&w) { continue }
+        rows[n] = Row { visit:sqlite.number(&q,0),address:room.copy(r,sqlite.bytes(&q,1)),title:room.copy(r,sqlite.bytes(&q,2)),
+            time:sqlite.number(&q,3),day:sqlite.number(&q,4),icon:sqlite.number(&q,5) }
+        n += 1
+    }
+    sqlite.done(&q)
+    forgive(h)
+    return rows[..n]
+}
+struct Words { from: [WORDS]i64, to: [WORDS]i64, count: i64 }
+// Adds the text in small letters and notes where its words are.
+fn split_words(b: *room.Bytes, text: []const u8, w: *Words) {
+    w.count = 0
+    var t = text
+    if t.len > 1024 { t = t[..1024] }
+    let start = b.len
+    letters.fold(b,t)
+    var from = -1
+    for i in start..b.len+1 {
+        let gap = i == b.len || b.data[i] <= 32
+        if !gap && from < 0 { from = i }
+        if gap && from >= 0 && w.count < WORDS { w.from[w.count] = from; w.to[w.count] = i; w.count += 1; from = -1 }
+    }
+}
+fn has_words(all: []const u8, text: []const u8, w: *const Words) -> bool {
+    for i in 0..w.count { if room.find(all,text[w.from[i]..w.to[i]]) < 0 { return false } }
+    return true
+}
+
+// ---- For the address bar ----
+struct Hit { address: []const u8, title: []const u8, key: []const u8, time: i64, icon: i64, rank: f64 }
+fn hit(q: *sqlite.Query, r: *room.Room) -> Hit {
+    return Hit { address:room.copy(r,sqlite.bytes(q,0)),title:room.copy(r,sqlite.bytes(q,1)),key:room.copy(r,sqlite.bytes(q,2)),
+        time:sqlite.number(q,3),icon:sqlite.number(q,4),rank:sqlite.real(q,5) }
+}
+// Pages whose address begins with `key`, best first. `home` takes only the first pages of sites.
+fn by_key(h: *History, key: []const u8, home: bool, r: *room.Room, out: []Hit) -> i64 {
+    var sql = "SELECT address,title,key,last,icon,rank FROM pages WHERE id IN (SELECT id FROM pages WHERE key>=?1 AND key<?2 ORDER BY rank DESC LIMIT ?3) ORDER BY rank DESC"
+    if home { sql = "SELECT address,title,key,last,icon,rank FROM pages WHERE home=1 AND key>=?1 AND key<?2 ORDER BY rank DESC LIMIT ?3" }
+    // No text holds this byte, so the end lies behind everything that begins with `key`.
+    var to: room.Bytes
+    defer room.drop(&to)
+    room.add(&to,key)
+    room.add_byte(&to,255)
+    var q = sqlite.ask(&h.data,sql)
+    sqlite.bind_text(&q,key)
+    sqlite.bind_text(&q,room.all(&to))
+    sqlite.bind(&q,out.len)
+    var n: i64
+    while n < out.len && sqlite.row(&q) { out[n] = hit(&q,r); n += 1 }
+    sqlite.done(&q)
+    forgive(h)
+    return n
+}
+// Pages with all words in address or title, best first. Stops when `newest` is not `number`
+// any more: then the user has typed on.
+fn by_words(h: *History, text: []const u8, r: *room.Room, out: []Hit, newest: *const i64, number: i64) -> i64 {
+    var b: room.Bytes
+    defer room.drop(&b)
+    var w: Words
+    split_words(&b,text,&w)
+    var q = sqlite.ask(&h.data,"SELECT id,words FROM pages INDEXED BY pages_rank ORDER BY rank DESC")
+    var one = sqlite.ask(&h.data,"SELECT address,title,key,last,icon,rank FROM pages WHERE id=?")
+    var n: i64
+    var seen: i64
+    while n < out.len && sqlite.row(&q) {
+        seen += 1
+        if (seen&255) == 0 && @atomic_load(newest,relaxed) != number { break }
+        if !has_words(sqlite.bytes(&q,1),room.all(&b),&w) { continue }
+        sqlite.again(&one)
+        sqlite.bind(&one,sqlite.number(&q,0))
+        if sqlite.row(&one) { out[n] = hit(&one,r); n += 1 }
+    }
+    sqlite.done(&one)
+    sqlite.done(&q)
+    forgive(h)
+    return n
+}
+
+// ---- Forgetting ----
+// The words are gone from the files afterwards, not only from the lists. All of these are slow.
+fn forget(h: *History, how: *const u8, a: i64, b: i64, text: []const u8) -> bool {
+    if h.data.db == null { return false }
+    if !sqlite.run(&h.data,"CREATE TEMP TABLE IF NOT EXISTS gone(id INTEGER PRIMARY KEY); CREATE TEMP TABLE IF NOT EXISTS touched(id INTEGER PRIMARY KEY); BEGIN IMMEDIATE; DELETE FROM gone; DELETE FROM touched") {
+        return end(h,false)
+    }
+    var q = sqlite.ask(&h.data,how)
+    sqlite.bind(&q,a)
+    sqlite.bind(&q,b)
+    sqlite.bind_text(&q,text)
+    let good = sqlite.finish(&q) &&
+        sqlite.run(&h.data,"INSERT OR IGNORE INTO touched SELECT page FROM visits WHERE id IN gone; DELETE FROM visits WHERE id IN gone; DELETE FROM pages WHERE id IN touched AND NOT EXISTS (SELECT 1 FROM visits WHERE page=pages.id)") &&
+        count_again(h) && drop_icons(h) && sqlite.run(&h.data,"DELETE FROM gone; DELETE FROM touched")
+    if !end(h,good) { return false }
+    // The log still holds the old pages.
+    let clean = sqlite.run(&h.data,"PRAGMA wal_checkpoint(TRUNCATE)")
+    forgive(h)
+    return clean
+}
+fn count_again(h: *History) -> bool {
+    var q = sqlite.ask(&h.data,"SELECT v.page,v.time,v.how FROM touched t JOIN visits v ON v.page=t.id ORDER BY v.page,v.time")
+    var u = sqlite.ask(&h.data,"UPDATE pages SET count=?,last=?,rank=? WHERE id=?")
+    var page: i64
+    var count: i64
+    var last: i64
+    var rank = -1.0e9
+    var more = true
+    while more {
+        more = sqlite.row(&q)
+        var now: i64
+        if more { now = sqlite.number(&q,0) }
+        if now != page && page != 0 {
+            sqlite.again(&u)
+            sqlite.bind(&u,count)
+            sqlite.bind(&u,last)
+            sqlite.bind_real(&u,rank)
+            sqlite.bind(&u,page)
+            sqlite.row(&u)
+        }
+        if now != page { page = now; count = 0; rank = -1.0e9 }
+        if more {
+            last = sqlite.number(&q,1)
+            count += 1
+            rank = ranked(rank,last,how_of(sqlite.number(&q,2)))
+        }
+    }
+    sqlite.done(&u)
+    sqlite.done(&q)
+    return h.data.fault == 0
+}
+fn how_of(n: i64) -> How {
+    if n < 0 || n > 5 { return How.Other }
+    return n as How
+}
+// One row of `list`: the page on that day.
+fn forget_row(h: *History, visit: i64) -> bool {
+    return forget(h,"INSERT INTO gone SELECT v.id FROM visits v JOIN visits o ON o.id=?1 AND v.page=o.page AND v.day=o.day WHERE ?2=0 AND ?3=''",visit,0,""[..])
+}
+fn forget_page(h: *History, a: []const u8) -> bool {
+    return forget(h,"INSERT INTO gone SELECT id FROM visits WHERE page=?1 AND ?2=0 AND ?3=''",page_of(h,a),0,""[..])
+}
+// The host of the address and every host below it.
+fn forget_site(h: *History, a: []const u8) -> bool {
+    var host: room.Bytes
+    defer room.drop(&host)
+    address.add_host(&host,a)
+    if host.len == 0 || host.bad { return false }
+    return forget(h,"INSERT INTO gone SELECT v.id FROM pages p JOIN visits v ON v.page=p.id WHERE ?1=0 AND ?2=0 AND (p.host=?3 OR substr(p.host,-length(?3)-1)='.'||?3)",0,0,room.all(&host))
+}
+// Visits from `from` up to but without `to`.
+fn forget_time(h: *History, from: i64, to: i64) -> bool {
+    return forget(h,"INSERT INTO gone SELECT id FROM visits WHERE time>=?1 AND time<?2 AND ?3=''",from,to,""[..])
+}
+fn forget_all(h: *History) -> bool {
+    if h.data.db == null { return false }
+    let good = sqlite.run(&h.data,"BEGIN IMMEDIATE; DELETE FROM visits; DELETE FROM pages; DELETE FROM icons")
+    if !end(h,good) { return false }
+    let clean = sqlite.run(&h.data,"VACUUM; PRAGMA wal_checkpoint(TRUNCATE)")
+    forgive(h)
+    return clean
+}

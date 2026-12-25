@@ -1,0 +1,353 @@
+// Links and folders in the user's order. Lives in memory on the window's thread. Only
+// `open` and `save` touch the disk.
+import std.math
+import std.mem
+import data.address as address
+import data.json as json
+import data.letters as letters
+import data.room as room
+import data.store as store
+
+const FORMAT = 1
+const FILE_LIMIT = 67108864
+const MOST = 100000
+const TITLE = 512
+const DEPTH = 32
+const UNDO = 50
+// The folder that holds all others, and the one shown as the bar. They always exist.
+const ROOT = 0
+const BAR = 1
+
+// `words` is what the address bar searches in. All texts are in one block.
+struct Text { block: *u8, title: []const u8, address: []const u8, words: []const u8 }
+struct Node {
+    id: i64, folder: bool, text: Text, added: i64,
+    parent: *Node, first: *Node, last: *Node, before: *Node, after: *Node,
+    next_id: *Node, next_address: *Node,
+}
+enum What { Added, Removed, Moved, Changed }
+struct Step { what: What, node: *Node, parent: *Node, after: *Node, text: Text }
+struct Bookmarks {
+    file: store.File, root: *Node, next: i64, count: i64,
+    ids: **Node, addresses: **Node, buckets: i64,
+    steps: [UNDO]Step, step_count: i64,
+    changed: bool, // Save soon
+}
+
+// ---- Memory ----
+fn make_text(out: *Text, title: []const u8, link: []const u8) -> bool {
+    var b: room.Bytes
+    defer room.drop(&b)
+    letters.clean(&b,title,TITLE)
+    let a = b.len
+    room.add(&b,link)
+    let z = b.len
+    if link.len > 0 { address.add_key(&b,link) }
+    let k = b.len
+    var words: room.Bytes
+    defer room.drop(&words)
+    letters.fold(&words,room.all(&b)[z..k])
+    room.add_byte(&words,' ')
+    letters.fold(&words,room.all(&b)[..a])
+    if b.bad || words.bad { return false }
+    let p = room.grab(z+words.len)
+    if p == null { return false }
+    if z > 0 { mem_copy_bytes(p,b.data,z) }
+    mem_copy_bytes(p+z,words.data,words.len)
+    *out = Text { block:p,title:p[0..a],address:p[a..z],words:p[z..z+words.len] }
+    return true
+}
+fn free_text(t: *Text) { if t.block != null { heap_free(t.block) }; t.block = null }
+fn free_tree(n: *Node) {
+    var c = n.first
+    while c != null { let after = c.after; free_tree(c); c = after }
+    free_text(&n.text)
+    heap_free(n as *u8)
+}
+fn close(b: *Bookmarks) {
+    while b.step_count > 0 { drop_step(b,0) }
+    if b.root != null { free_tree(b.root) }
+    if b.ids != null { heap_free(b.ids as *u8) }
+    if b.addresses != null { heap_free(b.addresses as *u8) }
+    b.root = null
+    b.ids = null
+    b.addresses = null
+    b.buckets = 0
+    b.count = 0
+}
+
+// ---- Finding ----
+fn place_id(b: *const Bookmarks, id: i64) -> i64 { return id&(b.buckets-1) }
+fn place_address(b: *const Bookmarks, a: []const u8) -> i64 { return hash_fnv1a(a.ptr,a.len) as i64&(b.buckets-1) }
+fn get(b: *const Bookmarks, id: i64) -> *Node {
+    if b.buckets == 0 { return null }
+    var n = b.ids[place_id(b,id)]
+    while n != null { if n.id == id { return n }; n = n.next_id }
+    return null
+}
+// The bookmark of this address, or null. Quick enough for every new page.
+fn has(b: *const Bookmarks, a: []const u8) -> *Node {
+    if b.buckets == 0 || a.len == 0 { return null }
+    var n = b.addresses[place_address(b,a)]
+    while n != null { if room.same(n.text.address,a) { return n }; n = n.next_address }
+    return null
+}
+fn list_in(b: *Bookmarks, n: *Node) {
+    let i = place_id(b,n.id)
+    n.next_id = b.ids[i]
+    b.ids[i] = n
+    if n.folder { return }
+    let k = place_address(b,n.text.address)
+    n.next_address = b.addresses[k]
+    b.addresses[k] = n
+}
+fn list_out(b: *Bookmarks, n: *Node) {
+    var p = &b.ids[place_id(b,n.id)]
+    while *p != null { if *p == n { *p = n.next_id; break }; p = &(*p).next_id }
+    if n.folder { return }
+    p = &b.addresses[place_address(b,n.text.address)]
+    while *p != null { if *p == n { *p = n.next_address; break }; p = &(*p).next_address }
+}
+fn list_tree(b: *Bookmarks, n: *Node, inside: bool) {
+    if inside { list_in(b,n); b.count += 1 } else { list_out(b,n); b.count -= 1 }
+    var c = n.first
+    while c != null { list_tree(b,c,inside); c = c.after }
+}
+// Room for `more` entries, before they are added.
+fn reserve(b: *Bookmarks, more: i64) -> bool {
+    if b.count+more > MOST { return false }
+    if b.count+more <= b.buckets { return true }
+    var size = max_i64(256,b.buckets)
+    while size < b.count+more { size *= 2 }
+    if size > 1<<20 { return false }
+    let ids = room.grab(size*8) as **Node
+    if ids == null { return false }
+    let addresses = room.grab(size*8) as **Node
+    if addresses == null { heap_free(ids as *u8); return false }
+    mem_set_bytes(ids as *u8,0,size*8)
+    mem_set_bytes(addresses as *u8,0,size*8)
+    if b.ids != null { heap_free(b.ids as *u8) }
+    if b.addresses != null { heap_free(b.addresses as *u8) }
+    b.ids = ids
+    b.addresses = addresses
+    b.buckets = size
+    b.count = 0
+    if b.root != null { list_tree(b,b.root,true) }
+    return true
+}
+
+// ---- The tree ----
+fn link(n: *Node, parent: *Node, after: *Node) {
+    n.parent = parent
+    n.after = after
+    if after != null { n.before = after.before; after.before = n } else { n.before = parent.last; parent.last = n }
+    if n.before != null { n.before.after = n } else { parent.first = n }
+}
+fn unlink(n: *Node) {
+    if n.before != null { n.before.after = n.after } else { n.parent.first = n.after }
+    if n.after != null { n.after.before = n.before } else { n.parent.last = n.before }
+    n.before = null
+    n.after = null
+}
+fn depth(n: *const Node) -> i64 {
+    var d: i64
+    var p = n.parent
+    while p != null { d += 1; p = p.parent }
+    return d
+}
+fn height(n: *const Node) -> i64 {
+    var most: i64
+    var c = n.first
+    while c != null { most = max_i64(most,1+height(c)); c = c.after }
+    return most
+}
+fn new_node(title: []const u8, link_to: []const u8, folder: bool, id: i64, added: i64) -> *Node {
+    var t: Text
+    if !make_text(&t,title,link_to) { return null }
+    let n = heap_alloc(sizeof(Node)) as *Node
+    if n == null { free_text(&t); return null }
+    *n = Node { id:id,folder:folder,text:t,added:added }
+    return n
+}
+// Whether a tree of this height may stand before `after` in `parent`.
+fn fits(b: *const Bookmarks, parent: *Node, after: *Node, tall: i64) -> bool {
+    if parent == null || !parent.folder || (after != null && after.parent != parent) { return false }
+    // Nothing comes before the bar.
+    if parent == b.root && after != null && after.id == BAR { return false }
+    return depth(parent)+1+tall <= DEPTH
+}
+
+// ---- Changing. Each call is one step of Undo. ----
+fn drop_step(b: *Bookmarks, at: i64) {
+    let s = b.steps[at]
+    var t = s.text
+    free_text(&t)
+    if s.what == What.Removed { free_tree(s.node) }
+    for i in at+1..b.step_count { b.steps[i-1] = b.steps[i] }
+    b.step_count -= 1
+}
+fn note(b: *Bookmarks, s: Step) {
+    if b.step_count == UNDO { drop_step(b,0) }
+    b.steps[b.step_count] = s
+    b.step_count += 1
+    b.changed = true
+}
+// Adds a link, or a folder without an address. `before` is a number in the same folder, or 0
+// for the end. The new number, or 0.
+fn add(b: *Bookmarks, folder: i64, before: i64, title: []const u8, link_to: []const u8, time: i64) -> i64 {
+    var after: *Node
+    if before != 0 { after = get(b,before); if after == null { return 0 } }
+    let parent = get(b,folder)
+    if !fits(b,parent,after,0) || !fair_link(link_to) || !reserve(b,1) { return 0 }
+    let n = new_node(title,link_to,link_to.len == 0,b.next,time)
+    if n == null { return 0 }
+    b.next += 1
+    link(n,parent,after)
+    list_tree(b,n,true)
+    note(b,Step { what:What.Added,node:n })
+    return n.id
+}
+fn fair_link(a: []const u8) -> bool { return a.len <= address.LONGEST && letters.valid(a) && room.find_byte(a,0) < 0 }
+fn fixed(n: *const Node) -> bool { return n == null || n.id == ROOT || n.id == BAR }
+fn change(b: *Bookmarks, id: i64, title: []const u8, link_to: []const u8) -> bool {
+    let n = get(b,id)
+    if n == null || id == ROOT || n.folder != (link_to.len == 0) || !fair_link(link_to) { return false }
+    var t: Text
+    if !make_text(&t,title,link_to) { return false }
+    let old = n.text
+    list_out(b,n)
+    n.text = t
+    list_in(b,n)
+    note(b,Step { what:What.Changed,node:n,text:old })
+    return true
+}
+fn move(b: *Bookmarks, id: i64, folder: i64, before: i64) -> bool {
+    let n = get(b,id)
+    if fixed(n) || before == id { return false }
+    var after: *Node
+    if before != 0 { after = get(b,before); if after == null { return false } }
+    let parent = get(b,folder)
+    if !fits(b,parent,after,height(n)) { return false }
+    // A folder cannot go into itself.
+    var p = parent
+    while p != null { if p == n { return false }; p = p.parent }
+    let s = Step { what:What.Moved,node:n,parent:n.parent,after:n.after }
+    unlink(n)
+    link(n,parent,after)
+    note(b,s)
+    return true
+}
+// With everything in it.
+fn remove(b: *Bookmarks, id: i64) -> bool {
+    let n = get(b,id)
+    if fixed(n) { return false }
+    let s = Step { what:What.Removed,node:n,parent:n.parent,after:n.after }
+    list_tree(b,n,false)
+    unlink(n)
+    note(b,s)
+    return true
+}
+// Takes back the last change. False when there is none.
+fn undo(b: *Bookmarks) -> bool {
+    if b.step_count == 0 { return false }
+    let s = b.steps[b.step_count-1]
+    // Others may have used the space since.
+    if s.what == What.Removed && !reserve(b,1+size(s.node)) { return false }
+    b.step_count -= 1
+    b.changed = true
+    match s.what {
+        What.Added => { list_tree(b,s.node,false); unlink(s.node); free_tree(s.node) }
+        What.Removed => { link(s.node,s.parent,s.after); list_tree(b,s.node,true) }
+        What.Moved => { unlink(s.node); link(s.node,s.parent,s.after) }
+        What.Changed => {
+            var now = s.node.text
+            list_out(b,s.node)
+            s.node.text = s.text
+            list_in(b,s.node)
+            free_text(&now)
+        }
+    }
+    return true
+}
+fn size(n: *const Node) -> i64 {
+    var count: i64
+    var c = n.first
+    while c != null { count += 1+size(c); c = c.after }
+    return count
+}
+
+// ---- The file ----
+// The state of the file says what happened. The bookmarks can be used in any case.
+fn open(b: *Bookmarks, folder: []const u8) -> store.State {
+    *b = Bookmarks { next:2 }
+    b.root = new_node(""[..],""[..],true,ROOT,0)
+    if b.root == null || !reserve(b,1) || !store.file(&b.file,folder,"bookmarks.json"[..],FORMAT,FILE_LIMIT) { return store.State.Failed }
+    var r: room.Room
+    defer room.empty(&r)
+    let root = store.read(&b.file,&r)
+    b.next = json.number(root,"next"[..],2,2,1<<52)
+    var count: i64
+    fill(b,b.root,json.list(root,"items"[..],&count),1)
+    if get(b,BAR) == null {
+        let bar = new_node("Bookmarks bar"[..],""[..],true,BAR,0)
+        if bar != null && reserve(b,1) { link(bar,b.root,b.root.first); list_tree(b,bar,true) }
+        else if bar != null { free_tree(bar) }
+    }
+    return b.file.state
+}
+fn fill(b: *Bookmarks, parent: *Node, first: *json.Node, deep: i64) {
+    var j = first
+    while j != null {
+        let item = j
+        j = j.next
+        let a = json.text(item,"address"[..])
+        var count: i64
+        let items = json.list(item,"items"[..],&count)
+        let folder = json.get(item,"items"[..]) != null
+        if (!folder && a.len == 0) || !fair_link(a) || deep > DEPTH || !reserve(b,1) { continue }
+        var id = json.number(item,"id"[..],0,1,1<<52)
+        // The bar is only a folder, and only at the top.
+        if id == 0 || get(b,id) != null || (id == BAR && (!folder || deep != 1)) { id = b.next }
+        var link_to = a
+        if folder { link_to = ""[..] }
+        let n = new_node(json.text(item,"title"[..]),link_to,folder,id,json.number(item,"added"[..],0,0,1<<52))
+        if n == null { return }
+        if id >= b.next { b.next = id+1 }
+        var after: *Node
+        if id == BAR { after = parent.first }
+        link(n,parent,after)
+        list_in(b,n)
+        b.count += 1
+        if folder { fill(b,n,items,deep+1) }
+    }
+}
+// Fast. The bytes can then go to another thread for `store.save`.
+fn write(b: *const Bookmarks, out: *room.Bytes) {
+    store.begin(&b.file,out)
+    json.put_number(out,"next"[..],b.next)
+    json.open(out,"items"[..],'[')
+    write_items(b.root,out)
+    json.close(out,']')
+}
+fn write_items(n: *const Node, out: *room.Bytes) {
+    var c = n.first
+    while c != null {
+        json.open(out,""[..],'{')
+        json.put_number(out,"id"[..],c.id)
+        json.put_text(out,"title"[..],c.text.title)
+        if c.added > 0 { json.put_number(out,"added"[..],c.added) }
+        if c.folder { json.open(out,"items"[..],'['); write_items(c,out); json.close(out,']') }
+        else { json.put_text(out,"address"[..],c.text.address) }
+        json.close(out,'}')
+        c = c.after
+    }
+}
+@must_use
+fn save(b: *Bookmarks) -> bool {
+    var out: room.Bytes
+    defer room.drop(&out)
+    write(b,&out)
+    if !store.save(&b.file,&out) { return false }
+    b.changed = false
+    return true
+}

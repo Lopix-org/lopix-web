@@ -1,0 +1,192 @@
+// What our queue installed: extensions.json. Only a memory, the engine's list is the truth.
+import std.mem
+import data.json as json
+import data.room as room
+import data.store as store
+import store.line as line
+import store.sha256 as sha256
+
+const FORMAT = 1
+const FILE_LIMIT = 4194304
+const ROWS = 500
+const VERSION = 64
+
+struct Row {
+    id: line.Line[256], name: line.Line[320], version: line.Line[VERSION], sum: [32]u8,
+    from_store: bool, // else from a file, and never updated from the store
+    manual: bool,     // the user turned updates off
+    gone: bool,       // the store does not have it any more
+    // Milliseconds since 1970. `updated` is 0 before the first update.
+    installed: i64, updated: i64, checked: i64,
+    // A version that wants more than the user allowed. The user decides.
+    wants: line.Line[VERSION],
+    // A version that did not fit or was refused. Not tried again.
+    refused: line.Line[VERSION],
+    // Part of the request that runs. Not stored.
+    asked: bool,
+}
+struct Ledger { file: store.File, rows: [ROWS]Row, count: i64, changed: bool }
+
+fn find(l: *Ledger, id: []const u8) -> *Row {
+    for i in 0..l.count { if room.same(line.show(&l.rows[i].id),id) { return &l.rows[i] } }
+    return null
+}
+// As extensions may be named: {number} or name@place, in letters that need no care in an address.
+fn is_id(id: []const u8) -> bool {
+    if id.len < 3 || id.len > 255 { return false }
+    for c in id {
+        let small = c|32
+        if (small >= 'a' && small <= 'z') || (c >= '0' && c <= '9') { continue }
+        if c != '-' && c != '.' && c != '_' && c != '@' && c != '{' && c != '}' && c != '+' { return false }
+    }
+    return true
+}
+// The row of this ID, a new one if there was none. Null when the ledger is full.
+fn put(l: *Ledger, id: []const u8) -> *Row {
+    if !is_id(id) { return null }
+    let old = find(l,id)
+    if old != null { return old }
+    if l.count == ROWS { return null }
+    let r = &l.rows[l.count]
+    *r = Row { from_store:false }
+    if !line.set(&r.id,id) { return null }
+    l.count += 1
+    l.changed = true
+    return r
+}
+fn drop(l: *Ledger, id: []const u8) -> bool {
+    let r = find(l,id)
+    if r == null { return false }
+    l.count -= 1
+    // The order is that of installing.
+    let at = (r as *u8-(&l.rows[0]) as *u8)/sizeof(Row)
+    for i in at..l.count { l.rows[i] = l.rows[i+1] }
+    l.changed = true
+    return true
+}
+fn set_manual(l: *Ledger, id: []const u8, manual: bool) {
+    let r = find(l,id)
+    if r != null && r.manual != manual { r.manual = manual; l.changed = true }
+}
+
+// ---- The file. Both use the disk. ----
+// `file.state` says how it ended. A damaged file is kept, one of a newer Lopix Web left alone.
+fn open(l: *Ledger, folder: []const u8) {
+    l.count = 0
+    l.changed = false
+    if !store.file(&l.file,folder,"extensions.json"[..],FORMAT,FILE_LIMIT) { return }
+    var r: room.Room
+    defer room.empty(&r)
+    let root = store.read(&l.file,&r)
+    var count: i64
+    var n = json.list(root,"extensions"[..],&count)
+    while n != null { read_row(l,n); n = n.next }
+}
+fn read_row(l: *Ledger, n: *const json.Node) {
+    let id = json.text(n,"id"[..])
+    if find(l,id) != null { return }
+    let r = put(l,id)
+    l.changed = false
+    if r == null { return }
+    line.set_clean(&r.name,json.text(n,"name"[..]))
+    r.from_store = room.same(json.text(n,"from"[..]),"store"[..])
+    // Without a sound version and checksum the row says nothing.
+    if !line.set_plain(&r.version,json.text(n,"version"[..])) || !sha256.read(json.text(n,"sha256"[..]),&r.sum[0]) { l.count -= 1; return }
+    r.manual = !json.flag(n,"updates"[..],true)
+    r.gone = json.flag(n,"gone"[..],false)
+    r.installed = json.number(n,"installed"[..],0,0,1<<52)
+    r.updated = json.number(n,"updated"[..],0,0,1<<52)
+    r.checked = json.number(n,"checked"[..],0,0,1<<52)
+    line.set_plain(&r.wants,json.text(n,"wants"[..]))
+    line.set_plain(&r.refused,json.text(n,"refused"[..]))
+}
+@must_use
+fn save(l: *Ledger) -> bool {
+    var b: room.Bytes
+    defer room.drop(&b)
+    store.begin(&l.file,&b)
+    json.open(&b,"extensions"[..],'[')
+    for i in 0..l.count {
+        let r = &l.rows[i]
+        json.open(&b,""[..],'{')
+        json.put_text(&b,"id"[..],line.show(&r.id))
+        json.put_text(&b,"name"[..],line.show(&r.name))
+        json.put_text(&b,"version"[..],line.show(&r.version))
+        var sum: [64]u8
+        sha256.write(&r.sum[0],&sum[0])
+        json.put_text(&b,"sha256"[..],sum[..])
+        if r.from_store { json.put_text(&b,"from"[..],"store"[..]) } else { json.put_text(&b,"from"[..],"file"[..]) }
+        json.put_flag(&b,"updates"[..],!r.manual)
+        json.put_flag(&b,"gone"[..],r.gone)
+        json.put_number(&b,"installed"[..],r.installed)
+        json.put_number(&b,"updated"[..],r.updated)
+        json.put_number(&b,"checked"[..],r.checked)
+        if r.wants.len > 0 { json.put_text(&b,"wants"[..],line.show(&r.wants)) }
+        if r.refused.len > 0 { json.put_text(&b,"refused"[..],line.show(&r.refused)) }
+        json.close(&b,'}')
+    }
+    json.close(&b,']')
+    if !store.save(&l.file,&b) { return false }
+    l.changed = false
+    return true
+}
+
+// ---- Versions as Mozilla orders them: parts between points, each a number, letters, a number, letters. ----
+fn newer(a: []const u8, b: []const u8) -> bool {
+    var i: i64
+    var k: i64
+    while i < a.len || k < b.len {
+        var x = part(a,&i)
+        var y = part(b,&k)
+        for round in 0..2 {
+            let one = number(&x)
+            let two = number(&y)
+            if one.len != two.len { return one.len > two.len }
+            let c = compare(one,two)
+            if c != 0 { return c > 0 }
+            let left = word(&x)
+            let right = word(&y)
+            // 1.0a comes before 1.0.
+            if left.len == 0 || right.len == 0 {
+                if left.len != right.len { return left.len == 0 }
+                continue
+            }
+            let d = compare(left,right)
+            if d != 0 { return d > 0 }
+        }
+    }
+    return false
+}
+fn part(v: []const u8, at: *i64) -> []const u8 {
+    let from = *at
+    var to = from
+    while to < v.len && v[to] != '.' { to += 1 }
+    *at = to+1
+    if from >= v.len { *at = from; return ""[..] }
+    return v[from..to]
+}
+fn is_digit(c: u8) -> bool { return c >= '0' && c <= '9' }
+fn number(p: *[]const u8) -> []const u8 {
+    let v = *p
+    var n: i64
+    while n < v.len && is_digit(v[n]) { n += 1 }
+    var zeros: i64
+    while zeros < n && v[zeros] == '0' { zeros += 1 }
+    *p = v[n..]
+    return v[zeros..n]
+}
+fn word(p: *[]const u8) -> []const u8 {
+    let v = *p
+    var n: i64
+    while n < v.len && !is_digit(v[n]) { n += 1 }
+    *p = v[n..]
+    return v[..n]
+}
+fn compare(a: []const u8, b: []const u8) -> i64 {
+    var i: i64
+    while i < a.len && i < b.len {
+        if a[i] != b[i] { return a[i] as i64-b[i] as i64 }
+        i += 1
+    }
+    return a.len-b.len
+}

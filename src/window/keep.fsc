@@ -1,0 +1,270 @@
+// What stays when the program ends: folders, settings, bookmarks and the session. The session
+// file is made here out of core's parts and written by the worker thread.
+import std.env
+import std.mem
+import std.os
+import core.edit as edit
+import core.model as model
+import core.saved as saved
+import data.bookmarks as bookmarks
+import data.room as room
+import data.session as session
+import data.settings as settings
+import data.store as store
+import lopix.app.kit as kit
+import window.browser as browser
+import window.frame as frame
+import window.worker as worker
+
+const SAVE_MS = 3000
+const STEADY_MS = 180000
+const BUCKETS = 1024
+// How long the copy before may need to save its last things.
+const LOCK_MS = 7000
+
+// The engine's own history of a tab, so that Back works after a restart.
+struct Past { next: *Past, tab: u64, bytes: room.Bytes }
+struct Keep {
+    lock: i64, keeper: session.Keeper, start: session.Start, room: room.Room, last: session.Session,
+    past: [BUCKETS]*Past,
+    // Something is not saved, and the timer runs.
+    dirty: bool,
+    // Another copy has the profile, or the files cannot be used: nothing is written.
+    off: bool,
+}
+
+// ---- Folders ----
+
+// "$NAME/lopix-web", or below the home folder.
+fn place_of(variable: *const u8, usual: *const u8, out: []u8) -> bool {
+    var base: store.Path
+    var n = env_get(variable,out)
+    var folder = "lopix-web"[..]
+    if n <= 0 || n >= out.len || out[0] != '/' {
+        n = env_get("HOME",out)
+        folder = usual[..str_len(usual)]
+    }
+    if n <= 0 || n >= out.len || out[0] != '/' || !store.join(&base,out[..n],folder) || base.len >= out.len { return false }
+    mem_copy_bytes(out.ptr,&base.text[0],base.len+1)
+    return true
+}
+fn open(b: *browser.Browser) -> bool {
+    let k = &b.keep
+    k.lock = -1
+    let n = env_get("HOME",b.home[..])
+    if n <= 0 || n >= browser.PATH { b.home[0] = 0 }
+    if !place_of("XDG_DATA_HOME",".local/share/lopix-web",b.data[..]) || !place_of("XDG_CONFIG_HOME",".config/lopix-web",b.config[..]) { return false }
+    let data = browser.folder_of(b)
+    let config = browser.zero_ended(&b.config[0])
+    if !store.folder(data) || !store.folder(config) { return false }
+    k.off = !lock(k,data)
+    let _ = settings.open(&b.settings,config)
+    let _ = bookmarks.open(&b.bookmarks,data)
+    if !k.off {
+        k.start = session.open(&k.keeper,data,&k.room,&k.last)
+        worker.start(&b.worker,data,&k.keeper,b.app)
+    }
+    return restore(b)
+}
+// The engine refuses a second program on one profile, but our own files come first.
+fn lock(k: *Keep, data: []const u8) -> bool {
+    var path: store.Path
+    if !store.join(&path,data,"lock"[..]) { return false }
+    k.lock = @syscall(2,&path.text[0],0xa0042,0x180) // create, read and write, close on exec, no link
+    if k.lock < 0 { return false }
+    for i in 0..LOCK_MS/50 { if @syscall(73,k.lock,6) == 0 { return true }; os_sleep_ms(50) }
+    return false
+}
+fn unlock(b: *browser.Browser) { if b.keep.lock >= 0 { @syscall(3,b.keep.lock) }; b.keep.lock = -1 }
+
+// ---- The session comes back ----
+
+fn restore(b: *browser.Browser) -> bool {
+    let k = &b.keep
+    let s = &k.last
+    if !saved.start(&b.m,s.next as u64) { return false }
+    if !settings.flag(&b.settings,settings.Key.RestoreSession) && !k.start.crashed { only_pinned(s) }
+    for &w in s.windows { var p = part(model.Kind.Window,w.id,0); p.space = w.space as u64; let _ = saved.add_part(&b.m,&p) }
+    for &x in s.spaces {
+        var p = part(model.Kind.Space,x.id,x.window)
+        p.name = x.name; p.icon = x.icon; p.engine = x.engine as u64; p.chosen = x.chosen as u64
+        let _ = saved.add_part(&b.m,&p)
+    }
+    // Both lists are in the order of `place`, which counts through both.
+    var f: i64
+    var t: i64
+    while f < s.folders.len || t < s.tabs.len {
+        if f < s.folders.len && (t == s.tabs.len || s.folders[f].place <= s.tabs[t].place) {
+            let x = &s.folders[f]
+            f += 1
+            var p = part(model.Kind.Folder,x.id,x.space)
+            p.name = x.name; p.open = x.open
+            let _ = saved.add_part(&b.m,&p)
+            continue
+        }
+        let x = &s.tabs[t]
+        t += 1
+        var p = part(model.Kind.Tab,x.id,x.space)
+        if x.folder != 0 { p.into = x.folder as u64 }
+        p.pinned = x.pinned; p.address = x.address; p.title = x.title; p.home_address = x.saved; p.home_title = x.saved_title
+        p.muted = x.muted; p.zoom = x.zoom; p.opener = x.opener as u64; p.used = x.used
+        if saved.add_part(&b.m,&p) { past(b,x.id as u64,x.history) }
+    }
+    if !saved.ready(&b.m,k.start.load_pages || k.off) { return false }
+    // The very first space has no name yet.
+    let first = b.m.spaces.first
+    if first != null && s.spaces.len == 0 { let _ = edit.rename(&b.m,first.id,"Home"[..]); let _ = edit.set_space_icon(&b.m,first.id,frame.HOME_ICON) }
+    return true
+}
+fn part(kind: model.Kind, id: i64, into: i64) -> saved.Part {
+    return saved.Part { kind:kind,id:id as u64,into:into as u64,address:""[..],title:""[..],home_address:""[..],home_title:""[..],name:""[..] }
+}
+fn only_pinned(s: *session.Session) {
+    var n: i64
+    for &t in s.tabs { if t.pinned { s.tabs[n] = *t; n += 1 } }
+    s.tabs = s.tabs[..n]
+}
+fn window_before(b: *browser.Browser, id: u64) -> *session.Window {
+    for &w in b.keep.last.windows { if w.id == id as i64 { return w } }
+    return null
+}
+// Size and sidebar as they were. The kit itself remembers the place of the last window that closed.
+fn place(b: *browser.Browser, f: *browser.Frame) {
+    let w = window_before(b,f.window)
+    if w == null { return }
+    f.beside = w.sidebar == session.Sidebar.Shown
+    f.side_width = w.sidebar_width
+    if b.opened { f.program.width = w.width; f.program.height = w.height; f.program.forget = true }
+}
+
+// ---- The engine's history of a tab ----
+
+fn past(b: *browser.Browser, tab: u64, bytes: []const u8) {
+    if bytes.len == 0 || bytes.len > session.HISTORY { return }
+    var p = find(b,tab)
+    if p == null {
+        p = heap_alloc_zeroed(sizeof(Past)) as *Past
+        if p == null { return }
+        let first = &b.keep.past[tab as i64&(BUCKETS-1)]
+        *p = Past { next:*first,tab:tab }
+        *first = p
+    }
+    p.bytes.len = 0
+    room.add(&p.bytes,bytes)
+    if p.bytes.bad { room.drop(&p.bytes) }
+}
+fn find(b: *browser.Browser, tab: u64) -> *Past {
+    var p = b.keep.past[tab as i64&(BUCKETS-1)]
+    while p != null && p.tab != tab { p = p.next }
+    return p
+}
+fn past_of(b: *browser.Browser, tab: u64) -> []const u8 {
+    let p = find(b,tab)
+    if p == null { return ""[..] }
+    return room.all(&p.bytes)
+}
+fn forget_tab(b: *browser.Browser, tab: u64) {
+    let p = find(b,tab)
+    if p == null { return }
+    let first = &b.keep.past[tab as i64&(BUCKETS-1)]
+    if *first == p { *first = p.next } else { var q = *first; while q.next != p { q = q.next }; q.next = p.next }
+    room.drop(&p.bytes)
+    heap_free(p as *u8)
+}
+
+// ---- Saving ----
+
+fn changed(b: *browser.Browser) { if !b.keep.dirty { b.keep.dirty = true; again(b) } }
+// Also when the window that had the timer is gone.
+fn again(b: *browser.Browser) {
+    let f = browser.any(b)
+    if f == null { return }
+    if b.keep.dirty { let _ = kit.after(f.w,frame.Id.Save as i64,SAVE_MS) }
+    let _ = kit.after(f.w,frame.Id.Steady as i64,STEADY_MS)
+}
+fn save(b: *browser.Browser) {
+    if !b.keep.dirty { return }
+    b.keep.dirty = false
+    var bytes: room.Bytes
+    write(b,&bytes)
+    if !b.keep.off && !bytes.bad { worker.save(&b.worker,&bytes) }
+    room.drop(&bytes)
+}
+fn write(b: *browser.Browser, out: *room.Bytes) {
+    var r: room.Room
+    defer room.empty(&r)
+    let m = &b.m
+    var s = session.Session { time:browser.now(),next:m.next as i64 }
+    let windows = room.many[session.Window](&r,m.windows.count+1)
+    let spaces = room.many[session.Space](&r,m.spaces.count+m.windows.count+1)
+    let folders = room.many[session.Folder](&r,m.folders+1)
+    let tabs = room.many[session.Tab](&r,m.tabs+1)
+    if r.bad { out.bad = true; return }
+    var counts: [4]i64
+    var at: *model.Node
+    var p: saved.Part
+    var place_now: i64
+    var space: i64
+    while saved.next_part(m,&at,&p) {
+        place_now += 1
+        let id = p.id as i64
+        match p.kind {
+            model.Kind.Window => {
+                if counts[0] == windows.len { continue }
+                var w = session.Window { id:id,space:p.space as i64,width:frame.WIDTH,height:frame.HEIGHT,sidebar_width:268 }
+                let old = window_before(b,p.id)
+                if old != null { w = *old; w.space = p.space as i64 }
+                let f = browser.frame_of(b,p.id)
+                if f != null && f.w != null {
+                    w.width = f.w.area.w; w.height = f.w.area.h; w.sidebar_width = f.side_width
+                    w.sidebar = session.Sidebar.Shown
+                    if !f.beside { w.sidebar = session.Sidebar.Hidden }
+                }
+                windows[counts[0]] = w
+                counts[0] += 1
+            }
+            model.Kind.Space => {
+                space = id
+                if counts[1] == spaces.len { continue }
+                spaces[counts[1]] = session.Space { id:id,name:p.name,icon:p.icon,engine:p.engine as i64,window:p.into as i64,chosen:p.chosen as i64 }
+                counts[1] += 1
+            }
+            model.Kind.Folder => {
+                if counts[2] == folders.len { continue }
+                folders[counts[2]] = session.Folder { id:id,space:space,name:p.name,place:place_now,open:p.open }
+                counts[2] += 1
+            }
+            model.Kind.Tab => {
+                if counts[3] == tabs.len { continue }
+                var t = session.Tab { id:id,space:space,place:place_now,pinned:p.pinned,muted:p.muted,zoom:p.zoom,used:p.used,opener:p.opener as i64,
+                    address:p.address,title:p.title,saved:p.home_address,saved_title:p.home_title,history:past_of(b,p.id) }
+                if p.into as i64 != space { t.folder = p.into as i64 }
+                tabs[counts[3]] = t
+                counts[3] += 1
+            }
+            model.Kind.Page => {}
+        }
+    }
+    s.windows = windows[..counts[0]]; s.spaces = spaces[..counts[1]]; s.folders = folders[..counts[2]]; s.tabs = tabs[..counts[3]]
+    session.write(&b.keep.keeper,&s,out)
+}
+// This copy may not write any more.
+fn leave(b: *browser.Browser) { b.keep.off = true }
+// After the worker has ended, so the files belong to this thread again.
+fn close(b: *browser.Browser) {
+    let k = &b.keep
+    if !k.off {
+        var bytes: room.Bytes
+        write(b,&bytes)
+        let good = !bytes.bad && session.save(&k.keeper,&bytes)
+        room.drop(&bytes)
+        if good || k.keeper.now.state == store.State.Newer { session.ended(&k.keeper) }
+        let _ = bookmarks.save(&b.bookmarks)
+        let _ = settings.save(&b.settings)
+    }
+    bookmarks.close(&b.bookmarks)
+    settings.close(&b.settings)
+    for &first in k.past { while *first != null { forget_tab(b,(*first).tab) } }
+    room.empty(&k.room)
+    k.last = session.Session { time:0 }
+}

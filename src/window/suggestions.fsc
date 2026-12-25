@@ -1,0 +1,172 @@
+// The list below the address. Tabs and bookmarks answer at once, the history a moment later
+// from its thread. Late answers for an older text are dropped.
+import std.mem
+import core.edit as edit
+import core.model as model
+import core.text as words
+import data.address as address
+import data.bookmarks as bookmarks
+import data.room as room
+import data.settings as settings
+import data.suggest as suggest
+import lopix.app.drops as drops
+import lopix.app.kit as kit
+import lopix.draw.icons as icons
+import lopix.ui.drop_rows
+import window.browser as browser
+import window.frame as frame
+import window.icons as pictures
+import window.join as join
+import window.worker as worker
+
+const TABS = 2000
+const ROWS = 16
+// `rows` says which answer each row of the list is, -1 for a heading.
+struct Asking { number: i64, search: *suggest.Search, answer: suggest.Answer, rows: [ROWS]i64, count: i64 }
+
+// The text in the field changed. `longer`: a letter was added at the end.
+fn ask(f: *browser.Frame, text: []const u8, longer: bool) {
+    let b = f.of
+    let a = &f.ask
+    stop(f)
+    if text.len == 0 { return }
+    let s = heap_alloc_zeroed(sizeof(suggest.Search)) as *suggest.Search
+    if s == null { return }
+    var r: room.Room
+    defer room.empty(&r)
+    let how = suggest.Ask { number:a.number,text:text,complete:longer,now:browser.now(),home:browser.zero_ended(&b.home[0]),template:settings.text(&b.settings,settings.Key.SearchAddress) }
+    suggest.start(s,&how,tabs(f,&r),&b.bookmarks)
+    a.search = s
+    suggest.finish(s,&a.answer)
+    // The thread gets one of its own, because this one shows the first answer meanwhile.
+    let t = heap_alloc_zeroed(sizeof(suggest.Search)) as *suggest.Search
+    if t == null { return }
+    suggest.start(t,&how,tabs(f,&r),&b.bookmarks)
+    if !worker.look(&b.worker,t,a.number) { suggest.clear(t); heap_free(t as *u8) }
+}
+// Open tabs that this window may show, without the one that is shown.
+fn tabs(f: *browser.Frame, r: *room.Room) -> []const suggest.Tab {
+    let m = &f.of.m
+    let out = room.many[suggest.Tab](r,TABS)
+    var n: i64
+    let w = browser.window_of(f)
+    if w == null { return out[..0] }
+    var s = m.spaces.first
+    if w.private { s = w.own.first }
+    while s != null {
+        var t = model.first_tab(s)
+        while t != null && n < out.len {
+            if t.node.id != w.panes[0].tab && t.face.address.len > 0 && t.face.node.id != 0 {
+                out[n] = suggest.Tab { id:t.node.id as i64,address:words.read(&t.face.address),title:words.read(&t.face.title) }
+                n += 1
+            }
+            t = model.next_tab(t,s)
+        }
+        s = s.next
+    }
+    return out[..n]
+}
+// The message Id.Looked, for whichever window asked.
+fn came(b: *browser.Browser, j: *worker.Job) {
+    let s = j.search
+    for f in b.frames[..b.frame_count] {
+        let a = &f.ask
+        if a.search == null || s.ask.number != a.number { continue }
+        let chosen = f.list.chosen
+        suggest.clear(a.search)
+        heap_free(a.search as *u8)
+        a.search = s
+        j.search = null
+        suggest.finish(s,&a.answer)
+        // Nobody moves the choice away below a person's hand.
+        if chosen <= 1 { choose(f) }
+        kit.refresh(f.w)
+        break
+    }
+    worker.free_job(j)
+}
+// Enter takes the first row when it is sure, and the rest of its address stands there, selected.
+fn choose(f: *browser.Frame) {
+    let a = &f.ask
+    f.list.chosen = 0
+    if a.answer.chosen { f.list.chosen = 1 }
+    let more = a.answer.completion
+    let typed = room.all(&f.typed)
+    if more.len == 0 || a.search == null { return }
+    let whole = room.take(&a.search.room,typed.len+more.len)
+    if whole == null { return }
+    if typed.len > 0 { mem_copy_bytes(whole,typed.ptr,typed.len) }
+    mem_copy_bytes(whole+typed.len,more.ptr,more.len)
+    let _ = kit.complete(&f.address,whole[..typed.len+more.len],typed.len)
+}
+fn stop(f: *browser.Frame) {
+    let a = &f.ask
+    // One counter for all windows, so that every text has a number of its own.
+    f.of.asked += 1
+    a.number = f.of.asked
+    if a.search != null { suggest.clear(a.search); heap_free(a.search as *u8); a.search = null }
+    a.answer = suggest.Answer { completion:""[..] }
+    a.count = 0
+}
+fn row(f: *browser.Frame, at: i64) -> *suggest.Result {
+    let a = &f.ask
+    if at < 1 || at > a.count || a.rows[at-1] < 0 { return null }
+    return &a.answer.rows[a.rows[at-1]]
+}
+fn place(f: *browser.Frame) {
+    let w = f.w
+    let a = &f.ask
+    let typed = room.all(&f.typed)
+    var out: [ROWS]DropRow
+    var n: i64
+    if f.editing {
+        var last = suggest.Kind.Open
+        for i, &x in a.answer.rows[..a.answer.count] {
+            let head = (x.kind == suggest.Kind.Tab || x.kind == suggest.Kind.Page) && x.kind != last && !(i == 0 && a.answer.chosen)
+            if head && n < ROWS-1 {
+                out[n] = DropRow { heading:true,name:"History and bookmarks" }
+                if x.kind == suggest.Kind.Tab { out[n].name = "Open tabs" }
+                a.rows[n] = -1
+                n += 1
+                last = x.kind
+            }
+            if n == ROWS { break }
+            out[n] = one(f,x,typed)
+            if i == 0 && a.answer.chosen { out[n].end = "Enter" }
+            a.rows[n] = i
+            n += 1
+        }
+    }
+    a.count = n
+    let list = drops.DropSpec { name:"Suggestions",rows:out[..n] }
+    kit.drop_list(w,frame.Id.Address as i64,&list,&f.list)
+}
+fn one(f: *browser.Frame, x: *const suggest.Result, typed: []const u8) -> DropRow {
+    let w = f.w
+    let b = f.of
+    if x.kind == suggest.Kind.Search { return DropRow { icon:icons.Icon.Search as i64,name:kit.text(w,typed),note:"Search the web" } }
+    var r: room.Room
+    defer room.empty(&r)
+    let s = address.show(&r,x.address)
+    var d = DropRow { icon:frame.SITE_ICON,picture:pictures.of_address(&b.icons,&b.worker,x.address),name:kit.text(w,x.title),note:kit.text(w,s.text) }
+    if x.title.len == 0 || x.kind == suggest.Kind.Open { d.name = d.note; d.note = kit.text(w,x.title) }
+    if d.picture.dots != null { d.icon = 0 }
+    d.strong = kit.matches(w,d.name,typed)
+    if x.kind == suggest.Kind.Tab { d.end = "Switch" }
+    else if x.bookmark != 0 { d.end = "Bookmark" }
+    else if x.time > 0 { d.end = frame.day(w,x.time,browser.now()) }
+    return d
+}
+// A row was taken with Enter or a click.
+fn pick(f: *browser.Frame, at: i64, mods: u32) {
+    let x = row(f,at)
+    if x == null { return }
+    if x.kind == suggest.Kind.Tab && mods == 0 {
+        browser.begin(f.of)
+        let _ = edit.choose(&f.of.m,f.window,x.tab as u64)
+        frame.leave_address(f)
+        browser.settle(f.of)
+        return
+    }
+    frame.go(f,x.address,mods)
+}

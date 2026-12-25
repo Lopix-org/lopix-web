@@ -1,0 +1,109 @@
+// The address bar: order, choice and completion.
+import data.bookmarks as bookmarks
+import data.history as history
+import data.room as room
+import data.store as store
+import data.suggest as suggest
+import check as check
+
+const NOW = 1766664000000
+const DAY = 86400000
+var g_newest: i64 = 0
+
+struct Bar { search: suggest.Search, history: history.History, bookmarks: bookmarks.Bookmarks, answer: suggest.Answer, complete: bool }
+fn visit(b: *Bar, a: []const u8, title: []const u8, days: i64, times: i64, how: history.How) {
+    for i in 0..times {
+        let v = history.Visit { address:a,title:title,time:NOW-days*DAY+i,how:how }
+        check.ok(history.add(&b.history,&v),a.ptr)
+    }
+}
+fn type_in(b: *Bar, text: []const u8) {
+    g_newest += 1
+    let ask = suggest.Ask { number:g_newest,text:text,complete:b.complete,now:NOW,home:"/home/me"[..],template:"https://s.example/?q=%s"[..] }
+    let tabs = [suggest.Tab { id:41,address:"https://huts.example/"[..],title:"Lookout hut"[..] },suggest.Tab { id:42,address:"https://Other.example/HUT"[..],title:"Other"[..] }]
+    suggest.start(&b.search,&ask,tabs[..],&b.bookmarks)
+    check.ok(suggest.look(&b.search,&b.history,&g_newest),"nobody typed on")
+    suggest.finish(&b.search,&b.answer)
+}
+// The first row and what is added to the text.
+fn first(b: *Bar, text: *const u8, kind: suggest.Kind, a: *const u8, completion: *const u8) {
+    var n: i64
+    while text[n] != 0 { n += 1 }
+    type_in(b,text[..n])
+    check.ok(b.answer.chosen && b.answer.rows[0].kind == kind,text)
+    check.same(b.answer.rows[0].address,a,text)
+    check.same(b.answer.completion,completion,text)
+}
+fn place(b: *const Bar, a: []const u8, kind: suggest.Kind) -> i64 {
+    for i in 0..b.answer.count { if b.answer.rows[i].kind == kind && room.same(b.answer.rows[i].address,a) { return i } }
+    return -1
+}
+fn test(b: *Bar) {
+    visit(b,"https://huts.example/"[..],"Hut bookings"[..],3,5,history.How.Typed)
+    visit(b,"https://www.hub.example/"[..],"Hub"[..],1,1,history.How.Link)
+    visit(b,"https://northridge.example/huts/forest"[..],"Forest hut"[..],1,2,history.How.Link)
+    visit(b,"https://outpost.example/hut-shoes"[..],"Hut shoes"[..],200,2,history.How.Link)
+    visit(b,"https://deep.example/a/Long?x=1"[..],"Deep"[..],1,9,history.How.Typed)
+    visit(b,"http://plain.example/"[..],"Plain"[..],1,1,history.How.Link)
+    visit(b,"https://shuttle.example/"[..],"Shuttle"[..],1,1,history.How.Link)
+    let mark = bookmarks.add(&b.bookmarks,bookmarks.BAR,0,"My hut"[..],"https://outpost.example/hut-shoes"[..],0)
+    let never = bookmarks.add(&b.bookmarks,bookmarks.BAR,0,"Zoo"[..],"https://zoo.example/"[..],0)
+
+    b.complete = true
+    first(b,"hut",suggest.Kind.Open,"https://huts.example/","s.example")
+    check.same(b.answer.rows[0].title,"Hut bookings","with its title")
+    check.ok(b.answer.rows[1].kind == suggest.Kind.Search && b.answer.rows[2].kind == suggest.Kind.Tab && b.answer.rows[2].tab == 41,"then the search, then tabs")
+    check.ok(place(b,"https://Other.example/HUT"[..],suggest.Kind.Tab) == 3,"capital letters in a tab")
+    let forest = place(b,"https://northridge.example/huts/forest"[..],suggest.Kind.Page)
+    let shoes = place(b,"https://outpost.example/hut-shoes"[..],suggest.Kind.Page)
+    let shuttle = place(b,"https://shuttle.example/"[..],suggest.Kind.Page)
+    check.ok(forest > 3 && shoes > forest && shuttle > forest,"recent and fitting before old and inside of words")
+    if shoes > 0 { check.ok(b.answer.rows[shoes].bookmark == mark,"a page that is a bookmark"); check.same(b.answer.rows[shoes].title,"My hut","the name of the bookmark") }
+    check.ok(place(b,"https://huts.example/"[..],suggest.Kind.Page) < 0,"not twice")
+
+    first(b,"Hu",suggest.Kind.Open,"https://huts.example/","ts.example")
+    first(b,"www.hub",suggest.Kind.Open,"https://www.hub.example/",".example")
+    first(b,"https://hub",suggest.Kind.Open,"https://www.hub.example/",".example")
+    first(b,"huts.example",suggest.Kind.Open,"https://huts.example/","")
+    // The visited address wins over the guess "https".
+    first(b,"plain.example",suggest.Kind.Open,"http://plain.example/","")
+    first(b,"https://plain.example",suggest.Kind.Open,"https://plain.example/","")
+    // The first page of this site was never visited, so its name is not completed.
+    first(b,"dee",suggest.Kind.Search,"https://s.example/?q=dee","")
+    check.ok(place(b,"https://deep.example/a/Long?x=1"[..],suggest.Kind.Page) > 0,"but the page is offered")
+    first(b,"deep.example/",suggest.Kind.Open,"https://deep.example/a/Long?x=1","a/Long?x=1")
+    // A bookmark is not a visit.
+    first(b,"zoo",suggest.Kind.Search,"https://s.example/?q=zoo","")
+    let zoo = place(b,"https://zoo.example/"[..],suggest.Kind.Page)
+    check.ok(zoo == 1 && b.answer.rows[1].bookmark == never,"but the bookmark is offered")
+    first(b,"hut ",suggest.Kind.Search,"https://s.example/?q=hut","")
+    first(b,"?hut",suggest.Kind.Search,"https://s.example/?q=hut","")
+    first(b,"new.example",suggest.Kind.Open,"https://new.example/","")
+    check.same(b.answer.rows[1].address,"https://s.example/?q=new.example","an address can be searched")
+    b.complete = false
+    first(b,"hut",suggest.Kind.Search,"https://s.example/?q=hut","")
+
+    // Before the history answers there is a first answer already.
+    let ask = suggest.Ask { number:g_newest,text:"zoo"[..],now:NOW,template:"https://s.example/?q=%s"[..] }
+    var none: []suggest.Tab
+    suggest.start(&b.search,&ask,none,&b.bookmarks)
+    suggest.finish(&b.search,&b.answer)
+    check.ok(b.answer.count == 2 && b.answer.number == g_newest,"a first answer")
+    g_newest += 1
+    check.ok(!suggest.look(&b.search,&b.history,&g_newest),"old text is dropped")
+    type_in(b,""[..])
+    check.ok(!b.answer.chosen,"nothing typed, nothing chosen")
+    type_in(b,"\xff\xfe"[..])
+    check.ok(!b.answer.chosen && b.answer.count < suggest.ROWS,"damaged text")
+}
+fn main() -> i64 {
+    check.ok(store.folder(check.HOME[..]),"folder")
+    var b: Bar
+    check.ok(history.open(&b.history,check.HOME[..]) == history.Opened.New,"history")
+    check.ok(bookmarks.open(&b.bookmarks,check.HOME[..]) == store.State.Missing,"bookmarks")
+    test(&b)
+    suggest.clear(&b.search)
+    bookmarks.close(&b.bookmarks)
+    history.close(&b.history)
+    return check.end()
+}

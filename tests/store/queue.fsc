@@ -1,0 +1,395 @@
+// The queue against a store, an engine and a user played by this test.
+import std.mem
+import data.check as check
+import data.room as room
+import store.ledger as ledger
+import store.line as line
+import store.manifest as manifest
+import store.parcel as parcel
+import store.queue as queue
+import store.shop as shop
+
+const MINUTE = 60000
+var q: queue.Queue
+var l: ledger.Ledger
+var now: i64
+var card: shop.Card
+var info: manifest.Info
+var a: queue.Action
+
+// ---- What the queue wants next ----
+fn wants(what: queue.Do, name: *const u8) -> bool {
+    if !queue.next(&q,&a) { check.ok(false,name); return false }
+    let good = a.what == what
+    check.ok(good,name)
+    return good
+}
+fn nothing(name: *const u8) { let more = queue.next(&q,&a); check.ok(!more,name) }
+fn answers(yes: bool, name: *const u8) { if wants(queue.Do.Answer,name) { check.ok(a.yes == yes && a.request == 9,name) } }
+fn tells(why: queue.Why, name: *const u8) { if wants(queue.Do.Tell,name) { check.ok(a.why == why,name) } }
+fn begin() { l.count = 0; q = queue.Queue { count:0 }; now = 1000000000000; queue.begin(&q,&l,now) }
+fn row(id: *const u8, version: *const u8) -> *ledger.Row {
+    let r = ledger.put(&l,id[..str_len(id)])
+    if r != null { line.set(&r.version,version[..str_len(version)]); line.set(&r.name,"Tool"[..]); r.from_store = true }
+    return r
+}
+fn a_card(id: *const u8, version: *const u8) -> *shop.Card {
+    card = shop.Card { size:10,fits:true }
+    line.set(&card.id,id[..str_len(id)]); line.set(&card.name,"Tool"[..]); line.set(&card.version,version[..str_len(version)])
+    line.set(&card.file,"https://addons.mozilla.org/x.xpi"[..])
+    return &card
+}
+fn a_file(id: *const u8, version: *const u8) -> *manifest.Info {
+    info = manifest.Info { name_count:1 }
+    line.set(&info.id,id[..str_len(id)]); line.set(&info.version,version[..str_len(version)]); line.set(&info.names[0],"Werkzeug"[..])
+    return &info
+}
+fn ask(title: *const u8, version: *const u8, signed: bool, update: bool, added: i64) -> queue.Question {
+    return queue.Question { request:9,title:title[..str_len(title)],version_line:version[..str_len(version)],signed:signed,update:update,added:added }
+}
+const ADD = "Add “Tool”?"
+const UPDATE = "Update “Tool”?"
+
+// An install up to the engine's question.
+fn offered(id: *const u8, version: *const u8) -> i64 {
+    let n = queue.install(&q,id[..str_len(id)],now)
+    wants(queue.Do.Details,"details first")
+    queue.on_details(&q,n,a_card(id,version),shop.Tested.No,now)
+    to_engine(n,id,version)
+    return n
+}
+fn to_engine(n: i64, id: *const u8, version: *const u8) {
+    if wants(queue.Do.Fetch,"then the file") { check.ok(a.item == n,"the file of this one") }
+    queue.on_file(&q,n,"/c/1.xpi"[..],now)
+    if wants(queue.Do.Read,"then the manifest") { check.same(line.show(&a.path),"/c/1.xpi","the path to read") }
+    queue.on_manifest(&q,n,true,a_file(id,version),now)
+    if wants(queue.Do.Offer,"then the engine") { check.same(line.show(&a.path),"/c/1.xpi","the path for the engine") }
+    nothing("and wait for its question")
+}
+// An update that a check found, up to the engine's question.
+fn update(version: *const u8) -> i64 {
+    now += queue.HOUR
+    queue.tick(&q,now)
+    wants(queue.Do.Check,"a check")
+    a_card("a@b",version)
+    queue.on_checked(&q,(&card)[0..1],0,now)
+    wants(queue.Do.Save,"the time of the check is kept")
+    if q.count == 0 { return 0 }
+    let n = q.items[0].number
+    to_engine(n,"a@b",version)
+    return n
+}
+
+fn installs() {
+    begin()
+    let n = offered("a@b","1.0")
+    // A second one waits meanwhile.
+    let second = queue.install(&q,"c@d"[..],now)
+    check.ok(queue.install(&q,"c@d"[..],now) == second,"the same twice is one")
+    nothing("one at a time")
+    var w = ask(ADD,"Version 1.0",true,false,3)
+    queue.on_question(&q,&w,now)
+    wants(queue.Do.Delete,"the engine has its copy")
+    if wants(queue.Do.Ask,"the user decides") { check.ok(a.item == n && a.request == 9,"this question") }
+    queue.tick(&q,now+queue.HOUR*5)
+    nothing("the user has time")
+    queue.on_answer(&q,n,true,now)
+    answers(true,"yes")
+    queue.tick(&q,now+queue.SETTLE_MS-1)
+    nothing("a failure could still come")
+    queue.tick(&q,now+queue.SETTLE_MS)
+    wants(queue.Do.Save,"into the ledger")
+    tells(queue.Why.Installed,"told")
+    if wants(queue.Do.Details,"the next one starts") { check.ok(a.item == second,"the second one") }
+    let r = ledger.find(&l,"a@b"[..])
+    check.ok(r != null && r.from_store && r.installed > 0 && r.updated == 0,"its row")
+    if r != null { check.same(line.show(&r.version),"1.0","version of the row") }
+    // Not there.
+    queue.on_no_details(&q,second,false,now)
+    tells(queue.Why.NotFound,"not in the store")
+    nothing("done")
+
+    // The user says no.
+    let m = offered("e@f","2")
+    w = ask("Add “Werkzeug”?","Version 2",true,false,0)
+    queue.on_question(&q,&w,now)
+    wants(queue.Do.Delete,"deleted"); wants(queue.Do.Ask,"asked, also without permissions, by its own name")
+    queue.on_answer(&q,m,false,now)
+    answers(false,"no")
+    nothing("no needs no words")
+    check.ok(q.count == 0 && ledger.find(&l,"e@f"[..]) == null,"no row")
+}
+fn stops(name: *const u8, c: *const shop.Card, tested: shop.Tested, why: queue.Why) {
+    begin()
+    let n = queue.install(&q,"a@b"[..],now)
+    wants(queue.Do.Details,name)
+    queue.on_details(&q,n,c,tested,now)
+    tells(why,name)
+    nothing(name)
+}
+// Each step that can fail before the engine.
+fn failures() {
+    stops("our test says no",a_card("a@b","1"),shop.Tested.Fails,queue.Why.WontWork)
+    let theme = a_card("a@b","1")
+    theme.fits = false
+    stops("not for us",theme,shop.Tested.No,queue.Why.NotForUs)
+    stops("another ID than asked for",a_card("x@y","1"),shop.Tested.No,queue.Why.Unavailable)
+    let whys = [parcel.Reason.Wrong,parcel.Reason.Network,parcel.Reason.Disk]
+    let ends = [queue.Why.Damaged,queue.Why.Unavailable,queue.Why.Disk]
+    for i, why in whys {
+        begin()
+        let n = queue.install(&q,"a@b"[..],now)
+        wants(queue.Do.Details,"details"); queue.on_details(&q,n,a_card("a@b","1"),shop.Tested.No,now)
+        wants(queue.Do.Fetch,"file"); queue.on_no_file(&q,n,why,0,now)
+        tells(ends[i],"no file"); nothing("no file, nothing else")
+    }
+    for i in 0..4 {
+        begin()
+        let n = queue.install(&q,"a@b"[..],now)
+        wants(queue.Do.Details,"details"); queue.on_details(&q,n,a_card("a@b","1"),shop.Tested.No,now)
+        wants(queue.Do.Fetch,"file"); queue.on_file(&q,n,"/c/1.xpi"[..],now)
+        wants(queue.Do.Read,"manifest")
+        var why = queue.Why.Unfit
+        if i == 0 { queue.on_manifest(&q,n,false,a_file("a@b","1"),now); why = queue.Why.Damaged }
+        if i == 1 { let m = a_file("a@b","1"); m.refused = true; queue.on_manifest(&q,n,true,m,now); why = queue.Why.WontWork }
+        if i == 2 { queue.on_manifest(&q,n,true,a_file("a@b","2"),now) }
+        if i == 3 { queue.on_manifest(&q,n,true,a_file("x@b","1"),now) }
+        tells(why,"the file is not what the store said"); wants(queue.Do.Delete,"it goes"); nothing("never offered")
+    }
+}
+// A question that is not ours is never answered with yes, whoever would be asked.
+fn wrong_questions() {
+    let titles = [ADD,"Add “Other”?","Add “Tool”? ","Add “”?",UPDATE,"Allow “Tool”?",ADD,ADD,ADD,ADD]
+    let versions = ["Version 1.00","Version 1.0","Version 1.0","Version 1.0","Version 1.0","Version 1.0","Version 0.9 to 1.0","1.0","","Version 1.0"]
+    for i in 0..10 {
+        begin()
+        offered("a@b","1.0")
+        // Everything is right in the last one, but the signature.
+        var w = ask(titles[i],versions[i],i != 9,false,1)
+        queue.on_question(&q,&w,now)
+        wants(queue.Do.Delete,titles[i]); answers(false,versions[i]); tells(queue.Why.Unfit,titles[i]); nothing(titles[i])
+        check.ok(l.count == 0,"no row")
+    }
+    // Long names are cut by the engine.
+    begin()
+    let n = offered("a@b","1.0")
+    for i in 0..100 { line.add(&q.items[0].name,"x"[..]) }
+    var t: room.Bytes
+    defer room.drop(&t)
+    room.add(&t,"Add “Tool"[..]); for i in 0..70 { room.add_byte(&t,'x') }; room.add(&t,"…”?"[..])
+    var w = queue.Question { request:9,title:room.all(&t),version_line:"Version 1.0"[..],signed:true }
+    queue.on_question(&q,&w,now)
+    wants(queue.Do.Delete,"long name"); wants(queue.Do.Ask,"a name that was cut")
+    queue.cancel(&q,n,now)
+    answers(false,"cancelled while asking"); wants(queue.Do.Close,"the question goes"); nothing("cancelled")
+    // Nobody asked for this.
+    w = ask(ADD,"Version 1.0",true,false,0)
+    queue.on_question(&q,&w,now)
+    wants(queue.Do.AskOther,"not ours: only the user can know"); nothing("not ours")
+    offered("a@b","1.0")
+    w = ask("Allow “Tool”?","Version 1.0",true,true,0)
+    w.again = true
+    queue.on_question(&q,&w,now)
+    wants(queue.Do.AskOther,"an old one is allowed again in the engine's page"); nothing("ours still waits")
+    check.ok(q.items[0].stage == queue.Stage.Offered,"ours still waits")
+}
+// Extension compatibility results..
+fn updates() {
+    // Signed, nothing new.
+    begin(); row("a@b","1.0")
+    update("1.1")
+    var w = ask(UPDATE,"Version 1.0 to 1.1",true,true,0)
+    queue.on_question(&q,&w,now)
+    wants(queue.Do.Delete,"copied"); answers(true,"quietly"); nothing("quietly")
+    queue.tick(&q,now+queue.SETTLE_MS)
+    wants(queue.Do.Save,"kept"); tells(queue.Why.Updated,"listed"); nothing("listed")
+    let r = &l.rows[0]
+    check.ok(room.same(line.show(&r.version),"1.1"[..]) && r.updated > 0,"the row has the new version")
+
+    // New permissions: the old one stays, and the same version is not fetched again.
+    begin(); row("a@b","1.0")
+    update("1.1")
+    w = ask(UPDATE,"Version 1.0 to 1.1",true,true,1)
+    queue.on_question(&q,&w,now)
+    wants(queue.Do.Delete,"copied"); answers(false,"not without the user"); wants(queue.Do.Save,"marked"); tells(queue.Why.WantsMore,"marked"); nothing("marked")
+    check.ok(room.same(line.show(&r.wants),"1.1"[..]) && room.same(line.show(&r.version),"1.0"[..]),"marked")
+    check.ok(update("1.1") == 0,"not again"); nothing("not again")
+    // The user looks at it.
+    let n = queue.install(&q,"a@b"[..],now)
+    wants(queue.Do.Details,"what is newest now")
+    queue.on_details(&q,n,a_card("a@b","1.1"),shop.Tested.No,now)
+    to_engine(n,"a@b","1.1")
+    queue.on_question(&q,&w,now)
+    wants(queue.Do.Delete,"copied"); wants(queue.Do.Ask,"now the user is asked")
+    queue.on_answer(&q,n,true,now)
+    answers(true,"yes")
+    queue.tick(&q,now+queue.SETTLE_MS)
+    wants(queue.Do.Save,"kept"); tells(queue.Why.Updated,"updated"); nothing("updated")
+    check.ok(r.wants.len == 0 && room.same(line.show(&r.version),"1.1"[..]),"the mark is gone")
+
+    // Not an update: the user had removed it.
+    begin(); row("a@b","1.0")
+    update("1.1")
+    w = ask(ADD,"Version 1.1",true,false,0)
+    queue.on_question(&q,&w,now)
+    wants(queue.Do.Delete,"copied"); answers(false,"it was removed"); wants(queue.Do.Save,"row goes"); nothing("without a word")
+    check.ok(l.count == 0,"row goes")
+
+    // Name or signature.
+    for i in 0..3 {
+        begin(); row("a@b","1.0")
+        update("1.1")
+        w = ask(UPDATE,"Version 1.0 to 1.1",i != 0,true,0)
+        if i == 1 { w.title = "Update “Other”?"[..] }
+        if i == 2 { w.version_line = "Version 1.0 to 1.2"[..] }
+        queue.on_question(&q,&w,now)
+        wants(queue.Do.Delete,"copied"); answers(false,"does not fit"); wants(queue.Do.Save,"noted"); tells(queue.Why.Unfit,"does not fit"); nothing("does not fit")
+        check.ok(update("1.1") == 0,"this version is not tried again"); nothing("not again")
+        check.ok(update("1.2") > 0,"a newer one is")
+    }
+
+    // Gone, and there again. An unreadable entry could have been it.
+    begin(); row("a@b","1.0")
+    now += queue.HOUR; queue.tick(&q,now); wants(queue.Do.Check,"check")
+    queue.on_checked(&q,(&card)[0..0],1,now)
+    wants(queue.Do.Save,"checked"); check.ok(!r.gone,"not sure")
+    now += queue.HOUR; queue.tick(&q,now); wants(queue.Do.Check,"check")
+    queue.on_checked(&q,(&card)[0..0],0,now)
+    wants(queue.Do.Save,"checked"); nothing("gone"); check.ok(r.gone && l.count == 1,"gone from the store, and kept")
+    check.ok(update("1.0") == 0 && !r.gone,"there again"); nothing("nothing newer")
+    check.ok(update("0.9") == 0,"never an older one"); nothing("nothing newer")
+}
+fn checks() {
+    begin()
+    now += queue.HOUR*50
+    queue.tick(&q,now)
+    queue.check_now(&q,now)
+    nothing("without extensions nothing is sent")
+    let file = row("f@f","1"); let off = row("o@o","1")
+    if file == null || off == null { return }
+    file.from_store = false; off.manual = true
+    queue.tick(&q,now)
+    nothing("nor for files, nor when updates are off")
+    let r = row("a@b","1")
+    queue.tick(&q,now)
+    wants(queue.Do.Check,"then it is sent")
+    check.ok(!file.asked && !off.asked && l.rows[2].asked,"only with this one")
+    queue.tick(&q,now+queue.CHECK_MS-1); nothing("one request at a time")
+    // No answer, five times and more: 2, 4, 8, 16, 24, 24 hours.
+    for hours in [2,4,8,16,24,24] {
+        queue.on_no_check(&q,0,now)
+        queue.tick(&q,now+hours*queue.HOUR-1); nothing("wait longer")
+        now += hours*queue.HOUR
+        check.ok(queue.wait(&q) <= 1,"time to wait")
+        queue.tick(&q,now); wants(queue.Do.Check,"and try again")
+    }
+    queue.on_checked(&q,(&card)[0..0],1,now); wants(queue.Do.Save,"an answer")
+    queue.tick(&q,now+queue.HOUR-1); nothing("every hour again")
+    now += queue.HOUR; queue.tick(&q,now); wants(queue.Do.Check,"every hour again")
+    queue.on_no_check(&q,5*3600,now)
+    now += 5*queue.HOUR; queue.tick(&q,now-1); nothing("Mozilla said five hours"); queue.tick(&q,now); wants(queue.Do.Check,"after five hours")
+    now += queue.CHECK_MS; queue.tick(&q,now); nothing("no answer at all"); check.ok(!q.checking && q.failures == 2,"counts as a failure")
+    // A clock that is set back a year.
+    now -= queue.DAY*365; queue.tick(&q,now); check.ok(queue.wait(&q) <= queue.HOUR && q.check_at-now == 4*queue.HOUR,"the clock was set back")
+    // The next start: not before an hour has passed since the last check.
+    if r != null { r.checked = now-queue.HOUR/2 }
+    queue.begin(&q,&l,now); check.ok(q.check_at == now+queue.HOUR/2,"after a quick restart")
+    if r != null { r.checked = now-queue.DAY }
+    queue.begin(&q,&l,now); check.ok(q.check_at == now+queue.FIRST_CHECK_MS,"shortly after the start")
+
+    // An update that cannot be fetched also waits longer each time.
+    begin(); row("a@b","1")
+    for hours in [2,4,8] {
+        now = q.check_at; queue.tick(&q,now); wants(queue.Do.Check,"check")
+        a_card("a@b","2"); queue.on_checked(&q,(&card)[0..1],0,now)
+        wants(queue.Do.Save,"checked"); wants(queue.Do.Fetch,"file")
+        queue.on_no_file(&q,q.items[0].number,parcel.Reason.Busy,0,now)
+        nothing("quietly"); check.ok(q.check_at == now+hours*queue.HOUR,"longer each time")
+    }
+    // More than one request takes: 120 rows are three.
+    begin()
+    for i in 0..120 { var id = [97u8+(i/26) as u8,97u8+(i%26) as u8,'@','b',0]; row(&id[0],"1") }
+    now = q.check_at; queue.tick(&q,now)
+    var asked: i64
+    for k in 0..3 {
+        wants(queue.Do.Check,"a part")
+        for i in 0..l.count { if l.rows[i].asked { asked += 1 } }
+        queue.on_checked(&q,(&card)[0..0],1,now)
+        wants(queue.Do.Save,"a part")
+    }
+    nothing("all parts"); check.ok(asked == 120 && !q.checking,"every row once")
+}
+fn times() {
+    begin()
+    var n = queue.install(&q,"a@b"[..],now)
+    wants(queue.Do.Details,"details")
+    check.ok(queue.wait(&q) == queue.DETAILS_MS,"when to come back")
+    queue.tick(&q,now+queue.DETAILS_MS-1); nothing("not yet")
+    now += queue.DETAILS_MS; queue.tick(&q,now); wants(queue.Do.Stop,"too slow"); tells(queue.Why.Unavailable,"too slow"); nothing("too slow")
+    queue.on_details(&q,n,a_card("a@b","1"),shop.Tested.No,now); nothing("an answer that comes too late")
+
+    n = queue.install(&q,"a@b"[..],now)
+    wants(queue.Do.Details,"details"); queue.on_details(&q,n,a_card("a@b","1"),shop.Tested.No,now); wants(queue.Do.Fetch,"file")
+    for i in 0..10 { now += queue.FETCH_MS-1; queue.on_progress(&q,n,i,now); queue.tick(&q,now) }
+    nothing("slow, but it goes on")
+    now += queue.FETCH_MS; queue.tick(&q,now); wants(queue.Do.Stop,"stuck"); tells(queue.Why.Unavailable,"stuck"); nothing("stuck")
+    queue.on_file(&q,n,"/c/late.xpi"[..],now)
+    if wants(queue.Do.Delete,"a late file") { check.same(line.show(&a.path),"/c/late.xpi","this one") }
+
+    // The engine does not answer. Its late question is not taken for the next one.
+    offered("a@b","1.0")
+    now += queue.ENGINE_MS; queue.tick(&q,now); tells(queue.Why.NoAnswer,"no answer"); wants(queue.Do.Delete,"file goes"); nothing("no answer")
+    offered("c@d","3.0")
+    var w = ask(ADD,"Version 1.0",true,false,0)
+    queue.on_question(&q,&w,now); answers(false,"too late"); nothing("too late")
+    w = ask(ADD,"Version 3.0",true,false,0)
+    queue.on_question(&q,&w,now); wants(queue.Do.Delete,"copied"); wants(queue.Do.Ask,"the right one")
+    queue.engine_gone(&q,now); wants(queue.Do.Close,"nobody to answer"); tells(queue.Why.EngineGone,"the engine ended"); nothing("ended")
+
+    // Notices.
+    offered("a@b","1.0")
+    check.ok(!queue.on_notice(&q,"Extension updated"[..],now),"news of another kind"); nothing("news")
+    check.ok(queue.on_notice(&q,"Couldn’t install extension"[..],now),"refused"); tells(queue.Why.Refused,"refused"); wants(queue.Do.Delete,"file goes"); nothing("refused")
+    check.ok(!queue.on_notice(&q,"Couldn’t install extension"[..],now),"not about us")
+    n = offered("a@b","1.0")
+    w = ask(ADD,"Version 1.0",true,false,0)
+    queue.on_question(&q,&w,now); wants(queue.Do.Delete,"copied"); wants(queue.Do.Ask,"asked"); queue.on_answer(&q,n,true,now); answers(true,"yes")
+    check.ok(queue.on_notice(&q,"Couldn’t install extension"[..],now),"refused after yes"); tells(queue.Why.Refused,"refused after yes"); nothing("no row")
+    check.ok(l.count == 0,"no row")
+}
+fn files() {
+    begin()
+    row("a@b","1.0")
+    let n = queue.install_file(&q,"/home/x/tool.xpi"[..],now)
+    if wants(queue.Do.Read,"no store needed") { check.same(line.show(&a.path),"/home/x/tool.xpi","the user's file"); check.same(line.show(&a.name),"tool.xpi","its name so far") }
+    let m = a_file("u@v","5")
+    m.sum[0] = 7
+    queue.on_manifest(&q,n,true,m,now)
+    wants(queue.Do.Offer,"offered")
+    var w = ask("Add “Werkzeug”?","Version 5",false,false,0)
+    queue.on_question(&q,&w,now)
+    wants(queue.Do.Ask,"unsigned: the user sees that, if the engine allows it at all")
+    queue.on_answer(&q,n,true,now); answers(true,"yes")
+    queue.tick(&q,now+queue.SETTLE_MS)
+    wants(queue.Do.Save,"kept"); tells(queue.Why.Installed,"told"); nothing("the user's file is never deleted")
+    let r = ledger.find(&l,"u@v"[..])
+    check.ok(r != null && !r.from_store && r.sum[0] == 7,"a row that is never updated from the store")
+    // What the user wants goes before quiet updates.
+    row("c@d","1"); row("e@f","1")
+    now += queue.HOUR; queue.tick(&q,now); wants(queue.Do.Check,"check")
+    var three: [3]shop.Card
+    three[0] = *a_card("a@b","2"); three[1] = *a_card("c@d","2"); three[2] = *a_card("e@f","2")
+    queue.on_checked(&q,three[..],0,now)
+    let mine = queue.install(&q,"x@y"[..],now)
+    check.ok(q.count == 4 && q.items[1].number == mine && q.items[0].kind == queue.Kind.Update,"behind the one that runs, before the others")
+}
+fn main() -> i64 {
+    installs()
+    failures()
+    wrong_questions()
+    updates()
+    checks()
+    times()
+    files()
+    return check.end()
+}

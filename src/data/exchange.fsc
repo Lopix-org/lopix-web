@@ -1,0 +1,203 @@
+// The HTML file that all browsers use to exchange bookmarks. A file from elsewhere is
+// read as text in one pass, whatever it holds.
+import data.address as address
+import data.bookmarks as bookmarks
+import data.letters as letters
+import data.room as room
+
+struct Imported { folder: i64, links: i64, folders: i64, skipped: i64 }
+enum Open { None, Link, Folder }
+
+// Everything goes into one new folder at the end, which one Undo removes.
+fn read(b: *bookmarks.Bookmarks, text: []const u8, title: []const u8, now: i64) -> Imported {
+    var out: Imported
+    out.folder = bookmarks.add(b,bookmarks.ROOT,0,title,""[..],now)
+    let top = bookmarks.get(b,out.folder)
+    if out.folder == 0 || top == null { return out }
+    var into = top
+    // A folder gets its place when its list begins.
+    var pending: *bookmarks.Node
+    // How many lists without a folder of ours are open in the folder at each depth, so
+    // that their end does not close that folder.
+    var extra: [bookmarks.DEPTH+1]i64
+    var opened = Open.None
+    var name: room.Bytes
+    var link: room.Bytes
+    defer room.drop(&name)
+    defer room.drop(&link)
+    var added = now
+    var i: i64
+    while i < text.len {
+        if text[i] != '<' {
+            let from = i
+            while i < text.len && text[i] != '<' { i += 1 }
+            if opened != Open.None && name.len < 4096 { add_plain(&name,text[from..i]) }
+            continue
+        }
+        if room.starts(text[i..],"<!--"[..]) {
+            i += 4
+            while i < text.len && !room.starts(text[i..],"-->"[..]) { i += 1 }
+            continue
+        }
+        i += 1
+        let from = i
+        if i < text.len && text[i] == '/' { i += 1 }
+        while i < text.len && (address.letter(text[i]) || address.digit(text[i])) { i += 1 }
+        let tag = text[from..i]
+        let starts_link = address.like(tag,"a"[..])
+        let starts_folder = address.like(tag,"h3"[..])
+        let list = address.like(tag,"dl"[..])
+        let ends = address.like(tag,"/dl"[..])
+        // Whatever comes next ends the name, also when its own end is missing.
+        if opened != Open.None && (starts_link || starts_folder || list || ends || address.like(tag,"/a"[..]) || address.like(tag,"/h3"[..]) || address.like(tag,"dt"[..])) {
+            let n = put(b,into,room.all(&name),room.all(&link),opened,added,&out)
+            if opened == Open.Folder { pending = n }
+            opened = Open.None
+        }
+        if starts_link || starts_folder {
+            name.len = 0
+            link.len = 0
+            added = now
+            opened = Open.Folder
+            if starts_link { opened = Open.Link }
+        }
+        i = attributes(text,i,&link,&added,starts_link || starts_folder)
+        if list {
+            if pending != null { into = pending; extra[bookmarks.depth(into)] = 0 }
+            else { extra[bookmarks.depth(into)] += 1 }
+            pending = null
+        }
+        if ends {
+            let deep = bookmarks.depth(into)
+            if extra[deep] > 0 { extra[deep] -= 1 } else if into != top { into = into.parent }
+            pending = null
+        }
+    }
+    if opened == Open.Link { put(b,into,room.all(&name),room.all(&link),opened,added,&out) }
+    return out
+}
+fn put(b: *bookmarks.Bookmarks, into: *bookmarks.Node, name: []const u8, link: []const u8, kind: Open, added: i64, out: *Imported) -> *bookmarks.Node {
+    if kind == Open.Link && !welcome(link) { out.skipped += 1; return null }
+    var to = link
+    if kind == Open.Folder { to = ""[..] }
+    // Without `add`: the import is one step of Undo.
+    if !bookmarks.fits(b,into,null,0) || !bookmarks.reserve(b,1) { out.skipped += 1; return null }
+    var plain: room.Bytes
+    defer room.drop(&plain)
+    decode(&plain,name)
+    var shown = room.all(&plain)
+    if shown.len == 0 { shown = to }
+    let n = bookmarks.new_node(shown,to,kind == Open.Folder,b.next,added)
+    if n == null { out.skipped += 1; return null }
+    b.next += 1
+    bookmarks.link(n,into,null)
+    bookmarks.list_tree(b,n,true)
+    if kind == Open.Folder { out.folders += 1 } else { out.links += 1 }
+    return n
+}
+// Not "javascript:" or "data:", which would run a stranger's code in the page of the moment.
+fn welcome(a: []const u8) -> bool {
+    let p = address.split(a)
+    return bookmarks.fair_link(a) && ((p.web && p.site) || address.one_of(p.scheme,"ftp mailto about "[..]))
+}
+fn add_plain(b: *room.Bytes, text: []const u8) {
+    if text.len > 4096 { room.add(b,text[..4096]) } else { room.add(b,text) }
+}
+// Reads up to the end of the tag and returns the place behind it.
+fn attributes(text: []const u8, start: i64, link: *room.Bytes, added: *i64, use: bool) -> i64 {
+    var i = start
+    while i < text.len && text[i] != '>' {
+        let from = i
+        while i < text.len && text[i] > 32 && text[i] != '=' && text[i] != '>' { i += 1 }
+        let name = text[from..i]
+        while i < text.len && text[i] <= 32 { i += 1 }
+        if i >= text.len || text[i] != '=' { continue }
+        i += 1
+        while i < text.len && text[i] <= 32 { i += 1 }
+        if i >= text.len { break }
+        let quote = text[i]
+        var at = i
+        if quote == '"' || quote == '\'' {
+            i += 1
+            at = i
+            while i < text.len && text[i] != quote { i += 1 }
+        }
+        else { while i < text.len && text[i] > 32 && text[i] != '>' { i += 1 } }
+        let value = text[at..i]
+        if i < text.len && (quote == '"' || quote == '\'') { i += 1 }
+        if !use { continue }
+        if address.like(name,"href"[..]) && value.len <= address.LONGEST { link.len = 0; decode(link,value) }
+        if address.like(name,"add_date"[..]) {
+            let seconds = room.number(value)
+            // Some programs write milliseconds.
+            if seconds > 0 && seconds < 1<<33 { *added = seconds*1000 }
+            else if seconds > 0 && seconds < 1<<43 { *added = seconds }
+        }
+    }
+    if i < text.len { i += 1 }
+    return i
+}
+fn decode(b: *room.Bytes, text: []const u8) {
+    var i: i64
+    while i < text.len {
+        let c = text[i]
+        i += 1
+        if c != '&' { room.add_byte(b,c); continue }
+        var end = i
+        while end < text.len && end-i < 10 && text[end] != ';' { end += 1 }
+        let v = entity(text[i..end])
+        if v == 0 || end >= text.len || text[end] != ';' { room.add_byte(b,c); continue }
+        letters.add(b,v)
+        i = end+1
+    }
+}
+fn entity(s: []const u8) -> u32 {
+    if room.same(s,"amp"[..]) { return '&' as u32 }
+    if room.same(s,"lt"[..]) { return '<' as u32 }
+    if room.same(s,"gt"[..]) { return '>' as u32 }
+    if room.same(s,"quot"[..]) { return '"' as u32 }
+    if room.same(s,"apos"[..]) { return '\'' as u32 }
+    if room.same(s,"nbsp"[..]) { return 32 }
+    if s.len < 2 || s[0] != '#' { return 0 }
+    var v: i64
+    if (s[1]|32) == 'x' {
+        for c in s[2..] {
+            if address.digit(c) { v = v*16+(c-'0') as i64 }
+            else if (c|32) >= 'a' && (c|32) <= 'f' { v = v*16+((c|32)-'a') as i64+10 }
+            else { return 0 }
+        }
+    }
+    else { v = room.number(s[1..]) }
+    if v < 1 || v > 0x10FFFF || (v >= 0xD800 && v < 0xE000) { return 0 }
+    return v as u32
+}
+
+fn write(b: *const bookmarks.Bookmarks, out: *room.Bytes) {
+    room.add(out,"<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n"[..])
+    write_folder(b.root,out)
+}
+fn write_folder(n: *const bookmarks.Node, out: *room.Bytes) {
+    room.add(out,"<DL><p>\n"[..])
+    var c = n.first
+    while c != null {
+        if c.folder { room.add(out,"<DT><H3"[..]) }
+        else { room.add(out,"<DT><A HREF=\""[..]); escape(out,c.text.address); room.add_byte(out,'"') }
+        if c.added > 0 { room.add(out," ADD_DATE=\""[..]); room.add_number(out,c.added/1000); room.add_byte(out,'"') }
+        // Other browsers put this folder into their own bar.
+        if c.id == bookmarks.BAR { room.add(out," PERSONAL_TOOLBAR_FOLDER=\"true\""[..]) }
+        room.add_byte(out,'>')
+        escape(out,c.text.title)
+        if c.folder { room.add(out,"</H3>\n"[..]); write_folder(c,out) } else { room.add(out,"</A>\n"[..]) }
+        c = c.after
+    }
+    room.add(out,"</DL><p>\n"[..])
+}
+fn escape(b: *room.Bytes, text: []const u8) {
+    for c in text {
+        if c == '&' { room.add(b,"&amp;"[..]) }
+        else if c == '<' { room.add(b,"&lt;"[..]) }
+        else if c == '>' { room.add(b,"&gt;"[..]) }
+        else if c == '"' { room.add(b,"&quot;"[..]) }
+        else { room.add_byte(b,c) }
+    }
+}

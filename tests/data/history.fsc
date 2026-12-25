@@ -1,0 +1,119 @@
+// History: visits, icons, lists, real deletion, damaged and newer files.
+import data.history as history
+import data.room as room
+import data.sqlite as sqlite
+import data.store as store
+import check as check
+
+const NOON = 1766664000000 // 25 December 2025, 12:00
+const DAY = 86400000
+
+fn visit(h: *history.History, a: *const u8, title: *const u8, time: i64) {
+    var n: i64
+    while a[n] != 0 { n += 1 }
+    var m: i64
+    while title[m] != 0 { m += 1 }
+    let v = history.Visit { address:a[..n],title:title[..m],time:time,how:history.How.Link }
+    check.ok(history.add(h,&v),a)
+}
+fn count(h: *history.History, words: []const u8) -> i64 {
+    var r: room.Room
+    let ask = history.Ask { words:words,limit:100 }
+    let rows = history.list(h,&r,&ask)
+    room.empty(&r)
+    return rows.len
+}
+// Whether the word is anywhere in the files.
+fn on_disk(word: []const u8) -> bool {
+    var r: room.Room
+    defer room.empty(&r)
+    return room.find(check.read(&r,"history.db"[..]),word) >= 0 || room.find(check.read(&r,"history.db-wal"[..]),word) >= 0
+}
+fn fill(h: *history.History) {
+    visit(h,"https://a.example/","First",NOON-2*DAY)
+    visit(h,"https://a.example/","First",NOON)
+    visit(h,"https://a.example/","Zebra Üben",NOON+1000)
+    visit(h,"https://me:hunter2@sub.a.example/Path","Second",NOON+2000)
+    visit(h,"https://nota.example/","Third",NOON+3000)
+}
+fn test_use() {
+    var h: history.History
+    check.ok(history.open(&h,check.HOME[..]) == history.Opened.New,"new")
+    fill(&h)
+    let ours = history.Visit { address:"about:blank"[..],title:""[..],time:NOON }
+    check.ok(!history.add(&h,&ours),"our own pages are not history")
+    var r: room.Room
+    defer room.empty(&r)
+    var ask = history.Ask { words:""[..],limit:3 }
+    let rows = history.list(&h,&r,&ask)
+    check.ok(rows.len == 3 && rows[0].time == NOON+3000 && rows[2].time == NOON+1000,"newest first, one for each day")
+    if rows.len == 3 {
+        check.same(rows[1].address,"https://sub.a.example/Path","no password")
+        check.same(rows[2].title,"Zebra Üben","the last title")
+        ask.before = rows[2].time
+        ask.before_visit = rows[2].visit
+    }
+    let more = history.list(&h,&r,&ask)
+    check.ok(more.len == 1 && more[0].day == rows[0].day-2,"the next page, another day")
+    check.ok(count(&h,"zebra üBEN a.exam"[..]) == 2 && count(&h,"zebra second"[..]) == 0 && count(&h,"%"[..]) == 0,"search")
+    check.ok(history.set_title(&h,"https://nota.example/"[..],"Late \x07title"[..]) && count(&h,"late title"[..]) == 1,"a later title")
+
+    let red = "\x89PNG red"[..]
+    check.ok(history.set_icon(&h,"https://a.example/"[..],red) && history.set_icon(&h,"https://nota.example/"[..],red),"icons")
+    check.ok(sqlite.value(&h.data,"SELECT count(*) FROM icons",-1) == 1,"one picture is stored once")
+    check.same(history.icon(&h,&r,history.icon_for(&h,"https://a.example/other"[..])),"\x89PNG red","the icon of the site")
+    check.ok(history.set_icon(&h,"https://nota.example/"[..],"blue"[..]) && history.set_icon(&h,"https://nota.example/"[..],"green"[..]),"another icon")
+    check.ok(sqlite.value(&h.data,"SELECT count(*) FROM icons",-1) == 2,"unused pictures go")
+
+    // The same rank whether visits are added or counted again.
+    check.ok(sqlite.value(&h.data,"SELECT count(*) FROM pages WHERE count=3 AND host='a.example'",0) == 1,"three visits")
+    check.ok(history.forget_time(&h,NOON,NOON+500),"a time range")
+    check.ok(sqlite.value(&h.data,"SELECT count(*) FROM pages p WHERE count=2 AND host='a.example' AND last=1766664001000 AND rank>last/2592000000.0 AND rank<last/2592000000.0+1",0) == 1,"counted again")
+    check.ok(on_disk("green"[..]) && on_disk("Second"[..]) && !on_disk("hunter2"[..]),"on the disk")
+    check.ok(history.forget_site(&h,"http://a.example/x"[..]) && count(&h,""[..]) == 1,"a site with those below it")
+    check.ok(!on_disk("Second"[..]) && !on_disk("sub.a"[..]) && !on_disk("PNG red"[..]) && on_disk("green"[..]),"a site is really gone")
+    visit(&h,"https://b.example/","Bee",NOON)
+    visit(&h,"https://b.example/","Bee",NOON-DAY)
+    ask = history.Ask { words:"bee"[..],limit:9 }
+    let bees = history.list(&h,&r,&ask)
+    check.ok(bees.len == 2 && history.forget_row(&h,bees[0].visit) && count(&h,"bee"[..]) == 1,"one row")
+    check.ok(history.forget_page(&h,"https://b.example/"[..]) && count(&h,"bee"[..]) == 0,"one page")
+    check.ok(history.forget_all(&h) && count(&h,""[..]) == 0 && !on_disk("green"[..]) && !on_disk("nota"[..]),"everything is really gone")
+    visit(&h,"https://b.example/","Bee",NOON)
+    history.close(&h)
+    check.ok(history.open(&h,check.HOME[..]) == history.Opened.Good && count(&h,""[..]) == 1,"open again")
+    history.close(&h)
+}
+fn test_damage() {
+    var h: history.History
+    var r: room.Room
+    defer room.empty(&r)
+    check.write("history.db"[..],"this is no database, and longer than the head of one, so that it is read at all. 0123456789 0123456789"[..])
+    check.ok(history.open(&h,check.HOME[..]) == history.Opened.Replaced,"no database")
+    check.ok(room.starts(check.read(&r,"history.db.damaged-1"[..]),"this is no"[..]),"it is kept")
+    fill(&h)
+    check.ok(count(&h,""[..]) == 4,"the new one works")
+    history.close(&h)
+    // Half of the pages are nonsense, the head is fine.
+    let good = check.read(&r,"history.db"[..])
+    let torn = room.many[u8](&r,good.len)
+    for i in 0..good.len { torn[i] = good[i]; if i > 4096 { torn[i] = (i*7&255) as u8 } }
+    check.write("history.db"[..],torn)
+    check.ok(history.open(&h,check.HOME[..]) == history.Opened.Replaced && count(&h,""[..]) == 0,"damaged pages")
+    check.ok(check.read(&r,"history.db.damaged-2"[..]).len == good.len,"kept too")
+    fill(&h)
+    check.ok(sqlite.run(&h.data,"PRAGMA user_version=99"),"a newer format")
+    history.close(&h)
+    check.ok(history.open(&h,check.HOME[..]) == history.Opened.Newer,"newer")
+    check.ok(count(&h,""[..]) == 0 && !history.forget_all(&h),"without a history everything still answers")
+    history.close(&h)
+    check.ok(room.find(check.read(&r,"history.db"[..]),"Third"[..]) > 0 && check.read(&r,"history.db.damaged-3"[..]).len == 0,"a newer file stays")
+    check.ok(history.open(&h,"/proc/none"[..]) == history.Opened.Failed,"no folder")
+    history.close(&h)
+}
+fn main() -> i64 {
+    check.ok(store.folder(check.HOME[..]),"folder")
+    test_use()
+    test_damage()
+    return check.end()
+}

@@ -1,0 +1,246 @@
+// What an extension file says about itself, read before the engine gets it: name, version, ID,
+// and whether the engine would refuse it. The file is hostile. Its signature is the engine's job.
+import std.fs
+import std.mem
+import std.os
+import data.json as json
+import data.room as room
+import store.ledger as ledger
+import store.line as line
+import store.sha256 as sha256
+import store.shop as shop
+
+extern "libz.so.1" fn inflateInit2_(z: *Stream, bits: i32, @reads_cstr version: *const u8, size: i32) -> i32
+extern "libz.so.1" fn inflate(z: *Stream, how: i32) -> i32
+extern "libz.so.1" fn inflateEnd(z: *Stream) -> i32
+extern "libz.so.1" fn crc32(start: u64, @reads(size) data: *const u8, size: u32) -> u64
+
+// z_stream of zlib.h
+struct Stream {
+    next_in: *const u8, in_len: u32, total_in: u64, next_out: *u8, out_len: u32, total_out: u64,
+    message: *u8, state: *void, take: *void, give: *void, own: *void, kind: i32, adler: u64, more: u64,
+}
+// The limits of the engine for a whole file, and smaller ones for what we read of it.
+const FILE_LIMIT = 134217728
+const ENTRIES = 20000
+const TEXT_LIMIT = 1048576
+const RATIO = 200
+const SMALL = 65536
+const NAMES = 3
+
+struct Info {
+    id: line.Line[256], // often missing: then only the signature has it
+    version: line.Line[64], least: line.Line[32],
+    // The name in the user's language, in its general form, and in the author's.
+    names: [NAMES]line.Line[320], name_count: i64,
+    refused: bool, // the engine cannot run it, for example only a service worker
+    unknown: i64,  // permissions that the engine does not know
+    sum: [32]u8,
+}
+struct Zip { data: []const u8, first: i64, end: i64, count: i64 }
+
+// May be slow: reads the whole file. False when it is no sound extension file.
+fn read(path: *const u8, user: []const u8, out: *Info) -> bool {
+    *out = Info { name_count:0 }
+    let f = os_open(path,0x80800,0) // NONBLOCK, CLOEXEC
+    if f < 0 { return false }
+    var st: FsStat
+    if fs_fstat(f,&st) != 0 || st.kind != FS_KIND_FILE || st.size < 22 || st.size > FILE_LIMIT { os_close(f); return false }
+    let data = room.grab(st.size)
+    if data == null { os_close(f); return false }
+    defer heap_free(data)
+    var size: i64
+    while size < st.size {
+        let n = os_read(f,data+size,st.size-size)
+        if n == -4 { continue }
+        if n <= 0 { break }
+        size += n
+    }
+    os_close(f)
+    if size != st.size { return false }
+    var s: sha256.Sum
+    sha256.begin(&s)
+    sha256.add(&s,data[0..size])
+    out.sum = sha256.end(&s)
+    return look(data[0..size],user,out)
+}
+fn look(data: []const u8, user: []const u8, out: *Info) -> bool {
+    var z: Zip
+    var r: room.Room
+    defer room.empty(&r)
+    if !open(&z,data) { return false }
+    let root = text_of(&z,"manifest.json"[..],&r)
+    if root == null || root.kind != json.Kind.Object { return false }
+    if !line.set_plain(&out.version,json.text(root,"version"[..])) { return false }
+    var gecko = json.get(json.get(root,"browser_specific_settings"[..]),"gecko"[..])
+    if gecko == null { gecko = json.get(json.get(root,"applications"[..]),"gecko"[..]) }
+    let id = json.text(gecko,"id"[..])
+    if id.len > 0 && (!ledger.is_id(id) || !line.set(&out.id,id)) { return false }
+    line.set_plain(&out.least,json.text(gecko,"strict_min_version"[..]))
+    let kind = json.number(root,"manifest_version"[..],0,0,1000)
+    let back = json.get(root,"background"[..])
+    out.refused = (kind != 2 && kind != 3) || (back != null && json.get(back,"page"[..]) == null && json.get(back,"scripts"[..]) == null)
+    var count: i64
+    var p = json.list(root,"permissions"[..],&count)
+    while p != null { if p.kind == json.Kind.Text && !shop.known(p.text) { out.unknown += 1 }; p = p.next }
+    names(&z,json.text(root,"name"[..]),json.text(root,"default_locale"[..]),user,&r,out)
+    return out.name_count > 0
+}
+fn names(z: *const Zip, name: []const u8, author: []const u8, user: []const u8, r: *room.Room, out: *Info) {
+    if room.find(name,"__MSG_"[..]) < 0 { add_name(out,name); return }
+    var general = user
+    for i in 0..user.len { if user[i] == '-' || user[i] == '_' { general = user[..i]; break } }
+    let ways = [user,general,author]
+    var last = ""[..]
+    for w in ways {
+        if room.same(w,last) { continue }
+        last = w
+        let words = messages(z,w,r)
+        if words != null { put_words(out,name,words) }
+    }
+}
+fn add_name(out: *Info, name: []const u8) {
+    line.set_clean(&out.names[out.name_count],name)
+    if out.names[out.name_count].len > 0 { out.name_count += 1 }
+}
+// "__MSG_title__ Pro" with the words of one language.
+fn put_words(out: *Info, name: []const u8, words: *const json.Node) {
+    var b: room.Bytes
+    defer room.drop(&b)
+    var rest = name
+    loop {
+        let at = room.find(rest,"__MSG_"[..])
+        if at < 0 { break }
+        let size = room.find(rest[at+6..],"__"[..])
+        if size < 0 { break }
+        room.add(&b,rest[..at])
+        var c = words.first
+        while c != null && !alike(c.name,rest[at+6..at+6+size]) { c = c.next }
+        // Not in this language. Another one may have it.
+        if c == null { return }
+        room.add(&b,json.text(c,"message"[..]))
+        rest = rest[at+8+size..]
+    }
+    room.add(&b,rest)
+    if !b.bad { add_name(out,room.all(&b)) }
+}
+// Without large letters, and with "-" for "_": languages and names of messages.
+fn alike(a: []const u8, b: []const u8) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len { if simple(a[i]) != simple(b[i]) { return false } }
+    return true
+}
+fn simple(c: u8) -> u8 {
+    if c == '_' { return '-' }
+    if c >= 'A' && c <= 'Z' { return c+32 }
+    return c
+}
+fn messages(z: *const Zip, language: []const u8, r: *room.Room) -> *json.Node {
+    var at = z.first
+    for i in 0..z.count {
+        let name = entry_name(z,at)
+        if room.starts(name,"_locales/"[..]) && room.ends(name,"/messages.json"[..]) && name.len > 23 && alike(name[9..name.len-14],language) {
+            let n = text_of(z,name,r)
+            if n != null && n.kind == json.Kind.Object { return n }
+            return null
+        }
+        at = after(z,at)
+    }
+    return null
+}
+
+// ---- Zip. Every number is checked before it is used. ----
+fn two(d: []const u8, at: i64) -> i64 { return d[at] as i64|(d[at+1] as i64)<<8 }
+fn four(d: []const u8, at: i64) -> i64 { return two(d,at)|two(d,at+2)<<16 }
+fn entry_name(z: *const Zip, at: i64) -> []const u8 { return z.data[at+46..at+46+two(z.data,at+28)] }
+fn after(z: *const Zip, at: i64) -> i64 { return at+46+two(z.data,at+28)+two(z.data,at+30)+two(z.data,at+32) }
+// Finds the list of entries and walks it once, so that later walks need no checks.
+fn open(z: *Zip, data: []const u8) -> bool {
+    let d = data
+    if d.len < 22 { return false }
+    var at = d.len-22
+    // Behind the end there is only a comment, and it says how long it is.
+    while four(d,at) != 0x06054B50 || two(d,at+20) != d.len-22-at {
+        at -= 1
+        if at < 0 || d.len-at > 22+65535 { return false }
+    }
+    let count = two(d,at+10)
+    let size = four(d,at+12)
+    let first = four(d,at+16)
+    // One part, and not the form for giants.
+    if two(d,at+4) != 0 || two(d,at+6) != 0 || two(d,at+8) != count || count > ENTRIES || first+size > at { return false }
+    *z = Zip { data:d,first:first,end:first+size,count:count }
+    var e = first
+    for i in 0..count {
+        if e+46 > z.end || four(d,e) != 0x02014B50 { return false }
+        let next = after(z,e)
+        if next > z.end { return false }
+        e = next
+    }
+    return e == z.end
+}
+// A JSON file of the archive, or null. A name that is there twice could show us one and the engine the other.
+fn text_of(z: *const Zip, name: []const u8, r: *room.Room) -> *json.Node {
+    var at = z.first
+    var found = -1
+    for i in 0..z.count {
+        if room.same(entry_name(z,at),name) {
+            if found >= 0 { return null }
+            found = at
+        }
+        at = after(z,at)
+    }
+    if found < 0 { return null }
+    let size = four(z.data,found+24)
+    if size < 2 || size > TEXT_LIMIT { return null }
+    let to = room.grab(size)
+    if to == null { return null }
+    defer heap_free(to)
+    if !unpack(z,found,to,size) { return null }
+    var text = to[0..size]
+    let mark = "\xEF\xBB\xBF"
+    if room.starts(text,mark[..3]) { text = text[3..] }
+    no_comments(text)
+    return json.read(r,text)
+}
+fn unpack(z: *const Zip, e: i64, to: *u8, size: i64) -> bool {
+    let d = z.data
+    let how = two(d,e+10)
+    let packed = four(d,e+20)
+    let at = four(d,e+42)
+    if (two(d,e+8)&0x2041) != 0 { return false } // encrypted
+    if size > SMALL && size > packed*RATIO { return false }
+    if at+30 > z.first || four(d,at) != 0x04034B50 || two(d,at+8) != how { return false }
+    let name = entry_name(z,e)
+    let from = at+30+two(d,at+26)+two(d,at+28)
+    if two(d,at+26) != name.len || from+packed > z.first || !room.same(d[at+30..at+30+name.len],name) { return false }
+    if how == 0 {
+        if packed != size { return false }
+        mem_copy_bytes(to,d.ptr+from,size)
+    }
+    else if how != 8 || !inflate_all(d[from..from+packed],to,size) { return false }
+    return crc32(0,to,size as u32) as i64 == four(d,e+16)
+}
+fn inflate_all(packed: []const u8, to: *u8, size: i64) -> bool {
+    if packed.len < 1 { return false }
+    var s = Stream { next_in:packed.ptr,in_len:packed.len as u32,next_out:to,out_len:size as u32 }
+    if inflateInit2_(&s,-15,"1.2.11",sizeof(Stream) as i32) != 0 { return false }
+    // Everything at once: the end of the data and of the room must come together.
+    let end = inflate(&s,4)
+    inflateEnd(&s)
+    return end == 1 && s.total_out as i64 == size
+}
+// The engine allows comments with two slashes, and authors use them.
+fn no_comments(t: []u8) {
+    var inside = false
+    var i: i64
+    while i < t.len {
+        if inside && t[i] == '\\' { i += 2; continue }
+        if t[i] == '"' { inside = !inside }
+        if !inside && t[i] == '/' && i+1 < t.len && t[i+1] == '/' {
+            while i < t.len && t[i] != '\n' && t[i] != '\r' { t[i] = ' '; i += 1 }
+            continue
+        }
+        i += 1
+    }
+}

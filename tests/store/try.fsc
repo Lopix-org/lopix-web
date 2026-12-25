@@ -1,0 +1,76 @@
+// By hand, with the real store: one search, one entry, several at once, one download, and what
+// is in it. Three small answers and one file of 60 KiB. make store-try
+import std.io
+import std.mem
+import std.os
+import data.room as room
+import store.fetch as fetch
+import store.ledger as ledger
+import store.line as line
+import store.manifest as manifest
+import store.shop as shop
+
+const FOLDER = "/tmp/home/store"
+const OVERLAY = "jid1-Y3WfE7td45aWDw@jetpack"
+struct Poll { fd: i32, events: i16, back: i16 }
+var f: fetch.Fetch
+var body: room.Bytes
+var path: line.Line[1024]
+var done: bool
+var good: bool
+var cards: [shop.PAGE]shop.Card
+var details: shop.Details
+var info: manifest.Info
+var rows: ledger.Ledger
+
+fn hear(to: *void, e: *const fetch.Event) {
+    if e.what == fetch.What.Progress { return }
+    done = true
+    good = e.what != fetch.What.Failed
+    if !good { io_print("  reason "); io_print_i64(e.reason); io_print(", status "); io_print_i64(e.status); io_println("") }
+    body.len = 0
+    room.add(&body,e.body)
+    line.set(&path,e.path)
+    if e.what == fetch.What.Body { io_print("  bytes "); io_print_i64(e.body.len); io_print(", kept for seconds "); io_print_i64(e.seconds); io_println("") }
+}
+fn finish() -> bool {
+    done = false
+    let end = os_clock_ns()+30000000000
+    while !done && os_clock_ns() < end {
+        if fetch.round(&f) || done { continue }
+        var p = Poll { fd:fetch.fd(&f) as i32,events:1 }
+        if fetch.waits(&f) { p.events = 5 }
+        @syscall(7,&p,1,200)
+    }
+    return done && good
+}
+fn ask(a: *const shop.Address) -> bool {
+    show("GET ",line.show(a))
+    return fetch.get(&f,line.show(a),shop.ANSWER_LIMIT,20000) > 0 && finish()
+}
+fn show(what: *const u8, text: []const u8) { io_print(what); let _ = io_write_all(1,text.ptr,text.len); io_println("") }
+fn main() -> i64 {
+    defer room.drop(&body)
+    defer fetch.stop(&f)
+    @syscall(83,FOLDER,448)
+    f.program = "/suite/fetch/lopix-web-fetch"
+    f.folder = FOLDER
+    f.heard = hear
+    var a: shop.Address
+    var found: shop.Found
+    if !shop.search(&a,"dark reader"[..],1,"de"[..]) || !ask(&a) || !shop.read_list(cards[..],room.all(&body),"de"[..],&found) || found.count == 0 { io_println("FAIL search"); return 1 }
+    io_print("  read "); io_print_i64(found.count); io_print(" of "); io_print_i64(found.total); io_print(", skipped "); io_print_i64(found.skipped); io_println("")
+    show("  first: ",line.show(&cards[0].name))
+    for id in ["addon@darkreader.org"[..],OVERLAY[..]] { let r = ledger.put(&rows,id); if r != null { r.asked = true } }
+    if !shop.many(&a,&rows,"de"[..]) || !ask(&a) || !shop.read_list(cards[..],room.all(&body),"de"[..],&found) || found.count != 2 { io_println("FAIL many at once"); return 1 }
+    if !shop.details(&a,OVERLAY[..],"de"[..]) || !ask(&a) || !shop.read_details(&details,room.all(&body),"de"[..]) { io_println("FAIL details"); return 1 }
+    let c = &details.card
+    show("  name: ",line.show(&c.name)); show("  version: ",line.show(&c.version)); show("  file: ",line.show(&c.file))
+    if !c.fits || fetch.save(&f,line.show(&c.file),c.size,&c.sum[0],60000) == 0 || !finish() { io_println("FAIL download"); return 1 }
+    show("  saved with the right size and checksum: ",line.show(&path))
+    path.data[path.len] = 0
+    if !manifest.read(&path.data[0],"de"[..],&info) || !room.same(line.show(&info.version),line.show(&c.version)) { io_println("FAIL manifest"); return 1 }
+    show("  name in the file: ",line.show(&info.names[0]))
+    io_println("PASS store-try")
+    return 0
+}
