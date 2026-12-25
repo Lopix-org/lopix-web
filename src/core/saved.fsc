@@ -1,0 +1,229 @@
+// The model as a row of parts, and back. The session file is written and read by data/.
+import std.mem
+import core.edit
+import core.model
+import core.text as text
+import core.steps
+
+// Which fields count depends on the kind. Text lives as long as the model does not change.
+struct Part {
+    kind: Kind, id: u64,
+    into: u64, // tab: folder or space. Folder: space. Space: window that has it alone, or 0
+    // Tab
+    pinned: bool, address: []const u8, title: []const u8,
+    home_address: []const u8, home_title: []const u8, home_icon: u64,
+    muted: bool, zoom: i64, opener: u64, used: i64,
+    icon: i64, // of a tab or space
+    // Folder and space
+    name: []const u8, open: bool, engine: u64, chosen: u64,
+    // Window: the space that it shows
+    space: u64,
+}
+
+// ---- Out ----
+// var at: *Node; var p: Part; while next_part(m,&at,&p) { ... }
+// What contains others comes before them. Private windows never appear. Save m.next as well.
+fn next_part(m: *const Model, at: **Node, out: *Part) -> bool {
+    var n = *at
+    if n == null { n = m.spaces.first }
+    else {
+        let last = n
+        n = walk(last,null)
+        // `walk` ends with the last space.
+        if n == null && last_space(m,last) { n = m.windows.first }
+    }
+    while n != null && n.kind == Kind.Window && (n as *Window).private { n = n.next }
+    if n == null { return false }
+    *at = n
+    describe(n,out)
+    return true
+}
+fn last_space(m: *const Model, n: *const Node) -> bool {
+    let s = space_of(n)
+    return s != null && s.node.list == (&m.spaces) as *List
+}
+fn describe(n: *const Node, out: *Part) {
+    *out = Part { kind:n.kind,id:n.id,address:""[..],title:""[..],home_address:""[..],home_title:""[..],name:""[..] }
+    if n.list.owner != null { out.into = n.list.owner.id }
+    match n.kind {
+        Kind.Tab => {
+            let t = n as *const Tab
+            out.pinned = pinned(t)
+            out.address = text.read(&t.face.address)
+            out.title = text.read(&t.face.title)
+            out.icon = t.face.icon as i64
+            out.home_address = text.read(&t.home.address)
+            out.home_title = text.read(&t.home.title)
+            out.home_icon = t.home.icon
+            out.muted = t.muted
+            out.zoom = t.zoom
+            out.opener = t.opener
+            out.used = t.used
+        }
+        Kind.Folder => { let f = n as *const Folder; out.name = text.read(&f.name); out.open = f.open }
+        Kind.Space => {
+            let s = n as *const Space
+            out.name = text.read(&s.name)
+            out.icon = s.icon
+            out.engine = s.engine
+            out.chosen = s.chosen
+        }
+        Kind.Window => { out.space = (n as *const Window).space }
+        Kind.Page => {}
+    }
+}
+
+// ---- In ----
+// start(m,next), add_part for each part, ready(m). Without parts this makes the first window.
+// `next` is the saved m.next, or 0. The model must stay where it is.
+fn start(m: *Model, next: u64) -> bool {
+    *m = Model { next:1 }
+    if next > 0 && next < NUMBER_LIMIT { m.next = next }
+    m.windows.place = Where.Windows
+    m.spaces.place = Where.Spaces
+    m.changes = heap_alloc_zeroed(CHANGES*sizeof(Change)) as *Change
+    return m.changes != null
+}
+fn stop(m: *Model) {
+    while m.step_count > 0 { drop_step(m,0) }
+    while m.windows.first != null { free_node(m,m.windows.first) }
+    while m.spaces.first != null { free_node(m,m.spaces.first) }
+    while m.spare_records != null { let r = m.spare_records; m.spare_records = r.next; heap_free(r as *u8) }
+    if m.spare_space != null { text.clear(&m.spare_space.name); heap_free(m.spare_space as *u8) }
+    if m.slots != null { heap_free(m.slots as *u8) }
+    if m.changes != null { heap_free(m.changes as *u8) }
+    *m = Model { next:1 }
+}
+// A number that is damaged or taken is replaced by a new one.
+fn number_for(m: *Model, id: u64) -> u64 {
+    if id == 0 || id >= NUMBER_LIMIT || find(m,id) != null { return fresh(m) }
+    if id >= m.next { m.next = id+1 }
+    return id
+}
+fn listed_space(m: *Model) -> *Space {
+    let s = m.spare_space
+    m.spare_space = null
+    set_space(m,s,fresh(m))
+    link(&m.spaces,&s.node,null)
+    return s
+}
+// False when the part was left out: too many, no memory, or nothing that is saved.
+fn add_part(m: *Model, p: *const Part) -> bool {
+    if !prepare(m,0,2) { return false }
+    match p.kind {
+        Kind.Window => {
+            if m.windows.count >= WINDOWS { return false }
+            let w = make_window(m,number_for(m,p.id))
+            if w == null { return false }
+            w.space = p.space
+            link(&m.windows,&w.node,null)
+        }
+        Kind.Space => {
+            var l = &m.spaces
+            let w = window(m,p.into)
+            if w != null && w.own.count == 0 { l = &w.own }
+            else if m.spaces.count >= SPACES { return false }
+            let s = m.spare_space
+            m.spare_space = null
+            text.set(&s.name,p.name,text.NAME_LIMIT)
+            s.icon = p.icon
+            s.chosen = p.chosen
+            s.engine = engine_for(m,p.engine,l.place == Where.Own)
+            set_space(m,s,number_for(m,p.id))
+            link(l,&s.node,null)
+        }
+        Kind.Folder => {
+            if m.folders >= FOLDERS { return false }
+            let f = make_folder(m,p.name)
+            if f == null { return false }
+            f.open = p.open
+            add_folder(m,f,number_for(m,p.id))
+            link(&space_for(m,p.into).pinned,&f.node,null)
+        }
+        Kind.Tab => {
+            let t = make_tab(m)
+            if t == null { return false }
+            let f = t.face
+            text.set(&f.address,p.address,text.ADDRESS_LIMIT)
+            text.set(&f.title,p.title,text.TITLE_LIMIT)
+            f.icon = p.icon as u64
+            t.muted = p.muted
+            if p.zoom != 0 { t.zoom = fit_zoom(p.zoom) }
+            t.used = p.used
+            t.seen = true
+            add_tab(m,t,number_for(m,p.id))
+            if p.opener != t.node.id { t.opener = p.opener }
+            let group = folder(m,p.into)
+            if group != null { link(&group.tabs,&t.node,null) }
+            else {
+                let s = space_for(m,p.into)
+                if p.pinned { link(&s.pinned,&t.node,null) } else { link(&s.open,&t.node,null) }
+            }
+            if pinned(t) {
+                text.set(&t.home.address,p.home_address,text.ADDRESS_LIMIT)
+                text.set(&t.home.title,p.home_title,text.TITLE_LIMIT)
+                t.home.icon = p.home_icon
+            }
+        }
+        Kind.Page => { return false }
+    }
+    return true
+}
+// The one that was meant, otherwise the last one. No tab gets lost.
+fn space_for(m: *Model, id: u64) -> *Space {
+    let s = space(m,id)
+    if s != null { return s }
+    let f = folder(m,id)
+    if f != null { return space_of(&f.node) }
+    if m.spaces.last != null { return m.spaces.last as *Space }
+    return listed_space(m)
+}
+// Two listed spaces with one engine would mix logins that shall be separate.
+fn engine_for(m: *Model, engine: u64, own: bool) -> u64 {
+    if engine == 0 { return 0 }
+    if engine >= NUMBER_LIMIT { return fresh(m) }
+    if !own {
+        var n = m.spaces.first
+        while n != null { if (n as *Space).engine == engine { return fresh(m) }; n = n.next }
+    }
+    if engine >= m.next { m.next = engine+1 }
+    return engine
+}
+// Makes a valid model out of whatever has come. With load=false the windows show no tab, for a
+// start after crashes.
+fn ready(m: *Model, load: bool) -> bool {
+    if !prepare(m,0,2) { return false }
+    if m.spaces.first == null { listed_space(m) }
+    if m.windows.first == null {
+        if !prepare(m,0,2) { return false }
+        let w = make_window(m,fresh(m))
+        if w == null { return false }
+        link(&m.windows,&w.node,null)
+    }
+    var n = m.spaces.first
+    while n != null { check_chosen(m,n as *Space); n = n.next }
+    n = m.windows.first
+    while n != null {
+        let w = n as *Window
+        if w.own.first != null { check_chosen(m,w.own.first as *Space) }
+        // One after the other, because each may need a new space.
+        let s = space(m,w.space)
+        if s == null || !may_show(w,s) || window_of(m,w.space) != w {
+            w.space = 0
+            if !prepare(m,0,2) { return false }
+            w.space = other_space(m,w).node.id
+        }
+        if !load { space(m,w.space).chosen = 0 }
+        n = n.next
+    }
+    if !prepare(m,0,2) { return false }
+    // Whoever read before has to read everything again.
+    m.change_count += CHANGES as u64+1
+    m.read = m.change_count
+    settle(m)
+    return true
+}
+fn check_chosen(m: *Model, s: *Space) {
+    let t = tab(m,s.chosen)
+    if t == null || space_of(&t.node) != s { s.chosen = 0 }
+}

@@ -1,0 +1,98 @@
+// The model out and in again, also from damaged parts.
+import std.math
+import std.mem
+import core.check
+import core.edit
+import core.help
+import core.model
+import core.saved
+import core.steps
+import core.text as text
+
+fn copy(from: *const Model, to: *Model) -> bool {
+    if !start(to,from.next) { return false }
+    var at: *Node
+    var p: Part
+    while next_part(from,&at,&p) { if !add_part(to,&p) { return false } }
+    return ready(to,true)
+}
+fn alike(a: *const Model, b: *const Model) -> bool {
+    var x: *Node
+    var y: *Node
+    var p: Part
+    var q: Part
+    while next_part(a,&x,&p) {
+        if !next_part(b,&y,&q) || p.kind != q.kind || p.id != q.id || p.into != q.into || p.pinned != q.pinned || p.chosen != q.chosen { return false }
+        if p.space != q.space || p.open != q.open || p.engine != q.engine || p.zoom != q.zoom || p.muted != q.muted || p.icon != q.icon { return false }
+        if p.opener != q.opener || p.used != q.used || p.home_icon != q.home_icon { return false }
+        if !text.same(p.name,q.name) || !text.same(p.address,q.address) || !text.same(p.title,q.title) || !text.same(p.home_address,q.home_address) { return false }
+    }
+    return !next_part(b,&y,&q)
+}
+fn whole() {
+    var m: Model
+    if !begin_model(&m) { failures += 1; return }
+    defer stop(&m)
+    let w = first_window(&m)
+    tick(&m,77)
+    let a = open_from(&m,0,"a",false)
+    let b = open_from(&m,a,"b",true)
+    let f = new_folder(&m,window(&m,w).space,"Trips"[..])
+    pin(&m,a)
+    move(&m,a,Place { into:f })
+    set_zoom(&m,b,150)
+    set_muted(&m,b,true)
+    new_space(&m,w,"Work"[..],2,true)
+    open_from(&m,0,"c",false)
+    let v = new_window(&m,false)
+    open_tab(&m,Open { window:v,address:"d"[..] })
+    let p = new_window(&m,true)
+    let secret = open_tab(&m,Open { window:p,address:"secret"[..] })
+    close_tab(&m,b)
+    undo(&m,0)
+    var n: Model
+    let good = copy(&m,&n)
+    defer stop(&n)
+    expect(&n,good && alike(&m,&n),"the same model comes back")
+    expect(&n,n.windows.count == 2 && tab(&n,secret) == null,"without private windows")
+    expect(&n,tab(&n,b).face.node.id == 0 && tab(&n,shown(&n,w)).face.node.id != 0,"only shown tabs load")
+    expect(&n,open_from(&n,0,"e",false) >= m.next,"numbers are not used again")
+}
+// Parts that contradict each other in every way.
+fn damaged() {
+    var r: Rng64
+    rng_init(&r,11)
+    var junk: [64]u8
+    for round in 0..300 {
+        var m: Model
+        if !start(&m,rng_next(&r)>>(rng_next(&r)&63)) { failures += 1; return }
+        for i in 0..(rng_next(&r)%40) as i64 {
+            for &b in junk { *b = rng_next(&r) as u8 }
+            let words = junk[..(rng_next(&r)%65) as i64]
+            var p = Part { kind:(rng_next(&r)%5) as Kind,name:words,address:words,title:words,home_address:words,home_title:words }
+            p.id = number(&r)
+            p.into = number(&r)
+            p.engine = number(&r)
+            p.chosen = number(&r)
+            p.space = number(&r)
+            p.opener = number(&r)
+            p.zoom = rng_next(&r) as i64
+            p.used = rng_next(&r) as i64
+            p.icon = rng_next(&r) as i64
+            p.pinned = rng_next(&r)%2 == 0
+            add_part(&m,&p)
+        }
+        let good = ready(&m,round%2 == 0)
+        expect(&m,good,"damaged parts make a sound model")
+        stop(&m)
+    }
+}
+fn number(r: *Rng64) -> u64 {
+    if rng_next(r)%10 == 0 { return rng_next(r) }
+    return rng_next(r)%20
+}
+fn main() -> i64 {
+    whole()
+    damaged()
+    return failures
+}

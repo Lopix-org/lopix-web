@@ -1,11 +1,10 @@
-// make protocol, types, types-accept
-//   protocol check|accept SOURCE
-//   protocol write SOURCE VERSION OUT
+// The Makefile calls this: make protocol, check, types-accept, engine-pin, engine-report, engine
 import std.collections
 import std.fmt
 import std.mem
 import tools.emit
 import tools.model
+import tools.pin
 import tools.report
 import tools.sources
 import tools.text
@@ -16,8 +15,24 @@ fn work(words: []const []const u8) {
         return
     }
     if words.len == 3 && same(words[0],"compare"[..]) { compare(words[1],words[2]); return }
-    if words.len != 4 || !same(words[0],"write"[..]) { complain("protocol check|accept SOURCE, compare OLD NEW, write SOURCE VERSION OUT",""[..],""[..]); return }
+    if words.len == 4 && same(words[0],"pin"[..]) { new_pin(words[1],words[2],words[3]); return }
+    if words.len == 3 && same(words[0],"mark"[..]) {
+        var e: Model
+        model_new(&e)
+        defer model_free(&e)
+        read_engine(&e,words[1])
+        if complaints == 0 { mark_engine(hex(e.print),words[2]) }
+        return
+    }
+    if words.len != 3 || !same(words[0],"write"[..]) {
+        complain("protocol check|accept SOURCE, compare OLD NEW, write SOURCE OUT, pin VERSION RELEASES TAGS, mark SOURCE FILE",""[..],""[..])
+        return
+    }
     check_types(words[1],"engine/types.tsv"[..],false)
+    // The messages may be read all the same, so that one run tells everything.
+    let before = complaints
+    complaints = 0
+    defer complaints += before
     var m: Model
     model_new(&m)
     defer model_free(&m)
@@ -25,8 +40,14 @@ fn work(words: []const []const u8) {
     if complaints > 0 { return }
     read_decisions(&m,"engine/messages.tsv"[..])
     need_all(&m)
-    for d in vec_slice(&m.declared) { if d.ours && !d.used { complain("$1 in types.ipc is used by no message",d.cpp,""[..]) } }
-    if complaints > 0 { return }
+    for d in vec_slice(&m.declared) { if d.ours && !d.used { complain("$1 in types.ipc is used by no message: remove it there and in types.tsv",d.cpp,""[..]) } }
+    // A type inside another one stands in the same C++. Any other needs a row, or a later change is not noticed.
+    for d in vec_slice(&m.declared) {
+        if !d.ours || has_row(d.cpp) { continue }
+        let part = last_part(d.cpp)
+        if part.len+2 >= d.cpp.len || !has_row(d.cpp[..d.cpp.len-part.len-2]) { complain("$1 in types.ipc has no row in types.tsv: name the C++ that it was copied from",d.cpp,""[..]) }
+    }
+    if complaints+before > 0 { return }
     name_types(&m)
     var o: StrBuf
     strbuf_init(&o,1<<20)
@@ -36,9 +57,10 @@ fn work(words: []const []const u8) {
         if str_equal(part,"types") { emit_types(&m,&o) }
         if str_equal(part,"to_hub") { emit_to_hub(&m,&o) }
         if str_equal(part,"from_hub") { emit_from_hub(&m,&o) }
-        if str_equal(part,"stamp") { emit_stamp(&m,&o,words[2]) }
-        if complaints == 0 { save(join("$1/$2.fsc",words[3],part[..str_len(part)]),&o) }
+        if str_equal(part,"stamp") { emit_stamp(&m,&o,pinned("version")) }
+        if complaints == 0 { save(join("$1/$2.fsc",words[2],part[..str_len(part)]),&o) }
     }
+    if complaints == 0 { let names = ["protocol"]; let values = [hex(m.print)]; save_pin(names[..],values[..]) }
 }
 fn main(argc: i64, argv: **u8) -> i64 {
     var words: [8][]const u8

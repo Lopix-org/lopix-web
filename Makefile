@@ -10,7 +10,9 @@ AUDIT := --mem-warnings-as-errors --mem-strict-static -Wmem-unchecked-alloc
 FLAGS ?= -O2 --memory=$(MEMORY)
 COMPILE = $(FICSHC) -I src -I tests -I engine -I $(LIBS)/src -I $(FICSH_ROOT) $(FLAGS)
 SOURCES = $(shell find src -name '*.fsc')
-ENGINE_VERSION := 2026.52.0
+# engine/pin.tsv is the only place that names the engine.
+pin = $(shell sed -n 's/^$(1)\t//p' engine/pin.tsv)
+ENGINE_VERSION := $(call pin,version)
 # Engines and their sources are large. Every worktree uses those of the main checkout.
 ENGINES ?= $(dir $(shell git rev-parse --path-format=absolute --git-common-dir))build/engine
 ENGINE := $(ENGINES)/$(ENGINE_VERSION)
@@ -19,20 +21,73 @@ unexport DISPLAY XAUTHORITY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
 ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind /usr /usr --ro-bind /etc /etc \
 	--ro-bind /lib /lib --ro-bind /lib64 /lib64 --symlink usr/bin /bin --dev /dev --proc /proc --ro-bind /sys /sys --tmpfs /tmp \
 	--dir /tmp/home --dir /tmp/run --setenv HOME /tmp/home --setenv XDG_CONFIG_HOME /tmp/home --setenv XDG_CACHE_HOME /tmp/home \
-	--setenv XDG_RUNTIME_DIR /tmp/run --setenv PATH /usr/bin --setenv LANG C.UTF-8 --setenv LOPIX_ISOLATED 1 \
+	--setenv XDG_RUNTIME_DIR /tmp/run --setenv PATH /usr/bin --setenv LANG C.UTF-8 --setenv LOPIX_ISOLATED 1 $(TRACE) \
 	--ro-bind $(abspath $(BUILD)) /suite
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept extension two
 all: $(BUILD)/tests/engine/site
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
-	$< write $(ENGINE_SOURCE) $(ENGINE_VERSION) src/protocol
+	$< write $(ENGINE_SOURCE) src/protocol
 check: build/tools/protocol
 	$< check $(ENGINE_SOURCE)
+types-accept: build/tools/protocol
+	$< accept $(ENGINE_SOURCE)
 build/tools/protocol: $(wildcard engine/tools/*.fsc)
 	mkdir -p $(@D)
 	$(FICSHC) -O2 --mem-warnings-as-errors -I engine -I $(FICSH_ROOT) engine/tools/protocol.fsc -o $@
+
+# ---- The browser engine ----
+FETCH = curl --fail --silent --show-error --location --proto =https --proto-redir =https
+LADYBIRD := https://github.com/LadybirdBrowser/ladybird.git
+PACKAGE = $(ENGINES)/$(notdir $(call pin,address))
+# The .ipc files that the Hub's messages need, and the C++ in engine/types.tsv.
+SOURCE_FOLDERS := AK Meta Services/Hub UI $(addprefix Libraries/,LibCompositing LibCore LibGfx LibHTTP LibIPC LibURL \
+	LibWeb/Bindings LibWeb/ContentSecurityPolicy LibWeb/DOM LibWeb/HTML LibWeb/MediaSession LibWeb/NotificationsAPI \
+	LibWebCommon LibWebView)
+VERIFY := build/verify
+# Writes engine/pin.tsv for another release: make engine-pin VERSION=2026.53.0
+engine-pin: build/tools/protocol
+	$(FETCH) https://download.ladybird.org/releases.json -o build/releases.json
+	git ls-remote $(LADYBIRD) 'refs/tags/$(VERSION)' 'refs/tags/$(VERSION)^{}' >build/tags
+	$< pin '$(VERSION)' build/releases.json build/tags
+source: $(ENGINE_SOURCE)/.git
+$(ENGINE_SOURCE)/.git:
+	rm -rf $(ENGINE_SOURCE).new
+	git init --quiet $(ENGINE_SOURCE).new
+	git -C $(ENGINE_SOURCE).new remote add origin $(LADYBIRD)
+	git -C $(ENGINE_SOURCE).new sparse-checkout set $(SOURCE_FOLDERS)
+	git -C $(ENGINE_SOURCE).new fetch --quiet --depth 1 --filter=blob:none origin $(call pin,commit)
+	git -C $(ENGINE_SOURCE).new -c advice.detachedHead=false checkout --quiet $(call pin,commit)
+	mv $(ENGINE_SOURCE).new $(ENGINE_SOURCE)
+# What the pinned engine changes for us, compared with the one of the last commit.
+OLD ?= $(shell git show HEAD:engine/pin.tsv | sed -n 's/^version\t//p')
+engine-report: build/tools/protocol $(ENGINE_SOURCE)/.git
+	$< compare $(ENGINES)/source-$(OLD) $(ENGINE_SOURCE)
+$(PACKAGE) $(PACKAGE).sig:
+	mkdir -p $(@D)
+	$(FETCH) $(dir $(call pin,address))$(@F) -o $@.part
+	mv $@.part $@
+# Fetches what is missing, checks everything, and unpacks it without Ladybird's window and Qt.
+# The key in engine/ladybird.asc must be the one that the pin names. No keyring is touched.
+engine: $(ENGINE)/ENGINE
+$(ENGINE)/ENGINE: | build/tools/protocol $(PACKAGE) $(PACKAGE).sig $(ENGINE_SOURCE)/.git
+	test "$$(stat -c %s $(PACKAGE))" = '$(call pin,size)' || { echo '$(PACKAGE): wrong size'; exit 1; }
+	echo '$(call pin,sha256)  $(PACKAGE)' | sha256sum --check --quiet
+	rm -rf $(VERIFY)
+	mkdir -p $(VERIFY)/engine
+	chmod 700 $(VERIFY)
+	gpg --homedir $(VERIFY) --batch --quiet --dearmor --output $(VERIFY)/key.gpg engine/ladybird.asc
+	gpgv --homedir $(VERIFY) --keyring $(abspath $(VERIFY))/key.gpg --status-fd 1 $(PACKAGE).sig $(PACKAGE) >$(VERIFY)/status
+	grep -q '^\[GNUPG:\] VALIDSIG .* $(call pin,key)$$' $(VERIFY)/status || { echo '$(PACKAGE): signed with another key'; exit 1; }
+	test "$$(git -C $(ENGINE_SOURCE) rev-parse HEAD)" = '$(call pin,commit)' || { echo '$(ENGINE_SOURCE): another commit'; exit 1; }
+	git --no-optional-locks -C $(ENGINE_SOURCE) diff --quiet HEAD || { echo '$(ENGINE_SOURCE): changed files'; exit 1; }
+	tar --zstd -xf $(PACKAGE) -C $(VERIFY)/engine --strip-components=2 --exclude=opt/ladybird/bin \
+		--exclude=opt/ladybird/Qt6 --exclude='opt/ladybird/lib/libQt6*' --exclude=opt/ladybird/share/doc/ladybird/qt opt/ladybird
+	if test -d $(ENGINE); then diff -r --no-dereference $(VERIFY)/engine $(ENGINE); else mv $(VERIFY)/engine $(ENGINE); fi
+	build/tools/protocol mark $(ENGINE_SOURCE) $@
+	rm -rf $(VERIFY)
 # A page in the real engine, sandboxed: make site ADDRESS=https://... DO="wait 5000 shot page" NETWORK=--share-net
 ADDRESS ?= file:///pages/a.html
 DO ?= wait 2000 click 200 220 type hello wait 500 shot page
@@ -40,6 +95,20 @@ site: $(BUILD)/tests/engine/site
 	mkdir -p build/out
 	$(ISOLATE) $(WITH_ENGINE) --bind $(abspath build/out) /out --ro-bind-try /run/systemd/resolve /run/systemd/resolve \
 		/usr/bin/timeout 90 /suite/tests/engine/site /opt/ladybird /tmp/profile $(ADDRESS) /out $(DO)
+# Signed extensions in the real engine, without network. The files come from Mozilla's store once.
+EXTENSIONS := build/extensions
+extension: $(BUILD)/tests/engine/extension $(EXTENSIONS)/.ready
+	$(ISOLATE) $(WITH_ENGINE) --ro-bind $(abspath $(EXTENSIONS)) /extensions \
+		/usr/bin/timeout 120 /suite/tests/engine/extension /opt/ladybird /extensions
+$(EXTENSIONS)/.ready: tests/engine/extensions.tsv
+	mkdir -p $(@D)
+	grep -v '^#' $< | while read -r name version licence sum address; do \
+		curl -fsSL --proto =https --max-filesize 4000000 -A Mozilla/5.0 -o $(@D)/$$name.xpi "$$address" && \
+		echo "$$sum  $(@D)/$$name.xpi" | sha256sum -c - || exit 1; done
+	touch $@
+# Two engines with a profile each in one process: logins, start, memory, crashes.
+two: $(BUILD)/tests/engine/two
+	$(ISOLATE) $(WITH_ENGINE) /usr/bin/timeout 120 /suite/tests/engine/two /opt/ladybird $(TWO)
 
 # The libraries of the commit in dependencies.lock, never of a working copy.
 $(LIBS)/.ready: dependencies.lock
@@ -49,7 +118,7 @@ $(LIBS)/.ready: dependencies.lock
 	rm $(LIBS).tar
 	touch $@
 # Programs for tests with the engine do without the strictest check of the standard library.
-$(BUILD)/tests/engine/%: tests/engine/%.fsc $(SOURCES) $(LIBS)/.ready Makefile
+$(BUILD)/tests/engine/%: tests/engine/%.fsc tests/engine/client.fsc $(SOURCES) $(LIBS)/.ready Makefile
 	mkdir -p $(@D)
 	$(COMPILE) --mem-warnings-as-errors $< -o $@.tmp
 	mv $@.tmp $@

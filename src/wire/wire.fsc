@@ -8,6 +8,8 @@ const HEAD = 12
 const INLINE_LIMIT = 65536
 const MESSAGE_LIMIT = 268435456
 const FILE_LIMIT = 256
+// Files in one message to the engine: what it takes with one read, the shared memory included.
+const FILES_OUT = 128
 const MESSAGE_SEALS = 14
 const BUFFER_SEALS = 6 // SHRINK and GROW
 // Messages that wait for a busy engine.
@@ -159,9 +161,10 @@ fn get_many[T](r: *Reader, count: u64) -> []T {
 
 // ---- Writing ----
 // Finished messages wait here until the socket takes them.
-struct Frame { data: *u8, len: i64, sent: i64, files: [8]i64, count: i64 }
+// The numbers of its files stand behind the bytes, four bytes each.
+struct Frame { data: *u8, len: i64, sent: i64, count: i64 }
 struct Body { data: *u8, len: i64, cap: i64 }
-struct Writer { body: Body, files: [8]i64, count: i64, bad: bool, frames: *Frame, first: i64, len: i64, cap: i64 }
+struct Writer { body: Body, files: [FILES_OUT]i32, count: i64, bad: bool, frames: *Frame, first: i64, len: i64, cap: i64 }
 
 fn put[T](w: *Writer, value: T) {
     var v = value
@@ -241,8 +244,8 @@ fn letter(text: []const u8, at: *i64) -> u32 {
 // The caller keeps its own descriptor.
 fn put_file(w: *Writer, file: i64) {
     let copy = @syscall(72,file,1030,3) // F_DUPFD_CLOEXEC
-    if copy < 0 || w.count == 7 { w.bad = true; if copy >= 0 { @syscall(3,copy) }; return }
-    w.files[w.count] = copy
+    if copy < 0 || w.count == FILES_OUT-1 { w.bad = true; if copy >= 0 { @syscall(3,copy) }; return }
+    w.files[w.count] = copy as i32
     w.count += 1
 }
 fn begin(w: *Writer, side: u32, number: i32) {
@@ -261,20 +264,21 @@ fn end(w: *Writer) -> bool {
     if !w.bad && size > INLINE_LIMIT {
         let memory = sealed("message",w.body.data[0..size],MESSAGE_SEALS)
         if memory < 0 { w.bad = true }
-        else { w.files[w.count] = memory; w.count += 1; kind = 2; inside = 0 }
+        else { w.files[w.count] = memory as i32; w.count += 1; kind = 2; inside = 0 }
     }
     var data: *u8
-    if !w.bad { data = grab(HEAD+inside) }
+    if !w.bad { data = grab(HEAD+inside+w.count*4) }
     if data == null || !more_frames(w) {
         if data != null { heap_free(data) }
-        for i in 0..w.count { @syscall(3,w.files[i]) }
+        for i in 0..w.count { @syscall(3,w.files[i] as i64) }
         w.count = 0
         return false
     }
     let head = [kind as u32,size as u32,w.count as u32]
     mem_copy_bytes(data,(&head[0]) as *const u8,HEAD)
     if inside > 0 { mem_copy_bytes(data+HEAD,w.body.data,inside) }
-    w.frames[w.len] = Frame { data:data,len:HEAD+inside,files:w.files,count:w.count }
+    if w.count > 0 { mem_copy_bytes(data+HEAD+inside,(&w.files[0]) as *const u8,w.count*4) }
+    w.frames[w.len] = Frame { data:data,len:HEAD+inside,count:w.count }
     w.len += 1
     w.count = 0
     return true
@@ -296,10 +300,18 @@ fn more_frames(w: *Writer) -> bool {
     w.cap = cap
     return true
 }
+fn close_files(f: *Frame) {
+    for i in 0..f.count {
+        var file: i32
+        mem_copy_bytes((&file) as *u8,f.data+f.len+i*4,4)
+        @syscall(3,file as i64)
+    }
+    f.count = 0
+}
 fn writer_free(w: *Writer) {
     for i in w.first..w.len {
         let f = w.frames+i
-        for k in 0..f.count { @syscall(3,f.files[k]) }
+        close_files(f)
         heap_free(f.data)
     }
     if w.frames != null { heap_free(w.frames as *u8) }

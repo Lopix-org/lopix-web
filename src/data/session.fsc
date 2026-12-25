@@ -17,20 +17,22 @@ const MOST_TABS = 20000
 // The engine's history of one tab, and of all together. More would make every save slow.
 const HISTORY = 1048576
 const HISTORIES = 50331648
-const NUMBER = 1<<52
+const NUMBER = 1<<53
 
 enum Sidebar { Shown, Hidden }
 struct Window { id: i64, space: i64, x: i64, y: i64, width: i64, height: i64, maximized: bool, sidebar: Sidebar, sidebar_width: i64 }
-struct Space { id: i64, name: []const u8, icon: []const u8, separate: bool, chosen: i64 }
-struct Folder { id: i64, space: i64, name: []const u8, place: i64, closed: bool }
+// `engine` is 0 for the common logins. `window` is the only window that has this space, or 0.
+struct Space { id: i64, name: []const u8, icon: i64, engine: i64, window: i64, chosen: i64 }
+struct Folder { id: i64, space: i64, name: []const u8, place: i64, open: bool }
 // `saved` is where a pinned tab returns to. `folder` 0 is none. `zoom` is in percent.
 // `history` is the engine's own, which we neither read nor change.
 struct Tab {
-    id: i64, space: i64, folder: i64, place: i64, pinned: bool, muted: bool, zoom: i64, used: i64,
-    address: []const u8, title: []const u8, saved: []const u8, history: []const u8,
+    id: i64, space: i64, folder: i64, place: i64, pinned: bool, muted: bool, zoom: i64, used: i64, opener: i64,
+    address: []const u8, title: []const u8, saved: []const u8, saved_title: []const u8, history: []const u8,
 }
-// Spaces are in their order.
-struct Session { time: i64, window: i64, windows: []Window, spaces: []Space, folders: []Folder, tabs: []Tab }
+// Spaces are in their order. `next` is the first number that was never used. The site's icon
+// is not here: `history.icon_for` finds it.
+struct Session { time: i64, next: i64, window: i64, windows: []Window, spaces: []Space, folders: []Folder, tabs: []Tab }
 
 struct Keeper { now: store.File, before: store.File, marker: store.File, kept: bool, crashes: i64 }
 struct Start {
@@ -90,6 +92,7 @@ fn ended(k: *Keeper) { let _ = fs_unlink(&k.marker.path.text[0]) }
 fn write(k: *const Keeper, s: *const Session, b: *room.Bytes) {
     store.begin(&k.now,b)
     json.put_number(b,"time"[..],s.time)
+    json.put_number(b,"next"[..],s.next)
     json.put_number(b,"window"[..],s.window)
     json.open(b,"windows"[..],'[')
     for i, &w in s.windows {
@@ -113,8 +116,9 @@ fn write(k: *const Keeper, s: *const Session, b: *room.Bytes) {
         json.open(b,""[..],'{')
         json.put_number(b,"id"[..],p.id)
         json.put_text(b,"name"[..],p.name)
-        json.put_text(b,"icon"[..],p.icon)
-        json.put_flag(b,"separate"[..],p.separate)
+        json.put_number(b,"icon"[..],p.icon)
+        if p.engine != 0 { json.put_number(b,"engine"[..],p.engine) }
+        if p.window != 0 { json.put_number(b,"window"[..],p.window) }
         json.put_number(b,"chosen"[..],p.chosen)
         json.close(b,'}')
     }
@@ -127,7 +131,7 @@ fn write(k: *const Keeper, s: *const Session, b: *room.Bytes) {
         json.put_number(b,"space"[..],f.space)
         json.put_text(b,"name"[..],f.name)
         json.put_number(b,"place"[..],f.place)
-        json.put_flag(b,"closed"[..],f.closed)
+        json.put_flag(b,"open"[..],f.open)
         json.close(b,'}')
     }
     json.close(b,']')
@@ -146,9 +150,10 @@ fn write_tab(b: *room.Bytes, t: *const Tab, most: i64) {
     if t.muted { json.put_flag(b,"muted"[..],true) }
     if t.zoom != 100 { json.put_number(b,"zoom"[..],t.zoom) }
     json.put_number(b,"used"[..],t.used)
+    if t.opener != 0 { json.put_number(b,"opener"[..],t.opener) }
     json.put_text(b,"address"[..],t.address)
     json.put_text(b,"title"[..],t.title)
-    if t.saved.len > 0 { json.put_text(b,"saved"[..],t.saved) }
+    if t.saved.len > 0 { json.put_text(b,"saved"[..],t.saved); json.put_text(b,"saved_title"[..],t.saved_title) }
     // The address alone is enough to open the page, only Back is lost.
     if t.history.len > 0 && t.history.len <= most {
         json.start(b,"history"[..])
@@ -180,10 +185,11 @@ fn save(k: *Keeper, b: *room.Bytes) -> bool {
 
 // ---- Reading ----
 // Whatever the file says, the result fits together: numbers are single, every tab and
-// folder has a space, and nothing points nowhere.
+// folder has a space, and nothing points nowhere. Only `opener` may name a closed tab.
 fn read(root: *json.Node, r: *room.Room, s: *Session) {
     s.time = json.number(root,"time"[..],0,0,NUMBER)
     s.window = json.number(root,"window"[..],0,0,NUMBER)
+    s.next = json.number(root,"next"[..],0,0,NUMBER)
     var count: i64
     var n = json.list(root,"spaces"[..],&count)
     let spaces = room.many[Space](r,min_i64(count,MOST_SPACES))
@@ -191,8 +197,8 @@ fn read(root: *json.Node, r: *room.Room, s: *Session) {
     while n != null && used < spaces.len {
         let id = json.number(n,"id"[..],0,1,NUMBER)
         if id > 0 && !has_space(spaces[..used],id) {
-            spaces[used] = Space { id:id,name:line(r,json.text(n,"name"[..])),icon:line(r,json.text(n,"icon"[..])),
-                separate:json.flag(n,"separate"[..],false),chosen:json.number(n,"chosen"[..],0,0,NUMBER) }
+            spaces[used] = Space { id:id,name:line(r,json.text(n,"name"[..])),icon:json.number(n,"icon"[..],0,0,NUMBER),
+                engine:json.number(n,"engine"[..],0,0,NUMBER),window:json.number(n,"window"[..],0,0,NUMBER),chosen:json.number(n,"chosen"[..],0,0,NUMBER) }
             used += 1
         }
         n = n.next
@@ -207,6 +213,9 @@ fn read(root: *json.Node, r: *room.Room, s: *Session) {
         var there = false
         for &t in s.tabs { if t.id == p.chosen && t.space == p.id { there = true; break } }
         if !there { p.chosen = 0 }
+        there = false
+        for &w in s.windows { if w.id == p.window { there = true; break } }
+        if !there { p.window = 0 }
     }
 }
 fn line(r: *room.Room, text: []const u8) -> []const u8 {
@@ -253,7 +262,7 @@ fn read_folders(root: *json.Node, r: *room.Room, s: *Session) {
         let id = json.number(n,"id"[..],0,1,NUMBER)
         if id > 0 && note(&ids,id,used) {
             list[used] = Folder { id:id,space:space_of(s,n),name:line(r,json.text(n,"name"[..])),
-                place:json.number(n,"place"[..],0,0,NUMBER),closed:json.flag(n,"closed"[..],false) }
+                place:json.number(n,"place"[..],0,0,NUMBER),open:json.flag(n,"open"[..],true) }
             used += 1
         }
         n = n.next
@@ -274,7 +283,8 @@ fn read_tabs(root: *json.Node, r: *room.Room, s: *Session) {
         if id > 0 && a.len > 0 && note(&ids,id,used) {
             var t = Tab { id:id,space:space_of(s,n),folder:json.number(n,"folder"[..],0,0,NUMBER),place:json.number(n,"place"[..],0,0,NUMBER),
                 pinned:json.flag(n,"pinned"[..],false),muted:json.flag(n,"muted"[..],false),zoom:json.number(n,"zoom"[..],100,25,500),
-                used:json.number(n,"used"[..],0,0,NUMBER),address:a,title:line(r,json.text(n,"title"[..])),saved:json.text(n,"saved"[..]) }
+                used:json.number(n,"used"[..],0,0,NUMBER),opener:json.number(n,"opener"[..],0,0,NUMBER),address:a,title:line(r,json.text(n,"title"[..])),saved:json.text(n,"saved"[..]),
+                saved_title:line(r,json.text(n,"saved_title"[..])) }
             let at = place(&folders,t.folder)
             // Only pinned tabs are in folders, and only of their own space.
             if at < 0 || !t.pinned || s.folders[at].space != t.space { t.folder = 0 }

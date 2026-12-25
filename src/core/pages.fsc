@@ -1,0 +1,111 @@
+// What the engine reports about a page. Nothing here can be undone.
+// By page and not by tab: a pinned tab that was closed has its saved address again, while its
+// old page still talks for ten seconds. False: nobody knows this page, end it.
+import core.model
+import core.text as text
+import core.steps
+
+fn news(m: *Model, f: *const Face, parts: u32) {
+    let t = tab(m,f.tab)
+    if t != null && t.face == (f as *Face) { tell_of(m,What.Changed,&t.node,parts) }
+}
+// The tab as long as it still is on its saved address.
+fn home_tab(m: *Model, f: *const Face) -> *Tab {
+    let t = tab(m,f.tab)
+    if t == null || t.face != (f as *Face) || !pinned(t) || !text.same(text.read(&f.address),text.read(&t.home.address)) { return null }
+    return t
+}
+fn set_address(m: *Model, id: u64, address: []const u8) -> bool {
+    let f = page(m,id)
+    if f == null { return false }
+    if text.set(&f.address,address,text.ADDRESS_LIMIT) { news(m,f,ADDRESS) }
+    return true
+}
+fn set_title(m: *Model, id: u64, title: []const u8) -> bool {
+    let f = page(m,id)
+    if f == null { return false }
+    if text.set(&f.title,title,text.TITLE_LIMIT) { news(m,f,TITLE) }
+    let t = home_tab(m,f)
+    if t != null { text.set(&t.home.title,title,text.TITLE_LIMIT) }
+    return true
+}
+fn set_icon(m: *Model, id: u64, icon: u64) -> bool {
+    let f = page(m,id)
+    if f == null { return false }
+    if f.icon != icon { f.icon = icon; news(m,f,ICON) }
+    let t = home_tab(m,f)
+    if t != null { t.home.icon = icon }
+    return true
+}
+// Progress in percent. A page that loads again has not crashed any more.
+fn set_loading(m: *Model, id: u64, loading: bool, progress: i64) -> bool {
+    let f = page(m,id)
+    if f == null { return false }
+    var now = progress
+    if now < 0 || !loading { now = 0 }
+    if now > 100 { now = 100 }
+    if f.loading == loading && f.progress == now && !(loading && f.crashed) { return true }
+    f.loading = loading
+    f.progress = now
+    if loading { f.crashed = false }
+    news(m,f,STATE)
+    return true
+}
+fn set_sound(m: *Model, id: u64, sound: bool) -> bool {
+    let f = page(m,id)
+    if f == null { return false }
+    if f.sound != sound { f.sound = sound; news(m,f,STATE) }
+    return true
+}
+// Nobody has to be called to a tab that is in front.
+fn set_attention(m: *Model, id: u64, attention: bool) -> bool {
+    let f = page(m,id)
+    if f == null { return false }
+    let t = tab(m,f.tab)
+    var now = attention
+    if t != null && t.face == f {
+        let w = window_of(m,space_id(&t.node))
+        if w != null && w.panes[0].page == id { now = false }
+    }
+    if f.attention != now { f.attention = now; news(m,f,STATE) }
+    return true
+}
+fn set_history(m: *Model, id: u64, back: bool, forward: bool) -> bool {
+    let f = page(m,id)
+    if f == null { return false }
+    if f.back != back || f.forward != forward { f.back = back; f.forward = forward; news(m,f,STATE) }
+    return true
+}
+fn set_crashed(m: *Model, id: u64) -> bool {
+    let f = page(m,id)
+    if f == null { return false }
+    f.crashed = true
+    f.loading = false
+    f.progress = 0
+    f.sound = false
+    news(m,f,STATE)
+    return true
+}
+// Gives up the page of a tab that was not used for long. A shown one gets a new page.
+fn unload(m: *Model, id: u64) -> bool {
+    let t = tab(m,id)
+    if t == null || t.face.node.id == 0 || !prepare(m,0,1) { return false }
+    page_end(m,t.face)
+    tell_of(m,What.Changed,&t.node,STATE)
+    settle(m)
+    return true
+}
+// An engine has ended with all its pages. Shown tabs get new ones.
+fn engine_lost(m: *Model, engine: u64) {
+    if !prepare(m,0,WINDOWS) { return }
+    var i: i64
+    while i < m.slot_count {
+        let n = m.slots[i]
+        if n == null || n.kind != Kind.Page || (n as *Face).engine != engine { i += 1; continue }
+        let f = n as *Face
+        // Another one may move into this slot, so look at it again.
+        page_end(m,f)
+        news(m,f,STATE)
+    }
+    settle(m)
+}

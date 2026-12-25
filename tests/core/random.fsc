@@ -1,0 +1,164 @@
+// Many random commands with Undo, always the same ones. And thousands of tabs.
+import std.io
+import std.math
+import std.mem
+import std.os
+import core.check
+import core.commands
+import core.edit
+import core.help
+import core.model
+import core.pages
+import core.saved
+import core.steps
+
+const ROUNDS = 40000
+
+// Any number, mostly one that exists.
+fn any(m: *const Model, r: *Rng64) -> u64 {
+    if rng_next(r)%50 == 0 { return rng_next(r)%(m.next+3) }
+    var i = (rng_next(r)%(m.slot_count as u64)) as i64
+    for k in 0..m.slot_count {
+        if m.slots[i] != null { return m.slots[i].id }
+        i = (i+1)%m.slot_count
+    }
+    return 0
+}
+fn yes(r: *Rng64) -> bool { return rng_next(r)%2 == 0 }
+fn some_window(m: *const Model, r: *Rng64) -> u64 {
+    var n = m.windows.first
+    for i in 0..(rng_next(r)%(m.windows.count as u64)) as i64 { n = n.next }
+    return n.id
+}
+fn once(m: *Model, r: *Rng64, undoing: bool) {
+    let a = any(m,r)
+    let b = any(m,r)
+    let w = some_window(m,r)
+    match rng_next(r)%24 {
+        0,1,2 => { open_tab(m,Open { window:w,opener:a,space:0,address:"address"[..],background:yes(r),beside:yes(r) }) }
+        3 => { var to = Place { into:a,pinned:yes(r),before:any(m,r) }; if yes(r) { to.before = FIRST }; move(m,b,to) }
+        4,5,6 => { if undoing { undo(m,0) } }
+        7 => { if undoing && m.step_count > 0 { undo(m,m.steps[(rng_next(r)%(m.step_count as u64)) as i64].number) } }
+        8 => { choose(m,w,a) }
+        9 => { if m.spaces.count < 6 { new_space(m,w,"Space"[..],1,yes(r)) } }
+        10 => { new_folder(m,a,"Folder"[..]) }
+        11 => { if yes(r) { move_to_window(m,a,w) } else { switch_space(m,w,a) } }
+        12 => {
+            set_address(m,a,"other"[..])
+            set_title(m,a,"title"[..])
+            set_loading(m,a,yes(r),50)
+            set_attention(m,a,yes(r))
+            if yes(r) { set_crashed(m,a) }
+        }
+        13 => { if yes(r) { unload(m,a) } else if rng_next(r)%20 == 0 { engine_lost(m,b%8) } }
+        14 => { tick(m,m.now+(rng_next(r)%4000) as i64) }
+        _ => {
+            let act = (rng_next(r)%(COMMAND_COUNT as u64)) as i64 as Do
+            // Windows would become many.
+            if m.windows.count < 5 || act != Do.NewWindow && act != Do.NewPrivate && act != Do.ToNewWindow { run(m,act,w,a) }
+        }
+    }
+}
+// The engine's side: knows pages only from the changes, and must always know the right ones.
+struct Mirror { at: u64, count: i64 }
+fn follow(m: *Model, v: *Mirror) -> bool {
+    var c: Change
+    loop {
+        match next_change(m,&v.at,&c) {
+            News.Nothing => { break }
+            News.Late => { v.count = pages_in(m) }
+            News.Change => {
+                if c.what == What.PageNew { v.count += 1 }
+                if c.what == What.PageEnd { v.count -= 1 }
+            }
+        }
+    }
+    return v.count == pages_in(m)
+}
+fn pages_in(m: *const Model) -> i64 {
+    var count: i64
+    for i in 0..m.slot_count { if m.slots[i] != null && m.slots[i].kind == Kind.Page { count += 1 } }
+    return count
+}
+// Everything that Undo has to restore, as one number. Not the spaces that only one window has:
+// an empty one goes when its window shows another.
+fn print_of(m: *const Model) -> u64 {
+    var h: u64
+    var at: *Node
+    var p: Part
+    while next_part(m,&at,&p) {
+        if p.kind == Kind.Space && child(at) == null && p.into != 0 { continue }
+        for x in [p.kind as u64,p.id,p.into,p.pinned as u64,p.chosen,p.space,p.address.len as u64,p.home_address.len as u64] {
+            h = (h^x)*0x100000001B3u64
+            h ^= h>>29
+        }
+    }
+    return h
+}
+// One command and Undo right after it leave no trace.
+fn there_and_back(m: *Model, r: *Rng64) {
+    let a = any(m,r)
+    let b = any(m,r)
+    let before = print_of(m)
+    let next = m.next
+    let kind = rng_next(r)%10
+    match kind {
+        0 => { close_tab(m,a) }
+        1 => { remove_tab(m,a) }
+        2 => { close_others(m,a) }
+        3 => { close_below(m,a) }
+        4 => { clear_space(m,a) }
+        5 => { remove_folder(m,a,yes(r)) }
+        6 => { remove_space(m,a) }
+        7 => { move_to_new_window(m,a) }
+        _ => { move(m,a,Place { into:b,pinned:yes(r),before:any(m,r) }) }
+    }
+    let s = last_step(m)
+    if s == null || s.number < next { return }
+    undo(m,0)
+    if print_of(m) != before {
+        io_eprint("kind "); io_print_i64(kind as i64); io_println("")
+        expect(m,false,"Undo restores everything")
+    }
+}
+fn random() {
+    var m: Model
+    if !begin_model(&m) { failures += 1; return }
+    defer stop(&m)
+    var r: Rng64
+    rng_init(&r,2026)
+    var v = Mirror { at:m.change_count,count:pages_in(&m) }
+    var full: i64
+    for i in 0..ROUNDS {
+        if i%5 == 0 { there_and_back(&m,&r) } else { once(&m,&r,i/1000%4 == 0) }
+        if m.step_count == STEPS { full += 1 }
+        if m.tabs > 400 && i%50 == 0 { clear_space(&m,usual_space(&m).node.id) }
+        let bad = sound(&m)
+        if bad != null || !follow(&m,&v) {
+            io_eprint("round "); io_print_i64(i); io_println("")
+            expect(&m,bad != null,"the engine's side knows other pages")
+            return
+        }
+    }
+    expect(&m,full > ROUNDS/20,"the steps are often full")
+}
+fn many() {
+    var m: Model
+    if !begin_model(&m) { failures += 1; return }
+    defer stop(&m)
+    let begun = os_clock_ns()
+    let w = first_window(&m)
+    var last: u64
+    for i in 0..10000 { last = open_from(&m,last,"address",true) }
+    for i in 0..100000 { set_loading(&m,tab(&m,last).face.node.id,true,i%100) }
+    for i in 0..5000 { close_tab(&m,(m.spaces.first as *Space).open.first.id) }
+    clear_space(&m,window(&m,w).space)
+    undo(&m,0)
+    expect(&m,m.tabs == 5000+STEPS-1,"thousands of tabs")
+    expect(&m,os_clock_ns()-begun < 1000000000,"are quick")
+}
+fn main() -> i64 {
+    random()
+    many()
+    return failures
+}

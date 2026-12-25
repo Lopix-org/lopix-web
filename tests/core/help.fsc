@@ -1,0 +1,33 @@
+// Shared by the tests of the core. Every check also looks at the whole model.
+import std.io
+import std.mem
+import core.check
+import core.edit
+import core.model
+import core.saved
+import core.text as text
+
+var failures: i64
+fn expect(m: *Model, good: bool, what: *const u8) {
+    let bad = sound(m)
+    if bad != null { io_eprint("NOT SOUND ("); io_eprint(bad); io_eprint("): "); io_eprintln(what); failures += 1 }
+    if !good { io_eprint("WRONG: "); io_eprintln(what); failures += 1 }
+}
+fn begin_model(m: *Model) -> bool { return start(m,0) && ready(m,true) }
+fn first_window(m: *const Model) -> u64 { return m.windows.first.id }
+fn shown(m: *const Model, window_id: u64) -> u64 { return window(m,window_id).panes[0].tab }
+fn open_from(m: *Model, opener: u64, address: *const u8, background: bool) -> u64 {
+    return open_tab(m,Open { window:first_window(m),opener:opener,address:address[0..str_len(address)],background:background })
+}
+// The open tabs of a space from the top, as the last letters of their addresses.
+fn row(s: *const Space, want: *const u8) -> bool {
+    var i: i64
+    var n = s.open.first
+    while n != null {
+        let a = text.read(&(n as *Tab).face.address)
+        if a.len == 0 || i >= str_len(want) || a[a.len-1] != want[i] { return false }
+        i += 1
+        n = n.next
+    }
+    return i == str_len(want)
+}
