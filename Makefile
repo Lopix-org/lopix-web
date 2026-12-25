@@ -27,7 +27,7 @@ ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind 
 	--ro-bind $(abspath $(BUILD)) /suite
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-look
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-look site-window
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
@@ -152,9 +152,15 @@ window-look: $(BUILD)/tests/window/window
 # The browser as a person uses it, on an isolated software server with a window manager:
 SERVER ?= $(SIBLINGS)lopix-server/build/lopix-server
 WM ?= $(SIBLINGS)lopix-desktop/build/lopix-wm
-DESK = --ro-bind $(SERVER) /server --ro-bind $(WM) /wm --perms 1777 --dir /tmp/.X11-unix --setenv LOPIX_WEB_ENGINE /opt/ladybird
+DESK = --ro-bind $(SERVER) /server --ro-bind $(WM) /wm --perms 1777 --dir /tmp/.X11-unix --setenv LOPIX_WEB_ENGINE /opt/ladybird \
+	--ro-bind $(abspath data) /tmp/home/.local/share/applications --ro-bind $(abspath data) /tmp/home/.local/share/icons/hicolor/scalable/apps
 window: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 	mkdir -p build/window
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/window) /output /usr/bin/timeout -k 3 100 /suite/tests/window/live
+# A website in the window by hand, with network: make site-window ADDRESS=https://ladybird.org/ NETWORK=--share-net
+site-window: $(BUILD)/tests/window/live $(BUILD)/lopix-web
+	mkdir -p build/window
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/window) /output --ro-bind-try /run/systemd/resolve /run/systemd/resolve \
+		/usr/bin/timeout -k 3 60 /suite/tests/window/live $(ADDRESS)
 clean:
 	rm -rf $(BUILD) build/tools build/out

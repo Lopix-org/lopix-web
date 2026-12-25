@@ -111,7 +111,7 @@ fn again() {
     if p == null { return }
     title("Window test","the same tab after the next start")
     os_sleep_ms(600); desk.shot("again")
-    desk.with(desk.CTRL,0xff09)
+    desk.with(desk.CTRL,'9')
     title("Local page","the others load when they are chosen")
     desk.with(desk.ALT,0xff51)
     title("Window test","and still know their history")
@@ -119,8 +119,22 @@ fn again() {
     check(desk.ended(p),"it ends again")
     proc_close(p)
 }
-fn main() -> i64 {
+// A website by hand: its pictures at once, a moment later, and scrolled.
+fn website(address: *const u8) {
+    let args = ["/suite/lopix-web",address]
+    let p = start(args[..])
+    if p == null { return }
+    os_sleep_ms(800); desk.shot("site-loading")
+    os_sleep_ms(8000); desk.shot("site")
+    for i in 0..6 { on_page(700,400,5) }
+    os_sleep_ms(1200); desk.shot("site-scrolled")
+    desk.ask_to_close(id)
+    check(desk.ended(p),"it ends")
+    proc_close(p)
+}
+fn main(argc: i64, argv: **u8) -> i64 {
     if !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
+    if argc > 1 { website(argv[1]); desk.close(); return test_finish() }
     pages()
     again()
     desk.close()

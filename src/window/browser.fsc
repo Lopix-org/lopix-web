@@ -134,6 +134,8 @@ fn new_frame(b: *Browser, window: u64) -> *Frame {
     f.of = b
     f.window = window
     f.beside = true
+    // The kit gives the keyboard to the first control. That is no wish to change the address.
+    f.left = true
     f.side_width = side.WIDTH
     f.program = frame.program()
     b.frames[b.frame_count] = f
@@ -149,10 +151,16 @@ fn drop_frame(b: *Browser, f: *Frame) {
     b.frame_count = to
     heap_free(f as *u8)
 }
+// A window begins with an empty tab, unless something was opened or moved there.
+fn first_tab(f: *Frame) {
+    let s = space_of(f)
+    if s != null && s.open.count+s.pinned.count == 0 { let _ = edit.open_tab(&f.of.m,edit.Open { window:f.window,address:""[..] }) }
+}
 fn open_frame(b: *Browser, window: u64) {
     let f = new_frame(b,window)
     if f == null { let _ = edit.close_window(&b.m,window); return }
     keep.place(b,f)
+    first_tab(f)
     // The size of the program is that of the last window that closed.
     if kit.open_window(b.app,&f.program,f as *void) == null {
         drop_frame(b,f)
@@ -304,10 +312,8 @@ fn start(b: *Browser) {
     b.opened = true
     // Addresses of the command line have come before this.
     for f in b.frames[..b.frame_count] {
-        if window_of(f) != null && tab_of(f) == null && space_of(f).open.count+space_of(f).pinned.count == 0 {
-            let _ = edit.open_tab(&b.m,edit.Open { window:f.window,address:""[..] })
-            frame.to_address(f)
-        }
+        first_tab(f)
+        if window_of(f) != null && tab_of(f) != null && tab_of(f).face.address.len == 0 { frame.to_address(f) }
     }
     let _ = join.start(b,0)
     match_windows(b)
