@@ -1,0 +1,113 @@
+// Our own pages in a window without a display. The window and the played Hub are those of
+// window.fsc. With a folder it writes pictures: make window-look
+import std.mem
+import std.testing
+import core.commands as commands
+import core.edit as edit
+import core.model as model
+import core.text as words
+import engine.events as ev
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import lopix.theme.index
+import window.browser as browser
+import window.commands as own_commands
+import window.frame as frame
+import window.join as join
+import window.own_pages as own_pages
+import window.window as play
+
+const SITE = "https://northridge.example/"
+var room: [96]u8
+
+fn front() -> *browser.Frame { return play.front() }
+fn shows(kind: own_pages.Kind, what: *const u8) { play.pump(); test_expect(own_pages.shown(front()) == kind && front().own == kind,what) }
+// The address of ours as the engine has it, with a zero behind it.
+fn inside(address: *const u8) -> *const u8 {
+    let s = own_pages.outside(play.b,address[..str_len(address)],room[..95])
+    room[s.len] = 0
+    return &room[0]
+}
+fn go(address: *const u8) {
+    trial.key(front().w,'l',play.CTRL)
+    trial.type_text(front().w,address[..str_len(address)])
+    trial.submit(front().w,false)
+    play.pump()
+}
+fn frame_of_pages() {
+    let w = play.open()
+    let b = play.b
+    let m = &b.m
+    play.pump()
+    // The frame is the same for every page, so all of them take part here.
+    for i in 1..own_pages.KINDS { own_pages.table[i].ready = true }
+    play.told("open 1; ","the first tab")
+    go("about:history")
+    play.told("view_load 1; ","an address of ours is loaded, too")
+    shows(own_pages.Kind.History,"and shown in the empty tab at once")
+    play.same(play.title(),"History – Lopix Web","before the engine has said something")
+    play.state(1,inside("about:history"),inside("about:history"),false,false)
+    play.pump()
+    play.same(play.title(),"History – Lopix Web","its title")
+    play.same(words.read(&browser.tab_of(front()).face.address),"about:history","the secret never comes out")
+    test_expect(!browser.tab_of(front()).face.loading,"it does not load")
+    test_expect(!own_commands.possible(front(),commands.Do.Bookmark,0) && !own_commands.possible(front(),commands.Do.Duplicate,0),"nothing that is only for websites")
+    // To a website and back.
+    play.state(1,SITE,"North Ridge",false,true)
+    shows(own_pages.Kind.None,"a website in the same tab")
+    play.same(play.title(),"North Ridge – Lopix Web","with its own title")
+    play.state(1,inside("about:history"),inside("about:history"),false,false)
+    shows(own_pages.Kind.History,"back")
+    play.state(1,SITE,"",false,true)
+    play.pump()
+    play.same(play.title(),"https://northridge.example/ – Lopix Web","a website without a title does not keep ours")
+    play.log_len = 0
+    // What a website may not do.
+    play.state(1,"about:history","History",false,true)
+    shows(own_pages.Kind.None,"a link of a website to our page shows nothing of ours")
+    play.same(words.read(&browser.tab_of(front()).face.address),SITE,"and not its address")
+    play.state(1,"about:blank?00000000000000000000000000000000-history","",false,true)
+    shows(own_pages.Kind.None,"nor does a wrong secret")
+    let tabs = play.count()
+    for address in ["about:settings",inside("about:settings")] {
+        let o = ev.Opened { from:1,address:address[..str_len(address)],front:true }
+        join.on_opened(&b.seats[0] as *void,&o)
+        let list = [address[..str_len(address)]]
+        join.on_wanted(&b.seats[0] as *void,list[..],false,false)
+    }
+    browser.settle(b)
+    test_expect(play.count() == tabs,"nor a new tab")
+    play.log_len = 0
+    // One tab for each.
+    trial.key(w,'h',play.CTRL)
+    shows(own_pages.Kind.History,"Ctrl+H")
+    test_expect(play.count() == tabs+1,"a tab of its own beside the website")
+    let first = browser.tab_of(front()).node.id
+    trial.key(w,'j',play.CTRL)
+    shows(own_pages.Kind.Downloads,"Ctrl+J")
+    trial.key(w,'h',play.CTRL)
+    shows(own_pages.Kind.History,"Ctrl+H again")
+    test_expect(play.count() == tabs+2 && browser.tab_of(front()).node.id == first,"goes to the tab that is there")
+    trial.key(w,'t',play.CTRL)
+    go("about:downloads")
+    shows(own_pages.Kind.Downloads,"the address does the same")
+    // It works while the engine does not.
+    join.drop_pages(&b.seats[0])
+    let _ = edit.choose(m,front().window,first)
+    browser.settle(b)
+    shows(own_pages.Kind.History,"without an engine")
+    // And after the next start, where the engine's history of the tab still fits.
+    let secret = b.mark
+    play.close()
+    let _ = play.open()
+    play.pump()
+    test_expect(mem_cmp_bytes(&secret.text[0],&play.b.mark.text[0],own_pages.SECRET) == 0,"the same secret after the next start")
+    shows(own_pages.Kind.None,"a page that is not ready stays closed")
+    play.close()
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    play.scale = 100
+    test_expect(resolve(Appearance { scale:100,reduced_motion:true },&play.style.theme),"theme")
+    frame_of_pages()
+    return test_finish()
+}

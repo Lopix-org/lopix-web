@@ -26,6 +26,7 @@ import window.icons as pictures
 import window.join as join
 import window.keep as keep
 import window.frame as frame
+import window.own_pages as own_pages
 import window.page as page
 import window.side as side
 import window.suggestions as suggestions
@@ -50,6 +51,8 @@ struct Page {
     blank: bool,
     // The view has left the empty page that it begins with.
     arrived: bool,
+    // A website led to an address of ours. As soon as the engine has loaded that, it goes back.
+    refused: bool,
     about: ev.Page,
     // It has shown something, so there is a picture to switch to.
     painted: bool, fine_until: i64, stage: stages.Stage, frame: *Frame,
@@ -62,7 +65,10 @@ struct Frame {
     // The side.
     tabs: TabState, beside: bool, peek: bool, side_width: i64, about: u64,
     // The page: the one on the screen, which may be the one before for a moment.
-    placed: *Page, wait_until: i64, page_box: Box, percent: i64, link: room.Bytes,
+    placed: *Page, wait_until: i64,
+    // The page of ours that has the place of a website, and the control of it that comes first.
+    own: own_pages.Kind, own_first: i64,
+    page_box: Box, percent: i64, link: room.Bytes,
     finding: bool, find: FieldState, found: i64, found_of: i64,
     panel: Panel, panel_about: u64, name: FieldState, icon: i64, separate: bool,
     // The step that the message on the screen can undo.
@@ -76,7 +82,7 @@ struct Browser {
     // Folders, each ending in zero.
     data: [PATH]u8, config: [PATH]u8, engine: [PATH]u8, home: [PATH]u8,
     settings: settings.Settings, bookmarks: bookmarks.Bookmarks, icons: pictures.Icons, worker: worker.Worker,
-    keep: keep.Keep, asks: asks.Asks,
+    keep: keep.Keep, asks: asks.Asks, mark: own_pages.Mark,
     // `opened`: the first window is on the screen. `armed`: the timer for the engines runs.
     // `read`: the files are open. A start that another copy took over never gets there.
     read: bool, opened: bool, armed: bool, ending: bool,
@@ -144,6 +150,7 @@ fn new_frame(b: *Browser, window: u64) -> *Frame {
 }
 fn drop_frame(b: *Browser, f: *Frame) {
     page.leave(f)
+    own_pages.leave(f)
     suggestions.stop(f)
     room.drop(&f.typed); room.drop(&f.shown); room.drop(&f.link)
     var to: i64
@@ -223,7 +230,7 @@ fn settle(b: *Browser) {
         if b.join_at == b.m.change_count && b.frame_at == b.m.change_count { break }
         join.follow(b)
         follow_windows(b)
-        for f in b.frames[..b.frame_count] { page.follow(f) }
+        for f in b.frames[..b.frame_count] { page.follow(f); own_pages.follow(f) }
         if b.report { report(b) }
         refresh(b)
     }

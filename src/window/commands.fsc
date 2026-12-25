@@ -14,6 +14,7 @@ import lopix.ui.edit as edits
 import window.browser as browser
 import window.frame as frame
 import window.join as join
+import window.own_pages as own_pages
 import window.top as top
 
 const TAB = 0xff09u32
@@ -74,12 +75,24 @@ fn is(act: commands.Do, sym: u32, mods: u32) -> bool { let k = keys(commands.com
 // What is not there yet, and which task brings it. Menus show it grey.
 fn missing(act: commands.Do) -> bool {
     match act {
-        commands.Do.Print,commands.Do.History,commands.Do.Bookmarks,commands.Do.Downloads,commands.Do.Extensions,commands.Do.Settings => { return true }
+        commands.Do.Print => { return true }
+        _ => { return own_pages.by_command(act) != own_pages.Kind.None && !own_pages.ready(act) }
+    }
+}
+// Our own pages have no zoom of the engine and no bookmark, and each is there once.
+fn website_only(act: commands.Do) -> bool {
+    match act {
+        commands.Do.ZoomIn,commands.Do.ZoomOut,commands.Do.ZoomNormal,commands.Do.Bookmark,commands.Do.Duplicate => { return true }
         _ => { return false }
     }
 }
+fn about_own(f: *browser.Frame, target: u64) -> bool {
+    var t = browser.tab_of(f)
+    if target != 0 { t = model.tab(&f.of.m,target) }
+    return own_pages.of_tab(t) != own_pages.Kind.None
+}
 fn possible(f: *browser.Frame, act: commands.Do, target: u64) -> bool {
-    if missing(act) { return false }
+    if missing(act) || (website_only(act) && about_own(f,target)) { return false }
     if act == commands.Do.CloseWindow { return true }
     return commands.possible(&f.of.m,act,f.window,target)
 }
@@ -88,7 +101,7 @@ fn possible(f: *browser.Frame, act: commands.Do, target: u64) -> bool {
 fn run(f: *browser.Frame, act: commands.Do, target: u64) {
     let b = f.of
     let m = &b.m
-    if missing(act) { return }
+    if missing(act) || (website_only(act) && about_own(f,target)) { return }
     browser.begin(b)
     // The engine counts the zoom, for each website, and tells it to core.
     if act == commands.Do.ZoomIn || act == commands.Do.ZoomOut || act == commands.Do.ZoomNormal {
@@ -120,6 +133,8 @@ fn outside(f: *browser.Frame, act: commands.Do, target: u64) {
     var t = browser.tab_of(f)
     if target != 0 { t = model.tab(m,target) }
     let p = of(f,target)
+    let own = own_pages.by_command(act)
+    if own != own_pages.Kind.None { own_pages.show(f,own); return }
     match act {
         commands.Do.Address => { frame.to_address(f) }
         commands.Do.CopyAddress => { if t != null { let _ = kit.copy(w,words.read(&t.face.address)) } }
@@ -147,6 +162,7 @@ fn outside(f: *browser.Frame, act: commands.Do, target: u64) {
     }
 }
 fn reload(f: *browser.Frame, t: *model.Tab, p: *browser.Page) {
+    if own_pages.of_tab(t) != own_pages.Kind.None { own_pages.again(f); return }
     if p == null || t == null { return }
     if t.face.loading { join.act(p,view.Act.Stop) } else { join.act(p,view.Act.Reload) }
 }
@@ -202,6 +218,8 @@ fn close_name(f: *browser.Frame) { f.panel = browser.Panel.None; kit.close_panel
 // ---- Find in the page ----
 
 fn find(f: *browser.Frame) {
+    let own = own_pages.shown(f)
+    if own != own_pages.Kind.None { let to = own_pages.of(own).find; if to != 0 { kit.focus(f.w,to) }; return }
     f.finding = true
     f.found_of = 0
     let _ = edits.edit_select_all(&f.find.edit)

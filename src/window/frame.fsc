@@ -39,6 +39,7 @@ import window.join as join
 import window.keep as keep
 import window.menus as menus
 import window.own as own
+import window.own_pages as own_pages
 import window.page as page
 import window.side as side
 import window.suggestions as suggestions
@@ -78,7 +79,7 @@ fn view(data: *void, w: *kit.Window) {
     f.w = w
     if browser.window_of(f) == null { own.place(f,w.area); return }
     let p = f.placed
-    if kit.is_full_screen(w) && p != null && !p.blank && p.frame == f { measure(f,w.area); kit.stage(w,Id.Page as i64,w.area,&p.stage); return }
+    if kit.is_full_screen(w) && p != null && !p.blank && p.frame == f && own_pages.shown(f) == own_pages.Kind.None { measure(f,w.area); kit.stage(w,Id.Page as i64,w.area,&p.stage); return }
     let t = browser.tab_of(f)
     top.retitle(f,t)
     own_commands.place(w)
@@ -123,6 +124,7 @@ fn content(f: *browser.Frame, t: *model.Tab, box: Box) {
         b = inset(box,1)
     }
     measure(f,b)
+    if own_pages.place(f,b) { return }
     let p = f.placed
     if p != null && !p.blank && p.frame == f && !p.about.crashed { kit.stage(w,Id.Page as i64,b,&p.stage) } else { own.place(f,b) }
 }
@@ -147,6 +149,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
     if browser.window_of(f) == null { return }
     let m = &b.m
     browser.begin(b)
+    if own_pages.act(f,a) { browser.settle(b); return }
     match a.kind {
         kit.ActionKind.Press => { press(f,a) }
         kit.ActionKind.Change => {
@@ -290,7 +293,8 @@ fn to_address(f: *browser.Frame) {
 fn to_page(f: *browser.Frame) {
     if f.w == null { return }
     let p = f.placed
-    if p != null && !p.blank { kit.focus(f.w,Id.Page as i64) }
+    if own_pages.shown(f) != own_pages.Kind.None { if f.own_first != 0 { kit.focus(f.w,f.own_first) } }
+    else if p != null && !p.blank { kit.focus(f.w,Id.Page as i64) }
     kit.refresh(f.w)
 }
 // The kit tells the drawn address that it has the keyboard, which the field had until now.
@@ -336,6 +340,8 @@ fn submit(f: *browser.Frame, mods: u32) {
 // Alt or Control opens a new tab.
 fn go(f: *browser.Frame, to: []const u8, mods: u32) {
     let b = f.of
+    let own = own_pages.named(to)
+    if own != own_pages.Kind.None { own_pages.show(f,own); browser.settle(b); return }
     let p = browser.page_of(f)
     if p == null || (mods&(strip.COMMAND_ALT|strip.COMMAND_CTRL)) != 0 { let _ = edit.open_tab(&b.m,edit.Open { window:f.window,address:to }) }
     else if !join.load(p,to) { let _ = kit.notice(f.w,Id.Message as i64,"This address cannot be opened",null) }
