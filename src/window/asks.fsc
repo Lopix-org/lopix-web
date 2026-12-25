@@ -6,6 +6,7 @@ import engine.events as ev
 import engine.questions as questions
 import engine.windows as windows
 import lopix.app.kit as kit
+import window.addons as addons
 import window.browser as browser
 import window.frame as frame
 
@@ -15,11 +16,12 @@ struct Asks { count: i64 }
 
 fn on_question(to: *void, q: *const ev.Question) {
     let s = to as *browser.Seat
+    if q.ask == ev.Ask.Install || q.ask == ev.Ask.Allow { addons.on_question(s,q); return }
     // An alert has only one answer. All others: all zero is no.
     let a = ev.Answer { yes:q.ask == ev.Ask.Alert }
     let _ = questions.answer(s.e,q.number,&a)
 }
-fn on_question_gone(to: *void, number: u64) {}
+fn on_question_gone(to: *void, number: u64) { addons.on_question_gone(to as *browser.Seat,number) }
 fn on_download(to: *void, d: *const ev.Download) {
     if d.state != ev.Load.Done && d.state != ev.Load.Failed { return }
     var line = "A download has ended"

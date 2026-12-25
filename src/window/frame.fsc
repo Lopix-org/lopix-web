@@ -35,10 +35,13 @@ import lopix.ui.layout
 import lopix.ui.paint
 import lopix.ui.splitter
 import lopix.ui.tab_rows
+import window.addons as addons
 import window.asks as asks
 import window.badge as badge
 import window.browser as browser
+import window.buttons as buttons
 import window.commands as own_commands
+import window.install as install
 import window.icons as pictures
 import window.join as join
 import window.keep as keep
@@ -46,6 +49,7 @@ import window.menus as menus
 import window.own as own
 import window.own_pages as own_pages
 import window.page as page
+import window.popup as popup
 import window.side as side
 import window.suggestions as suggestions
 import window.top as top
@@ -125,6 +129,9 @@ fn view(data: *void, w: *kit.Window) {
     top.find_bar(f,room)
     top.name_panel(f)
     asks.place(f)
+    buttons.list_panel(f)
+    popup.place(f)
+    install.place(f)
 }
 // The page with a line around it, or what stands there while there is none.
 fn content(f: *browser.Frame, t: *model.Tab, box: Box) {
@@ -156,6 +163,7 @@ fn link(f: *browser.Frame, page: Box) {
 // The first view of a page has the right size at once.
 fn measure(f: *browser.Frame, b: Box) {
     f.percent = f.w.view.percent
+    f.page_view = b
     let d = snapped(b,f.percent)
     f.page_box = Box { w:d.w,h:d.h }
 }
@@ -174,6 +182,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
     if browser.window_of(f) == null { return }
     let m = &b.m
     browser.begin(b)
+    if addons.act(f,a) { browser.settle(b); return }
     if own_pages.act(f,a) { browser.settle(b); return }
     match a.kind {
         kit.ActionKind.Press => { press(f,a) }
@@ -254,9 +263,11 @@ fn found(b: *browser.Browser) {
         let j = worker.take(&b.worker)
         if j == null { break }
         if j.what == worker.What.Look { suggestions.came(b,j) }
+        else if j.what == worker.What.Manifest { addons.read(b,j) }
         else { pictures.note(&b.icons,room.all(&j.text),pictures.unpack(&b.icons,room.all(&j.more))) }
         worker.free_job(j)
     }
+    addons.round(b)
     browser.refresh(b)
 }
 fn pasted(b: *browser.Browser, s: []const u8) {

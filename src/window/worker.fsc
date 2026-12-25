@@ -5,16 +5,18 @@ import std.sync
 import data.history as history
 import data.room as room
 import data.session as session
+import data.store as store
 import data.suggest as suggest
 import lopix.app.kit as kit
+import store.manifest as manifest
 import window.frame as frame
 
 const WAITING = 4096
 
-enum What { Visit, Title, Icon, WantIcon, Look, Save, Steady }
-struct Job { next: *Job, what: What, text: room.Bytes, more: room.Bytes, time: i64, search: *suggest.Search }
+enum What { Visit, Title, Icon, WantIcon, Look, Save, Steady, Manifest, Ledger }
+struct Job { next: *Job, what: What, text: room.Bytes, more: room.Bytes, time: i64, search: *suggest.Search, about: *manifest.Info, good: bool }
 struct Worker {
-    history: history.History, opened: history.Opened, keeper: *session.Keeper, app: *kit.App,
+    history: history.History, opened: history.Opened, keeper: *session.Keeper, app: *kit.App, ledger: store.File,
     // The newest text in the address field. Older searches stop by themselves.
     newest: i64,
     runs: bool, thread: Thread,
@@ -57,6 +59,7 @@ fn free_job(@consume j: *Job) {
     room.drop(&j.text)
     room.drop(&j.more)
     if j.search != null { suggest.clear(j.search); heap_free(j.search as *u8) }
+    if j.about != null { heap_free(j.about as *u8) }
     heap_free(j as *u8)
 }
 fn give(w: *Worker, @consume j: *Job) {
@@ -98,6 +101,24 @@ fn save(w: *Worker, bytes: *room.Bytes) {
     let j = job(What.Save,""[..],""[..])
     if j != null { j.text = *bytes; *bytes = room.Bytes {} }
     give(w,j)
+}
+// The bytes of extensions.json, as save.
+fn ledger(w: *Worker, bytes: *room.Bytes) {
+    let j = job(What.Ledger,""[..],""[..])
+    if j != null { j.text = *bytes; *bytes = room.Bytes {} }
+    give(w,j)
+}
+// Answer: Id.Found and the job, with `number` in `time`. Unpacking and checksums take a while.
+fn manifest_of(w: *Worker, path: []const u8, user: []const u8, number: i64) -> bool {
+    if !w.runs { return false }
+    let j = job(What.Manifest,path,user)
+    if j == null { return false }
+    room.add_byte(&j.text,0)
+    j.about = heap_alloc_zeroed(sizeof(manifest.Info)) as *manifest.Info
+    j.time = number
+    if j.about == null || j.text.bad { free_job(j); return false }
+    give(w,j)
+    return true
 }
 fn steady(w: *Worker) { give(w,job(What.Steady,""[..],""[..])) }
 
@@ -158,6 +179,12 @@ fn run(w: *Worker, j: *Job) -> bool {
         }
         What.Save => { let _ = session.save(w.keeper,&j.text) }
         What.Steady => { session.steady(w.keeper) }
+        What.Ledger => { let _ = store.save(&w.ledger,&j.text) }
+        What.Manifest => {
+            j.good = manifest.read(&j.text.data[0],room.all(&j.more),j.about)
+            tell(w,j)
+            return true
+        }
     }
     return false
 }

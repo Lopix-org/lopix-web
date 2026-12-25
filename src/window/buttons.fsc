@@ -1,0 +1,333 @@
+// The buttons of the extensions beside the address, the list behind the last one, and their menu.
+import std.math
+import std.mem
+import core.commands as commands
+import data.room as room
+import engine.engine as engine
+import engine.events as ev
+import engine.extensions as extensions
+import engine.menu as page_menu
+import extensions.shelf as shelf
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.app.panel_rows as rows
+import lopix.app.panels as panels
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.draw.text as drawn
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.theme.roles
+import lopix.ui.commands as strip
+import lopix.ui.layout
+import lopix.ui.menu as items
+import lopix.ui.paint
+import lopix.ui.push_button
+import store.ledger as ledger
+import store.line as line
+import window.addons as addons
+import window.browser as browser
+import window.frame as frame
+import window.join as join
+import window.menus as menus
+
+const SIDE = 34
+const STEP = 36
+const PICTURE = 20
+// The address keeps this much.
+const ADDRESS = 320
+const LIST_WIDE = 320
+const ROWS = 40
+
+// The list of the engine that runs the shown tab.
+fn shelf_of(f: *const browser.Frame) -> *shelf.Shelf {
+    let s = seat_of(f)
+    if s == null { return &f.of.addons.shelves[0] }
+    return &f.of.addons.shelves[addons.place_of(s)]
+}
+fn seat_of(f: *const browser.Frame) -> *browser.Seat {
+    let s = browser.space_of(f as *browser.Frame)
+    if s == null { return null }
+    return join.seat(f.of,s.engine)
+}
+fn view_of(f: *browser.Frame) -> u64 { let p = browser.page_of(f); if p == null { return 0 }; return p.view }
+fn at(f: *browser.Frame, row: i64) -> *ev.Button {
+    let list = shelf_of(f).list
+    if row < 1 || row > list.len { return null }
+    return &list[row-1]
+}
+fn on_buttons(to: *void, list: []const ev.Button) {
+    let s = to as *browser.Seat
+    let _ = shelf.learn(&s.of.addons.shelves[addons.place_of(s)],list)
+    browser.refresh(s.of)
+}
+fn on_shortcuts(to: *void, keys: []const []const u8) {}
+
+// ---- Beside the address ----
+
+// Its row when this window shows it there, else 0.
+fn place_of(f: *const browser.Frame, extension: []const u8) -> i64 {
+    var shown: i64
+    for i, &b in shelf_of(f).list {
+        if !b.pinned { continue }
+        shown += 1
+        if room.same(b.extension,extension) { if shown <= f.buttons { return i+1 }; return 0 }
+    }
+    return 0
+}
+// Why a button is grey, or null.
+fn reason(f: *browser.Frame, b: *const ev.Button) -> *const u8 {
+    if browser.private(f) && !b.private { return "Not allowed in private windows" }
+    if browser.page_of(f) == null || !shelf.face_in(b,view_of(f)).enabled { return "Does nothing on this page" }
+    return null
+}
+fn place(f: *browser.Frame, bar: *Box) {
+    let w = f.w
+    let puzzle = cut(f,bar)
+    kit.place_button(w,kit.key(addons.Id.Puzzle as i64,1),puzzle,PushButton { name:"Extensions",icon:addons.PUZZLE as i64,plain:true,symbol:true,
+        on:kit.panel_open(w,addons.Id.ListPanel as i64) },null)
+    if addons.waiting(f.of) { kit.drawing(w,leading_part(w.view,puzzle,SIDE-12,puzzle.y+4,8,8).logical,draw_dot,null) }
+    let list = shelf_of(f).list
+    var many: i64
+    for &b in list { if b.pinned { many += 1 } }
+    f.buttons = min_i64(many,max_i64(0,(bar.w-ADDRESS)/STEP))
+    // From the end to the start, so the first one stands first.
+    var skip = many-f.buttons
+    for i in 0..list.len rev {
+        let b = &list[i]
+        if !b.pinned { continue }
+        if skip > 0 { skip -= 1; continue }
+        one(f,b,i+1,cut(f,bar))
+    }
+}
+fn cut(f: *browser.Frame, bar: *Box) -> Box {
+    let b = kit.cut_end(f.w,bar,SIDE)
+    kit.cut_end(f.w,bar,STEP-SIDE)
+    return Box { x:b.x,y:b.y+1,w:SIDE,h:SIDE }
+}
+fn title(w: *kit.Window, b: *const ev.Button, face: *const ev.Face) -> *const u8 {
+    let name = kit.text(w,shelf.name_of(b))
+    if face.title.len == 0 || room.same(face.title,b.name) { return name }
+    // The title is the extension's own text, so its name always stands before it.
+    return layouts.join(w,name,layouts.join(w,": ",kit.text(w,face.title)))
+}
+struct Drawn { face: *const ev.Face, letter: *const u8, badge: *const u8, off: bool }
+fn one(f: *browser.Frame, b: *const ev.Button, row: i64, box: Box) {
+    let w = f.w
+    let face = shelf.face_in(b,view_of(f))
+    let why = reason(f,b)
+    let p = &f.of.popup
+    let open = p.opened && p.frame == f && room.same(room.all(&p.extension),b.extension)
+    kit.place_button(w,kit.key(addons.Id.Button as i64,row),box,PushButton { name:title(w,b,face),plain:true,symbol:true,on:open },why)
+    let d = kit.take[Drawn](w)
+    *d = Drawn { face:face,letter:letter(w,b),off:why != null }
+    if face.badge.len > 0 { d.badge = kit.text(w,shelf.badge(face.badge)) }
+    kit.drawing(w,box,draw_button,d as *void)
+}
+fn letter(w: *kit.Window, b: *const ev.Button) -> *const u8 {
+    let s = shelf.name_of(b)
+    var n = 1
+    while n < s.len && (s[n]&0xc0) == 0x80 { n += 1 }
+    return kit.text(w,s[..n])
+}
+fn draw_button(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let d = v.data as *const Drawn
+    var alpha = 1.0
+    if d.off { alpha = 0.4 }
+    let b = Box { x:v.box.x+(v.box.w-PICTURE)/2,y:v.box.y+(v.box.h-PICTURE)/2,w:PICTURE,h:PICTURE }
+    draw_picture(c,v,&d.face.icon,d.letter,b,alpha)
+    if d.badge == null { return }
+    let style = TextStyle { family:v.theme.font,size:9,weight:700 }
+    let wide = max_i64(14,drawn.measure_text(c,d.badge,style,drawn.TextOptions {}).logical.w+7)
+    let at_badge = leading_part(w.view,v.box,v.box.w-wide,v.box.y+v.box.h-15,wide,14).logical
+    var ground = d.face.badge_colour&0xffffff
+    if d.off { ground = tint(v.theme.base,ground,102) }
+    fill(c,at_badge,7,ground)
+    drawn.paint_text_centered(c,at_badge,at_badge.x,d.badge,style,drawn.TextOptions { width:at_badge.w,align:drawn.TextAlign.Center },readable_ink(ground,d.face.badge_text&0xffffff))
+}
+// Its picture, or its first letter.
+fn draw_picture(c: *const Canvas, v: *const kit.AreaView, i: *const ev.Image, first: *const u8, b: Box, alpha: f64) {
+    if i.pixels != null { paint_dots(c,Dots { dots:i.pixels,wide:i.width as i64,high:i.height as i64 },b,alpha); return }
+    let t = v.theme
+    let ground = wash(t,t.base,Wash.Tint)
+    fill(c,b,5,ground)
+    var ink = t.key
+    if alpha < 1.0 { ink = t.disabled_ink }
+    drawn.paint_text_centered(c,b,b.x,first,TextStyle { family:t.font,size:max_i64(10,b.h*3/5),weight:600 },drawn.TextOptions { width:b.w,align:drawn.TextAlign.Center },readable_ink(ground,ink))
+}
+fn draw_dot(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) { fill(c,v.box,4,v.theme.key) }
+struct Pictured { image: ev.Image, first: *const u8 }
+fn draw_pictured(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let d = v.data as *const Pictured
+    draw_picture(c,v,&d.image,d.first,v.box,1.0)
+}
+fn picture(w: *kit.Window, b: *const ev.Button, box: Box) {
+    let d = kit.take[Pictured](w)
+    *d = Pictured { image:b.face.icon,first:letter(w,b) }
+    kit.drawing(w,box,draw_pictured,d as *void)
+}
+
+// ---- The list ----
+
+fn open_list(f: *browser.Frame) { kit.open_panel(f.w,addons.Id.ListPanel as i64,addons.Id.Puzzle as i64,addons.Id.ToStore as i64) }
+fn list_panel(f: *browser.Frame) {
+    let w = f.w
+    if !kit.panel_open(w,addons.Id.ListPanel as i64) { return }
+    let all = kit.many[rows.PanelRow](w,ROWS+addons.MOST_WAITING+4)
+    if all.len == 0 { return }
+    let list = shelf_of(f).list
+    var n: i64
+    all[0] = rows.PanelRow { kind:rows.PanelKind.Head,name:"Extensions",tail:34 }
+    n = 1
+    for i, &b in list {
+        if i == ROWS { break }
+        let face = shelf.face_in(b,view_of(f))
+        all[n] = rows.PanelRow { id:addons.Id.List as i64,row:i+1,icon:addons.PUZZLE as i64,name:kit.text(w,shelf.name_of(b)),tail:72,reason:reason(f,b) }
+        if face.icon.pixels != null { all[n].picture = Dots { dots:face.icon.pixels,wide:face.icon.width as i64,high:face.icon.height as i64 } }
+        n += 1
+    }
+    if list.len == 0 { all[n] = rows.PanelRow { kind:rows.PanelKind.Ask,name:"No extension has a button yet",note:"Extensions add functions to the browser. You find them in the store." }; n += 1 }
+    let first = n
+    let l = &f.of.addons.ledger
+    for i in 0..l.count {
+        let r = &l.rows[i]
+        if r.wants.len == 0 || n-first == addons.MOST_WAITING { continue }
+        all[n] = rows.PanelRow { icon:icons.Icon.Warning as i64,name:layouts.join(w,addons.quoted(w,line.show(&r.name))," needs your answer"),note:"The new version asks for more",bad:false,tall:true,tail:64,row:i+1 }
+        n += 1
+    }
+    let last = n
+    all[n] = rows.PanelRow { kind:rows.PanelKind.Line }
+    n += 1
+    all[n] = rows.PanelRow { id:addons.Id.Manage as i64,row:1,icon:icons.Icon.Settings as i64,name:"Manage" }
+    n += 1
+    let used = all[..n]
+    let place_of = panels.PanelAt { id:addons.Id.ListPanel as i64,name:"Extensions",at:addons.Id.Puzzle as i64,width:LIST_WIDE,height:rows.height(w,LIST_WIDE,used),end:true }
+    var inside: Box
+    if !kit.hanging_panel(w,&place_of,&inside) { return }
+    let high = place_of.height
+    let scrolls = inside.h < high
+    if scrolls { inside = kit.begin_scroll(w,addons.Id.InstallScroll as i64,inside,"Extensions",high,&f.list_offset) }
+    rows.place(w,inside,used)
+    kit.button(w,addons.Id.ToStore as i64,rows.tail(w,inside,used,0),PushButton { name:"Find more extensions",icon:icons.Icon.Plus as i64,plain:true,symbol:true },null)
+    for i in 1..1+min_i64(ROWS,list.len) {
+        var t = rows.tail(w,inside,used,i)
+        t = Box { x:t.x,y:t.y+(t.h-SIDE)/2,w:t.w,h:SIDE }
+        let b = &list[i-1]
+        var name = "Show beside the address"
+        if b.pinned { name = "Hide from beside the address" }
+        kit.place_button(w,kit.key(addons.Id.Pin as i64,i),kit.cut_start(w,&t,SIDE),PushButton { name:name,icon:addons.PIN as i64,plain:true,symbol:true,on:b.pinned },null)
+        kit.cut_start(w,&t,2)
+        kit.place_button(w,kit.key(addons.Id.RowMenu as i64,i),kit.cut_start(w,&t,SIDE),PushButton { name:"More",icon:icons.Icon.Dots as i64,plain:true,symbol:true },null)
+    }
+    for i in first..last {
+        if used[i].row == 0 { continue }
+        var t = rows.tail(w,inside,used,i)
+        t = Box { x:t.x,y:t.y+(t.h-30)/2,w:t.w,h:30 }
+        kit.place_button(w,kit.key(addons.Id.Look as i64,used[i].row),t,PushButton { name:"Look" },null)
+    }
+    if scrolls { kit.end_scroll(w) }
+    kit.end_panel(w)
+}
+
+// ---- What a person does ----
+
+fn click(f: *browser.Frame, row: i64) {
+    let b = at(f,row)
+    let s = seat_of(f)
+    if b == null || !join.runs(s) || reason(f,b) != null { return }
+    kit.close_panel(f.w)
+    extensions.click(s.e,view_of(f),b.extension)
+    browser.wake(f.of)
+}
+fn pin(f: *browser.Frame, row: i64) {
+    let b = at(f,row)
+    let s = seat_of(f)
+    if b == null || !join.runs(s) { return }
+    // The engine tells the new list, which is the only truth.
+    extensions.pin(s.e,b.extension,!b.pinned)
+    browser.wake(f.of)
+}
+fn look(f: *browser.Frame, row: i64) {
+    let l = &f.of.addons.ledger
+    if row < 1 || row > l.count { return }
+    kit.close_panel(f.w)
+    addons.add(f.of,line.show(&l.rows[row-1].id))
+}
+
+// ---- The menu of a button ----
+
+// The extension may have lines of its own there, which only the engine knows.
+struct Lines { room: room.Room, items: []ev.MenuItem, extension: []const u8, frame: *browser.Frame, view: u64, row: i64 }
+fn open_menu(f: *browser.Frame, row: i64) {
+    let b = at(f,row)
+    let s = seat_of(f)
+    let l = &f.of.addons.lines
+    if b == null { return }
+    forget(l)
+    l.extension = room.copy(&l.room,b.extension)
+    l.frame = f
+    l.view = view_of(f)
+    l.row = row
+    if l.view == 0 || !join.runs(s) { show_menu(f); return }
+    extensions.ask_menu(s.e,l.view,b.extension)
+    browser.wake(f.of)
+}
+fn forget(l: *Lines) { room.empty(&l.room); *l = Lines { items:l.items[..0],extension:""[..] } }
+fn on_button_menu(to: *void, view: u64, from: []const ev.MenuItem) {
+    let s = to as *browser.Seat
+    let l = &s.of.addons.lines
+    if l.frame == null || l.frame.w == null || l.view != view { return }
+    let list = room.many[ev.MenuItem](&l.room,from.len)
+    for i in 0..list.len { list[i] = from[i]; list[i].extension = room.copy(&l.room,from[i].extension); list[i].text = room.copy(&l.room,from[i].text) }
+    if !l.room.bad { l.items = list }
+    show_menu(l.frame)
+    kit.refresh(l.frame.w)
+}
+fn add_lines(w: *kit.Window, out: *menus.List, all: []const ev.MenuItem, parent: u64) {
+    for &i in all {
+        if i.parent != parent { continue }
+        if i.line { menus.line(out); continue }
+        var m = items.MenuItem { target:kit.key(addons.Id.MenuLine as i64,i.id as i64),name:kit.text(w,i.text) }
+        for &k in all { if k.parent == i.id { m.role = items.MenuRole.Submenu } }
+        if i.checked { m.role = items.MenuRole.Check; m.checked = true }
+        if i.off { m.reason = "Not possible now" }
+        menus.add(out,m)
+    }
+}
+fn show_menu(f: *browser.Frame) {
+    let l = &f.of.addons.lines
+    let b = shelf.find(shelf_of(f),l.extension)
+    if b == null || f.w == null { return }
+    let w = f.w
+    var out: menus.List
+    add_lines(w,&out,l.items,0)
+    if out.count > 0 { menus.line(&out) }
+    var options = items.MenuItem { target:kit.key(addons.Id.Options as i64,l.row),name:"Options",icon:icons.Icon.Sliders as i64 }
+    if !b.options { options.reason = "It has none" }
+    menus.add(&out,options)
+    var name = "Show beside the address"
+    if b.pinned { name = "Hide from beside the address" }
+    menus.add(&out,items.MenuItem { target:kit.key(addons.Id.ToPin as i64,l.row),name:name,icon:addons.PIN as i64 })
+    menus.line(&out)
+    menus.add(&out,items.MenuItem { target:kit.key(addons.Id.Manage as i64,2),name:"Manage or remove…",icon:icons.Icon.Settings as i64 })
+    kit.menu(w,0,out.items[..out.count])
+}
+fn choose_line(f: *browser.Frame, id: i64) {
+    let l = &f.of.addons.lines
+    for &i in l.items {
+        if i.parent != id as u64 || id == 0 { continue }
+        var out: menus.List
+        add_lines(f.w,&out,l.items,id as u64)
+        kit.submenu(f.w,addons.Id.MenuLine as i64,id,out.items[..out.count])
+        return
+    }
+    let s = seat_of(f)
+    if join.runs(s) && l.view != 0 { page_menu.choose(s.e,l.view,id as u64); browser.wake(f.of) }
+}
+fn options(f: *browser.Frame, row: i64) {
+    let b = at(f,row)
+    let s = seat_of(f)
+    if b == null || !join.runs(s) { return }
+    extensions.options(s.e,view_of(f),b.extension)
+    browser.wake(f.of)
+}

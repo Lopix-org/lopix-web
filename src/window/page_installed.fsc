@@ -1,0 +1,177 @@
+// "Installed" on the page Extensions: what we know of the extensions that are there. The engine
+// names only those that run and have a button, the rest comes from our own list of installs. To
+// switch off, remove or allow one in private windows the engine's own page is needed.
+import std.math
+import std.mem
+import core.edit as edit
+import data.room as room
+import engine.events as ev
+import extensions.shelf as shelf
+import lopix.access.bridge as at
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.ui.layout
+import lopix.ui.paint
+import lopix.ui.push_button
+import store.ledger as ledger
+import store.line as line
+import store.queue as queue
+import window.addons as addons
+import window.browser as browser
+import window.buttons as buttons
+import window.frame as frame
+import window.page_store as page_store
+
+const ROW = 64
+const WEEK = 604800000
+const MOST = 300
+const FOOT = 100
+
+// A row of the engine's list, of ours, or both.
+struct Row { b: *ev.Button, at: i64, r: *ledger.Row, place: i64 }
+fn all_rows(f: *browser.Frame) -> []Row {
+    let out = kit.many[Row](f.w,MOST)
+    if out.len == 0 { return out }
+    let list = f.of.addons.shelves[0].list
+    let l = &f.of.addons.ledger
+    var n: i64
+    for i, &b in list { if n < MOST { out[n] = Row { b:b,at:i+1,r:ledger.find(l,b.extension) }; n += 1 } }
+    for i in 0..l.count {
+        let r = &l.rows[i]
+        let known = shelf.find(&f.of.addons.shelves[0],line.show(&r.id)) != null
+        if n < MOST && !known { out[n] = Row { r:r }; n += 1 }
+    }
+    for i in 0..n { if out[i].r != null { out[i].place = place_in(l,out[i].r) } }
+    return out[..n]
+}
+fn place_in(l: *ledger.Ledger, r: *const ledger.Row) -> i64 { for i in 0..l.count { if &l.rows[i] == r { return i+1 } }; return 0 }
+fn high(f: *browser.Frame, wide: i64) -> i64 { return 30+max_i64(1,all_rows(f).len)*(ROW+8)+recent(f,Box { w:wide },false)+FOOT+40 }
+
+fn place(f: *browser.Frame, box: Box) {
+    let w = f.w
+    let rows = all_rows(f)
+    let q = &f.of.addons.queue
+    var y: i64
+    var say = "Nothing is installed yet"
+    if rows.len == 1 { say = "1 extension" }
+    if rows.len > 1 { say = frame.number(w,rows.len," extensions") }
+    let head = page_store.part(w,box,0,y,box.w,20)
+    page_store.write(w,head,page_store.Word { text:say,style:TypeRole.Emphasis })
+    layouts.speak(w,addons.Id.Words as i64,200,at.NativeRole.Heading,say,head)
+    if queue.has_any(q) {
+        let b = PushButton { name:"Look for updates",plain:true,icon:icons.Icon.Restart as i64 }
+        let n = kit.button_width(w,b)
+        var why: *const u8
+        if q.checking { why = "It is looking" }
+        kit.button(w,addons.Id.UpdateAll as i64,page_store.part(w,box,box.w-n,y-7,n,34),b,why)
+    }
+    y += 34
+    if rows.len == 0 { page_store.write(w,page_store.part(w,box,0,y,box.w,40),page_store.Word { text:"Choose one above, or install a file that somebody has given you.",colour:page_store.Colour.Sub }); y += ROW+8 }
+    for i, &x in rows { one(f,x,i,page_store.part(w,box,0,y,box.w,ROW)); y += ROW+8 }
+    y += recent(f,page_store.part(w,box,0,y,box.w,200),true)
+    let foot = page_store.part(w,box,0,y+8,box.w,FOOT)
+    kit.drawing(w,foot,page_store.draw_card,null)
+    page_store.write(w,page_store.part(w,foot,16,12,box.w-32,20),page_store.Word { text:"Switch off, remove, private windows",style:TypeRole.Emphasis })
+    let b = PushButton { name:"Open the engine’s page" }
+    let n = kit.button_width(w,b)
+    page_store.write(w,page_store.part(w,foot,16,36,box.w-48-n,50),page_store.Word { text:"Only the engine can do this, on a page of its own. Removing deletes the data of the extension, and there is no Undo.",colour:page_store.Colour.Sub,most:3 })
+    kit.place_button(w,kit.key(addons.Id.Manage as i64,3),page_store.part(w,foot,box.w-16-n,33,n,34),b,null)
+}
+fn one(f: *browser.Frame, x: *const Row, i: i64, box: Box) {
+    let w = f.w
+    let b = x.b
+    let r = x.r
+    kit.drawing(w,box,page_store.draw_card,null)
+    var name = "Extension"
+    if b != null { name = kit.text(w,shelf.name_of(b)) } else if r != null { name = kit.text(w,line.show(&r.name)) }
+    let icon = page_store.part(w,box,14,14,36,36)
+    if b != null { buttons.picture(w,b,icon) } else { page_store.show_image(w,icon,page_store.image_of(f,line.show(&r.id))) }
+    var end = box.w-14
+    // From the end: menu, then the switch for updates, then what waits.
+    if b != null {
+        kit.place_button(w,kit.key(addons.Id.RowMenu as i64,x.at),page_store.part(w,box,end-34,15,34,34),PushButton { name:"More",icon:icons.Icon.Dots as i64,plain:true,symbol:true },null)
+        kit.place_button(w,kit.key(addons.Id.Pin as i64,x.at),page_store.part(w,box,end-70,15,34,34),PushButton { name:"Show beside the address",icon:addons.PIN as i64,plain:true,symbol:true,on:b.pinned },null)
+    }
+    end -= 80
+    if r != null && r.wants.len > 0 {
+        let look = PushButton { name:"Look" }
+        let n = kit.button_width(w,look)
+        kit.place_button(w,kit.key(addons.Id.Look as i64,x.place),page_store.part(w,box,end-n,15,n,34),look,null)
+        end -= n+12
+    } else if r != null && r.from_store && box.w > 560 {
+        var on = PushButton { name:"Updates by itself",on:!r.manual }
+        let n = kit.button_width(w,on)
+        kit.place_button(w,kit.key(addons.Id.Updates as i64,x.place),page_store.part(w,box,end-n,15,n,34),on,null)
+        end -= n+12
+    }
+    let title = page_store.part(w,box,64,12,end-72,20)
+    page_store.write(w,title,page_store.Word { text:name,style:TypeRole.Emphasis })
+    layouts.speak(w,addons.Id.Words as i64,210+i,at.NativeRole.Label,name,title)
+    var colour = page_store.Colour.Sub
+    let note = note_of(f,x,&colour)
+    page_store.write(w,page_store.part(w,box,64,33,end-72,18),page_store.Word { text:note,style:TypeRole.Auxiliary,colour:colour })
+}
+// Only what we know. An extension that came another way has no version here.
+fn note_of(f: *browser.Frame, x: *const Row, colour: *page_store.Colour) -> *const u8 {
+    let w = f.w
+    let r = x.r
+    var private = ""
+    if x.b != null && x.b.private { private = ", also in private windows" }
+    if r == null { return layouts.join(w,"Installed on the engine’s page or before this list began",private) }
+    let version = layouts.join(w,"Version ",kit.text(w,line.show(&r.version)))
+    if r.wants.len > 0 { *colour = page_store.Colour.Warning; return layouts.join(w,layouts.join(w,"Version ",kit.text(w,line.show(&r.wants)))," asks for more and waits for you") }
+    if r.gone { *colour = page_store.Colour.Warning; return layouts.join(w,version,", no longer in the store. It keeps working without updates") }
+    if x.b == null { private = ", without a button or switched off" }
+    if !r.from_store { return layouts.join(w,version,layouts.join(w,", from a file, without updates",private)) }
+    if r.manual { return layouts.join(w,version,layouts.join(w,", updates are off",private)) }
+    return layouts.join(w,version,private)
+}
+// What the last week has brought. The height.
+fn recent(f: *browser.Frame, box: Box, put: bool) -> i64 {
+    let w = f.w
+    let l = &f.of.addons.ledger
+    let now = browser.now()
+    var y: i64
+    for i in 0..l.count {
+        let r = &l.rows[i]
+        if r.updated == 0 || r.updated > now || now-r.updated > WEEK { continue }
+        if y == 0 {
+            if put { page_store.write(w,page_store.part(w,box,0,12,box.w,20),page_store.Word { text:"Recently updated",style:TypeRole.Emphasis }) }
+            y = 40
+        }
+        if y > 180 { break }
+        if put {
+            let text = layouts.join(w,kit.text(w,line.show(&r.name)),layouts.join(w," ",layouts.join(w,kit.text(w,line.show(&r.version)),layouts.join(w,", ",frame.day(w,r.updated,now)))))
+            page_store.write(w,page_store.part(w,box,0,y,box.w,22),page_store.Word { text:text,icon:icons.Icon.Check,colour:page_store.Colour.Sub })
+        }
+        y += 26
+    }
+    return y+8
+}
+
+// ---- What a person does ----
+
+fn press(f: *browser.Frame, id: i64, row: i64) {
+    let b = f.of
+    let a = &b.addons
+    match id {
+        addons.Id.UpdateAll => { queue.check_now(&a.queue,browser.now()); addons.round(b) }
+        addons.Id.Updates => {
+            if row < 1 || row > a.ledger.count { return }
+            let r = &a.ledger.rows[row-1]
+            ledger.set_manual(&a.ledger,line.show(&r.id),!r.manual)
+            addons.save(a)
+        }
+        addons.Id.Site => {
+            if f.store == null { return }
+            let to = line.show(&f.store.entry.card.page)
+            // Read by shop: it begins with the address of the store.
+            if to.len > 0 { let _ = edit.open_tab(&b.m,edit.Open { window:f.window,address:to,beside:true }) }
+        }
+        _ => {}
+    }
+}
