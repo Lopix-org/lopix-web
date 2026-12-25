@@ -295,6 +295,7 @@ fn design() {
     trial.key(w,ESCAPE,0)
     trial.key(w,'l',CTRL)
     trial.settle(w)
+    test_expect(front().ask.count == 3 && front().list.chosen == 1,"the address shows what can be done with the page")
     picture("web-address")
     trial.type_text(w,"weather"[..])
     pump()
@@ -316,9 +317,24 @@ fn design() {
     kit.refresh(w)
     picture("web-find")
     trial.key(w,ESCAPE,0)
-    trial.key(w,'b',CTRL)
+    // Not Ctrl+B: a page has the keyboard and is asked first.
+    trial.click(w,frame.id_of(commands.Do.Sidebar),1)
     picture("web-page-only")
-    trial.key(w,'b',CTRL)
+    trial.click(w,frame.id_of(commands.Do.Sidebar),1)
+    // Another tab comes by itself while somebody types.
+    let shown = browser.tab_of(front()).node.id
+    act(kit.ActionKind.Press,frame.Id.Address,0)
+    pump()
+    test_expect(front().editing,"the address is open")
+    browser.begin(b)
+    let _ = edit.choose(m,front().window,model.first_tab(&browser.space_of(front()).node).node.id)
+    browser.settle(b)
+    pump()
+    test_expect(!front().editing && browser.tab_of(front()).node.id != shown,"it shows the address of the new tab")
+    browser.begin(b)
+    let _ = edit.choose(m,front().window,shown)
+    browser.settle(b)
+    pump()
     // A second window without a display is made here and not by the kit.
     b.opened = false
     let _ = commands.run(m,commands.Do.NewPrivate,front().window,0)

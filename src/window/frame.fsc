@@ -50,7 +50,7 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Mark, Find, Fin
     Name, NamePanel, NameText, Choice, Separate, Cancel, Done,
     ZoomMenu, SpaceMenu, ToSpace, Title, TitleMenu, PageMenu, Tabs, Space, NewSpace, Edge, Peek,
     Page, Again, Shut, Text,
-    Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Engine }
+    FindAt, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Engine }
 const COMMANDS = 1000
 const WIDTH = 1280
 const HEIGHT = 800
@@ -110,7 +110,7 @@ fn view(data: *void, w: *kit.Window) {
             kit_side.end_peek(w)
         }
     }
-    top.find_bar(f)
+    top.find_bar(f,room)
     top.name_panel(f)
     asks.place(f)
 }
@@ -280,10 +280,14 @@ fn to_address(f: *browser.Frame) {
     f.list = drops.DropState {}
     f.editing = true
     f.entered = false
+    f.edited = 0
+    if t != null { f.edited = t.node.id }
     put(&f.address,all)
     f.shown.len = 0
     room.add(&f.shown,all)
     f.typed.len = 0
+    // The rows for this page, until something is typed.
+    if all.len > 0 { f.list.open = true; f.list.chosen = 1 }
     let _ = edits.edit_select_all(&f.address.edit)
     if f.w != null { kit.focus(f.w,Id.Address as i64); kit.refresh(f.w) }
 }
@@ -320,6 +324,7 @@ fn typed(f: *browser.Frame) {
 fn chosen(f: *browser.Frame, row: i64) {
     let x = suggestions.row(f,row)
     var s = room.all(&f.typed)
+    if suggestions.about_page(f) { s = room.all(&f.shown) }
     if x != null && x.address.len > 0 && x.address.len <= edits.EDIT_LIMIT && x.kind != suggest.Kind.Search { s = x.address }
     let _ = kit.complete(&f.address,s,s.len)
 }

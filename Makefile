@@ -152,8 +152,7 @@ window-look: $(BUILD)/tests/window/window
 # The browser as a person uses it, on an isolated software server with a window manager:
 SERVER ?= $(SIBLINGS)lopix-server/build/lopix-server
 WM ?= $(SIBLINGS)lopix-desktop/build/lopix-wm
-DESK = --ro-bind $(SERVER) /server --ro-bind $(WM) /wm --perms 1777 --dir /tmp/.X11-unix --setenv LOPIX_WEB_ENGINE /opt/ladybird \
-	--ro-bind $(abspath data) /tmp/home/.local/share/applications --ro-bind $(abspath data) /tmp/home/.local/share/icons/hicolor/scalable/apps
+DESK = --ro-bind $(SERVER) /server --ro-bind $(WM) /wm --perms 1777 --dir /tmp/.X11-unix --setenv LOPIX_WEB_ENGINE /opt/ladybird
 window: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 	mkdir -p build/window
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/window) /output /usr/bin/timeout -k 3 100 /suite/tests/window/live

@@ -47,6 +47,7 @@ fn title_of(t: *const model.Tab) -> []const u8 {
     if title.len > 0 { return title }
     let a = words.read(&t.face.address)
     if a.len == 0 { return "New tab"[..] }
+    for lead in ["https://"[..],"http://"[..]] { if room.starts(a,lead) && a.len > lead.len { return a[lead.len..] } }
     return a
 }
 fn retitle(f: *browser.Frame, t: *const model.Tab) {
@@ -78,11 +79,13 @@ fn place(f: *browser.Frame, t: *const model.Tab, box: Box) {
     extensions(f,&bar)
     kit.cut_end(w,&bar,8)
     let b = Box { x:bar.x,y:bar.y+1,w:bar.w,h:BUTTON }
+    // Another tab came, also by itself: its address and not what was typed for the old one.
+    if f.editing && (t == null || f.edited != t.node.id) { frame.stop_editing(f); suggestions.stop(f) }
     if f.editing && f.entered && kit.focused(w) != frame.Id.Address { frame.stop_editing(f); suggestions.stop(f) }
     if kit.focused(w) != 0 && kit.focused(w) != frame.Id.Address { f.left = false }
     if f.editing {
         f.entered = kit.focused(w) == frame.Id.Address
-        kit.field_as(w,b,FieldSpec { key:kit.key(frame.Id.Address as i64,1),name:"Address",placeholder:"Search or enter an address",icon:icons.Icon.Search as i64 },&f.address)
+        kit.field_as(w,b,FieldSpec { key:kit.key(frame.Id.Address as i64,1),name:"Address",placeholder:"Search or enter an address",icon:field_icon(f,t) },&f.address)
         suggestions.place(f)
     } else { at_rest(f,t,b) }
 }
@@ -105,6 +108,11 @@ fn symbol(w: *kit.Window, k: ControlKey, b: Box, name: *const u8, icon: icons.Ic
 // ---- The address while nobody types ----
 
 struct Rest { before: *const u8, site: *const u8, after: *const u8, icon: i64, bad: bool, hot: bool }
+fn field_icon(f: *browser.Frame, t: *const model.Tab) -> i64 {
+    if t == null || !suggestions.about_page(f) { return icons.Icon.Search as i64 }
+    if room.starts(words.read(&t.face.address),"https://"[..]) { return icons.Icon.Lock as i64 }
+    return icons.Icon.File as i64
+}
 fn at_rest(f: *browser.Frame, t: *const model.Tab, b: Box) {
     let w = f.w
     let d = kit.take[Rest](w)
@@ -139,7 +147,9 @@ fn draw_star(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaVi
     let known = v.data as i64 != 0
     let hot = same_key(w.state.hover,kit.key(frame.Id.Star as i64,1))
     var bg = t.deep
-    if hot { bg = wash(t,t.deep,Wash.Hover); edge_fill(c,v.box,v.percent,t.radius,0,bg,bg) }
+    if hot { bg = wash(t,t.deep,Wash.Hover) }
+    // Always, because the ground of an area is that of the window.
+    edge_fill(c,v.box,v.percent,t.radius,0,bg,bg)
     var ink = t.sub
     if hot { ink = t.ink }
     if known { ink = t.key }
@@ -287,17 +297,20 @@ fn quoted(w: *kit.Window, name: []const u8, after: *const u8) -> *const u8 {
 
 // ---- Find in the page ----
 
-fn find_bar(f: *browser.Frame) {
+// It hangs from a point at the top of the page, so it lies above the page and hides no button.
+fn find_bar(f: *browser.Frame, page: Box) {
     let w = f.w
     if !f.finding { return }
-    let place_of = panels.PanelAt { id:frame.Id.FindPanel as i64,name:"Find in page",at:frame.Id.More as i64,width:400,height:46,end:true }
+    let point = kit.Area { name:"Find in page",draw:draw_nothing,role:at.NativeRole.Group }
+    kit.area(w,frame.Id.FindAt as i64,leading_part(w.view,page,page.w-22,page.y,2,7).logical,&point)
+    let place_of = panels.PanelAt { id:frame.Id.FindPanel as i64,name:"Find in page",at:frame.Id.FindAt as i64,width:400,height:46,end:true }
     var room_of: Box
     if !kit.asking_panel(w,&place_of,&room_of) { return }
     var b = Box { x:room_of.x+6,y:room_of.y+(room_of.h-BUTTON)/2,w:room_of.w-12,h:BUTTON }
     small(w,frame.Id.FindEnd,kit.cut_end(w,&b,BUTTON),"Close",icons.Icon.Close,null)
     var none = "Nothing found"
     if f.found_of != 0 { none = null }
-    small(w,frame.Id.FindNext,kit.cut_end(w,&b,BUTTON),"Next",icons.Icon.Expand,none)
+    small(w,frame.Id.FindNext,kit.cut_end(w,&b,BUTTON),"Next",icons.Icon.Dropdown,none)
     small(w,frame.Id.FindBack,kit.cut_end(w,&b,BUTTON),"Previous",icons.Icon.Up,none)
     kit.cut_end(w,&b,6)
     var s = FieldSpec { key:kit.key(frame.Id.Find as i64,1),name:"Find in page",placeholder:"Find in page" }
@@ -308,6 +321,7 @@ fn find_bar(f: *browser.Frame) {
     kit.field_as(w,b,s,&f.find)
     kit.end_panel(w)
 }
+fn draw_nothing(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {}
 fn small(w: *kit.Window, id: frame.Id, b: Box, name: *const u8, icon: icons.Icon, reason: *const u8) {
     kit.button(w,id as i64,b,PushButton { name:name,icon:icon as i64,plain:true,symbol:true },reason)
 }
@@ -363,15 +377,18 @@ fn name_panel(f: *browser.Frame) {
         let names = ["Camera","Home","Files","Leaf","Mail","Music","Heart","Star","Code"]
         for i, icon in frame.SPACE_ICONS {
             if row.w < 36 { break }
-            kit.place_button(w,kit.key(frame.Id.Choice as i64,i+1),kit.cut_start(w,&row,36),PushButton { name:names[i],icon:icon as i64,plain:true,symbol:true,on:f.icon == icon as i64 },null)
+            kit.place_button(w,kit.key(frame.Id.Choice as i64,i+1),kit.cut_start(w,&row,36),PushButton { name:names[i],icon:icon as i64,symbol:true,on:f.icon == icon as i64 },null)
             kit.cut_start(w,&row,6)
         }
         y += 36
     }
     if f.panel == browser.Panel.NewSpace {
         y += 16
-        kit.toggle(w,frame.Id.Separate as i64,Box { x:x,y:y,w:inner,h:28 },"Keep logins separate",f.separate)
-        layouts.mark(w,Box { x:x,y:y+30,w:inner-60,h:40 },layouts.Mark { name:"For a second account on the same website. Uses more memory, and extensions are added separately.",
+        let m = native_metrics(&w.theme,0,false)
+        // The switch itself begins where the other lines begin.
+        kit.toggle(w,frame.Id.Separate as i64,leading_part(w.view,Box { x:x,y:y,w:inner,h:36 },-m.mark_gap,y-4,inner+m.mark_gap,36).logical,"Keep logins separate",f.separate)
+        let indent = switch_track_size(m).w+m.inline_gap
+        layouts.mark(w,leading_part(w.view,Box { x:x,y:y,w:inner,h:72 },indent,y+30,inner-indent,40).logical,layouts.Mark { name:"For a second account on the same website. Uses more memory, and extensions are added separately.",
             style:TypeRole.Auxiliary,ink:layouts.Ink.Sub,tone:layouts.Tone.Face,wrap:true })
         y += 72
     }
