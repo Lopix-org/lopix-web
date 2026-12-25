@@ -78,11 +78,17 @@ fn done(w: *const hub.Words, way: Way) -> Ready {
 }
 fn words(room: *wire.Room, cap: i64) -> hub.Words { return hub.Words { data:wire.room_take(room,cap),cap:cap } }
 
+// A page of an extension, as in a window that it opens: moz-extension:// and the 36 letters of a UUID.
+fn of_extension(s: []const u8) -> bool {
+    if !has_scheme(s,"moz-extension://"[..]) || s.len < 53 || s[52] != '/' { return false }
+    for c in s[16..52] { if !digit(c) && c != '-' && (small(c) < 'a' || small(c) > 'f') { return false } }
+    return true
+}
 fn ready(room: *wire.Room, s: []const u8) -> Ready {
     let bad = Ready { way:Way.Bad }
     if s.len < 1 || s.len > MOST { return bad }
     let web = has_scheme(s,"http://"[..]) || has_scheme(s,"https://"[..])
-    if !web && !has_scheme(s,"about:"[..]) && !has_scheme(s,"data:"[..]) && !has_scheme(s,"file:///"[..]) { return bad }
+    if !web && !has_scheme(s,"about:"[..]) && !has_scheme(s,"data:"[..]) && !has_scheme(s,"file:///"[..]) && !of_extension(s) { return bad }
     var way = Way.Address
     var from: i64
     if web {

@@ -4,6 +4,7 @@ import std.fs
 import std.math
 import std.mem
 import std.os
+import std.sync
 import std.testing
 import core.commands as commands
 import core.edit as edit
@@ -152,9 +153,28 @@ fn wait_history(count: i64) -> bool {
     }
     return false
 }
+// One thread at a time uses the history. The worker finishes what waits and rests until `go_on`.
+var rests: bool
+fn rest() -> *history.History {
+    let w = &play.b.worker
+    mutex_lock(&w.lock)
+    w.ending = true
+    cond_notify_all(&w.wake)
+    mutex_unlock(&w.lock)
+    let _ = thread_join(&w.thread)
+    w.ending = false
+    rests = true
+    return &w.history
+}
+fn go_on() {
+    rests = false
+    let w = &play.b.worker
+    w.thread = thread_spawn(worker.work,w)
+    test_expect(thread_valid(w.thread),"the worker goes on")
+}
 fn visit(h: *history.History, address: *const u8, title: *const u8, time: i64) {
     let v = history.Visit { address:address[..str_len(address)],title:title[..str_len(title)],time:time,how:history.How.Link }
-    if !history.add_now(h,&v) { test_expect(false,"a visit") }
+    if !rests || !history.add_now(h,&v) { test_expect(false,"a visit") }
 }
 fn day_start() -> i64 { let now = browser.now(); return now-history.minute_of(now)*60000-now%60000 }
 // What stands in design/screens/web-history.png.
@@ -183,7 +203,8 @@ fn icons_of_design() {
 fn history_page() {
     let _ = play.open()
     play.pump()
-    some_visits(&play.b.worker.history)
+    some_visits(rest())
+    go_on()
     icons_of_design()
     trial.key(front().w,'h',play.CTRL)
     test_expect(wait_history(10),"ten visits")
@@ -230,7 +251,7 @@ fn history_page() {
 fn long_history() {
     let _ = play.open()
     play.pump()
-    let h = &play.b.worker.history
+    let h = rest()
     let now = browser.now()
     let _ = sqlite.run(&h.data,"BEGIN")
     let address = "https://site0000000.example/"
@@ -242,6 +263,7 @@ fn long_history() {
         visit(h,&text[0],"A page",now-i*300000)
     }
     let _ = sqlite.run(&h.data,"COMMIT")
+    go_on()
     trial.key(front().w,'h',play.CTRL)
     test_expect(wait_history(-1),"the first lines")
     let w = front().w
@@ -381,7 +403,7 @@ fn new_tab_page() {
     let b = play.b
     play.pump()
     // As in design/screens/web-new-tab.png: how often says the order.
-    let h = &b.worker.history
+    let h = rest()
     let _ = history.forget_all(h)
     let now = browser.now()
     let sites = ["https://huts.example/","https://weather.example/ridge","https://ficshscript.example/manual","https://board.example/trail-map/128",
@@ -390,6 +412,7 @@ fn new_tab_page() {
         "Camp stove recipes","Morning paper","Boots and packs","Map tiles, zoom 14"]
     for i, s in sites { for k in 0..20-i*2 { visit(h,s,names[i],now-k*1000) } }
     visit(h,"https://huts.example/map","A second page there",now)
+    go_on()
     icons_of_design()
     icon("https://tiles.example/14",0x3f8f8a)
     // Two tabs that are closed again.
@@ -514,8 +537,10 @@ fn settings_page() {
     var b = play.b
     play.pump()
     let today = browser.now()
-    visit(&b.worker.history,"https://huts.example/","Lookout hut bookings",today-100*history.DAY)
-    visit(&b.worker.history,"https://paper.example/","Morning paper",today-1000)
+    let h = rest()
+    visit(h,"https://huts.example/","Lookout hut bookings",today-100*history.DAY)
+    visit(h,"https://paper.example/","Morning paper",today-1000)
+    go_on()
     test_expect(play.update.len > 0,"the engine hears the settings when it starts")
     go("about:settings")
     shows(own_pages.Kind.Settings,"the page")

@@ -1,0 +1,149 @@
+// The list of a field in the popup of an extension: the browser, the real engine, and an unsigned
+// extension that this test packs itself. Pictures go to /output. make window-popup
+import std.io
+import std.mem
+import std.os
+import std.process
+import std.testing
+import engine.client as client
+import engine.events as ev
+import engine.extensions as extensions
+import store.manifest as manifest
+import window.browser as browser
+import window.desk as desk
+import sandbox
+
+const PROFILE = "/tmp/home/.local/share/lopix-web/engine"
+const FILE = "/tmp/home/small.xpi"
+// Every choice paints the page. The names are the ones that a person sees.
+const PAGE = "<!doctype html><meta charset=utf-8><style>body{margin:0;width:300px;height:160px;background:#a32929;color:#fff;font:15px sans-serif}select{position:absolute;left:20px;top:40px;width:200px;height:28px}p{margin:12px 20px}</style><p>Where it runs</p><select id=s><option value=#a32929>Every website<option value=#2962a3>Only this one<option disabled>Not here<optgroup label=More><option value=#29a35a>Never</optgroup></select><script src=popup.js></script>"
+const SCRIPT = "document.getElementById('s').onchange=e=>document.body.style.background=e.target.value"
+const MANIFEST = "{\"manifest_version\":2,\"name\":\"Small page\",\"version\":\"1.0\",\"browser_specific_settings\":{\"gecko\":{\"id\":\"small@northridge.example\"}},\"browser_action\":{\"default_title\":\"Small page\",\"default_popup\":\"popup.html\"}}"
+const RED = 0xA32929
+const BLUE = 0x2962A3
+const GREEN = 0x29A35A
+
+var c: client.Client
+var id: u32
+var left: i64
+var top: i64
+var bad: bool
+var zip: [8192]u8
+var size: i64
+
+fn check(ok: bool, what: *const u8) -> bool {
+    if bad { return false }
+    test_expect(ok,what)
+    if ok { io_print("ok    "); io_println(what) } else { bad = true; desk.shot("fault") }
+    return ok
+}
+
+// ---- The extension ----
+
+fn put(n: i64, bytes: i64) { for i in 0..bytes { zip[size] = (n>>(8*i)) as u8; size += 1 } }
+fn add(s: []const u8) { mem_copy_bytes(&zip[size],s.ptr,s.len); size += s.len }
+// What a zip file says of each file, before it and once more at the end.
+fn about(name: *const u8, s: []const u8) {
+    put(20,2); put(0,2); put(0,2); put(0,2); put(0x5C21,2)
+    put(manifest.crc32(0,s.ptr,s.len as u32) as i64,4); put(s.len,4); put(s.len,4); put(str_len(name),2); put(0,2)
+}
+fn pack() -> bool {
+    let names = ["manifest.json","popup.html","popup.js"]
+    let texts = [MANIFEST,PAGE,SCRIPT]
+    var at: [3]i64
+    for i in 0..3 {
+        at[i] = size
+        put(0x04034b50,4); about(names[i],texts[i][..str_len(texts[i])]); add(names[i][..str_len(names[i])]); add(texts[i][..str_len(texts[i])])
+    }
+    let list = size
+    for i in 0..3 {
+        put(0x02014b50,4); put(20,2); about(names[i],texts[i][..str_len(texts[i])]); put(0,2); put(0,2); put(0,2); put(0,4); put(at[i],4); add(names[i][..str_len(names[i])])
+    }
+    let length = size-list
+    put(0x06054b50,4); put(0,4); put(3,2); put(3,2); put(length,4); put(list,4); put(0,2)
+    return save(FILE,zip[..size])
+}
+fn save(path: *const u8, s: []const u8) -> bool {
+    let f = os_open(path,OS_O_WRONLY_CREAT_TRUNC,384)
+    if f < 0 { return false }
+    let ok = io_write_all(f,s.ptr,s.len) >= 0
+    os_close(f)
+    return ok
+}
+fn asked(x: *client.Client) -> bool { return x.asked > 0 || x.notices > 0 }
+fn runs(x: *client.Client) -> bool { return client.has(&x.buttons.data[0],"small@northridge.example") }
+// Into the profile of the browser, before it starts: its store takes nothing unsigned.
+fn install() -> bool {
+    for p in ["/tmp/home/.local","/tmp/home/.local/share","/tmp/home/.local/share/lopix-web",PROFILE,"/tmp/home/.local/share/lopix-web/engine/config"] { @syscall(83,p,0x1C0) }
+    if !save("/tmp/home/.local/share/lopix-web/engine/config/Settings.json","{\"configVariables\":{\"extensions.allow_unsigned\":true}}"[..]) || !pack() { return false }
+    if client.begin(&c,"/opt/ladybird",PROFILE) != ev.Stage.Ready || !client.open_view(&c) { return false }
+    c.asked = 0
+    c.notices = 0
+    let _ = extensions.install(&c.e,FILE[..str_len(FILE)])
+    client.until(&c,asked,8000)
+    let ok = c.asked == 1 && client.answer(&c,true) && client.until(&c,runs,8000)
+    client.stop(&c)
+    return ok
+}
+
+// ---- What a person does ----
+
+fn at(x: i64, y: i64) { if !bad { desk.click(left+x,top+y,1) } }
+fn shot(name: *const u8) { if !bad { desk.shot(name) } }
+// Waits for this colour in the lower corner of the small page, which no list reaches.
+fn page(rgb: i64, what: *const u8) {
+    let from = browser.now()
+    while !bad && desk.dot(left+1520,top+190) != rgb && browser.now()-from < 4000 { os_sleep_ms(10) }
+    check(desk.dot(left+1520,top+190) == rgb,what)
+}
+// The list is there when the rows cover the red of the page below the field.
+fn list(there: bool, what: *const u8) {
+    let from = browser.now()
+    while !bad && (desk.dot(left+1270,top+160) != desk.dot(left+1520,top+190)) != there && browser.now()-from < 4000 { os_sleep_ms(10) }
+    check((desk.dot(left+1270,top+160) != desk.dot(left+1520,top+190)) == there,what)
+}
+fn use() {
+    let args = ["/suite/lopix-web"]
+    let p = proc_spawn(args[..],null)
+    if p == null { return }
+    id = desk.window(1)
+    check(id != 0 && desk.active(id),"a window with the keyboard")
+    check(desk.place(id,130,74,1660,918),"its place")
+    desk.origin(id,&left,&top)
+    desk.with(desk.CTRL,'l'); os_sleep_ms(100); desk.line("127.0.0.1:8080/extension.html")
+    check(desk.titled(id,"white covered"),"a page")
+    os_sleep_ms(500)
+    at(1526,22)
+    page(RED,"the button opens the popup")
+    os_sleep_ms(200); shot("popup")
+    at(1350,100)
+    list(true,"a press on the field opens its list"); shot("list")
+    desk.key(desk.ESCAPE)
+    list(false,"Escape closes the list")
+    page(RED,"and not the popup"); shot("escape")
+    at(1350,100)
+    list(true,"it opens again")
+    desk.key(0xff54); desk.key(desk.ENTER)
+    page(BLUE,"an arrow and Enter choose")
+    list(false,"and the list goes")
+    desk.key(0x20)
+    list(true,"the page has the keyboard: Space opens it"); shot("list-keys")
+    at(1330,277)
+    page(GREEN,"a click chooses"); shot("chosen")
+    desk.key(desk.ESCAPE)
+    let from = browser.now()
+    while desk.dot(left+1520,top+190) == GREEN && browser.now()-from < 3000 { os_sleep_ms(10) }
+    check(desk.dot(left+1520,top+190) != GREEN,"now Escape closes the popup")
+    desk.ask_to_close(id)
+    check(desk.ended(p),"it ends")
+    proc_close(p)
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    sandbox.only()
+    if !client.serve() { return 1 }
+    if !check(install(),"an unsigned extension, which only a test allows") { return test_finish() }
+    if !desk.open() { io_eprintln("no desktop"); return 1 }
+    use()
+    desk.close()
+    return test_finish()
+}

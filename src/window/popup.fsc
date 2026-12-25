@@ -11,24 +11,31 @@ import engine.pictures as pictures
 import engine.view as view
 import extensions.shelf as shelf
 import lopix.access.bridge as at
+import lopix.app.input as kit_input
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
 import lopix.app.panels as panels
+import lopix.app.parts as parts
 import lopix.draw.canvas as canvas
 import lopix.theme.index
+import lopix.ui.collection
 import lopix.ui.layout
 import lopix.ui.paint
 import window.addons as addons
+import window.asks as asks
 import window.browser as browser
 import window.buttons as buttons
 import window.frame as frame
 import window.join as join
 import window.page as page
+import window.waiting as waiting
 
 // What Firefox allows, and what our window has room for.
 const WIDE = 800
 const HIGH = 600
 const LEAST = 25
+// The kit places no narrower dropdown.
+const FIELD = 120
 const BUFFERS = 8
 const MOST_BYTES = 134217728
 
@@ -36,7 +43,9 @@ struct Buffer { number: u64, dots: *u32, bytes: i64, width: i64, height: i64, st
 struct Popup {
     view: u64, seat: *browser.Seat, tab: u64, frame: *browser.Frame, extension: room.Bytes,
     // What it asks for, in units of the window, and what it was given in pixels.
-    wide: i64, high: i64, sent: Box, percent: i64, shown: bool, opened: bool, held: u32,
+    wide: i64, high: i64, sent: Box, percent: i64, shown: bool, opened: bool, held: u32, x: i32, y: i32,
+    // The list of a field in it is on the screen.
+    listed: bool,
     buffers: [BUFFERS]Buffer,
     // Our own copy of its last picture, so that a buffer goes back at once.
     dots: *u32, dots_wide: i64, dots_high: i64,
@@ -185,6 +194,81 @@ fn closed(f: *browser.Frame) {
     if p.frame == f && p.opened && !kit.panel_open(f.w,addons.Id.PopupPanel as i64) { end(f.of) }
 }
 
+// ---- The list of a field in it ----
+
+// Only this question of a popup is shown. It waits with those of the pages. False: the answer is no.
+fn choice(s: *browser.Seat, q: *const ev.Question) -> bool {
+    let b = s.of
+    let p = &b.popup
+    if q.ask != ev.Ask.Choice || q.typed || !is(s,q.view) || !p.opened || p.frame.w == null { return false }
+    if waiting.take(&b.asks.waiting,s.number,q,kit.now()) != waiting.Verdict.Wait { return false }
+    p.listed = false
+    b.turn += 1
+    browser.refresh(b)
+    // The kit opens a list only below a control that has been placed.
+    let _ = kit.after(p.frame.w,addons.Id.Choice as i64,0)
+    return true
+}
+fn chosen(p: *const Popup) -> *waiting.Open {
+    if p.view == 0 { return null }
+    return waiting.front(&p.seat.of.asks.waiting,p.seat.number,p.view)
+}
+// The kit's own dropdown, below the page's picture of the field and never seen itself. Its list has a
+// window of its own above the panel, and Escape or a press beside it closes only the list.
+fn field(p: *const Popup, page_box: Box) {
+    let o = chosen(p)
+    if o == null || o.items.len == 0 { return }
+    let w = p.frame.w
+    let r = o.spot
+    let k = w.view.percent
+    let line = kit.line(w)
+    let bottom = min_i64(page_box.h,max_i64(line,(r.y as i64+r.height as i64)*100/k))
+    let left = max_i64(0,min_i64(page_box.w-LEAST,r.x as i64*100/k))
+    let items = kit.many[CollectionItem](w,o.items.len)
+    if items.len < o.items.len { return }
+    // The kit wants exactly one that is checked. Without one the first that can be chosen is it.
+    var now = -1
+    for i, &x in o.items { if x.chosen && !x.head { now = i; break } }
+    for i, &x in o.items { if now < 0 && !x.off && !x.head { now = i } }
+    for i, &x in o.items {
+        // A line between them, and a choice without words. The kit refuses an empty name.
+        items[i].name = " "
+        if x.text.len > 0 { items[i].name = kit.text(w,x.text) }
+        // The kit shows a reason at the end of the row. Pages give none.
+        if x.off || x.head { items[i].reason = " " }
+        items[i].checked = i == now
+    }
+    kit.dropdown(w,addons.Id.Choice as i64,Box { x:page_box.x+left,y:page_box.y+bottom-line,w:max_i64(FIELD,r.width as i64*100/k),h:line },"Choices",items)
+}
+fn unfold(f: *browser.Frame) {
+    let p = &f.of.popup
+    if p.frame != f || p.listed || chosen(p) == null { return }
+    // The list takes the pointer, so the page would never hear the end of a press.
+    if (p.held&0x100) != 0 {
+        let m = ev.Mouse { press:ev.Press.Up,x:p.x,y:p.y,button:1,clicks:1,state:p.held }
+        input.mouse(p.seat.e,p.view,&m)
+        p.held = 0
+    }
+    let part = parts.of(f.w,kit.key(addons.Id.Choice as i64,1))
+    if part != null { kit_input.open_combo(f.w,part) }
+    p.listed = true
+    if f.w.popup.kind != kit_input.PopupKind.Combo { folded(p) }
+}
+fn pick(f: *browser.Frame, row: i64) {
+    let o = chosen(&f.of.popup)
+    if o == null || row < 0 || row >= o.items.len || o.items[row].off || o.items[row].head { return }
+    let a = ev.Answer { yes:true,choice:o.items[row].id }
+    asks.finish(f.of,o,&a)
+}
+// Closed without a choice. The kit does not say so, but it gives the keyboard back to the page.
+fn folded(p: *Popup) {
+    let o = chosen(p)
+    if !p.listed || o == null { return }
+    p.listed = false
+    var no: ev.Answer
+    asks.finish(p.seat.of,o,&no)
+}
+
 // ---- In the window ----
 
 fn place(f: *browser.Frame) {
@@ -200,8 +284,10 @@ fn place(f: *browser.Frame) {
     place_of.name = name(p)
     var inside: Box
     if !kit.hanging_panel(w,&place_of,&inside) { return }
+    let page_box = Box { x:inside.x+1,y:inside.y+1,w:b.w,h:b.h }
+    field(p,page_box)
     let a = kit.Area { name:place_of.name,draw:draw,input:hear,keys:kit.Keys.All,smooth:true,role:at.NativeRole.Group,data:p as *void }
-    kit.area(w,addons.Id.Popup as i64,Box { x:inside.x+1,y:inside.y+1,w:b.w,h:b.h },&a)
+    kit.area(w,addons.Id.Popup as i64,page_box,&a)
     kit.end_panel(w)
 }
 fn draw(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
@@ -227,8 +313,9 @@ fn hear(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
         kit.AreaKind.Leave => { mouse(p,w,e,ev.Press.Leave) }
         kit.AreaKind.Wheel => { wheel(p,w,e,0.0,e.wheel as f64,false) }
         kit.AreaKind.Scroll => { wheel(p,w,e,e.scroll_x,e.scroll_y,true) }
-        kit.AreaKind.Focus => { view.focus(g,p.view,true) }
-        kit.AreaKind.Blur => { view.focus(g,p.view,false) }
+        kit.AreaKind.Focus => { folded(p); view.focus(g,p.view,true) }
+        // Its own list has the keyboard for a moment, and the page stays in front.
+        kit.AreaKind.Blur => { if chosen(p) == null { view.focus(g,p.view,false) } }
         kit.AreaKind.Key => {
             // Escape closes it, whatever the page wants.
             if e.sym == page.ESCAPE { end(p.seat.of); kit.refresh(w); return true }
@@ -257,8 +344,10 @@ fn mouse(p: *Popup, w: *kit.Window, e: *const kit.AreaEvent, what: ev.Press) {
     // The engine wants the buttons that were down before, as the mask of X11.
     let held = p.held
     let mask = 0x100u32<<((max_i64(1,min_i64(5,e.button))-1) as u32)
+    p.x = e.px as i32
+    p.y = e.py as i32
     if what == ev.Press.Down { p.held |= mask }
-    if what == ev.Press.Up { p.held &= ~mask }
+    if what == ev.Press.Up { if (held&mask) == 0 { return }; p.held &= ~mask }
     let m = ev.Mouse { press:what,x:e.px as i32,y:e.py as i32,screen_x:w.drag.rx as i32,screen_y:w.drag.ry as i32,button:e.button as i32,
         clicks:max_i64(1,e.count) as i32,state:e.mods|held }
     input.mouse(p.seat.e,p.view,&m)

@@ -6,6 +6,7 @@ import data.room as room
 import store.ledger as ledger
 import store.line as line
 import store.shop as shop
+import store.tested as tested
 
 const LIMIT = 65536
 var cards: [4]shop.Card
@@ -111,6 +112,22 @@ fn main() -> i64 {
     check.ok(shop.label(c,shop.Tested.No,"162.0"[..]) == shop.Label.NotTested,"Mozilla ignores the largest version")
     c.strict = true
     check.ok(shop.label(c,shop.Tested.No,"162.0"[..]) == shop.Label.MayNotWork && shop.label(c,shop.Tested.No,"161.5"[..]) == shop.Label.NotTested,"unless it is strict")
+
+    // "Works" only for those whose purpose the real engine showed: column 10 has a w.
+    var table = load("/tests/engine/tried.tsv")
+    var tried: i64
+    while table.len > 0 {
+        let end = room.find_byte(table,'\n')
+        var row = table[..end]
+        table = table[end+1..]
+        if row[0] == '#' { continue }
+        var id = ""[..]
+        for i in 0..9 { let n = room.find_byte(row,'\t'); if i == 5 { id = row[..n] }; row = row[n+1..] }
+        tried += 1
+        let r = tested.row(id)
+        if r.id == null || (r.how == shop.Tested.Works) != (room.find_byte(row,'w') >= 0) || (r.how != shop.Tested.Works && r.why == null) { check.ok(false,"src/store/tested.fsc is not what was tried") }
+    }
+    check.ok(tried == tested.COUNT,"every one that we tried, and no other")
 
     // Addresses.
     var a: shop.Address

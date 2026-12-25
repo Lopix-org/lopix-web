@@ -14,7 +14,8 @@ const TABS = 10000
 // `views` in the order of the tabs. 0 is a tab without a page. `key` is any number but 0.
 struct Window { key: u64, views: []const u64, current: i64, focused: bool, private: bool, popup: bool, full: bool, closing: bool, bounds: ev.Rect }
 // The last report of a window, to send it again when one of its views has come to life.
-struct Report { window: Window, list: *u64 }
+// `wish`: an extension waits for this new window.
+struct Report { window: Window, list: *u64, wish: u64 }
 
 // After every change of the tabs or of the window. Extensions do nothing in a tab that is in
 // no report.
@@ -27,7 +28,7 @@ fn report(e: *engine.Engine, w: *const Window) {
     }
     if free == null { return }
     if free.list != null { heap_free(free.list as *u8) }
-    *free = Report { window:*w }
+    *free = Report { window:*w,wish:free.wish }
     let size = w.views.len*sizeof(u64)
     if size > 0 {
         free.list = wire.grab(size) as *u64
@@ -36,10 +37,22 @@ fn report(e: *engine.Engine, w: *const Window) {
         free.window.views = (free.list as *const u64)[0..w.views.len]
     }
     send(e,&free.window)
+    if w.closing && free.wish != 0 { done(e,free.wish,"The window was closed"[..],0) }
     if w.closing { if free.list != null { heap_free(free.list as *u8) }; *free = Report { list:null } }
 }
 fn again(e: *engine.Engine, v: *engine.View) {
-    for &r in e.reports { for number in r.window.views { if number == v.number { send(e,&r.window) } } }
+    for &r in e.reports { for number in r.window.views { if number == v.number { send(e,&r.window); if r.wish != 0 { done(e,r.wish,""[..],r.window.key); r.wish = 0 } } } }
+}
+// The Hub knows a window only when a view in it has its id. Before that the extension would hear
+// that the window could not be opened.
+fn waits(e: *engine.Engine, key: u64, wish: u64) -> bool {
+    for &r in e.reports {
+        if r.window.key != key { continue }
+        for number in r.window.views { let v = engine.find(e,number); if v != null && v.id != 0 { return false } }
+        r.wish = wish
+        return true
+    }
+    return false
 }
 fn send(e: *engine.Engine, w: *const Window) {
     var room: wire.Room
@@ -62,6 +75,7 @@ fn forget(e: *engine.Engine) {
 }
 // The end of a `window` event. No text: it was done. `key`: the window that was made.
 fn done(e: *engine.Engine, number: u64, why_not: []const u8, key: u64) {
+    if key != 0 && waits(e,key,number) { return }
     var error: wire.Optional[[]const u8]
     if why_not.len > 0 && text.is_utf8(why_not) { error = wire.some(why_not) }
     var made: wire.Optional[u64]

@@ -38,7 +38,7 @@ import lopix.ui.layout
 
 // Every control of the extensions.
 enum Id { First = 3000, Fetch, Tick, Button, Puzzle, List, ListPanel, Pin, RowMenu, MenuLine, Options, ToPin, Look, Manage, ToStore,
-    PopupPanel, Popup, OfPage,
+    PopupPanel, Popup, Choice, OfPage,
     InstallPanel, InstallScroll, Yes, No, Remove, Words,
     Search, Chip, Scroll, Card, Add, More, Back, AddThis, Site, Retry, File, FileButton, UpdateAll, Updates, Empty,
     // The page has the same buttons as the list, which may hang over it.
@@ -380,11 +380,12 @@ fn act(f: *browser.Frame, a: *const kit.Action) -> bool {
                 Id.Tick => { tick(b) }
                 Id.InstallPanel => { install.closed(f) }
                 Id.PopupPanel => { popup.closed(f) }
+                Id.Choice => { popup.unfold(f) }
                 Id.Search => { page_store.paused(f,false) }
                 _ => {}
             }
         }
-        kit.ActionKind.Change => { if a.id == Id.Search { page_store.typed(f) } }
+        kit.ActionKind.Change => { if a.id == Id.Search { page_store.typed(f) }; if a.id == Id.Choice { popup.pick(f,a.value) } }
         kit.ActionKind.Submit => { if a.id == Id.Search { page_store.paused(f,true) } }
         kit.ActionKind.File => { if a.id == Id.File && a.value == kit.FileEnd.Picked as i64 && a.files.len > 0 { let p = a.files[0]; add_file(b,p[..str_len(p)]) } }
         kit.ActionKind.Context => { if a.id == Id.Button { buttons.open_menu(f,a.row) } }

@@ -1,0 +1,307 @@
+// Tries the extensions of tests/engine/tried.tsv with the real engine, three at once, each in a
+// profile of its own: does it install, is there a button, does its popup paint something, and one
+// thing that shows its purpose on a page of ours. make tried,
+//   tried ENGINE FOLDER TABLE OUT [NAME]...
+import std.io
+import std.math
+import std.mem
+import std.os
+import std.process
+import data.room as room
+import engine.client as client
+import engine.engine as engine
+import engine.events as ev
+import engine.extensions as extensions
+import engine.input as input
+import engine.view as view
+import sandbox
+
+const MOST = 60
+const AT_ONCE = 3
+const HOME = "http://127.0.0.1:8080/"
+// The columns of the table.
+enum Is { Name, Version, Licence, Sum, Address, Id, Page, Do, Want, Found }
+struct Row { is: [10][]const u8 }
+var rows: [MOST]Row
+var count: i64
+var text: [65536]u8
+const NOISE = 4194304
+var noise: [NOISE]u8
+var c: client.Client
+var home: u64
+var out: *const u8
+var name: []const u8
+
+fn field(r: *const Row, k: Is) -> []const u8 { return r.is[k as i64] }
+// `text` up to `end`, and the rest after it.
+fn cut(text: *[]const u8, end: u8) -> []const u8 {
+    let all = *text
+    let n = room.find_byte(all,end)
+    if n < 0 { *text = all[all.len..]; return all }
+    *text = all[n+1..]
+    return all[..n]
+}
+fn read(text: []const u8) -> bool {
+    var rest = text
+    while rest.len > 0 {
+        var line = cut(&rest,'\n')
+        if line.len == 0 || line[0] == '#' { continue }
+        if count == MOST { return false }
+        for &f in rows[count].is { *f = cut(&line,'\t') }
+        if field(&rows[count],Is.Found).len == 0 { return false }
+        count += 1
+    }
+    return count > 0
+}
+
+// ---- One extension ----
+fn asked(x: *client.Client) -> bool { return x.asked > 0 || x.notices > 0 }
+fn runs(x: *client.Client) -> bool { return x.buttons.len > 0 }
+fn popup_drawn(x: *client.Client) -> bool { return x.popup != 0 && x.popup_shown && client.is_drawn(x,&x.popup_picture) }
+// Without a title of its own a page has its address there, and "?" until its script ran.
+fn titled(x: *client.Client) -> bool { return x.title.len > 1 && !room.starts(x.title.data[..x.title.len],"http"[..]) }
+fn number(s: []const u8) -> i64 { var n: i64; for d in s { if d >= '0' && d <= '9' { n = n*10+(d-'0') as i64 } }; return n }
+fn mouse(v: u64, press: ev.Press, x: i64, y: i64, state: u32) {
+    let m = ev.Mouse { press:press,x:x as i32,y:y as i32,button:1,clicks:1,state:state }
+    input.mouse(&c.e,v,&m)
+}
+fn press(v: u64, at: []const u8) {
+    var rest = at
+    let x = number(cut(&rest,','))
+    let y = number(rest)
+    mouse(v,ev.Press.Move,x,y,0); mouse(v,ev.Press.Down,x,y,0); mouse(v,ev.Press.Up,x,y,0x100)
+}
+fn load(page: []const u8) {
+    var a: client.Text
+    if !room.starts(page,"http"[..]) { client.add(&a,HOME[..]) }
+    client.add(&a,page)
+    client.load(&c,&a.data[0])
+}
+// What the table does not promise is looked for as well, but not as long.
+fn hope(r: *const Row, c: u8, long: i64) -> i64 { if room.find_byte(field(r,Is.Found),c) >= 0 { return long }; return long/3 }
+// The words of the column "do". The last one is repeated until the title of the page is right.
+fn act(r: *const Row, word: []const u8) {
+    var rest = word
+    let what = cut(&rest,':')
+    if room.same(what,"page"[..]) { if c.view != home { client.turn(&c,home) }; load(field(r,Is.Page)) }
+    if room.same(what,"visit"[..]) { load(rest) }
+    if room.same(what,"wait"[..]) { client.until(&c,client.never,number(rest)) }
+    // The page that the extension opened by itself.
+    if room.same(what,"other"[..]) && c.last_opened != 0 { client.turn(&c,c.last_opened) }
+    if room.same(what,"click"[..]) { press(c.view,rest) }
+    if room.same(what,"button"[..]) { extensions.click(&c.e,home,field(r,Is.Id)) }
+    if room.same(what,"popup"[..]) { open_popup(r) }
+    if room.same(what,"up"[..]) { let w = ev.Wheel { x:400,y:300,down:-50.0 }; input.wheel(&c.e,c.view,&w) }
+    if room.same(what,"press"[..]) { press(c.popup,rest) }
+    if room.same(what,"shot"[..]) { shot("step") }
+    if room.same(what,"key"[..]) && rest.len == 1 {
+        var k = ev.Key { keysym:rest[0] as u32,plain:rest[0] as u32,text:rest }
+        input.key(&c.e,c.view,&k)
+        k.up = true
+        input.key(&c.e,c.view,&k)
+    }
+}
+fn purpose(r: *const Row) -> bool {
+    var rest = field(r,Is.Do)
+    var last = "page"[..]
+    while rest.len > 0 { last = cut(&rest,' '); act(r,last) }
+    let want = field(r,Is.Want)
+    let end = os_clock_ns()+hope(r,'w',9000)*1000000
+    loop {
+        for i in 0..100 {
+            if room.same(c.title.data[..c.title.len],want) { return true }
+            client.until(&c,client.never,10)
+        }
+        if os_clock_ns() > end || engine.fd(&c.e) < 0 { return false }
+        act(r,last)
+    }
+}
+// A click before the extension has started is lost, so it is repeated.
+fn open_popup(r: *const Row) -> bool {
+    for i in 0..hope(r,'p',6) {
+        extensions.click(&c.e,home,field(r,Is.Id))
+        if client.until(&c,popup_drawn,1500) { return true }
+        if c.popup != 0 { return client.until(&c,popup_drawn,hope(r,'p',6000)) }
+    }
+    return false
+}
+fn save(p: *const ev.Picture, what: *const u8) {
+    let m = client.rows_of(&c,p)
+    if m == null { return }
+    var path: client.Text
+    client.add(&path,out[..str_len(out)]); client.add(&path,"/"[..]); client.add(&path,name)
+    client.add(&path,"."[..]); client.add(&path,what[..str_len(what)]); client.add(&path,".pam"[..])
+    let f = os_open(&path.data[0],OS_O_WRONLY_CREAT_TRUNC,420)
+    if f < 0 { return }
+    defer os_close(f)
+    var head: room.Bytes
+    defer room.drop(&head)
+    room.add(&head,"P7\nWIDTH "[..]); room.add_number(&head,p.width as i64); room.add(&head,"\nHEIGHT "[..]); room.add_number(&head,p.height as i64)
+    room.add(&head,"\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n"[..])
+    if head.bad { return }
+    let _ = io_write_all(f,head.data,head.len)
+    var line: [8192]u8
+    let wide = p.width as i64
+    if wide > 2048 { return }
+    for y in 0..p.height as i64 {
+        let from = m.data+y*m.stride
+        for x in 0..wide { line[x*4] = from[x*4+2]; line[x*4+1] = from[x*4+1]; line[x*4+2] = from[x*4]; line[x*4+3] = 255 }
+        let _ = io_write_all(f,&line[0],wide*4)
+    }
+}
+fn shot(what: *const u8) { save(&c.shown,what) }
+fn fact(what: *const u8, yes: bool) { if yes { io_print("  yes  ") } else { io_print("  no   ") }; io_println(what) }
+// Prints what was seen and returns whether it is what the table says.
+fn one(r: *const Row, folder: *const u8, extensions_in: *const u8) -> bool {
+    var profile: client.Text
+    var file: client.Text
+    client.add(&profile,"/tmp/profile-"[..]); client.add(&profile,name)
+    client.add(&file,extensions_in[..str_len(extensions_in)]); client.add(&file,"/"[..]); client.add(&file,name); client.add(&file,".xpi"[..])
+    c.talk = true
+    var found: client.Text
+    if client.begin(&c,folder,&profile.data[0]) != ev.Stage.Ready || !client.open_view(&c) { io_println("the engine does not start"); return false }
+    defer client.stop(&c)
+    home = c.view
+    let tests = field(r,Is.Page).len > 1
+    if tests {
+        load(field(r,Is.Page))
+        client.until(&c,titled,5000)
+        client.until(&c,client.never,300)
+        if room.same(c.title.data[..c.title.len],field(r,Is.Want)) || !titled(&c) { io_println("the page says this also without the extension"); return false }
+    }
+    c.asked = 0
+    extensions.install(&c.e,file.data[..file.len])
+    client.until(&c,asked,20000)
+    if c.asked != 1 { fact("the engine asks",false); return room.same(field(r,Is.Found),"refused"[..]) }
+    client.answer(&c,true)
+    let button = client.until(&c,runs,8000)
+    fact("button",button)
+    if button { client.add(&found,"b"[..]) }
+    // What it opens when it is installed would cover nothing here, but takes time.
+    client.until(&c,client.never,500)
+    if tests {
+        let good = purpose(r)
+        fact("purpose",good)
+        shot("page")
+        if good { client.add(&found,"w"[..]) }
+    }
+    if c.view != home { client.turn(&c,home) }
+    if button {
+        let good = popup_drawn(&c) || open_popup(r)
+        fact("popup",good)
+        // Many fill themselves in two or three steps.
+        if good { client.until(&c,client.never,500); save(&c.popup_picture,"popup"); client.add(&found,"p"[..]) }
+    }
+    if c.last_opened != 0 && c.last_opened != home { client.turn(&c,c.last_opened); client.until(&c,client.never,500); shot("opened") }
+    if found.len == 0 { client.add(&found,"-"[..]) }
+    io_print("found "); io_print(&found.data[0]); io_print(", the table says "); client.say(field(r,Is.Found)); io_println("")
+    return room.same(found.data[..found.len],field(r,Is.Found)) && c.e.h.link.damaged == 0 && engine.fd(&c.e) >= 0
+}
+
+// ---- All of them ----
+struct Slot { process: *Process, row: i64, since: i64, log: client.Text }
+fn show(path: *const u8) {
+    let f = os_open(path,OS_O_RDONLY,0)
+    if f < 0 { return }
+    defer os_close(f)
+    var b: [8192]u8
+    loop { let n = os_read(f,&b[0],8192); if n <= 0 { break }; let _ = io_write_all(1,&b[0],n) }
+}
+// What went wrong inside the extension, out of all that the engine printed. Each line once, and how many.
+fn faults(path: *const u8) -> i64 {
+    let f = os_open(path,OS_O_RDONLY,0)
+    if f < 0 { return 0 }
+    let size = os_read(f,&noise[0],NOISE)
+    os_close(f)
+    if size < 1 { return 0 }
+    // Colours and numbers of processes stand before some of them.
+    let signs = ["Unhandled JavaScript exception","The background page of","The toolbar button of","Extension "]
+    var rest: []const u8 = noise[..size]
+    var last = ""[..]
+    var n: i64
+    while rest.len > 0 {
+        let line = cut(&rest,'\n')
+        for i, s in signs {
+            let at = room.find(line,s[..str_len(s)])
+            if at < 0 || at > 40 { continue }
+            if i < 2 { n += 1 }
+            if !room.same(line,last) && n < 12 { io_print("  engine: "); client.say(line[at..min_i64(line.len,at+240)]); io_println("") }
+            last = line
+            break
+        }
+    }
+    return n
+}
+fn wanted(r: *const Row, argc: i64, argv: **u8) -> bool {
+    for i in 5..argc { if room.same(field(r,Is.Name),argv[i][..str_len(argv[i])]) { return true } }
+    return argc < 6
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    sandbox.only()
+    if argc < 5 { return 2 }
+    let table = os_open(argv[3],OS_O_RDONLY,0)
+    if table < 0 { return 2 }
+    let size = os_read(table,&text[0],65536)
+    os_close(table)
+    if size < 1 || size == 65536 || !read(text[..size]) { io_eprintln("the table is not understood"); return 2 }
+    out = argv[4]
+    // Its own child: `tried ENGINE FOLDER TABLE OUT one NAME`.
+    if argc == 7 && str_equal(argv[5],"one") {
+        name = argv[6][..str_len(argv[6])]
+        for &r in rows[..count] { if room.same(field(r,Is.Name),name) { if one(r,argv[1],argv[2]) { return 0 }; return 1 } }
+        return 2
+    }
+    if !client.serve() { io_println("no web server"); return 1 }
+    var slots: [AT_ONCE]Slot
+    var next: i64
+    var failed: i64
+    var going = true
+    while going {
+        going = next < count
+        for &s in slots {
+            if s.process != null {
+                var st: ProcStatus
+                going = true
+                if proc_try_wait(s.process,&st) == 0 { continue }
+                proc_close(s.process)
+                s.process = null
+                let good = st.exited && st.exit_code == 0
+                if good { io_print("ok    ") } else { io_print("FAIL  "); failed += 1 }
+                client.say(field(&rows[s.row],Is.Name)); client.number("  ms ",(os_clock_ns()-s.since)/1000000); io_println("")
+                if !good || argc > 5 { show(&s.log.data[0]) }
+                var log = s.log
+                log.len -= 4
+                client.add(&log,".log"[..])
+                let bad = faults(&log.data[0])
+                if bad > 0 { client.number("  exceptions: ",bad); io_println("") }
+            }
+            while next < count && !wanted(&rows[next],argc,argv) { next += 1 }
+            if next == count { continue }
+            let r = &rows[next]
+            var called: client.Text
+            client.add(&called,field(r,Is.Name))
+            client.keep(&s.log,out[..str_len(out)]); client.add(&s.log,"/"[..]); client.add(&s.log,field(r,Is.Name))
+            var loud = s.log
+            client.add(&s.log,".txt"[..]); client.add(&loud,".log"[..])
+            let to = os_open(&s.log.data[0],OS_O_WRONLY_CREAT_TRUNC,420)
+            if to < 0 { return 1 }
+            defer os_close(to)
+            let err = os_open(&loud.data[0],OS_O_WRONLY_CREAT_TRUNC,420)
+            if err < 0 { return 1 }
+            defer os_close(err)
+            // What the engine prints goes with the errors of this child.
+            let trace = [ProcEnvPair { key:"LOPIX_WEB_TRACE",val:"1" }]
+            let how = ProcOpts { env_overrides:trace[..],stdout_mode:PROC_STDIO_FD,stdout_fd:to,stderr_mode:PROC_STDIO_FD,stderr_fd:err }
+            let args = [argv[0] as *const u8,argv[1],argv[2],argv[3],argv[4],"one",&called.data[0]]
+            s.process = proc_spawn(args[..],&how)
+            s.row = next
+            s.since = os_clock_ns()
+            next += 1
+            going = true
+        }
+        os_sleep_ms(20)
+    }
+    client.number("not as the table says: ",failed); io_println("")
+    if failed > 0 { return 1 }
+    return 0
+}

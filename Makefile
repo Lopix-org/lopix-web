@@ -28,7 +28,7 @@ ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind 
 SUITE = --ro-bind $(abspath $(BUILD)) /suite
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --setenv LOPIX_WEB_ENGINE /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-crash window-ask window-sound window-notices window-extensions window-look look-pages window-pages site-window install install-web install-engine window-installed
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-sound window-notices window-extensions window-popup window-drag window-look look-pages window-pages site-window install install-web install-engine window-installed
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
@@ -103,17 +103,35 @@ site: $(BUILD)/tests/engine/site
 # What a window does with pages, in the real engine without network.
 pages: $(BUILD)/tests/engine/pages
 	$(ISOLATE) $(WITH_ENGINE) /usr/bin/timeout 60 /suite/tests/engine/pages /opt/ladybird
+# Files dragged into a page of the real engine.
+drag: $(BUILD)/tests/engine/drag
+	$(ISOLATE) $(WITH_ENGINE) /usr/bin/timeout 40 /suite/tests/engine/drag /opt/ladybird
 # Signed extensions in the real engine, without network. The files come from Mozilla's store once.
 EXTENSIONS := build/extensions
 extension: $(BUILD)/tests/engine/extension $(EXTENSIONS)/.ready
 	$(ISOLATE) $(WITH_ENGINE) --ro-bind $(abspath $(EXTENSIONS)) /extensions \
 		/usr/bin/timeout 120 /suite/tests/engine/extension /opt/ladybird /extensions
 $(EXTENSIONS)/.ready: tests/engine/extensions.tsv
+	$(fetch_extensions)
+$(EXTENSIONS)/.tried: tests/engine/tried.tsv
+	$(fetch_extensions)
+# Each file once, with a pause. The table names the checksum.
+define fetch_extensions
 	mkdir -p $(@D)
-	grep -v '^#' $< | while read -r name version licence sum address; do \
-		curl -fsSL --proto =https --max-filesize 4000000 -A Mozilla/5.0 -o $(@D)/$$name.xpi "$$address" && \
-		echo "$$sum  $(@D)/$$name.xpi" | sha256sum -c - || exit 1; done
+	grep -v '^#' $< | while read -r name version licence sum address rest; do file=$(@D)/$$name.xpi; \
+		echo "$$sum  $$file" | sha256sum -c --status - 2>/dev/null && continue; \
+		curl -fsSL --proto =https --max-filesize 30000000 -A extension-fetch -o $$file "$$address" && \
+		echo "$$sum  $$file" | sha256sum -c --quiet - || exit 1; sleep 3; done
 	touch $@
+endef
+# Thirty of the store's most used extensions, three engines at once, in about a minute. No network. What each
+TABLE ?= tests/engine/tried.tsv
+tried: $(BUILD)/tests/engine/tried $(EXTENSIONS)/.tried
+	rm -rf build/tried
+	mkdir -p build/tried
+	$(ISOLATE) $(WITH_ENGINE) --setenv http_proxy http://127.0.0.1:8080 --ro-bind $(abspath $(EXTENSIONS)) /extensions \
+		--ro-bind $(abspath $(TABLE)) /tried.tsv --bind $(abspath build/tried) /output \
+		/usr/bin/timeout -k 3 170 /suite/tests/engine/tried /opt/ladybird /extensions /tried.tsv /output $(ONLY)
 # The real store by hand: a search, an entry, a download. No test uses it.
 store-try: $(BUILD)/tests/store/try $(BUILD)/fetch/lopix-web-fetch
 	$(ISOLATE) --share-net --ro-bind-try /run/systemd/resolve /run/systemd/resolve /usr/bin/timeout 90 /suite/tests/store/try
@@ -179,6 +197,14 @@ window-extensions: $(BUILD)/tests/engine/extended $(BUILD)/tests/store/played $(
 	mkdir -p build/extended
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --ro-bind $(abspath $(EXTENSIONS)) /extensions --ro-bind $(abspath tests) /tests \
 		--setenv LOPIX_WEB_FETCH /suite/tests/store/played --bind $(abspath build/extended) /output /usr/bin/timeout -k 3 100 /suite/tests/engine/extended
+# A field with a list in the popup of an extension. Pictures are in build/popup.
+window-popup: $(BUILD)/tests/engine/small $(BUILD)/lopix-web
+	mkdir -p build/popup
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/popup) /output /usr/bin/timeout -k 3 60 /suite/tests/engine/small
+# Files and links of another program, dropped on a page, the tabs and the bookmarks. Pictures are in build/dropped.
+window-drag: $(BUILD)/tests/engine/dropped $(BUILD)/lopix-web
+	mkdir -p build/dropped
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/dropped) /output /usr/bin/timeout -k 3 60 /suite/tests/engine/dropped
 # What happens when a page, the engine and the browser itself are killed. Pictures are in build/crash.
 window-crash: $(BUILD)/tests/window/crash $(BUILD)/lopix-web
 	mkdir -p build/crash

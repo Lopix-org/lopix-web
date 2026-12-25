@@ -1,0 +1,1 @@
+window.advert = 1

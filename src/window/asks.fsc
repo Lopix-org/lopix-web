@@ -11,9 +11,9 @@ import data.filename as filename
 import data.room as room
 import data.settings as settings
 import engine.events as ev
+import engine.files as files
 import engine.questions as questions
 import engine.view as view
-import engine.windows as windows
 import lopix.access.bridge as at
 import lopix.app.input as input
 import lopix.app.kit as kit
@@ -44,7 +44,6 @@ import window.programs as programs
 import window.secret as secret
 import window.waiting as waiting
 
-const NO = "This browser does not do that yet."
 const WIDE = 348
 const MIDDLE = 458
 const HIGH = 34
@@ -82,8 +81,10 @@ fn on_question(to: *void, q: *const ev.Question) {
     // The small page of an extension, or one that has just gone. Nothing would show it, and the
     // engine waits for the answer.
     if q.view != 0 && join.of_view(s,q.view) == null {
+        if popup.choice(s,q) { return }
         a.yes = q.ask == ev.Ask.Alert
-        popup.unasked(s,q.view)
+        // Proposals come with every key, and typing works without them.
+        if !q.typed { popup.unasked(s,q.view) }
     } else if q.ask == ev.Ask.Program && !known(s,q.text) {}
     // A private window shows no notifications, so nobody is asked.
     else if q.ask == ev.Ask.Notifications && join.of_view(s,q.view).private {}
@@ -196,6 +197,7 @@ fn next_file(b: *browser.Browser) {
     if o == null || f == null { return }
     var ask = kit.FileAsk { title:joined(f.w,site_of(f.w,o)," asks for a file"),many:o.many }
     if o.many { ask.title = joined(f.w,site_of(f.w,o)," asks for files") }
+    if own_name(o.site) != null { ask.title = site_of(f.w,o) }
     var started = false
     if o.ask == ev.Ask.SaveAs {
         var name: room.Bytes
@@ -224,9 +226,9 @@ fn file_chosen(b: *browser.Browser, a: *const kit.Action) {
     let o = waiting.find(&k.waiting,k.file_seat,k.file)
     if o == null { return }
     var r: ev.Answer
-    var paths: [questions.FILES][]const u8
+    var paths: [files.MOST][]const u8
     var n: i64
-    for p in a.files { if n < questions.FILES { paths[n] = p[..str_len(p)]; n += 1 } }
+    for p in a.files { if n < files.MOST { paths[n] = p[..str_len(p)]; n += 1 } }
     if a.value == kit.FileEnd.Picked as i64 && n > 0 { r.yes = true; r.files = paths[..n]; r.text = paths[0] }
     finish(b,o,&r)
 }
@@ -337,6 +339,8 @@ fn joined(w: *kit.Window, a: *const u8, c: *const u8) -> *const u8 { return layo
 fn site_of(w: *kit.Window, o: *const waiting.Open) -> *const u8 { return site_text(w,o.site) }
 fn site_text(w: *kit.Window, site: []const u8) -> *const u8 {
     if site.len == 0 { return "This page" }
+    let own = own_name(site)
+    if own != null { return own }
     if room.starts(site,"file:"[..]) { return "A page on this computer" }
     var r: room.Room
     defer room.empty(&r)
@@ -344,6 +348,12 @@ fn site_text(w: *kit.Window, site: []const u8) -> *const u8 {
     let name = kit.text(w,s.text)
     if s.web && !s.secure { return joined(w,"http://",name) }
     return name
+}
+// A page of the engine itself, by a name of ours.
+fn own_name(site: []const u8) -> *const u8 {
+    if room.same(site,"about:extensions"[..]) { return "Extensions" }
+    if room.same(site,"about:settings"[..]) { return "Settings" }
+    return null
 }
 struct Says { title: *const u8, note: *const u8, no: *const u8, yes: *const u8 }
 fn says(w: *kit.Window, o: *const waiting.Open, two: bool) -> Says {
@@ -367,7 +377,12 @@ fn says(w: *kit.Window, o: *const waiting.Open, two: bool) -> Says {
         ev.Ask.Leave => { s = Says { title:"Leave this page?",note:joined(w,site," says that something is not saved. It will be lost."),no:"Stay",yes:"Leave" } }
         _ => { s = Says { title:joined(w,site," asks"),note:null,no:"Cancel",yes:"OK" } }
     }
-    if s.note == null { s.note = kit.text(w,o.text) }
+    if s.note == null {
+        s.note = kit.text(w,o.text)
+        // Our own words speak for themselves: "Extensions asks" does not.
+        let own = own_name(o.site)
+        if own != null { s.title = own }
+    }
     return s
 }
 
@@ -598,7 +613,6 @@ fn program(w: *kit.Window, o: *const waiting.Open, p: *const programs.Program) -
 
 // ---- Not here yet ----
 
-fn on_window(to: *void, w: *const ev.WindowWish) { windows.done((to as *browser.Seat).e,w.number,NO[..],0) }
 fn tell(to: *void, line: *const u8) {
     let f = browser.any((to as *browser.Seat).of)
     if f != null { let _ = kit.notice(f.w,frame.Id.Message as i64,line,null) }

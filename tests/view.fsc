@@ -66,7 +66,7 @@ fn name(v: u64) -> i64 {
 }
 fn on_stage(to: *void, s: ev.Stage) { word(&told,"stage"); num(&told,s as i64); done(&told) }
 fn on_page(to: *void, v: u64, what: ev.Change, p: *const ev.Page, s: []const u8) {
-    let words = ["address","title","loading","moves","edits","sound","uses","zoom","background","crashed","typing","full","awake","pointer","link","tooltip","hint","committed","raise","close","grants","may-close","stays"]
+    let words = ["address","title","loading","moves","edits","sound","uses","zoom","background","crashed","typing","full","awake","pointer","link","tooltip","hint","committed","raise","called","close","grants","may-close","stays"]
     word(&told,words[what as i64]); num(&told,name(v))
     if what == ev.Change.Loading { num(&told,p.progress as i64) }
     if s.len > 0 { put(&told,s); put(&told," "[..]) }
@@ -378,6 +378,17 @@ fn asking() {
     is(&sent,"view_answer 7 5; ","no")
     is(&told,"ask-gone it; ask-gone; committed 1; ","and the window knows")
     test_expect(!questions.answer(&e,question,&yes),"too late")
+    // The engine's own pages have no website. A website cannot have their address, only one like it.
+    state(7,"about:extensions#x","",false)
+    dialog("view_request_confirm","Remove?")
+    pump()
+    test_expect(holds(&told,"ask 1 about:extensions Remove?; ") && questions.answer(&e,question,&yes),"one of the engine's own pages says which")
+    state(7,"about:extensionsofmine","",false)
+    dialog("view_request_confirm","Remove?")
+    pump()
+    test_expect(holds(&told,"ask 1  Remove?; ") && questions.answer(&e,question,&yes),"and nothing else does")
+    pump()
+    sent.len = 0
     dialog("view_request_alert","three")
     pump()
     told.len = 0
@@ -602,6 +613,8 @@ fn typing() {
     test_expect(ready("http://a:99999/","2 <meta http-equiv=refresh content=\"0;url='http://a:99999/'\">"),"a bad port")
     test_expect(ready("m\xc3\xbcnchen.de","2 <meta http-equiv=refresh content=\"0;url='https://m%C3%BCnchen.de'\">"),"other letters")
     test_expect(ready("   ","0 "),"nothing")
+    test_expect(ready("moz-extension://b132d713-60c7-4756-b340-241436014fc3/a.html?http%3A//b","1 moz-extension://b132d713-60c7-4756-b340-241436014fc3/a.html?http%3A//b"),"a page of an extension")
+    test_expect(ready("moz-extension://b132d713-60c7-4756-b340-24143601@fc3/a.html","1 https://find.example/?q=moz-extension%3A%2F%2Fb132d713-60c7-4756-b340-24143601%40fc3%2Fa.html"),"but no other name")
 }
 fn main() -> i64 {
     early()

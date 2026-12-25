@@ -1,0 +1,117 @@
+// What extensions want done with tabs and windows. It goes through the commands of core, as if a
+// person did it, so Undo works. The answer waits until the engine has the new report of the
+// windows: it reads there where the tab is now, and which window is new.
+import std.mem
+import core.edit as edit
+import core.model as model
+import engine.events as ev
+import engine.windows as windows
+import window.browser as browser
+import window.frame as frame
+import window.join as join
+import window.own_pages as own_pages
+
+const MOST = 32
+const GONE = "The tab or the window is gone"
+const NO = "This browser does not do that"
+struct Done { seat: *browser.Seat, number: u64, window: u64 }
+struct Wishes { list: [MOST]Done, count: i64 }
+
+fn on_window(to: *void, w: *const ev.WindowWish) {
+    let s = to as *browser.Seat
+    let b = s.of
+    var made: u64
+    var why = ""
+    // An answer that finds no room is a no before anything was done.
+    if b.wishes.count == MOST { why = NO } else { why = fulfil(s,w,&made) }
+    if str_len(why) > 0 { windows.done(s.e,w.number,why[..str_len(why)],0); return }
+    b.wishes.list[b.wishes.count] = Done { seat:s,number:w.number,window:made }
+    b.wishes.count += 1
+}
+// After the report.
+fn answer(b: *browser.Browser) {
+    let n = b.wishes.count
+    b.wishes.count = 0
+    for &d in b.wishes.list[..n] { if join.runs(d.seat) { windows.done(d.seat.e,d.number,""[..],d.window) } }
+}
+fn tab_of(s: *browser.Seat, view: u64) -> *model.Tab {
+    let p = join.of_view(s,view)
+    if p == null { return null }
+    return model.tab(&s.of.m,p.tab)
+}
+// "" or why not.
+fn fulfil(s: *browser.Seat, w: *const ev.WindowWish, made: *u64) -> *const u8 {
+    let m = &s.of.m
+    let t = tab_of(s,w.view)
+    if w.view != 0 && t == null { return GONE }
+    match w.wish {
+        ev.Wish.Activate => { if t == null || !bring(s.of,t.node.id) { return GONE } }
+        ev.Wish.Pin => { if t == null { return GONE }; let _ = edit.pin(m,t.node.id) }
+        ev.Wish.Unpin => { if t == null { return GONE }; let _ = edit.unpin(m,t.node.id) }
+        ev.Wish.Move => {
+            // All or nothing: every one is looked at before the first moves.
+            for &p in w.places {
+                let x = tab_of(s,p.view)
+                let to = model.window(m,p.window)
+                if x == null || to == null || model.space(m,to.space) == null { return GONE }
+                if model.space_of(&x.node).private != to.private { return "Tabs do not move between private windows and others" }
+            }
+            for &p in w.places { move(m,tab_of(s,p.view),model.space(m,model.window(m,p.window).space),p.index) }
+        }
+        ev.Wish.NewWindow => { return open(s,w,t,made) }
+        ev.Wish.ChangeWindow => {
+            // Its place and size are the business of the person and the window manager.
+            let x = model.window(m,w.window)
+            if x == null { return GONE }
+            if w.focus { let f = browser.frame_of(s.of,x.node.id); if f != null && f.w != null { frame.raise(f.w) } }
+        }
+        ev.Wish.CloseWindow => { if !edit.close_window(m,w.window) { return "The window was not closed" } }
+    }
+    return ""
+}
+// Shows a tab in the window that has it.
+fn bring(b: *browser.Browser, tab: u64) -> bool {
+    let t = model.tab(&b.m,tab)
+    if t == null { return false }
+    var w = model.window_of(&b.m,model.space_id(&t.node))
+    if w == null { let f = browser.front(b); if f != null { w = browser.window_of(f) } }
+    return w != null && edit.choose(&b.m,w.node.id,tab)
+}
+// To the place `index` among the tabs as extensions count them: the pinned ones, then the others.
+// A pinned tab stays among the pinned ones and another one behind them.
+fn move(m: *model.Model, t: *model.Tab, s: *model.Space, index: i64) {
+    let pinned = model.pinned(t) && model.space_of(&t.node) == s
+    var to = edit.Place { into:s.node.id,pinned:pinned,before:edit.LAST }
+    var left = index
+    var x = model.first_tab(&s.node)
+    while x != null {
+        if x != t {
+            if left <= 0 && model.pinned(x) == pinned {
+                to.before = x.node.id
+                if x.node.list.place == model.Where.Folder { to.into = x.node.list.owner.id }
+                break
+            }
+            left -= 1
+        }
+        x = model.next_tab(x,&s.node)
+    }
+    let _ = edit.move(m,t.node.id,to)
+}
+fn open(s: *browser.Seat, w: *const ev.WindowWish, t: *model.Tab, made: *u64) -> *const u8 {
+    let m = &s.of.m
+    // A new window has the common logins.
+    if s.number != 0 { return NO }
+    if t != null {
+        if w.private || edit.move_to_new_window(m,t.node.id) == 0 { return NO }
+        let x = model.window_of(m,model.space_id(&t.node))
+        if x == null { return GONE }
+        *made = x.node.id
+        return ""
+    }
+    for a in w.addresses { if own_pages.ours(s.of,a) { return NO } }
+    *made = edit.new_window(m,w.private)
+    if *made == 0 { return NO }
+    // Each new tab goes to the top, so the first address comes last and is the one that is seen.
+    for i in 0..w.addresses.len rev { let _ = edit.open_tab(m,edit.Open { window:*made,address:w.addresses[i] }) }
+    return ""
+}

@@ -26,7 +26,7 @@ struct Client {
     question: u64, ask: ev.Ask, asked: i64, gone: i64, signed: bool, said: Text, site: Text, second_item: i64, program: Text,
     keys: i64, keysym: u32, notices: i64, notice: Text, copied: Text, menu_link: Text, download: ev.Load, file: Text,
     // The buttons of extensions that run, "ID ID ", and the last popup.
-    buttons: Text, popup: u64, popup_width: i32, popup_height: i32, popup_shown: bool,
+    buttons: Text, popup: u64, popup_width: i32, popup_height: i32, popup_shown: bool, popup_picture: ev.Picture,
     // Prints what happens.
     talk: bool,
 }
@@ -73,6 +73,7 @@ fn on_opened(to: *void, o: *const ev.Opened) {
         c.last_opened = open_one(c)
         if o.start.len > 0 { view.follow(&c.e,c.last_opened,o.start) } else { view.load(&c.e,c.last_opened,o.address) }
     }
+    tell(c,c.last_opened,false)
 }
 fn on_wanted(to: *void, list: []const []const u8, window: bool, private: bool) { if window { (to as *Client).windows += 1 } }
 fn on_found(to: *void, v: u64, one: i64, total: i64) { let c = to as *Client; c.found = one; c.total = total }
@@ -89,7 +90,6 @@ fn on_history(to: *void, v: u64, s: []const u8) {
 }
 fn on_buffer(to: *void, v: u64, b: *const ev.Buffer) {
     let c = to as *Client
-    if v != c.view { return }
     let size = b.stride as i64*b.height as i64
     let p = @syscall(9,0,size,1,1,b.file,0)
     if p < 0 { return }
@@ -98,13 +98,15 @@ fn on_buffer(to: *void, v: u64, b: *const ev.Buffer) {
 }
 fn forget(m: *Memory) { if m.number != 0 { @syscall(11,m.data,m.size) }; m.number = 0 }
 // The one on the "screen" stays, as in a window.
-fn on_buffer_gone(to: *void, v: u64, n: u64) { let c = to as *Client; for &m in c.memory { if m.number == n && c.shown.number != n { forget(m) } } }
+fn on_buffer_gone(to: *void, v: u64, n: u64) { let c = to as *Client; for &m in c.memory { if m.number == n && c.shown.number != n && c.popup_picture.number != n { forget(m) } } }
 fn on_picture(to: *void, v: u64, p: *const ev.Picture) {
     let c = to as *Client
-    if v != c.view { return }
-    if c.shown.number != 0 && c.shown.number != p.number { pictures.free(&c.e,v,c.shown.number) }
-    c.shown = *p
-    c.frames += 1
+    // Nobody looks at the others, but without the answer they paint no more.
+    if v != c.view && (v != c.popup || v == 0) { pictures.free(&c.e,v,p.number); return }
+    var last = &c.shown
+    if v == c.popup { last = &c.popup_picture } else { c.frames += 1 }
+    if last.number != 0 && last.number != p.number { pictures.free(&c.e,v,last.number) }
+    *last = *p
 }
 // Blue, green, red of one point of the page that is shown.
 fn colour(c: *const Client, x: i64, y: i64) -> u32 {
@@ -116,9 +118,18 @@ fn colour(c: *const Client, x: i64, y: i64) -> u32 {
     return 0
 }
 // Where that picture is in memory, to save it.
-fn rows(c: *const Client) -> *const Memory {
-    for &m in c.memory { if m.number != 0 && m.number == c.shown.number { return m } }
+fn rows(c: *const Client) -> *const Memory { return rows_of(c,&c.shown) }
+fn rows_of(c: *const Client, p: *const ev.Picture) -> *const Memory {
+    for &m in c.memory { if m.number != 0 && m.number == p.number { return m } }
     return null
+}
+// Is there more than one colour in it?
+fn is_drawn(c: *const Client, p: *const ev.Picture) -> bool {
+    let m = rows_of(c,p)
+    if m == null { return false }
+    let first = *(m.data as *const u32)
+    for y in 0..p.height as i64 { for x in 0..p.width as i64 { if *((m.data+y*m.stride+x*4) as *const u32) != first { return true } } }
+    return false
 }
 fn on_question(to: *void, q: *const ev.Question) {
     let c = to as *Client
@@ -148,12 +159,29 @@ fn on_buttons(to: *void, list: []const ev.Button) {
 fn on_popup(to: *void, v: u64, owner: u64, what: ev.Popup, width: i32, height: i32, extension: []const u8) {
     let c = to as *Client
     if what == ev.Popup.Close { c.popup = 0; return }
+    if c.popup != v { c.popup_picture = ev.Picture { number:0 } }
     c.popup = v
     if what == ev.Popup.Open { view.show(&c.e,v,true) }
     if what == ev.Popup.Show { c.popup_shown = true; return }
     c.popup_width = width
     c.popup_height = height
     view.resize(&c.e,v,width,height,1.0)
+}
+// Tabs of other windows, and what else is asked, are only noted as done.
+fn on_window(to: *void, w: *const ev.WindowWish) {
+    let c = to as *Client
+    if w.wish != ev.Wish.NewWindow { windows.done(&c.e,w.number,""[..],0); return }
+    var v = w.view
+    if v == 0 { v = open_one(c); if w.addresses.len > 0 { view.load(&c.e,v,w.addresses[0]) } }
+    c.last_opened = v
+    tell(c,v,true)
+    windows.done(&c.e,w.number,""[..],v)
+}
+// A window with this page, called like it. Without a report an extension cannot do anything in a page.
+fn tell(c: *Client, v: u64, focus: bool) {
+    let tabs = [v]
+    let w = windows.Window { key:v,views:tabs[..],focused:focus,bounds:ev.Rect { width:WIDTH,height:HEIGHT } }
+    windows.report(&c.e,&w)
 }
 fn on_program(to: *void, s: []const u8) { keep(&(to as *Client).program,s) }
 fn on_message(to: *void, title: []const u8, s: []const u8) {
@@ -169,7 +197,7 @@ fn begin(c: *Client, folder: *const u8, profile: *const u8) -> ev.Stage {
     let on = ev.Events {
         to:c as *void,stage:on_stage,page:on_page,icon:on_icon,opened:on_opened,wanted:on_wanted,found:on_found,selected:on_selected,entries:on_entries,
         history:on_history,buffer:on_buffer,buffer_gone:on_buffer_gone,picture:on_picture,question:on_question,question_gone:on_question_gone,menu:on_menu,
-        download:on_download,unused_key:on_key,copied:on_copied,buttons:on_buttons,popup:on_popup,message:on_message,program:on_program,visited:on_visited,
+        download:on_download,unused_key:on_key,copied:on_copied,buttons:on_buttons,popup:on_popup,window:on_window,message:on_message,program:on_program,visited:on_visited,
     }
     let languages = ["en"[..]]
     let s = hub.Setup { engine:folder,profile:profile,languages:languages[..] }
@@ -191,12 +219,25 @@ fn open_view(c: *Client) -> bool {
     c.frames = 0
     c.view = open_one(c)
     if c.view == 0 { return false }
-    let tabs = [c.view]
-    let w = windows.Window { key:1,views:tabs[..],focused:true,bounds:ev.Rect { width:WIDTH,height:HEIGHT } }
-    windows.report(&c.e,&w)
+    tell(c,c.view,true)
     view.show(&c.e,c.view,true)
     view.focus(&c.e,c.view,true)
     return true
+}
+// Another page in front, that the engine or an extension has opened.
+fn turn(c: *Client, v: u64) {
+    view.show(&c.e,c.view,false)
+    if c.shown.number != 0 { pictures.free(&c.e,c.view,c.shown.number) }
+    c.shown = ev.Picture { number:0 }
+    c.view = v
+    keep(&c.title,""[..])
+    // One that the engine has opened has no size yet.
+    view.resize(&c.e,v,WIDTH,HEIGHT,1.0)
+    // Its pictures so far were given back unseen. Out of sight and in again, it paints a new one.
+    view.show(&c.e,v,false)
+    view.show(&c.e,v,true)
+    tell(c,v,true)
+    view.focus(&c.e,v,true)
 }
 fn load(c: *Client, address: *const u8) {
     keep(&c.title,""[..])
@@ -289,15 +330,27 @@ fn reply(to: i64) {
     if has(&q[0],"GET /slow ") { slow(to); return }
     var path: [64]u8
     mem_copy_bytes(&path[0],"/pages/",7)
+    // As a proxy it is asked for "http://any.name/page": then it is every website. `from` is behind that "/".
+    var from = 5
+    if mem_cmp_bytes(&q[0],"GET http://"[..].ptr,11) == 0 { from = 11; while from < n && q[from] != '/' && q[from] != ' ' { from += 1 }; from += 1 }
     var at: i64
-    while at < 50 && ((q[5+at] >= 'a' && q[5+at] <= 'z') || q[5+at] == '.') { path[7+at] = q[5+at]; at += 1 }
+    while at < 50 && from+at < n && ((q[from+at] >= 'a' && q[from+at] <= 'z') || q[from+at] == '.') { path[7+at] = q[from+at]; at += 1 }
     let f = os_open(&path[0],OS_O_RDONLY,0)
     if f < 0 { send(to,"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"[..]); return }
     defer os_close(f)
-    send(to,"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"[..])
+    var kind = "text/html"
+    if at > 3 && str_equal(&path[7+at-3],".js") { kind = "text/javascript" }
+    if at > 4 && str_equal(&path[7+at-4],".css") { kind = "text/css" }
+    send(to,"HTTP/1.1 200 OK\r\nContent-Type: "[..]); send(to,kind[..str_len(kind)])
+    send(to,"; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"[..])
     loop {
         let got = os_read(f,&q[0],8192)
         if got <= 0 { break }
         send(to,q[..got])
     }
+}
+fn write(path: *const u8, s: *const u8) {
+    let f = os_open(path,OS_O_WRONLY_CREAT_TRUNC,384)
+    let _ = io_write_all(f,s,str_len(s))
+    os_close(f)
 }
