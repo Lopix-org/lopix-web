@@ -5,6 +5,7 @@ import std.mem
 import std.os
 import engine.engine as engine
 import engine.events as ev
+import engine.files as files
 import engine.text as text
 import protocol.from_hub as from_hub
 import protocol.to_hub as to_hub
@@ -13,7 +14,6 @@ import wire.wire as wire
 
 const MOST = 64
 const ITEMS = 20000
-const FILES = 100
 // key: the number that the engine gave it, if any.
 struct Asked { number: u64, view: u64, ask: ev.Ask, key: u64 }
 
@@ -75,27 +75,12 @@ fn reply(e: *engine.Engine, q: *const Asked, a: *const ev.Answer) -> bool {
     else if a.always { end = t.PromptOutcome.Block }
     return to_hub.view_answer_permission_request(o,id,q.key,end)
 }
-// Only plain files, with their name and without their folder.
 fn send_files(e: *engine.Engine, id: u64, a: *const ev.Answer) -> bool {
-    var list: [FILES]t.SelectedFile
+    var list: [files.MOST]t.SelectedFile
     var n: i64
-    if a.yes {
-        for path in a.files {
-            if n == FILES || path.len < 2 || path.len > 4095 || !text.is_utf8(path) { continue }
-            var name: [4096]u8
-            mem_copy_bytes(&name[0],path.ptr,path.len)
-            let f = @syscall(2,&name[0],0x80800,0) // CLOEXEC, and NONBLOCK: a pipe would hold us
-            if f < 0 { continue }
-            var about: [18]u64
-            if @syscall(5,f,&about[0]) < 0 || (about[3]&0xF000) != 0x8000 { os_close(f); continue }
-            var from = path.len
-            while from > 0 && path[from-1] != '/' { from -= 1 }
-            list[n] = t.SelectedFile { name:path[from..],content:t.FileOrContents { which:0,file:f } }
-            n += 1
-        }
-    }
+    if a.yes { n = files.open(a.files,list[..]) }
     let ok = to_hub.view_file_picker_closed(&e.h.link.out,id,list[..n])
-    for s in list[..n] { os_close(s.content.file) }
+    files.close(list[..n])
     return ok
 }
 

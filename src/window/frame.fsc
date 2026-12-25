@@ -41,6 +41,7 @@ import window.browser as browser
 import window.buttons as buttons
 import window.commands as own_commands
 import window.downloads as downloads
+import window.drag as drag
 import window.install as install
 import window.icons as pictures
 import window.join as join
@@ -62,14 +63,14 @@ import window.trouble as trouble
 import window.worker as worker
 
 // Everything in the window has a number. A command of core stands at COMMANDS plus its own.
-enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Mark, Find, FindPanel, FindNext, FindBack, FindEnd,
+enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Bar, Mark, Find, FindPanel, FindNext, FindBack, FindEnd,
     Name, NamePanel, NameText, Choice, Separate, Cancel, Done,
     ZoomMenu, SpaceMenu, ToSpace, Title, TitleMenu, PageMenu, Tabs, Space, NewSpace, Edge, Peek, Split, Link,
     Page, Again, Shut, Text,
     AskPanel, AskNo, AskYes, AskAlways, AskQuiet, AskName, AskSecret, AskHex, AskColour, AskText, AskScroll, AskSpot, AskList, AskFile, AskTurn, AskClose,
     Site, SitePanel, SiteCamera, SitePlace, SiteMicrophone, SiteNotices, SiteChoice,
     LoadsPanel, LoadsFolder, Load, LoadShow, LoadStop, LoadGo, LoadForget,
-    FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Engine }
+    FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Drag, Engine }
 const COMMANDS = 1000
 const WIDTH = 1280
 const HEIGHT = 800
@@ -98,7 +99,7 @@ fn view(data: *void, w: *kit.Window) {
     join.follow_look(f.of)
     if browser.window_of(f) == null { own.place(f,w.area); return }
     let p = f.placed
-    if kit.is_full_screen(w) && p != null && !p.blank && p.frame == f && own_pages.shown(f) == own_pages.Kind.None { measure(f,w.area); kit.stage(w,Id.Page as i64,w.area,&p.stage); return }
+    if kit.is_full_screen(w) && p != null && !p.blank && p.frame == f && own_pages.shown(f) == own_pages.Kind.None { measure(f,w.area); kit.stage(w,Id.Page as i64,w.area,&p.stage); drag.on_page(w); return }
     let t = browser.tab_of(f)
     top.retitle(f,t)
     own_commands.place(w)
@@ -156,7 +157,7 @@ fn content(f: *browser.Frame, t: *model.Tab, box: Box) {
     measure(f,b)
     if own_pages.place(f,b) { return }
     let p = f.placed
-    if p != null && !p.blank && p.frame == f && !p.about.crashed { kit.stage(w,Id.Page as i64,b,&p.stage) } else { own.place(f,b) }
+    if p != null && !p.blank && p.frame == f && !p.about.crashed { kit.stage(w,Id.Page as i64,b,&p.stage); drag.on_page(w) } else { own.place(f,b) }
 }
 // Where a link leads, at the lower edge of the page and never below the pointer.
 fn link(f: *browser.Frame, page: Box) {
@@ -233,6 +234,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         }
         kit.ActionKind.Context => { if a.id == Id.Tabs { side.context(f,a.row) } }
         kit.ActionKind.Move => { side.move(f,&a.move) }
+        kit.ActionKind.Drop => { drag.dropped(f,a) }
         kit.ActionKind.Open => { top.open_word(f,a.text) }
         kit.ActionKind.Paste => { if a.id == Id.Clipboard { pasted(b,a.text) }; if a.id == Id.AskSecret { secret.pasted(w,a.id,a.text) } }
         kit.ActionKind.File => { if a.id == Id.AskFile { asks.file_chosen(b,a) } }
@@ -279,6 +281,7 @@ fn timer(f: *browser.Frame, id: i64) {
         Id.Save => { keep.save(b) }
         Id.AskTurn => { asks.turned_away(f); browser.settle(b) }
         Id.AskClose => { asks.close_late(b); browser.settle(b) }
+        Id.Drag => { drag.look(f) }
         Id.Steady => { worker.steady(&b.worker); keep.again(b) }
         _ => {}
     }

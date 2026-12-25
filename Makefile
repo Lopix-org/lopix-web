@@ -27,7 +27,7 @@ ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind 
 	--ro-bind $(abspath $(BUILD)) /suite
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-crash window-ask window-extensions window-popup window-look look-pages window-pages site-window
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension two store-try lopix-web run window window-crash window-ask window-extensions window-popup window-drag window-look look-pages window-pages site-window
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
@@ -100,6 +100,9 @@ site: $(BUILD)/tests/engine/site
 # What a window does with pages, in the real engine without network.
 pages: $(BUILD)/tests/engine/pages
 	$(ISOLATE) $(WITH_ENGINE) /usr/bin/timeout 60 /suite/tests/engine/pages /opt/ladybird
+# Files dragged into a page of the real engine.
+drag: $(BUILD)/tests/engine/drag
+	$(ISOLATE) $(WITH_ENGINE) /usr/bin/timeout 40 /suite/tests/engine/drag /opt/ladybird
 # Signed extensions in the real engine, without network. The files come from Mozilla's store once.
 EXTENSIONS := build/extensions
 extension: $(BUILD)/tests/engine/extension $(EXTENSIONS)/.ready
@@ -180,6 +183,10 @@ window-extensions: $(BUILD)/tests/engine/extended $(BUILD)/tests/store/played $(
 window-popup: $(BUILD)/tests/engine/small $(BUILD)/lopix-web
 	mkdir -p build/popup
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/popup) /output /usr/bin/timeout -k 3 60 /suite/tests/engine/small
+# Files and links of another program, dropped on a page, the tabs and the bookmarks. Pictures are in build/dropped.
+window-drag: $(BUILD)/tests/engine/dropped $(BUILD)/lopix-web
+	mkdir -p build/dropped
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/dropped) /output /usr/bin/timeout -k 3 60 /suite/tests/engine/dropped
 # What happens when a page, the engine and the browser itself are killed. Pictures are in build/crash.
 window-crash: $(BUILD)/tests/window/crash $(BUILD)/lopix-web
 	mkdir -p build/crash

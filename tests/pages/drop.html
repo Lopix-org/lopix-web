@@ -1,0 +1,19 @@
+<!doctype html><meta charset=utf-8><title>Drop</title><style>
+body{margin:0;background:#fff;font:16px sans-serif}div{position:absolute;top:0;width:300px;height:300px;padding:20px;box-sizing:border-box}
+#yes{left:0;background:#cfe8cf}#no{left:300px;background:#e8cfcf}#yes.over{background:#00cc00}</style>
+<div id=yes>Files go here</div><div id=no>Nothing here</div><input id=field style="position:absolute;left:20px;top:400px;width:300px;height:40px;box-sizing:border-box" oninput="log=[];say('field '+value)"><script>
+// The title is everything that the page learns, and when.
+let log = []
+const say = text => { if (log.at(-1) != text) log.push(text); document.title = log.join(' ') }
+const seen = e => [...e.dataTransfer.items].map(i => `${i.kind}:${i.type}:${i.getAsFile()?.name}`) + '/' + [...e.dataTransfer.files].map(f => f.name)
+const yes = document.getElementById('yes')
+addEventListener('dragenter', e => { if (e.target == yes) { yes.className = 'over'; say('enter ' + seen(e)) } })
+addEventListener('dragleave', e => { if (e.target == yes) { yes.className = ''; say('leave') } })
+yes.addEventListener('dragover', e => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy' })
+addEventListener('drop', async e => {
+    e.preventDefault(); yes.className = ''
+    const files = [...e.dataTransfer.files]
+    log = []
+    say('drop ' + (await Promise.all(files.map(async f => `${f.name}=${await f.text()}`))).join(','))
+})
+</script>

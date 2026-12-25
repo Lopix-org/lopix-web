@@ -2,6 +2,7 @@
 import std.mem
 import engine.engine as engine
 import engine.events as ev
+import engine.files as files
 import protocol.from_hub as from_hub
 import protocol.to_hub as to_hub
 import protocol.types as t
@@ -83,6 +84,37 @@ fn wheel(e: *engine.Engine, number: u64, m: *const ev.Wheel) {
     let s = next(e,v.number,What.Wheel)
     s.wheel = *m
     to_hub.view_enqueue_mouse_event(engine.out(e,v),v.id,s.id,&w)
+}
+// While it is above the page, the page meets one file without a name and without anything in it.
+// The real ones come in a drag of their own that begins and ends with the drop. False when there is
+// no plain file among them.
+fn drag(e: *engine.Engine, number: u64, d: *const ev.Drag) -> bool {
+    let v = engine.find(e,number)
+    if v == null { return false }
+    flush_view(e,v)
+    let was = v.dragged
+    v.dragged = d.step == ev.DragStep.Over
+    if was && !v.dragged { send_drag(e,v,d,t.DragEventType.DragEnd,(null as *t.SelectedFile)[..0]) }
+    if d.step == ev.DragStep.Leave { return true }
+    if v.dragged {
+        var nobody = [t.SelectedFile { content:t.FileOrContents { which:1 } }]
+        if !was { send_drag(e,v,d,t.DragEventType.DragStart,nobody[..]) }
+        send_drag(e,v,d,t.DragEventType.DragMove,nobody[..0])
+        return true
+    }
+    var list: [files.MOST]t.SelectedFile
+    let n = files.open(d.files,list[..])
+    if n == 0 { return false }
+    send_drag(e,v,d,t.DragEventType.DragStart,list[..n])
+    send_drag(e,v,d,t.DragEventType.DragMove,list[..0])
+    send_drag(e,v,d,t.DragEventType.Drop,list[..0])
+    files.close(list[..n])
+    return true
+}
+fn send_drag(e: *engine.Engine, v: *engine.View, d: *const ev.Drag, what: t.DragEventType, list: []t.SelectedFile) {
+    let left = 1u8 as t.MouseButton
+    let w = t.DragEvent { type_:what,position:point(d.x,d.y),screen_position:point(d.screen_x,d.screen_y),button:left,buttons:left,modifiers:modifiers(d.state),files:list }
+    to_hub.view_enqueue_drag_event(engine.out(e,v),v.id,next(e,v.number,What.Nothing).id,&w)
 }
 fn key(e: *engine.Engine, number: u64, k: *const ev.Key) {
     let v = engine.find(e,number)

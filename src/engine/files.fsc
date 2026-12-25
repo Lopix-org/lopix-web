@@ -1,0 +1,28 @@
+// Files that a person gives to a page: only plain ones, with their name and without their folder.
+import std.mem
+import std.os
+import engine.text as text
+import protocol.types as t
+
+const MOST = 100
+
+// Close them when they are sent.
+fn open(paths: []const []const u8, list: []t.SelectedFile) -> i64 {
+    var n: i64
+    for path in paths {
+        if n == list.len { break }
+        if path.len < 2 || path.len > 4095 || !text.is_utf8(path) { continue }
+        var name: [4096]u8
+        mem_copy_bytes(&name[0],path.ptr,path.len)
+        let f = @syscall(2,&name[0],0x80800,0) // CLOEXEC, and NONBLOCK: a pipe would hold us
+        if f < 0 { continue }
+        var about: [18]u64
+        if @syscall(5,f,&about[0]) < 0 || (about[3]&0xF000) != 0x8000 { os_close(f); continue }
+        var from = path.len
+        while from > 0 && path[from-1] != '/' { from -= 1 }
+        list[n] = t.SelectedFile { name:path[from..],content:t.FileOrContents { which:0,file:f } }
+        n += 1
+    }
+    return n
+}
+fn close(list: []const t.SelectedFile) { for s in list { os_close(s.content.file) } }
