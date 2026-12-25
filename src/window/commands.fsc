@@ -17,6 +17,7 @@ import window.frame as frame
 import window.join as join
 import window.keep as keep
 import window.own_pages as own_pages
+import window.page_settings as page_settings
 import window.top as top
 import window.waiting as waiting
 
@@ -122,6 +123,12 @@ fn run(f: *browser.Frame, act: commands.Do, target: u64) {
         if id == 0 && t != null { id = t.node.id }
         if !asks.may_close(f,id) { browser.settle(b); return }
     }
+    let wanted = settings.text(&b.settings,settings.Key.NewTabAddress)
+    if act == commands.Do.NewTab && wanted.len > 0 {
+        if edit.open_tab(m,edit.Open { window:f.window,address:wanted }) != 0 { frame.leave_address(f) }
+        browser.settle(b)
+        return
+    }
     match commands.run(m,act,f.window,target) {
         commands.Ran.Outside => { outside(f,act,target) }
         commands.Ran.Done => { if act == commands.Do.NewTab { frame.to_address(f) } }
@@ -154,9 +161,7 @@ fn outside(f: *browser.Frame, act: commands.Do, target: u64) {
         commands.Do.Bookmark => { if t != null { bookmark(f,t) } }
         commands.Do.Sidebar => { f.beside = !f.beside; f.peek = false; browser.refresh(b) }
         commands.Do.BookmarksBar => {
-            settings.set_number(&b.settings,settings.Key.BookmarksBar,1-settings.number(&b.settings,settings.Key.BookmarksBar))
-            if !b.keep.off { let _ = settings.save(&b.settings) }
-            browser.refresh(b)
+            page_settings.put(b,settings.Key.BookmarksBar,1-settings.number(&b.settings,settings.Key.BookmarksBar))
         }
         commands.Do.NewSpace => { ask(f,browser.Panel.NewSpace,target,"") }
         commands.Do.RenameSpace,commands.Do.SpaceIcon => {

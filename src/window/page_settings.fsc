@@ -1,14 +1,411 @@
-// The page Settings.  fills it. What each function is for stands at Own in own_pages.
+// The page Settings. Only what has an effect stands here, and a change counts at once.
+// What belongs to the engine goes to every engine, now and when it starts, see `tell`.
+import std.math
+import std.mem
+import core.commands as commands
+import core.edit as edit
+import data.address as address
+import data.history as history
+import data.room as room
+import data.settings as settings
+import engine.engine as engine
+import lopix.access.bridge as at
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
 import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.draw.text as drawn
+import lopix.theme.index
 import lopix.theme.metrics
+import lopix.theme.roles
+import lopix.ui.collection
+import lopix.ui.fields
+import lopix.ui.layout
+import lopix.ui.paint
+import lopix.ui.push_button
+import lopix.ui.state
+import lopix.ui.switch as switches
 import window.browser as browser
+import window.commands as own_commands
+import window.frame as frame
+import window.join as join
+import window.keep as keep
 import window.own as own
+import window.own_pages as own_pages
+import window.worker as worker
 
-fn enter(f: *browser.Frame) -> i64 { return 0 }
-fn place(f: *browser.Frame, box: Box) {
-    kit.drawing(f.w,box,own.draw_ground,null)
-    layouts.mark(f.w,Box { x:box.x+24,y:box.y+20,w:box.w-48,h:32 },layouts.Mark { name:"Settings",style:TypeRole.Heading,tone:layouts.Tone.Deep })
+enum Part { General, Tabs, Search, Privacy, Shortcuts, About }
+const PARTS = 6
+enum Id { Part = 2500, Scroll = 2510, Restore, NewTab, Zoom, Bar, Side, Engine, Address, Signal, Days, History, Data, Sure, Said }
+const SIDE = 210
+// In a narrow page only the pictures of the parts are left.
+const SLIM = 56
+const WIDE = 740
+const CONTROL = 250
+const ZOOM_COUNT = 13
+const ZOOMS: [13]i64 = [50,67,75,80,90,100,110,125,150,175,200,250,300]
+// The engine's page for cookies and stored files. Nothing else can delete them.
+const CLEAR = "about:settings#clearBrowsingData"
+
+// `bad`: the field with this number holds what cannot be used. `other`: the person wants to
+// write a search address. `days` waits for the answer to the question.
+struct State { part: Part, offset: i64, new_tab: FieldState, search: FieldState, bad: i64, other: bool, days: i64 }
+struct Tab { f: *browser.Frame, part: Part, on: bool, slim: bool, name: *const u8, icon: i64 }
+struct Site { name: *const u8, address: *const u8 }
+
+fn name_of(p: Part) -> *const u8 {
+    match p {
+        Part.General => { return "General" }
+        Part.Tabs => { return "Tabs and bars" }
+        Part.Search => { return "Search" }
+        Part.Privacy => { return "Privacy" }
+        Part.Shortcuts => { return "Shortcuts" }
+        Part.About => { return "About" }
+    }
 }
-fn act(f: *browser.Frame, a: *const kit.Action) {}
+fn icon_of(p: Part) -> i64 {
+    match p {
+        Part.General => { return icons.Icon.Sliders as i64 }
+        Part.Tabs => { return icons.Icon.SidePanel as i64 }
+        Part.Search => { return icons.Icon.Search as i64 }
+        Part.Privacy => { return icons.Icon.Shield as i64 }
+        Part.Shortcuts => { return icons.Icon.List as i64 }
+        Part.About => { return icons.Icon.Info as i64 }
+    }
+}
+const SITES = 6
+fn site(i: i64) -> Site {
+    match i {
+        0 => { return Site { name:"DuckDuckGo",address:"https://duckduckgo.com/?q=%s" } }
+        1 => { return Site { name:"Startpage",address:"https://www.startpage.com/sp/search?query=%s" } }
+        2 => { return Site { name:"Ecosia",address:"https://www.ecosia.org/search?q=%s" } }
+        3 => { return Site { name:"Google",address:"https://www.google.com/search?q=%s" } }
+        4 => { return Site { name:"Bing",address:"https://www.bing.com/search?q=%s" } }
+        _ => { return Site { name:"Wikipedia",address:"https://en.wikipedia.org/w/index.php?search=%s" } }
+    }
+}
+fn site_of(s: []const u8) -> i64 {
+    for i in 0..SITES { let a = site(i).address; if room.same(s,a[..str_len(a)]) { return i } }
+    return SITES
+}
+
+// ---- Effects ----
+
+fn text(f: *browser.Frame, k: settings.Key) -> []const u8 { return settings.text(&f.of.settings,k) }
+fn number(f: *browser.Frame, k: settings.Key) -> i64 { return settings.number(&f.of.settings,k) }
+// An engine is ready, or something changed. Private windows have engines of their own.
+fn tell(b: *browser.Browser, s: *browser.Seat) {
+    if !join.runs(s) { return }
+    engine.set_zoom(s.e,settings.number(&b.settings,settings.Key.Zoom))
+    engine.set(s.e,engine.Switch.PrivacySignal,settings.flag(&b.settings,settings.Key.PrivacySignal))
+}
+fn put(b: *browser.Browser, k: settings.Key, value: i64) {
+    settings.set_number(&b.settings,k,value)
+    if k == settings.Key.Zoom || k == settings.Key.PrivacySignal { for &s in b.seats { tell(b,s) }; browser.wake(b) }
+    keep.changed(b)
+    browser.refresh(b)
+}
+// What is older than the person wants to keep, at the start and after a change.
+fn forget_old(b: *browser.Browser) {
+    let days = settings.number(&b.settings,settings.Key.HistoryDays)
+    if days > 0 { worker.forget(&b.worker,worker.Gone.Time,""[..],0,browser.now()-days*history.DAY) }
+}
+
+// ---- What lies where ----
+
+fn enter(f: *browser.Frame) -> i64 {
+    let s = &f.set
+    frame.put(&s.new_tab,text(f,settings.Key.NewTabAddress))
+    frame.put(&s.search,text(f,settings.Key.SearchAddress))
+    s.other = false
+    s.bad = 0
+    return Id.Part+s.part as i64
+}
+fn place(f: *browser.Frame, box: Box) {
+    let w = f.w
+    let s = &f.set
+    kit.drawing(w,box,own.draw_ground,null)
+    let slim = box.w < 620
+    var side = SIDE
+    if slim { side = SLIM }
+    let bar = leading_part(w.view,box,0,box.y,side,box.h).logical
+    kit.drawing(w,bar,draw_side,null)
+    for i in 0..PARTS {
+        let t = kit.take[Tab](w)
+        if t == null { return }
+        *t = Tab { f:f,part:i as Part,on:s.part as i64 == i,slim:slim,name:name_of(i as Part),icon:icon_of(i as Part) }
+        let a = kit.Area { name:t.name,draw:draw_tab,input:use_tab,keys:kit.Keys.Some,role:at.NativeRole.Tab,data:t as *void }
+        kit.area(w,Id.Part+i,Box { x:bar.x+10,y:bar.y+24+i*36,w:bar.w-21,h:36 },&a)
+    }
+    let page = leading_part(w.view,box,side,box.y,box.w-side,box.h).logical
+    var air = 40
+    if slim { air = 16 }
+    let wide = min_i64(WIDE,page.w-2*air)
+    if wide < 120 { return }
+    // The height is known only after the rows were placed, so it is that of the last time.
+    let inside = kit.begin_scroll(w,Id.Scroll as i64,page,name_of(s.part),f.set_high,&s.offset)
+    var r = leading_part(w.view,inside,air,inside.y,wide,inside.h).logical
+    let head = Box { x:r.x,y:r.y+26,w:wide,h:32 }
+    kit.drawing(w,head,draw_title,name_of(s.part) as *void)
+    layouts.speak(w,Id.Said as i64,1,at.NativeRole.Heading,name_of(s.part),head)
+    kit.cut_top(w,&r,76)
+    match s.part {
+        Part.General => { general(f,&r) }
+        Part.Tabs => {
+            toggle(f,&r,Id.Bar,"Bookmarks bar","Below the address",number(f,settings.Key.BookmarksBar) != 0)
+            toggle(f,&r,Id.Side,"Tabs at the side","In this window. Without them they come out when the pointer is at the edge.",f.beside)
+        }
+        Part.Search => { search(f,&r) }
+        Part.Privacy => { privacy(f,&r) }
+        Part.Shortcuts => { shortcuts(f,&r) }
+        Part.About => {
+            fact(f,&r,2,"Lopix Web",frame.ABOUT)
+            fact(f,&r,3,"Your bookmarks, history and logins",kit.text(w,browser.folder_of(f.of)))
+            fact(f,&r,4,"These settings",kit.text(w,browser.zero_ended(&f.of.config[0])))
+        }
+    }
+    kit.end_scroll(w)
+    let high = r.y-inside.y+24
+    if high != f.set_high { f.set_high = high; kit.refresh(w) }
+}
+// Name and note at the start, and the room for a control at the end.
+fn row(f: *browser.Frame, r: *Box, id: i64, name: *const u8, note: *const u8, control: i64) -> Box {
+    let w = f.w
+    let wide = r.w-control-24
+    let h1 = max_i64(20,layouts.measure(w,name,TypeRole.Body,wide).h)
+    var h2: i64
+    if note != null { h2 = layouts.measure(w,note,TypeRole.Auxiliary,wide).h }
+    let high = max_i64(34,h1+h2)+18
+    let b = kit.cut_top(w,r,high)
+    let top = b.y+(high-1-h1-h2)/2
+    layouts.mark(w,leading_part(w.view,b,0,top,wide,h1).logical,layouts.Mark { name:name,style:TypeRole.Body,tone:layouts.Tone.Deep,wrap:true })
+    if note != null {
+        let n = leading_part(w.view,b,0,top+h1,wide,h2).logical
+        layouts.mark(w,n,layouts.Mark { name:note,style:TypeRole.Auxiliary,ink:layouts.Ink.Sub,tone:layouts.Tone.Deep,wrap:true })
+        layouts.speak(w,Id.Said as i64,id,at.NativeRole.Label,note,n)
+    }
+    kit.drawing(w,Box { x:b.x,y:b.y+high-1,w:b.w,h:1 },draw_line,null)
+    return leading_part(w.view,b,b.w-control,b.y+(high-1-34)/2,control,34).logical
+}
+fn title(w: *kit.Window, r: *Box, name: *const u8) {
+    let b = kit.cut_top(w,r,57)
+    let t = Box { x:b.x,y:b.y+24,w:b.w,h:20 }
+    layouts.mark(w,t,layouts.Mark { name:name,style:TypeRole.Emphasis,tone:layouts.Tone.Deep })
+    layouts.speak(w,Id.Said as i64,90,at.NativeRole.Heading,name,t)
+}
+fn toggle(f: *browser.Frame, r: *Box, id: Id, name: *const u8, note: *const u8, on: bool) {
+    let w = f.w
+    let m = layouts.metrics_of(w)
+    let track = switches.switch_track_size(m).w
+    let b = row(f,r,id as i64,name,note,track)
+    // The kit puts the name behind the track. It stands at the start of the row already, so there is no room for it.
+    let wide = track+2*m.mark_gap+m.inline_gap+1
+    kit.toggle_as(w,id as i64,leading_part(w.view,b,-m.mark_gap,b.y,wide,b.h).logical,switches.SwitchSpec { name:name,on_text:"",off_text:"",checked:on,compact:true })
+    // What it draws of the name all the same is a dot.
+    kit.drawing(w,leading_part(w.view,b,track+m.mark_gap,b.y,m.inline_gap+m.mark_gap+4,b.h).logical,own.draw_ground,null)
+}
+fn button(f: *browser.Frame, r: *Box, id: Id, name: *const u8, note: *const u8, says: *const u8) {
+    let p = PushButton { name:says }
+    kit.button(f.w,id as i64,row(f,r,id as i64,name,note,kit.button_width(f.w,p)),p,null)
+}
+fn fact(f: *browser.Frame, r: *Box, id: i64, name: *const u8, note: *const u8) { let _ = row(f,r,id,name,note,0) }
+fn control(r: *const Box) -> i64 { return min_i64(CONTROL,r.w/2) }
+
+fn general(f: *browser.Frame, r: *Box) {
+    let w = f.w
+    let s = &f.set
+    toggle(f,r,Id.Restore,"Open the tabs of the last time","Pinned tabs always come back.",number(f,settings.Key.RestoreSession) != 0)
+    var wrong: *const u8
+    if s.bad == Id.NewTab { wrong = "This is no address" }
+    let b = row(f,r,Id.NewTab as i64,"A new tab shows","An address. Empty is the page with the websites you use often.",control(r))
+    kit.field_as(w,b,FieldSpec { key:kit.key(Id.NewTab as i64,1),name:"A new tab shows",placeholder:"Often used websites",error:wrong,clearable:true,clear_name:"Clear" },&s.new_tab)
+    let now = number(f,settings.Key.Zoom)
+    var l: [ZOOM_COUNT+1]CollectionItem
+    var n: i64
+    var there = false
+    for z in ZOOMS { l[n] = CollectionItem { name:frame.number(w,z," %"),checked:z == now }; n += 1; if z == now { there = true } }
+    // Somebody wrote another one into the file.
+    if !there { l[n] = CollectionItem { name:frame.number(w,now," %"),checked:true }; n += 1 }
+    kit.dropdown(w,Id.Zoom as i64,row(f,r,Id.Zoom as i64,"Size of websites","For those where you did not choose another size.",control(r)),"Size of websites",l[..n])
+}
+fn search(f: *browser.Frame, r: *Box) {
+    let w = f.w
+    let s = &f.set
+    var now = site_of(text(f,settings.Key.SearchAddress))
+    if s.other { now = SITES }
+    var l: [SITES+1]CollectionItem
+    for i in 0..SITES { l[i] = CollectionItem { name:site(i).name,checked:i == now } }
+    l[SITES] = CollectionItem { name:"Another one",checked:now == SITES }
+    kit.dropdown(w,Id.Engine as i64,row(f,r,Id.Engine as i64,"Search with","For words in the address bar.",control(r)),"Search with",l[..])
+    if now < SITES { return }
+    var wrong: *const u8
+    if s.bad == Id.Address { wrong = "An address with %s is needed" }
+    let b = row(f,r,Id.Address as i64,"Its address","%s stands for the words.",min_i64(400,r.w*3/5))
+    kit.field_as(w,b,FieldSpec { key:kit.key(Id.Address as i64,1),name:"Its address",placeholder:"https://example.org/?q=%s",error:wrong },&s.search)
+}
+fn privacy(f: *browser.Frame, r: *Box) {
+    let w = f.w
+    toggle(f,r,Id.Signal,"Ask websites not to track you","Websites may ignore this.",number(f,settings.Key.PrivacySignal) != 0)
+    let now = number(f,settings.Key.HistoryDays)
+    var l: [CHOICES+1]CollectionItem
+    var n = CHOICES
+    var there = false
+    for i in 0..CHOICES { l[i] = CollectionItem { name:span(i).name,checked:span(i).days == now }; if span(i).days == now { there = true } }
+    if !there { l[n] = CollectionItem { name:frame.number(w,now," days"),checked:true }; n += 1 }
+    kit.dropdown(w,Id.Days as i64,row(f,r,Id.Days as i64,"Keep history for",null,control(r)),"Keep history for",l[..n])
+    title(w,r,"Data on this computer")
+    button(f,r,Id.History,"History","Pages you visited, by days","Show")
+    button(f,r,Id.Data,"Cookies and stored files","Opens a page of the engine. It does not delete the history above.","Delete…")
+}
+const CHOICES = 6
+struct Span { name: *const u8, days: i64 }
+fn span(i: i64) -> Span {
+    match i {
+        0 => { return Span { name:"Always" } }
+        1 => { return Span { name:"1 year",days:365 } }
+        2 => { return Span { name:"6 months",days:182 } }
+        3 => { return Span { name:"3 months",days:91 } }
+        4 => { return Span { name:"1 month",days:30 } }
+        _ => { return Span { name:"1 week",days:7 } }
+    }
+}
+fn shortcuts(f: *browser.Frame, r: *Box) {
+    let w = f.w
+    for i in 0..commands.COMMAND_COUNT {
+        let act = i as commands.Do
+        let c = commands.command(act)
+        if c.keys[0] == 0 || own_commands.missing(act) { continue }
+        let b = kit.cut_top(w,r,36)
+        layouts.mark(w,leading_part(w.view,b,0,b.y,b.w-180,35).logical,layouts.Mark { name:c.title,style:TypeRole.Body,tone:layouts.Tone.Deep })
+        layouts.mark(w,leading_part(w.view,b,b.w-170,b.y,170,35).logical,layouts.Mark { name:c.keys,style:TypeRole.Body,ink:layouts.Ink.Sub,tone:layouts.Tone.Deep })
+        layouts.speak(w,Id.Said as i64,100+i,at.NativeRole.Label,layouts.join(w,c.title,layouts.join(w,", ",c.keys)),b)
+        kit.drawing(w,Box { x:b.x,y:b.y+35,w:b.w,h:1 },draw_line,null)
+    }
+}
+
+// ---- Drawing ----
+
+fn draw_line(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) { device_fill(c,snapped(v.box,v.percent),v.percent,wash(v.theme,v.theme.deep,Wash.Line)) }
+fn draw_title(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    // The kit has no role for the title of a page.
+    var style = text_style(v.theme,TypeRole.Emphasis)
+    style.size = v.theme.text_size*5/3
+    drawn.paint_text_centered(c,v.box,v.box.x,v.data as *const u8,style,drawn.TextOptions { width:v.box.w,rtl:w.view.rtl },readable_ink(v.theme.deep,v.theme.ink))
+}
+fn draw_side(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let t = v.theme
+    device_fill(c,snapped(v.box,v.percent),v.percent,t.face)
+    device_fill(c,snapped(leading_part(w.view,v.box,v.box.w-1,v.box.y,1,v.box.h).logical,v.percent),v.percent,wash(t,t.deep,Wash.Line))
+}
+fn draw_tab(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let d = v.data as *const Tab
+    let t = v.theme
+    let b = v.box
+    var bg = t.face
+    var ink = readable_ink(bg,t.ink)
+    var mark = readable_ink(bg,t.sub)
+    var style = text_style(t,TypeRole.Body)
+    if d.on { bg = t.tint; ink = t.on_tint; mark = indicator_ink(bg,t.action); style = text_style(t,TypeRole.Emphasis) }
+    else if same_key(w.state.hover,kit.key(Id.Part+d.part as i64,1)) { bg = wash(t,t.face,Wash.Hover) }
+    if bg != t.face { edge_fill(c,b,v.percent,t.radius,0,bg,bg) }
+    var x = 12
+    if d.slim { x = (b.w-16)/2 }
+    let spot = leading_part(w.view,b,x,b.y+(b.h-16)/2,16,16).logical
+    icons.paint_icon(c,d.icon,icons.measure_icon(spot.x,spot.y,16,v.percent),mark,w.view.rtl)
+    if !d.slim {
+        let n = min_i64(b.w-49,drawn.measure_text(c,d.name,style,drawn.TextOptions { width:b.w-49 }).logical.w+1)
+        let p = leading_part(w.view,b,41,b.y,n,b.h).logical
+        drawn.paint_text_centered(c,p,p.x,d.name,style,drawn.TextOptions { width:n },ink)
+    }
+    if v.focused { focus_outline(c,t,inset(b,2),t.radius,bg) }
+}
+
+// ---- What a person does ----
+
+fn use_tab(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
+    let d = e.data as *const Tab
+    var to = -1
+    if (e.kind == kit.AreaKind.Down && e.button == 1) || (e.kind == kit.AreaKind.Key && (e.sym == 0xff0d || e.sym == ' ')) { to = d.part as i64 }
+    if e.kind == kit.AreaKind.Key {
+        if e.sym == 0xff52 { to = max_i64(0,d.part as i64-1) }
+        if e.sym == 0xff54 { to = min_i64(PARTS-1,d.part as i64+1) }
+    }
+    if to >= 0 {
+        d.f.set.part = to as Part
+        d.f.set.offset = 0
+        kit.focus(w,Id.Part+to)
+        kit.refresh(w)
+        return true
+    }
+    return e.kind == kit.AreaKind.Up || e.kind == kit.AreaKind.Focus || e.kind == kit.AreaKind.Blur
+}
+fn act(f: *browser.Frame, a: *const kit.Action) {
+    let b = f.of
+    let s = &f.set
+    if a.kind == kit.ActionKind.Answer {
+        if a.id == Id.Sure && a.value == 1 { put(b,settings.Key.HistoryDays,s.days); forget_old(b) }
+        // The dropdown shows again what counts.
+        kit.refresh(f.w)
+        return
+    }
+    if a.kind == kit.ActionKind.Press {
+        if a.id == Id.History { own_pages.turn(f,own_pages.Kind.History) }
+        if a.id == Id.Data { let _ = edit.open_tab(&b.m,edit.Open { window:f.window,address:CLEAR[..str_len(CLEAR)],beside:true }) }
+        return
+    }
+    if a.kind != kit.ActionKind.Change && a.kind != kit.ActionKind.Toggle { return }
+    match a.id {
+        Id.Restore => { put(b,settings.Key.RestoreSession,a.value) }
+        Id.Bar => { put(b,settings.Key.BookmarksBar,a.value) }
+        Id.Signal => { put(b,settings.Key.PrivacySignal,a.value) }
+        Id.Side => { own_commands.run(f,commands.Do.Sidebar,0) }
+        Id.Zoom => { let v = chosen_zoom(a.value); if v > 0 { put(b,settings.Key.Zoom,v) } }
+        Id.Days => { if a.value >= 1 && a.value <= CHOICES { days(f,span(a.value-1).days) } }
+        Id.Engine => { engine_chosen(f,a.value-1) }
+        Id.NewTab => { new_tab(f) }
+        Id.Address => {
+            s.bad = 0
+            if settings.set_text(&b.settings,settings.Key.SearchAddress,frame.field_text(&s.search)) { keep.changed(b) } else { s.bad = Id.Address as i64 }
+            kit.refresh(f.w)
+        }
+        _ => {}
+    }
+}
+fn chosen_zoom(i: i64) -> i64 {
+    if i < 1 || i > ZOOM_COUNT { return 0 }
+    return ZOOMS[i-1]
+}
+fn engine_chosen(f: *browser.Frame, i: i64) {
+    let s = &f.set
+    s.bad = 0
+    s.other = i >= SITES
+    if i >= 0 && i < SITES {
+        let a = site(i).address
+        let _ = settings.set_text(&f.of.settings,settings.Key.SearchAddress,a[..str_len(a)])
+        frame.put(&s.search,a[..str_len(a)])
+        keep.changed(f.of)
+    }
+    browser.refresh(f.of)
+}
+// Only an address that could be opened counts. Words would become a search.
+fn new_tab(f: *browser.Frame) {
+    let b = f.of
+    let s = &f.set
+    var r: room.Room
+    defer room.empty(&r)
+    let d = address.decide(&r,frame.field_text(&s.new_tab),browser.zero_ended(&b.home[0]),text(f,settings.Key.SearchAddress))
+    s.bad = 0
+    if d.meaning == address.Meaning.Search || !settings.set_text(&b.settings,settings.Key.NewTabAddress,d.address) { s.bad = Id.NewTab as i64 }
+    else { keep.changed(b) }
+    kit.refresh(f.w)
+}
+// Keeping less deletes something, which cannot be undone.
+fn days(f: *browser.Frame, n: i64) {
+    let now = number(f,settings.Key.HistoryDays)
+    if n == now { return }
+    if n == 0 || (now > 0 && n > now) { put(f.of,settings.Key.HistoryDays,n); return }
+    f.set.days = n
+    let buttons = ["Cancel","Delete"]
+    let q = kit.Question { title:"Delete older history now?",body:layouts.join(f.w,frame.number(f.w,n," days"),layouts.join(f.w," are kept."," What is older is deleted now and at every start. This cannot be undone.")),buttons:buttons[..] }
+    kit.ask(f.w,Id.Sure as i64,&q)
+}

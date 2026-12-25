@@ -12,6 +12,8 @@ import core.pages as pages
 import core.text as words
 import data.bookmarks as bookmarks
 import data.history as history
+import data.room as room_of
+import data.settings as settings
 import data.sqlite as sqlite
 import engine.events as ev
 import lopix.app.kit as kit
@@ -30,6 +32,7 @@ import window.page_bookmarks as page_bookmarks
 import window.page_downloads as page_downloads
 import window.page_history as page_history
 import window.page_new as page_new
+import window.page_settings as page_settings
 import window.window as play
 import window.worker as worker
 
@@ -108,6 +111,12 @@ fn frame_of_pages() {
     trial.key(w,'t',play.CTRL)
     go("about:downloads")
     shows(own_pages.Kind.Downloads,"the address does the same")
+    // Also from a website.
+    trial.key(w,'t',play.CTRL)
+    go("elsewhere.example")
+    shows(own_pages.Kind.None,"a website again")
+    go("about:downloads")
+    shows(own_pages.Kind.Downloads,"from there it goes to the tab as well")
     // It works while the engine does not.
     join.drop_pages(&b.seats[0])
     let _ = edit.choose(m,front().window,first)
@@ -115,13 +124,13 @@ fn frame_of_pages() {
     shows(own_pages.Kind.History,"without an engine")
     // And after the next start, where the engine's history of the tab still fits.
     let secret = b.mark
-    own_pages.show(front(),own_pages.Kind.Settings)
+    own_pages.show(front(),own_pages.Kind.Store)
     browser.settle(b)
     play.close()
     let _ = play.open()
     play.pump()
     test_expect(mem_cmp_bytes(&secret.text[0],&play.b.mark.text[0],own_pages.SECRET) == 0,"the same secret after the next start")
-    // Settings is not ready any more, because the table is as it was.
+    // The store is not ready any more, because the table is as it was.
     shows(own_pages.Kind.None,"a page that is not ready stays closed")
     own_pages.show(front(),own_pages.Kind.History)
     browser.settle(play.b)
@@ -494,6 +503,71 @@ fn downloads_page() {
     play.picture("web-downloads-empty")
     play.close()
 }
+fn part(p: page_settings.Part) { trial.click(front().w,page_settings.Id.Part+p as i64,1); play.pump() }
+fn change(id: page_settings.Id, value: i64) { play.act_with(kit.ActionKind.Change,id as i64,value); play.pump() }
+fn settings_page() {
+    var w = play.open()
+    var b = play.b
+    play.pump()
+    let today = browser.now()
+    visit(&b.worker.history,"https://huts.example/","Lookout hut bookings",today-100*history.DAY)
+    visit(&b.worker.history,"https://paper.example/","Morning paper",today-1000)
+    test_expect(play.update.len > 0,"the engine hears the settings when it starts")
+    go("about:settings")
+    shows(own_pages.Kind.Settings,"the page")
+    test_expect(kit.focused(w) == page_settings.Id.Part,"with the keyboard at the side")
+    play.picture("web-settings-general")
+    test_expect(trial.click(w,page_settings.Id.Restore as i64,1) && !settings.flag(&b.settings,settings.Key.RestoreSession),"a switch counts at once")
+    play.update.len = 0
+    change(page_settings.Id.Zoom,9)
+    play.pump()
+    play.same(room_of.all(&play.update),"{\"content\":{\"defaultZoomLevelFactor\":1.50}}{\"globalPrivacyControl\":true}","the engine hears another size at once")
+    trial.write(w,page_settings.Id.NewTab as i64,"two words"[..])
+    play.act_with(kit.ActionKind.Change,page_settings.Id.NewTab as i64,0)
+    test_expect(front().set.bad == page_settings.Id.NewTab && settings.text(&b.settings,settings.Key.NewTabAddress).len == 0,"words are no address")
+    play.picture("web-settings-wrong")
+    trial.write(w,page_settings.Id.NewTab as i64,"huts.example"[..])
+    play.act_with(kit.ActionKind.Change,page_settings.Id.NewTab as i64,0)
+    part(page_settings.Part.Tabs)
+    test_expect(trial.click(w,page_settings.Id.Bar as i64,1) && !settings.flag(&b.settings,settings.Key.BookmarksBar),"no bookmarks bar")
+    play.picture("web-settings-tabs")
+    change(page_settings.Id.Bar,1)
+    part(page_settings.Part.Search)
+    change(page_settings.Id.Engine,3)
+    play.same(settings.text(&b.settings,settings.Key.SearchAddress),"https://www.ecosia.org/search?q=%s","another search")
+    change(page_settings.Id.Engine,7)
+    trial.write(w,page_settings.Id.Address as i64,"https://find.example/"[..])
+    change(page_settings.Id.Address,0)
+    play.same(settings.text(&b.settings,settings.Key.SearchAddress),"https://www.ecosia.org/search?q=%s","one without a place for the words does not count")
+    trial.write(w,page_settings.Id.Address as i64,"https://find.example/?q=%s"[..])
+    change(page_settings.Id.Address,0)
+    play.picture("web-settings-search")
+    play.same(settings.text(&b.settings,settings.Key.SearchAddress),"https://find.example/?q=%s","one of their own")
+    part(page_settings.Part.Privacy)
+    play.picture("web-settings")
+    // Keeping less asks first.
+    change(page_settings.Id.Days,4)
+    test_expect(trial.question(w) != null && settings.number(&b.settings,settings.Key.HistoryDays) == 0,"a question before old history goes")
+    play.picture("web-settings-sure")
+    test_expect(trial.answer(w,1) && settings.number(&b.settings,settings.Key.HistoryDays) == 91,"3 months")
+    part(page_settings.Part.Shortcuts)
+    play.picture("web-settings-shortcuts")
+    part(page_settings.Part.About)
+    play.picture("web-settings-about")
+    // A new tab goes to the chosen address.
+    trial.key(w,'t',play.CTRL)
+    play.pump()
+    play.same(words.read(&browser.tab_of(front()).face.address),"https://huts.example/","a new tab")
+    test_expect(!front().editing,"without the address field")
+    own_commands.run(front(),commands.Do.History,0)
+    test_expect(wait_history(1),"only the new visit is left")
+    play.close()
+    w = play.open()
+    b = play.b
+    test_expect(settings.number(&b.settings,settings.Key.Zoom) == 150 && settings.number(&b.settings,settings.Key.HistoryDays) == 91,"they stay")
+    for i in 0..settings.COUNT { settings.reset(&b.settings,i as settings.Key) }
+    play.close()
+}
 fn message() -> []const u8 { let s = trial.message(front().w); if s == null { return ""[..] }; return s[..str_len(s)] }
 fn main(argc: i64, argv: **u8) -> i64 {
     sandbox.only()
@@ -508,6 +582,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     if play.out == null { frame_of_pages() }
     new_tab_page()
     history_page()
+    settings_page()
     bookmarks_page()
     downloads_page()
     if play.out == null { long_history() }

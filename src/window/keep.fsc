@@ -17,6 +17,7 @@ import window.browser as browser
 import window.frame as frame
 import window.loads as loads
 import window.own_pages as own_pages
+import window.page_settings as page_settings
 import window.worker as worker
 
 const SAVE_MS = 3000
@@ -70,6 +71,7 @@ fn open(b: *browser.Browser) -> bool {
     if !k.off {
         k.start = session.open(&k.keeper,data,&k.room,&k.last)
         worker.start(&b.worker,data,&k.keeper,b.app)
+        page_settings.forget_old(b)
         k.first = k.last.spaces.len == 0 && b.worker.opened == history.Opened.New
     }
     return restore(b)
@@ -198,13 +200,17 @@ fn save(b: *browser.Browser) {
     if !b.keep.off && !bytes.bad { worker.save(&b.worker,&bytes) }
     room.drop(&bytes)
     if !b.keep.off && b.loads.changed { let _ = loads.save(&b.loads) }
+    if b.keep.off || !b.settings.changed { return }
+    settings.write(&b.settings,&bytes)
+    if !bytes.bad { worker.save_file(&b.worker,&b.settings.file,&bytes); b.settings.changed = false }
+    room.drop(&bytes)
 }
 // Bookmarks are written by the worker, too.
 fn save_marks(b: *browser.Browser) {
     if b.keep.off { return }
     var bytes: room.Bytes
     bookmarks.write(&b.bookmarks,&bytes)
-    if !bytes.bad { worker.save_marks(&b.worker,&b.bookmarks.file,&bytes) }
+    if !bytes.bad { worker.save_file(&b.worker,&b.bookmarks.file,&bytes) }
     room.drop(&bytes)
 }
 fn write(b: *browser.Browser, out: *room.Bytes) {
