@@ -1,0 +1,231 @@
+// The rules of windows, spaces, folders and tabs, and that Undo puts everything back.
+import std.mem
+import core.commands
+import core.edit
+import core.model
+import core.pages
+import core.saved
+import core.steps
+import core.text as text
+import core.help
+
+fn tabs(m: *Model) {
+    let w = first_window(m)
+    let s = space(m,window(m,w).space)
+    let a = open_from(m,0,"a",false)
+    let b = open_from(m,a,"b",false)
+    let c = open_from(m,b,"c",true)
+    expect(m,row(s,"cba") && shown(m,w) == b,"new tabs are at the top, one in the background stays there")
+    close_tab(m,b)
+    expect(m,row(s,"ca") && shown(m,w) == a,"closing returns to the opener")
+    expect(m,undo(m,0) && row(s,"cba") && shown(m,w) == b && tab(m,b).face.node.id != 0,"Undo gives the same tab, place and page")
+    choose(m,w,a)
+    choose(m,w,b)
+    close_tab(m,b)
+    expect(m,shown(m,w) == a,"otherwise the neighbour below")
+    close_tab(m,a)
+    expect(m,shown(m,w) == c,"or above, at the end")
+    // Not in their order: the older step first.
+    let older = m.steps[m.step_count-2].number
+    expect(m,undo(m,older) && undo(m,0) && row(s,"cba"),"steps can be undone in any order")
+    let d = open_tab(m,Open { window:w,opener:b,address:"d"[..],background:true,beside:true })
+    expect(m,row(s,"cbda"),"beside the opener")
+    choose(m,w,a)
+    close_below(m,b)
+    expect(m,row(s,"cb") && shown(m,w) == b,"close below")
+    undo(m,0)
+    expect(m,row(s,"cbda") && shown(m,w) == a,"close below, undone")
+    close_others(m,d)
+    expect(m,row(s,"d") && shown(m,w) == d,"close others")
+    undo(m,0)
+    clear_space(m,s.node.id)
+    expect(m,row(s,"") && shown(m,w) == 0,"clear")
+    undo(m,0)
+    expect(m,row(s,"cbda") && shown(m,w) == a,"clear, undone")
+    expect(m,run(m,Do.Tab2,w,0) == Ran.Done && shown(m,w) == b,"tab 2")
+    expect(m,run(m,Do.TabLast,w,0) == Ran.Done && shown(m,w) == a,"last tab")
+    expect(m,run(m,Do.NextTab,w,0) == Ran.Done && shown(m,w) == c,"next goes around")
+    expect(m,run(m,Do.PreviousTab,w,0) == Ran.Done && shown(m,w) == a,"previous goes around")
+    let copy = duplicate(m,b)
+    expect(m,row(s,"cbbda") && shown(m,w) == copy,"duplicate")
+    close_tab(m,copy)
+    nudge(m,b,true)
+    nudge(m,b,true)
+    expect(m,row(s,"cdab"),"moved down twice")
+    undo(m,0)
+    expect(m,row(s,"cbda"),"as one step")
+}
+fn pinned_tabs(m: *Model) {
+    let w = first_window(m)
+    let s = space(m,window(m,w).space)
+    let a = open_from(m,0,"home",false)
+    set_title(m,tab(m,a).face.node.id,"Home"[..])
+    let f = new_folder(m,s.node.id,"Planning"[..])
+    pin(m,a)
+    move(m,a,Place { into:f })
+    let old = tab(m,a).face.node.id
+    set_address(m,old,"elsewhere"[..])
+    expect(m,folder(m,f).tabs.count == 1 && s.open.count == 0,"pinned into a folder")
+    tick(m,1000)
+    close_tab(m,a)
+    var t = tab(m,a)
+    expect(m,t.face.node.id == 0 && text.same(text.read(&t.face.address),"home"[..]) && text.same(text.read(&t.face.title),"Home"[..]),"closing returns to the saved address")
+    expect(m,!possible(m,Do.CloseTab,w,a),"and cannot be done twice")
+    // The hidden page still talks. That must not touch the tab.
+    expect(m,set_title(m,old,"Late"[..]) && text.same(text.read(&t.face.title),"Home"[..]),"an old page does not change the tab")
+    choose(m,w,a)
+    let second = tab(m,a).face.node.id
+    undo(m,0)
+    t = tab(m,a)
+    expect(m,t.face.node.id == old && page(m,second) == null && text.same(text.read(&t.face.address),"elsewhere"[..]),"Undo gives the old page back")
+    remove_folder(m,f,false)
+    expect(m,tab(m,a) == null && shown(m,w) == 0,"a folder goes with its tabs")
+    undo(m,0)
+    expect(m,folder(m,f).tabs.first.id == a && shown(m,w) == a,"and returns with them")
+    remove_folder(m,f,true)
+    expect(m,s.pinned.first.id == a && s.pinned.count == 1,"or leaves them")
+    undo(m,0)
+    expect(m,folder(m,f).tabs.count == 1,"and takes them back")
+    unpin(m,a)
+    expect(m,s.open.count == 1 && t.home.address.len == 0,"unpin")
+    undo(m,0)
+    expect(m,text.same(text.read(&t.home.address),"home"[..]),"unpin, undone")
+    // Its folder is gone when the tab returns.
+    remove_tab(m,a)
+    let gone = last_step(m).number
+    remove_folder(m,f,false)
+    undo(m,gone)
+    expect(m,s.pinned.first.id == a,"a tab without its folder stays pinned")
+}
+fn spaces(m: *Model) {
+    let w = first_window(m)
+    let one = window(m,w).space
+    let a = open_from(m,0,"a",false)
+    let two = new_space(m,w,"Work"[..],3,true)
+    expect(m,window(m,w).space == two && shown(m,w) == 0,"a new space is shown and empty")
+    let b = open_from(m,0,"b",false)
+    expect(m,tab(m,b).face.engine == space(m,two).engine && tab(m,b).face.engine != 0,"separate logins have an engine of their own")
+    choose(m,w,a)
+    expect(m,window(m,w).space == one && shown(m,w) == a,"choosing shows the space")
+    switch_space(m,w,two)
+    expect(m,shown(m,w) == b,"a space remembers its tab")
+    let old = tab(m,b).face.node.id
+    move(m,b,Place { into:one,before:FIRST })
+    expect(m,row(space(m,one),"ba") && shown(m,w) == 0 && tab(m,b).face.node.id == 0,"another engine needs another page")
+    undo(m,0)
+    expect(m,shown(m,w) == b && tab(m,b).face.node.id == old,"moving undone, with the page")
+    remove_space(m,two)
+    expect(m,window(m,w).space == one && tab(m,b) == null && !possible(m,Do.RemoveSpace,w,0),"the last space stays")
+    undo(m,0)
+    expect(m,window(m,w).space == two && shown(m,w) == b,"space removed and back")
+    // Windows
+    let v = new_window(m,false)
+    expect(m,window(m,v).own.count == 1 && m.spaces.count == 2,"a second window has a space of its own")
+    choose(m,v,b)
+    expect(m,shown(m,w) == b && shown(m,v) == 0,"a tab is shown where its space is")
+    move_to_window(m,a,v)
+    expect(m,shown(m,v) == a,"moved to a window")
+    close_window(m,v)
+    expect(m,tab(m,a) == null && m.windows.count == 1 && !close_window(m,w),"the only window stays")
+    expect(m,reopen(m,w) && shown(m,v) == a,"a window comes back with its tabs")
+    move_to_new_window(m,b)
+    expect(m,m.windows.count == 3 && tab(m,b).face.node.id == old,"moved to a new window with its page")
+    undo(m,0)
+    expect(m,m.windows.count == 2 && space(m,two).open.count == 1,"which goes again")
+    // Private
+    let p = new_window(m,true)
+    let x = open_tab(m,Open { window:p,address:"x"[..] })
+    expect(m,space(m,window(m,p).space).private && move(m,x,Place { into:one }) == 0 && move(m,a,Place { into:window(m,p).space }) == 0,"nothing moves into or out of private windows")
+    expect(m,!switch_space(m,p,one),"private windows have one space")
+    close_tab(m,x)
+    expect(m,last_closing(m,w) == null && last_closing(m,p) != null,"other windows do not know private tabs")
+    expect(m,reopen(m,p) && shown(m,p) == x,"private tabs return in their window")
+    close_tab(m,x)
+    close_window(m,p)
+    expect(m,find(m,x) == null && last_closing(m,w) == null,"nothing of a private window remains")
+}
+fn page_life(m: *Model) {
+    let w = first_window(m)
+    var at = m.change_count
+    var c: Change
+    tick(m,5000)
+    let a = open_from(m,0,"a",false)
+    let p = tab(m,a).face.node.id
+    var made = false
+    var seen = false
+    while next_change(m,&at,&c) == News.Change {
+        if c.what == What.PageNew && c.id == a && c.page == p { made = !seen }
+        if c.what == What.Shown && c.id == w && c.page == p { seen = true }
+    }
+    expect(m,made && seen,"a page is made and then shown")
+    set_loading(m,p,true,20)
+    set_loading(m,p,true,40)
+    set_title(m,p,"One"[..])
+    expect(m,next_change(m,&at,&c) == News.Change && c.parts == (STATE|TITLE) && next_change(m,&at,&c) == News.Nothing,"many small changes are one")
+    close_tab(m,a)
+    expect(m,due(m) == 15000 && page(m,p) != null,"the page is kept")
+    tick(m,14999)
+    expect(m,page(m,p) != null,"for ten seconds")
+    while next_change(m,&at,&c) == News.Change {}
+    tick(m,15000)
+    expect(m,next_change(m,&at,&c) == News.Change && c.what == What.PageEnd && c.page == p && page(m,p) == null && due(m) == -1,"and then final")
+    expect(m,!set_title(m,p,"Two"[..]) && reopen(m,w) && shown(m,w) == a && tab(m,a).face.node.id > p,"the tab still returns, with a new page")
+    // The step falls out.
+    close_tab(m,a)
+    let q = find(m,a) as *Tab
+    let last = q.face.node.id
+    for i in 0..STEPS { close_tab(m,open_from(m,0,"z",false)) }
+    expect(m,find(m,a) == null && page(m,last) == null,"a step that falls out is final")
+    at = 0
+    expect(m,next_change(m,&at,&c) == News.Late && next_change(m,&at,&c) == News.Nothing,"who is late starts over")
+    let b = open_from(m,0,"b",false)
+    let r = tab(m,b).face.node.id
+    set_crashed(m,r)
+    expect(m,tab(m,b).face.crashed,"crashed")
+    engine_lost(m,0)
+    expect(m,page(m,r) == null && !tab(m,b).face.crashed && tab(m,b).face.node.id != 0,"a lost engine: shown tabs get new pages")
+    set_title(m,tab(m,b).face.node.id,"a\nb\xE2\x80\xAEc\xFF\xC3\xA9"[..])
+    expect(m,text.same(text.read(&tab(m,b).face.title),"a bc?\xC3\xA9"[..]),"titles are cleaned")
+    var long: [2000]u8
+    for i in 0..1000 { long[i*2] = 0xC3; long[i*2+1] = 0xA9 }
+    set_title(m,tab(m,b).face.node.id,long[1..])
+    expect(m,tab(m,b).face.title.len == 1023,"and cut between letters")
+}
+fn names(m: *Model) {
+    var good = true
+    for i in 0..COMMAND_COUNT {
+        let a = command(i as Do)
+        var found: Command
+        good = good && named(a.name[0..str_len(a.name)],&found) && found.act == a.act && a.title[0] != 0
+        for k in 0..i {
+            let b = command(k as Do)
+            if a.keys[0] != 0 && str_equal(a.keys,b.keys) { good = false }
+        }
+    }
+    expect(m,good,"every command has its own name and shortcut")
+    // What is possible works, and what is not changes nothing.
+    let w = first_window(m)
+    good = true
+    for i in 0..COMMAND_COUNT {
+        let act = i as Do
+        let before = m.change_count
+        let can = possible(m,act,w,0)
+        let ran = run(m,act,w,0)
+        if can == (ran == Ran.Refused) || (!can && m.change_count != before) { good = false }
+        expect(m,good,command(act).name)
+    }
+}
+fn each(test: fn(*Model)) {
+    var m: Model
+    if !begin_model(&m) { failures += 1; return }
+    test(&m)
+    stop(&m)
+}
+fn main() -> i64 {
+    each(tabs)
+    each(pinned_tabs)
+    each(spaces)
+    each(page_life)
+    each(names)
+    return failures
+}

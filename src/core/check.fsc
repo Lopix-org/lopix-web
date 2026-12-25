@@ -1,0 +1,117 @@
+// Is everything in the model as it must be? For tests: null, or what is wrong.
+import core.model
+import core.text as text
+import core.steps
+
+struct Count { nodes: i64, tabs: i64, folders: i64 }
+
+fn sound(m: *Model) -> *const u8 {
+    var c: Count
+    var bad = list_bad(m,&m.spaces,Where.Spaces,null,&c)
+    if bad == null { bad = list_bad(m,&m.windows,Where.Windows,null,&c) }
+    if bad != null { return bad }
+    if m.spaces.count < 1 { return "no listed space" }
+    if m.windows.count < 1 { return "no window" }
+    var n = m.windows.first
+    while n != null {
+        let w = n as *Window
+        let s = space(m,w.space)
+        if s == null { return "a window without a space" }
+        if !may_show(w,s) { return "a window shows a space of others" }
+        if window_of(m,w.space) != w { return "two windows show one space" }
+        if w.own.count > 1 { return "a window with two spaces of its own" }
+        if w.private && w.own.count != 1 { return "a private window without its space" }
+        if w.panes[0].tab != s.chosen { return "a window shows another tab than its space" }
+        let t = tab(m,s.chosen)
+        if t != null && (t.face.node.id == 0 || t.face.node.id != w.panes[0].page) { return "a shown tab without its page" }
+        n = n.next
+    }
+    if m.step_count < 0 || m.step_count > STEPS { return "too many steps" }
+    for i in 0..m.step_count {
+        let s = &m.steps[i]
+        if s.first == null { return "an empty step" }
+        if s.private != 0 && space(m,s.private) == null { return "a step of a private window that is gone" }
+        var r = s.first
+        while r != null {
+            let gone = find(m,r.id)
+            if r.did == Did.Removed {
+                if gone == null || gone.list != null { return "a removed thing is still there" }
+                bad = node_bad(m,gone,&c)
+                if bad != null { return bad }
+                var t = first_tab(gone)
+                while t != null { if t.face.node.id != 0 && !s.held { return "a final tab has a page" }; t = next_tab(t,gone) }
+            }
+            if r.face != null {
+                bad = face_bad(m,r.face,&c)
+                if bad != null { return bad }
+                if r.face.node.id != 0 && !s.held { return "a final step has a page" }
+            }
+            r = r.next
+        }
+    }
+    if c.nodes != m.used { return "numbers that belong to nothing" }
+    if c.tabs != m.tabs || c.folders != m.folders { return "miscounted tabs or folders" }
+    return null
+}
+fn list_bad(m: *Model, l: *List, place: Where, owner: *Node, c: *Count) -> *const u8 {
+    if l.place != place || l.owner != owner { return "a list in the wrong place" }
+    var count: i64
+    var before: *Node
+    var n = l.first
+    while n != null {
+        if n.list != l || n.prev != before { return "a broken list" }
+        let bad = node_bad(m,n,c)
+        if bad != null { return bad }
+        let fits = match_kind(place,n.kind)
+        if !fits { return "a thing in the wrong list" }
+        count += 1
+        before = n
+        n = n.next
+    }
+    if l.last != before || l.count != count { return "a miscounted list" }
+    return null
+}
+fn match_kind(place: Where, kind: Kind) -> bool {
+    match place {
+        Where.Windows => { return kind == Kind.Window }
+        Where.Spaces, Where.Own => { return kind == Kind.Space }
+        Where.Pinned => { return kind == Kind.Tab || kind == Kind.Folder }
+        Where.Folder, Where.Open => { return kind == Kind.Tab }
+    }
+}
+fn node_bad(m: *Model, n: *Node, c: *Count) -> *const u8 {
+    if n.id == 0 || n.id >= m.next || find(m,n.id) != n { return "a thing that cannot be found" }
+    c.nodes += 1
+    match n.kind {
+        Kind.Window => { return list_bad(m,&(n as *Window).own,Where.Own,n,c) }
+        Kind.Folder => { c.folders += 1; return list_bad(m,&(n as *Folder).tabs,Where.Folder,n,c) }
+        Kind.Space => {
+            let s = n as *Space
+            let bad = list_bad(m,&s.pinned,Where.Pinned,n,c)
+            if bad != null { return bad }
+            let t = find(m,s.chosen)
+            if s.chosen != 0 && (t == null || t.kind != Kind.Tab || space_of(t) != s) { return "a space chose a tab of others" }
+            var private = false
+            if n.list != null && n.list.place == Where.Own { private = (n.list.owner as *Window).private }
+            if s.private != private { return "a private space in the wrong window" }
+            return list_bad(m,&s.open,Where.Open,n,c)
+        }
+        Kind.Tab => {
+            let t = n as *Tab
+            c.tabs += 1
+            if t.face == null || t.face.tab != n.id { return "a tab with the face of another" }
+            if n.list != null && n.list.place == Where.Open && t.home.address.len+t.home.title.len > 0 { return "an open tab with a saved address" }
+            let s = space_of(n)
+            if s != null && t.face.node.id != 0 && t.face.engine != s.engine { return "a page of the wrong engine" }
+            return face_bad(m,t.face,c)
+        }
+        Kind.Page => { return "a page in a list" }
+    }
+}
+fn face_bad(m: *Model, f: *Face, c: *Count) -> *const u8 {
+    if f.address.len > text.ADDRESS_LIMIT || f.title.len > text.TITLE_LIMIT { return "text without limit" }
+    if f.node.id == 0 { return null }
+    c.nodes += 1
+    if find(m,f.node.id) != (&f.node) { return "a page that cannot be found" }
+    return null
+}

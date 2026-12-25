@@ -1,0 +1,638 @@
+// What the user does with windows, spaces, folders and tabs. Each call is one command.
+// A command that is not possible changes nothing and gives back 0 or false.
+import std.mem
+import core.model
+import core.text as text
+import core.steps
+
+// Places in a list, besides the number of the one that shall come after it.
+const LAST = 0u64
+const FIRST = 0xFFFFFFFFFFFFFFFFu64
+
+// ---- Choosing ----
+fn pick(m: *Model, s: *Space, id: u64) {
+    if s.chosen == id { return }
+    let old = tab(m,s.chosen)
+    let t = tab(m,id)
+    s.back = 0
+    if old != null { old.used = m.now }
+    if t != null {
+        if old != null && t.opener == old.node.id && !t.seen { s.back = t.opener }
+        t.seen = true
+        t.used = m.now
+    }
+    s.chosen = id
+    tell_of(m,What.Changed,&s.node,CHOSEN)
+}
+// Shows a tab wherever it is: in the window that has its space, otherwise in `window`.
+fn choose(m: *Model, window_id: u64, id: u64) -> bool {
+    let t = tab(m,id)
+    if t == null || !prepare(m,0,0) { return false }
+    let s = space_of(&t.node)
+    if !bring(m,window_id,s) { return false }
+    pick(m,s,id)
+    settle(m)
+    return true
+}
+// A space is in one window only, because a page can only be in one place.
+fn bring(m: *Model, window_id: u64, s: *Space) -> bool {
+    var w = window_of(m,s.node.id)
+    if w == null && s.node.list.place == Where.Own { w = s.node.list.owner as *Window }
+    if w == null { w = window(m,window_id) }
+    if w == null || !may_show(w,s) { return false }
+    if w.node.id != window_id { tell(m,Change { what:What.Raised,kind:Kind.Window,id:w.node.id }) }
+    if w.space != s.node.id { w.space = s.node.id; tell_of(m,What.Changed,&w.node,SPACE) }
+    return true
+}
+fn switch_space(m: *Model, window_id: u64, id: u64) -> bool {
+    let s = space(m,id)
+    if s == null || !prepare(m,0,0) || !bring(m,window_id,s) { return false }
+    settle(m)
+    return true
+}
+// The one after or before, among those that this window can show. Null when there is no other.
+fn space_beside(m: *const Model, w: *const Window, forward: bool) -> *Space {
+    if w.private { return null }
+    var first: *Node
+    var last: *Node
+    var before: *Node
+    var after: *Node
+    var found = false
+    var n = w.own.first
+    if n == null { n = m.spaces.first }
+    while n != null {
+        if n.id == w.space { found = true }
+        else if window_of(m,n.id) == null {
+            if first == null { first = n }
+            last = n
+            if !found { before = n } else if after == null { after = n }
+        }
+        if n.list.place == Where.Own { n = m.spaces.first } else { n = n.next }
+    }
+    if before == null { before = last }
+    if after == null { after = first }
+    if forward { return after as *Space }
+    return before as *Space
+}
+// Tabs that the sidebar shows. The chosen one also stays visible in a closed folder.
+fn visible(s: *const Space, t: *const Tab) -> bool {
+    let l = t.node.list
+    return l.place != Where.Folder || (l.owner as *Folder).open || s.chosen == t.node.id
+}
+// Number `at` from the top, counted from 1. Or the last one for -1.
+fn nth_tab(s: *const Space, at: i64) -> *Tab {
+    var left = at
+    var last: *Tab
+    var t = first_tab(&s.node)
+    while t != null {
+        if visible(s,t) { last = t; left -= 1; if left == 0 { return t } }
+        t = next_tab(t,&s.node)
+    }
+    if at < 0 { return last }
+    return null
+}
+// The next or previous one, around the ends. Null when there is no other.
+fn tab_beside(s: *const Space, forward: bool) -> *Tab {
+    var first: *Tab
+    var last: *Tab
+    var before: *Tab
+    var after: *Tab
+    var found = false
+    var t = first_tab(&s.node)
+    while t != null {
+        if t.node.id == s.chosen { found = true }
+        else if visible(s,t) {
+            if first == null { first = t }
+            last = t
+            if !found { before = t } else if after == null { after = t }
+        }
+        t = next_tab(t,&s.node)
+    }
+    if before == null || !found { before = last }
+    if after == null { after = first }
+    if forward { return after }
+    return before
+}
+
+// ---- Opening ----
+// Without `space` it is that of the opener, or the one that `window` shows.
+struct Open {
+    window: u64, space: u64, opener: u64, address: []const u8,
+    background: bool, // stays behind the chosen tab, but loads
+    beside: bool,     // right below the opener. Otherwise at the top
+}
+fn open_tab(m: *Model, o: Open) -> u64 {
+    var s = space(m,o.space)
+    var from = tab(m,o.opener)
+    if s == null && o.space == 0 {
+        let w = window(m,o.window)
+        if from != null { s = space_of(&from.node) } else if w != null { s = space(m,w.space) }
+    }
+    if s == null || o.address.len > text.ADDRESS_LIMIT || !prepare(m,0,2) { return 0 }
+    if from != null && space_of(&from.node).private != s.private { from = null }
+    let t = make_tab(m)
+    if t == null { return 0 }
+    text.set(&t.face.address,o.address,text.ADDRESS_LIMIT)
+    add_tab(m,t,fresh(m))
+    var at = s.open.first
+    if from != null {
+        t.opener = from.node.id
+        if o.beside && from.node.list == (&s.open) { at = from.node.next }
+    }
+    link(&s.open,&t.node,at)
+    tell_of(m,What.Added,&t.node,0)
+    page_new(m,t,s.engine)
+    if !o.background { pick(m,s,t.node.id) }
+    settle(m)
+    return t.node.id
+}
+// Closed tabs give way when there are too many.
+fn make_tab(m: *Model) -> *Tab {
+    while m.tabs >= TABS && m.step_count > 0 { drop_step(m,0) }
+    if m.tabs >= TABS { return null }
+    let t = make[Tab]()
+    if t == null { return null }
+    t.face = make[Face]()
+    if t.face == null { heap_free(t as *u8); return null }
+    t.zoom = 100
+    t.used = m.now
+    return t
+}
+fn add_tab(m: *Model, t: *Tab, id: u64) {
+    t.node.id = id
+    t.node.kind = Kind.Tab
+    t.face.node.kind = Kind.Page
+    t.face.tab = id
+    enter(m,&t.node)
+    m.tabs += 1
+}
+fn duplicate(m: *Model, id: u64) -> u64 {
+    let t = tab(m,id)
+    if t == null { return 0 }
+    let made = open_tab(m,Open { opener:id,address:text.read(&t.face.address),beside:true })
+    let copy = tab(m,made)
+    if copy == null { return 0 }
+    text.set(&copy.face.title,text.read(&t.face.title),text.TITLE_LIMIT)
+    copy.face.icon = t.face.icon
+    copy.zoom = t.zoom
+    tell_of(m,What.Changed,&copy.node,TITLE|ICON|ZOOM)
+    return made
+}
+
+// ---- Closing ----
+// These give back the number of the step for Undo.
+fn inside(n: *const Node, top: *const Node) -> bool { return n == top || (n.list != null && n.list.owner == top) }
+// Who follows when `gone` leaves: the opener if the tab was just opened from there, otherwise
+// the neighbour. Among pinned tabs only those with a page: closing shall not load others.
+fn follower(m: *const Model, s: *const Space, gone: *const Node) -> u64 {
+    let back = tab(m,s.back)
+    if back != null && space_of(&back.node) == s && !inside(&back.node,gone) { return s.back }
+    if gone.list.place == Where.Open {
+        if gone.next != null { return gone.next.id }
+        if gone.prev != null { return gone.prev.id }
+        return 0
+    }
+    var before: u64
+    var passed = false
+    var t = first_tab(&s.node)
+    while t != null && pinned(t) {
+        if inside(&t.node,gone) { passed = true }
+        else if t.face.node.id != 0 { if passed { return t.node.id }; before = t.node.id }
+        t = next_tab(t,&s.node)
+    }
+    if before != 0 { return before }
+    if s.open.first != null { return s.open.first.id }
+    return 0
+}
+// Notes the chosen tab, so that Undo chooses it again, and gives its place to `heir`.
+fn hand_on(m: *Model, step: *Step, s: *Space, heir: u64) {
+    record(m,step,Did.Chosen,s.node.id).space = s.chosen
+    pick(m,s,heir)
+    s.back = 0
+}
+fn leave(m: *Model, step: *Step, s: *Space, gone: *const Node) {
+    let t = tab(m,s.chosen)
+    if t != null && inside(&t.node,gone) { hand_on(m,step,s,follower(m,s,gone)) }
+}
+fn at_home(t: *const Tab) -> bool { return t.face.node.id == 0 && text.same(text.read(&t.face.address),text.read(&t.home.address)) }
+// A pinned tab only gives up its page and returns to its saved address.
+fn close_tab(m: *Model, id: u64) -> u64 {
+    let t = tab(m,id)
+    if t == null { return 0 }
+    if !pinned(t) { return remove_tab(m,id) }
+    if at_home(t) || !prepare(m,2,0) { return 0 }
+    let f = make[Face]()
+    if f == null { return 0 }
+    f.node.kind = Kind.Page
+    f.tab = id
+    f.icon = t.home.icon
+    text.set(&f.address,text.read(&t.home.address),text.ADDRESS_LIMIT)
+    text.set(&f.title,text.read(&t.home.title),text.TITLE_LIMIT)
+    let step = begin(m,Act.Close,&t.node,1)
+    leave(m,step,space_of(&t.node),&t.node)
+    keep_face(m,step,t,f)
+    settle(m)
+    return step.number
+}
+fn keep_face(m: *Model, step: *Step, t: *Tab, f: *Face) {
+    record(m,step,Did.Faced,t.node.id).face = t.face
+    t.face = f
+    step.held = true
+    tell_of(m,What.Changed,&t.node,TITLE|ADDRESS|ICON|STATE)
+}
+// Also takes away a pinned tab.
+fn remove_tab(m: *Model, id: u64) -> u64 {
+    let t = tab(m,id)
+    if t == null || !prepare(m,2,0) { return 0 }
+    let step = begin(m,Act.Close,&t.node,1)
+    leave(m,step,space_of(&t.node),&t.node)
+    take_out(m,step,&t.node)
+    settle(m)
+    return step.number
+}
+// All open tabs from `first` on, without `kept`.
+fn close_many(m: *Model, s: *Space, first: *Node, kept: *Node, act: Act) -> u64 {
+    var count: i64
+    var n = first
+    while n != null { if n != kept { count += 1 }; n = n.next }
+    if count == 0 || !prepare(m,count+1,0) { return 0 }
+    let step = begin(m,act,&s.node,count)
+    let chosen = tab(m,s.chosen)
+    if chosen != null && !pinned(chosen) && (&chosen.node) != kept {
+        var hit = false
+        n = first
+        while n != null { if n.id == s.chosen { hit = true }; n = n.next }
+        var heir: u64
+        if kept != null { heir = kept.id }
+        if hit { hand_on(m,step,s,heir) }
+    }
+    n = first
+    while n != null {
+        let next = n.next
+        if n != kept { step.id = n.id; take_out(m,step,n) }
+        n = next
+    }
+    settle(m)
+    return step.number
+}
+// Pinned tabs stay in all three.
+fn close_others(m: *Model, id: u64) -> u64 {
+    let t = tab(m,id)
+    if t == null { return 0 }
+    let s = space_of(&t.node)
+    return close_many(m,s,s.open.first,&t.node,Act.Close)
+}
+fn close_below(m: *Model, id: u64) -> u64 {
+    let t = tab(m,id)
+    if t == null || pinned(t) || t.node.next == null { return 0 }
+    // The tab itself is kept and follows when the chosen one is below it.
+    return close_many(m,space_of(&t.node),&t.node,&t.node,Act.Close)
+}
+fn clear_space(m: *Model, space_id: u64) -> u64 {
+    let s = space(m,space_id)
+    if s == null { return 0 }
+    return close_many(m,s,s.open.first,null,Act.Clear)
+}
+fn closing(s: *const Step) -> bool { return s.act == Act.Close || s.act == Act.Clear || s.act == Act.CloseWindow }
+// The step that `reopen` would undo. A private window only knows its own, others never see those.
+fn last_closing(m: *Model, window_id: u64) -> *Step {
+    let w = window(m,window_id)
+    if w == null { return null }
+    var private: u64
+    if w.private { private = w.space }
+    for i in 0..m.step_count rev { let s = &m.steps[i]; if closing(s) && s.private == private { return s } }
+    return null
+}
+// Brings back what was closed last, however long ago, and shows it.
+fn reopen(m: *Model, window_id: u64) -> bool {
+    let s = last_closing(m,window_id)
+    if s == null { return false }
+    let id = s.id
+    let act = s.act
+    if !undo(m,s.number) { return false }
+    if act == Act.CloseWindow { tell(m,Change { what:What.Raised,kind:Kind.Window,id:id }); return true }
+    if act == Act.Close { choose(m,window_id,id) }
+    return true
+}
+
+// ---- Moving ----
+// `into` is a folder or a space, 0 the space where the thing is. `before` is a neighbour, FIRST or LAST.
+// Folders are always pinned. For the order of spaces only `before` counts.
+struct Place { into: u64, pinned: bool, before: u64 }
+fn move(m: *Model, id: u64, to: Place) -> u64 {
+    let n = find(m,id)
+    if n == null || !alive(n) { return 0 }
+    var l: *List
+    if n.kind == Kind.Space { if n.list.place == Where.Spaces { l = &m.spaces } }
+    else if n.kind == Kind.Tab || n.kind == Kind.Folder {
+        var s = space(m,to.into)
+        let f = folder(m,to.into)
+        if to.into == 0 { s = space_of(n) }
+        if f != null && n.kind == Kind.Tab { l = &f.tabs }
+        else if s != null && (to.pinned || n.kind == Kind.Folder) { l = &s.pinned }
+        else if s != null { l = &s.open }
+        if l != null && space_of(l.owner).private != space_of(n).private { return 0 }
+    }
+    if l == null { return 0 }
+    var at = find(m,to.before)
+    if to.before == FIRST { at = l.first }
+    if at != null && at.list != l { at = null }
+    if n.list == l && (at == n || at == n.next) { return 0 }
+    var pages: i64
+    var t = first_tab(n)
+    while t != null { pages += 1; t = next_tab(t,n) }
+    if !prepare(m,pages+2,0) { return 0 }
+    // Many small moves of one thing in its list are one step.
+    let last = last_step(m)
+    if n.list == l && last != null && last.act == Act.Move && last.id == id && last.first.next == null && last.first.place == l.place &&
+        m.now-last.made < HOLD_MS && list_of(m,last.first.into,last.first.place) == l {
+        unlink(n)
+        link(l,n,at)
+        tell(m,Change { what:What.Moved,kind:n.kind,id:id,space:space_id(n),old:space_id(n) })
+        return last.number
+    }
+    let step = begin(m,Act.Move,n,1)
+    move_in(m,step,n,l,at)
+    settle(m)
+    return step.number
+}
+fn move_in(m: *Model, step: *Step, n: *Node, l: *List, at: *Node) {
+    let old = space_of(n)
+    var new = old
+    if n.kind != Kind.Space { new = space_of(l.owner) }
+    if new != old { leave(m,step,old,n); if old.back != 0 && find(m,old.back) != null && inside(find(m,old.back),n) { old.back = 0 } }
+    let r = record(m,step,Did.Moved,n.id)
+    note_place(r,n)
+    let was = n.list.place
+    unlink(n)
+    link(l,n,at)
+    if n.kind == Kind.Tab && (was == Where.Open) != (l.place == Where.Open) {
+        let t = n as *Tab
+        if l.place == Where.Open { r.home = t.home; t.home = Home { icon:0 } }
+        else {
+            text.set(&t.home.address,text.read(&t.face.address),text.ADDRESS_LIMIT)
+            text.set(&t.home.title,text.read(&t.face.title),text.TITLE_LIMIT)
+            t.home.icon = t.face.icon
+        }
+    }
+    tell(m,Change { what:What.Moved,kind:n.kind,id:n.id,space:new.node.id,old:old.node.id })
+    if new.engine == old.engine { return }
+    // Other logins need another page. The old one waits for Undo.
+    var t = first_tab(n)
+    while t != null {
+        if t.face.node.id != 0 {
+            let f = make[Face]()
+            if f == null { page_end(m,t.face) }
+            else {
+                f.node.kind = Kind.Page
+                f.tab = t.node.id
+                f.icon = t.face.icon
+                text.set(&f.address,text.read(&t.face.address),text.ADDRESS_LIMIT)
+                text.set(&f.title,text.read(&t.face.title),text.TITLE_LIMIT)
+                keep_face(m,step,t,f)
+            }
+        }
+        t = next_tab(t,n)
+    }
+}
+fn pin(m: *Model, id: u64) -> u64 {
+    let t = tab(m,id)
+    if t == null || pinned(t) { return 0 }
+    return move(m,id,Place { pinned:true })
+}
+fn unpin(m: *Model, id: u64) -> u64 {
+    let t = tab(m,id)
+    if t == null || !pinned(t) { return 0 }
+    return move(m,id,Place { before:FIRST })
+}
+// One place up or down in its list.
+fn nudge(m: *Model, id: u64, down: bool) -> u64 {
+    let n = find(m,id)
+    if n == null || !alive(n) || n.kind == Kind.Window { return 0 }
+    var to = Place { into:0,pinned:n.list.place == Where.Pinned }
+    if n.list.place == Where.Folder { to.into = n.list.owner.id }
+    if down {
+        if n.next == null { return 0 }
+        if n.next.next != null { to.before = n.next.next.id }
+    }
+    else { if n.prev == null { return 0 }; to.before = n.prev.id }
+    return move(m,id,to)
+}
+// To the top of the space that the window shows, and chosen there.
+fn move_to_window(m: *Model, id: u64, window_id: u64) -> u64 {
+    let w = window(m,window_id)
+    if w == null { return 0 }
+    let step = move(m,id,Place { into:w.space,before:FIRST })
+    if step != 0 { choose(m,window_id,id) }
+    return step
+}
+fn move_to_new_window(m: *Model, id: u64) -> u64 {
+    let t = tab(m,id)
+    if t == null || m.windows.count >= WINDOWS || !prepare(m,4,2) { return 0 }
+    let from = space_of(&t.node)
+    if from.private { return 0 }
+    let w = make_window(m,fresh(m))
+    if w == null { return 0 }
+    link(&m.windows,&w.node,null)
+    tell_of(m,What.Added,&w.node,0)
+    let s = own_space(m,w)
+    s.engine = from.engine
+    w.space = s.node.id
+    let step = begin(m,Act.Move,&t.node,1)
+    record(m,step,Did.Opened,w.node.id)
+    move_in(m,step,&t.node,&s.open,null)
+    pick(m,s,id)
+    settle(m)
+    return step.number
+}
+
+// ---- Windows ----
+fn make_window(m: *Model, id: u64) -> *Window {
+    let w = make[Window]()
+    if w == null { return null }
+    w.node.id = id
+    w.node.kind = Kind.Window
+    w.own = List { place:Where.Own,owner:&w.node }
+    enter(m,&w.node)
+    return w
+}
+// Comes with a space of its own, so that no other window loses its tabs.
+fn new_window(m: *Model, private: bool) -> u64 {
+    if m.windows.count >= WINDOWS || !prepare(m,0,2) { return 0 }
+    let usual = usual_window(m)
+    let w = make_window(m,fresh(m))
+    if w == null { return 0 }
+    w.private = private
+    link(&m.windows,&w.node,null)
+    tell_of(m,What.Added,&w.node,0)
+    // The first usual window goes on with the listed spaces.
+    if private || usual != null { w.space = own_space(m,w).node.id }
+    settle(m)
+    return w.node.id
+}
+fn usual_window(m: *const Model) -> *Window {
+    var n = m.windows.first
+    while n != null { if !(n as *Window).private { return n as *Window }; n = n.next }
+    return null
+}
+// Not for the only window: then the program ends and saves everything as it is.
+// Nothing of a private window can come back.
+fn close_window(m: *Model, id: u64) -> bool {
+    let w = window(m,id)
+    if w == null || m.windows.count < 2 || !prepare(m,2,0) { return false }
+    if w.private {
+        for i in 0..m.step_count rev { if m.steps[i].private == own_id(w) { drop_step(m,i) } }
+        hide(m,w)
+        tell_all(m,What.Removed,&w.node)
+        free_node(m,&w.node)
+        settle(m)
+        return true
+    }
+    var count: i64
+    var t = first_tab(&w.node)
+    while t != null { count += 1; t = next_tab(t,&w.node) }
+    let step = begin(m,Act.CloseWindow,&w.node,count)
+    if w.space != own_id(w) { record(m,step,Did.Rest,w.space) }
+    hide(m,w)
+    take_out(m,step,&w.node)
+    settle(m)
+    return true
+}
+
+// ---- Spaces ----
+// Shown in `window` at once, unless that is 0.
+fn new_space(m: *Model, window_id: u64, name: []const u8, icon: i64, separate: bool) -> u64 {
+    if m.spaces.count >= SPACES || !prepare(m,0,2) { return 0 }
+    let s = m.spare_space
+    text.set(&s.name,name,text.NAME_LIMIT)
+    if s.name.len == 0 { return 0 }
+    m.spare_space = null
+    s.icon = icon
+    if separate { s.engine = fresh(m) }
+    set_space(m,s,fresh(m))
+    link(&m.spaces,&s.node,null)
+    tell_of(m,What.Added,&s.node,0)
+    let w = window(m,window_id)
+    if w != null && !w.private { bring(m,window_id,s) }
+    if prepare(m,0,0) { settle(m) }
+    return s.node.id
+}
+fn may_remove(m: *const Model, s: *const Space) -> bool { return s.node.list.place == Where.Spaces && m.spaces.count > 1 }
+fn remove_space(m: *Model, id: u64) -> u64 {
+    let s = space(m,id)
+    if s == null || !may_remove(m,s) || !prepare(m,2,1) { return 0 }
+    var count: i64
+    var t = first_tab(&s.node)
+    while t != null { count += 1; t = next_tab(t,&s.node) }
+    let step = begin(m,Act.RemoveSpace,&s.node,count)
+    let w = window_of(m,id)
+    if w != null {
+        record(m,step,Did.Showed,w.node.id).space = id
+        let next = s.node.next
+        let prev = s.node.prev
+        if next != null && window_of(m,next.id) == null { w.space = next.id }
+        else if prev != null && window_of(m,prev.id) == null { w.space = prev.id }
+        if w.space != id { tell_of(m,What.Changed,&w.node,SPACE) }
+    }
+    take_out(m,step,&s.node)
+    settle(m)
+    return step.number
+}
+fn set_space_icon(m: *Model, id: u64, icon: i64) -> bool {
+    let s = space(m,id)
+    if s == null || s.icon == icon { return false }
+    s.icon = icon
+    tell_of(m,What.Changed,&s.node,ICON)
+    return true
+}
+
+// ---- Folders ----
+fn new_folder(m: *Model, space_id: u64, name: []const u8) -> u64 {
+    let s = space(m,space_id)
+    if s == null || m.folders >= FOLDERS || !prepare(m,0,1) { return 0 }
+    let f = make_folder(m,name)
+    if f == null { return 0 }
+    if f.name.len == 0 { heap_free(f as *u8); return 0 }
+    add_folder(m,f,fresh(m))
+    link(&s.pinned,&f.node,null)
+    tell_of(m,What.Added,&f.node,0)
+    return f.node.id
+}
+fn make_folder(m: *Model, name: []const u8) -> *Folder {
+    let f = make[Folder]()
+    if f == null { return null }
+    f.open = true
+    text.set(&f.name,name,text.NAME_LIMIT)
+    return f
+}
+fn add_folder(m: *Model, f: *Folder, id: u64) {
+    f.node.id = id
+    f.node.kind = Kind.Folder
+    f.tabs = List { place:Where.Folder,owner:&f.node }
+    enter(m,&f.node)
+    m.folders += 1
+}
+fn set_folder_open(m: *Model, id: u64, open: bool) -> bool {
+    let f = folder(m,id)
+    if f == null || f.open == open { return false }
+    f.open = open
+    tell_of(m,What.Changed,&f.node,OPEN)
+    return true
+}
+// With its tabs, or they stay pinned in its place.
+fn remove_folder(m: *Model, id: u64, keep_tabs: bool) -> u64 {
+    let f = folder(m,id)
+    if f == null || !prepare(m,f.tabs.count+2,0) { return 0 }
+    let step = begin(m,Act.RemoveFolder,&f.node,f.tabs.count)
+    if keep_tabs {
+        while f.tabs.first != null { move_in(m,step,f.tabs.first,f.node.list,&f.node) }
+    }
+    leave(m,step,space_of(&f.node),&f.node)
+    take_out(m,step,&f.node)
+    settle(m)
+    return step.number
+}
+// A folder or a space.
+fn rename(m: *Model, id: u64, name: []const u8) -> bool {
+    var t: Text
+    text.set(&t,name,text.NAME_LIMIT)
+    if t.len == 0 { return false }
+    var at: *Text
+    let f = folder(m,id)
+    let s = space(m,id)
+    if f != null { at = &f.name }
+    if s != null { at = &s.name }
+    if at == null || text.same(text.read(at),text.read(&t)) { text.clear(&t); return false }
+    text.clear(at)
+    *at = t
+    tell_of(m,What.Changed,find(m,id),NAME)
+    return true
+}
+
+// ---- One tab ----
+fn set_muted(m: *Model, id: u64, muted: bool) -> bool {
+    let t = tab(m,id)
+    if t == null || t.muted == muted { return false }
+    t.muted = muted
+    tell_of(m,What.Changed,&t.node,STATE)
+    return true
+}
+const ZOOMS: [16]i64 = [30,50,67,80,90,100,110,120,133,150,170,200,240,300,400,500]
+fn fit_zoom(percent: i64) -> i64 {
+    if percent < ZOOMS[0] { return ZOOMS[0] }
+    if percent > ZOOMS[15] { return ZOOMS[15] }
+    return percent
+}
+fn set_zoom(m: *Model, id: u64, percent: i64) -> bool {
+    let t = tab(m,id)
+    let zoom = fit_zoom(percent)
+    if t == null || t.zoom == zoom { return false }
+    t.zoom = zoom
+    tell_of(m,What.Changed,&t.node,ZOOM)
+    return true
+}
+fn zoom_beside(now: i64, larger: bool) -> i64 {
+    if larger { for z in ZOOMS { if z > now { return z } }; return now }
+    for z in ZOOMS rev { if z < now { return z } }
+    return now
+}

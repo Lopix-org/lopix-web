@@ -1,0 +1,212 @@
+// Every action by name, for menus, shortcuts, settings and the address bar.
+import std.mem
+import core.edit
+import core.model
+import core.text as text
+import core.steps
+
+enum Do: u8 {
+    NewTab, NewWindow, NewPrivate, CloseWindow, CloseTab, RemoveTab, Reopen, Undo, NextTab, PreviousTab,
+    Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, TabLast,
+    Duplicate, Pin, Unpin, Up, Down, Mute, ToNewWindow, CloseOthers, CloseBelow, Clear,
+    NextSpace, PreviousSpace, RemoveSpace, FolderToggle, FolderRemove, FolderDissolve, ZoomIn, ZoomOut, ZoomNormal,
+    // From here on the window does it, often because it has to ask for something first.
+    ToSpace, ToFolder, NewSpace, RenameSpace, SpaceIcon, NewFolder, RenameFolder,
+    Address, CopyAddress, Back, Forward, Reload, Find, Print, Bookmark, Sidebar, BookmarksBar,
+    History, Bookmarks, Downloads, Extensions, Settings, About,
+}
+const COMMAND_COUNT = 61
+// `name` never changes, because settings store it. `keys` is the default and may be empty.
+struct Command { act: Do, name: *const u8, title: *const u8, keys: *const u8 }
+// All of them: for i in 0..COMMAND_COUNT { let c = command(i as Do) ... }
+fn command(act: Do) -> Command {
+    match act {
+        Do.NewTab => { return Command { act:act,name:"tab.new",title:"New tab",keys:"Ctrl+T" } }
+        Do.NewWindow => { return Command { act:act,name:"window.new",title:"New window",keys:"Ctrl+N" } }
+        Do.NewPrivate => { return Command { act:act,name:"window.private",title:"New private window",keys:"Ctrl+Shift+P" } }
+        Do.CloseWindow => { return Command { act:act,name:"window.close",title:"Close window",keys:"Ctrl+Shift+W" } }
+        Do.CloseTab => { return Command { act:act,name:"tab.close",title:"Close tab",keys:"Ctrl+W" } }
+        Do.RemoveTab => { return Command { act:act,name:"tab.remove",title:"Remove tab",keys:"" } }
+        Do.Reopen => { return Command { act:act,name:"tab.reopen",title:"Open closed tab",keys:"Ctrl+Shift+T" } }
+        Do.Undo => { return Command { act:act,name:"undo",title:"Undo",keys:"" } }
+        Do.NextTab => { return Command { act:act,name:"tab.next",title:"Next tab",keys:"Ctrl+Tab" } }
+        Do.PreviousTab => { return Command { act:act,name:"tab.previous",title:"Previous tab",keys:"Ctrl+Shift+Tab" } }
+        Do.Tab1 => { return Command { act:act,name:"tab.1",title:"Tab 1",keys:"Ctrl+1" } }
+        Do.Tab2 => { return Command { act:act,name:"tab.2",title:"Tab 2",keys:"Ctrl+2" } }
+        Do.Tab3 => { return Command { act:act,name:"tab.3",title:"Tab 3",keys:"Ctrl+3" } }
+        Do.Tab4 => { return Command { act:act,name:"tab.4",title:"Tab 4",keys:"Ctrl+4" } }
+        Do.Tab5 => { return Command { act:act,name:"tab.5",title:"Tab 5",keys:"Ctrl+5" } }
+        Do.Tab6 => { return Command { act:act,name:"tab.6",title:"Tab 6",keys:"Ctrl+6" } }
+        Do.Tab7 => { return Command { act:act,name:"tab.7",title:"Tab 7",keys:"Ctrl+7" } }
+        Do.Tab8 => { return Command { act:act,name:"tab.8",title:"Tab 8",keys:"Ctrl+8" } }
+        Do.TabLast => { return Command { act:act,name:"tab.last",title:"Last tab",keys:"Ctrl+9" } }
+        Do.Duplicate => { return Command { act:act,name:"tab.duplicate",title:"Duplicate",keys:"" } }
+        Do.Pin => { return Command { act:act,name:"tab.pin",title:"Pin in this space",keys:"" } }
+        Do.Unpin => { return Command { act:act,name:"tab.unpin",title:"Unpin",keys:"" } }
+        Do.Up => { return Command { act:act,name:"tab.up",title:"Move tab up",keys:"Ctrl+Shift+Up" } }
+        Do.Down => { return Command { act:act,name:"tab.down",title:"Move tab down",keys:"Ctrl+Shift+Down" } }
+        Do.Mute => { return Command { act:act,name:"tab.mute",title:"Mute or unmute",keys:"" } }
+        Do.ToNewWindow => { return Command { act:act,name:"tab.to_new_window",title:"Move to new window",keys:"" } }
+        Do.CloseOthers => { return Command { act:act,name:"tab.close_others",title:"Close other tabs",keys:"" } }
+        Do.CloseBelow => { return Command { act:act,name:"tab.close_below",title:"Close tabs below",keys:"" } }
+        Do.Clear => { return Command { act:act,name:"space.clear",title:"Clear open tabs",keys:"" } }
+        Do.NextSpace => { return Command { act:act,name:"space.next",title:"Next space",keys:"Ctrl+Alt+Right" } }
+        Do.PreviousSpace => { return Command { act:act,name:"space.previous",title:"Previous space",keys:"Ctrl+Alt+Left" } }
+        Do.RemoveSpace => { return Command { act:act,name:"space.remove",title:"Remove space",keys:"" } }
+        Do.FolderToggle => { return Command { act:act,name:"folder.toggle",title:"Open or close folder",keys:"" } }
+        Do.FolderRemove => { return Command { act:act,name:"folder.remove",title:"Remove folder and its tabs",keys:"" } }
+        Do.FolderDissolve => { return Command { act:act,name:"folder.dissolve",title:"Remove folder, keep tabs",keys:"" } }
+        Do.ZoomIn => { return Command { act:act,name:"zoom.in",title:"Larger",keys:"Ctrl++" } }
+        Do.ZoomOut => { return Command { act:act,name:"zoom.out",title:"Smaller",keys:"Ctrl+-" } }
+        Do.ZoomNormal => { return Command { act:act,name:"zoom.normal",title:"Normal size",keys:"Ctrl+0" } }
+        Do.ToSpace => { return Command { act:act,name:"tab.to_space",title:"Move to space",keys:"" } }
+        Do.ToFolder => { return Command { act:act,name:"tab.to_folder",title:"Move to folder",keys:"" } }
+        Do.NewSpace => { return Command { act:act,name:"space.new",title:"New space",keys:"" } }
+        Do.RenameSpace => { return Command { act:act,name:"space.rename",title:"Rename space",keys:"" } }
+        Do.SpaceIcon => { return Command { act:act,name:"space.icon",title:"Change icon of space",keys:"" } }
+        Do.NewFolder => { return Command { act:act,name:"folder.new",title:"New folder",keys:"" } }
+        Do.RenameFolder => { return Command { act:act,name:"folder.rename",title:"Rename folder",keys:"" } }
+        Do.Address => { return Command { act:act,name:"address.edit",title:"Change address",keys:"Ctrl+L" } }
+        Do.CopyAddress => { return Command { act:act,name:"address.copy",title:"Copy address",keys:"Ctrl+Shift+C" } }
+        Do.Back => { return Command { act:act,name:"page.back",title:"Back",keys:"Alt+Left" } }
+        Do.Forward => { return Command { act:act,name:"page.forward",title:"Forward",keys:"Alt+Right" } }
+        Do.Reload => { return Command { act:act,name:"page.reload",title:"Reload",keys:"Ctrl+R" } }
+        Do.Find => { return Command { act:act,name:"page.find",title:"Find in page",keys:"Ctrl+F" } }
+        Do.Print => { return Command { act:act,name:"page.print",title:"Print",keys:"Ctrl+P" } }
+        Do.Bookmark => { return Command { act:act,name:"bookmark.add",title:"Add a bookmark",keys:"Ctrl+D" } }
+        Do.Sidebar => { return Command { act:act,name:"view.tabs",title:"Hide or show tabs",keys:"Ctrl+B" } }
+        Do.BookmarksBar => { return Command { act:act,name:"view.bookmarks",title:"Hide or show bookmarks bar",keys:"Ctrl+Shift+B" } }
+        Do.History => { return Command { act:act,name:"open.history",title:"History",keys:"Ctrl+H" } }
+        Do.Bookmarks => { return Command { act:act,name:"open.bookmarks",title:"Bookmarks",keys:"Ctrl+Shift+O" } }
+        Do.Downloads => { return Command { act:act,name:"open.downloads",title:"Downloads",keys:"Ctrl+J" } }
+        Do.Extensions => { return Command { act:act,name:"open.extensions",title:"Extensions",keys:"Ctrl+Shift+A" } }
+        Do.Settings => { return Command { act:act,name:"open.settings",title:"Settings",keys:"" } }
+        Do.About => { return Command { act:act,name:"open.about",title:"About Lopix Web",keys:"" } }
+    }
+}
+
+// False for a name that does not exist.
+fn named(name: []const u8, out: *Command) -> bool {
+    for i in 0..COMMAND_COUNT {
+        *out = command(i as Do)
+        if text.same(out.name[0..str_len(out.name)],name) { return true }
+    }
+    return false
+}
+
+// What a command is about. `target` is the tab, folder or space of a menu. 0 is the shown one.
+struct Aim { window: *Window, space: *Space, tab: *Tab, folder: *Folder }
+fn aim(m: *const Model, window_id: u64, target: u64) -> Aim {
+    var a = Aim { window:window(m,window_id) }
+    if a.window == null { return a }
+    a.space = space(m,a.window.space)
+    if target == 0 { a.tab = shown_tab(m,a.window); return a }
+    a.tab = tab(m,target)
+    a.folder = folder(m,target)
+    let n = find(m,target)
+    if n != null && alive(n) && n.kind != Kind.Window { a.space = space_of(n) } else { a.space = null }
+    return a
+}
+fn possible(m: *Model, act: Do, window_id: u64, target: u64) -> bool {
+    let a = aim(m,window_id,target)
+    if a.window == null || a.space == null { return false }
+    let t = a.tab
+    match act {
+        Do.NewTab, Do.Address, Do.Sidebar, Do.BookmarksBar, Do.History, Do.Bookmarks, Do.Downloads, Do.Extensions, Do.Settings, Do.About => { return true }
+        Do.NewWindow, Do.NewPrivate => { return m.windows.count < WINDOWS }
+        Do.CloseWindow => { return m.windows.count > 1 }
+        Do.CloseTab => { return t != null && (!pinned(t) || !at_home(t)) }
+        Do.RemoveTab, Do.Duplicate, Do.Mute, Do.Find, Do.Print, Do.Bookmark, Do.CopyAddress, Do.Reload => { return t != null }
+        Do.Reopen => { return last_closing(m,window_id) != null }
+        Do.Undo => { return undoable(m,a.window) != null }
+        Do.NextTab, Do.PreviousTab => { return tab_beside(a.space,true) != null }
+        Do.Tab1, Do.Tab2, Do.Tab3, Do.Tab4, Do.Tab5, Do.Tab6, Do.Tab7, Do.Tab8, Do.TabLast => { return nth_tab(a.space,place_of(act)) != null }
+        Do.Pin => { return t != null && !pinned(t) }
+        Do.Unpin => { return t != null && pinned(t) }
+        Do.Up => { let n = moving(a); return n != null && n.prev != null }
+        Do.Down => { let n = moving(a); return n != null && n.next != null }
+        Do.ToNewWindow => { return t != null && !a.space.private && m.windows.count < WINDOWS }
+        Do.CloseOthers => {
+            if t == null { return false }
+            if pinned(t) { return a.space.open.count > 0 }
+            return a.space.open.count > 1
+        }
+        Do.CloseBelow => { return t != null && !pinned(t) && t.node.next != null }
+        Do.Clear => { return a.space.open.count > 0 }
+        Do.NextSpace, Do.PreviousSpace => { return space_beside(m,a.window,true) != null }
+        Do.RemoveSpace => { return may_remove(m,a.space) }
+        Do.RenameSpace, Do.SpaceIcon => { return !a.space.private }
+        Do.FolderToggle, Do.FolderRemove, Do.FolderDissolve, Do.RenameFolder => { return a.folder != null }
+        Do.NewFolder => { return m.folders < FOLDERS }
+        Do.ToFolder => { return t != null }
+        Do.ZoomIn => { return t != null && zoom_beside(t.zoom,true) != t.zoom }
+        Do.ZoomOut => { return t != null && zoom_beside(t.zoom,false) != t.zoom }
+        Do.ZoomNormal => { return t != null && t.zoom != 100 }
+        Do.ToSpace => { return t != null && !a.space.private }
+        Do.NewSpace => { return !a.window.private && m.spaces.count < SPACES }
+        Do.Back => { return t != null && t.face.back }
+        Do.Forward => { return t != null && t.face.forward }
+    }
+}
+fn place_of(act: Do) -> i64 {
+    if act == Do.TabLast { return -1 }
+    return (act as i64)-(Do.Tab1 as i64)+1
+}
+fn moving(a: Aim) -> *Node {
+    if a.tab != null { return &a.tab.node }
+    if a.folder != null { return &a.folder.node }
+    return null
+}
+// The newest step that this window may know about.
+fn undoable(m: *Model, w: *const Window) -> *Step {
+    var private: u64
+    if w.private { private = w.space }
+    for i in 0..m.step_count rev { if m.steps[i].private == private { return &m.steps[i] } }
+    return null
+}
+
+// Refused: not possible now. Outside: possible, but the window has to do it.
+enum Ran { Done, Refused, Outside }
+fn run(m: *Model, act: Do, window_id: u64, target: u64) -> Ran {
+    if !possible(m,act,window_id,target) { return Ran.Refused }
+    if act as i64 >= Do.ToSpace as i64 { return Ran.Outside }
+    let a = aim(m,window_id,target)
+    var id: u64
+    if a.tab != null { id = a.tab.node.id }
+    var done = false
+    match act {
+        Do.NewTab => { done = open_tab(m,Open { window:window_id,opener:a.window.panes[0].tab,address:""[..] }) != 0 }
+        Do.NewWindow => { done = new_window(m,false) != 0 }
+        Do.NewPrivate => { done = new_window(m,true) != 0 }
+        Do.CloseWindow => { done = close_window(m,window_id) }
+        Do.CloseTab => { done = close_tab(m,id) != 0 }
+        Do.RemoveTab => { done = remove_tab(m,id) != 0 }
+        Do.Reopen => { done = reopen(m,window_id) }
+        Do.Undo => { done = undo(m,undoable(m,a.window).number) }
+        Do.NextTab => { done = choose(m,window_id,tab_beside(a.space,true).node.id) }
+        Do.PreviousTab => { done = choose(m,window_id,tab_beside(a.space,false).node.id) }
+        Do.Duplicate => { done = duplicate(m,id) != 0 }
+        Do.Pin => { done = pin(m,id) != 0 }
+        Do.Unpin => { done = unpin(m,id) != 0 }
+        Do.Up => { done = nudge(m,moving(a).id,false) != 0 }
+        Do.Down => { done = nudge(m,moving(a).id,true) != 0 }
+        Do.Mute => { done = set_muted(m,id,!a.tab.muted) }
+        Do.ToNewWindow => { done = move_to_new_window(m,id) != 0 }
+        Do.CloseOthers => { done = close_others(m,id) != 0 }
+        Do.CloseBelow => { done = close_below(m,id) != 0 }
+        Do.Clear => { done = clear_space(m,a.space.node.id) != 0 }
+        Do.NextSpace => { done = switch_space(m,window_id,space_beside(m,a.window,true).node.id) }
+        Do.PreviousSpace => { done = switch_space(m,window_id,space_beside(m,a.window,false).node.id) }
+        Do.RemoveSpace => { done = remove_space(m,a.space.node.id) != 0 }
+        Do.FolderToggle => { done = set_folder_open(m,target,!a.folder.open) }
+        Do.FolderRemove => { done = remove_folder(m,target,false) != 0 }
+        Do.FolderDissolve => { done = remove_folder(m,target,true) != 0 }
+        Do.ZoomIn => { done = set_zoom(m,id,zoom_beside(a.tab.zoom,true)) }
+        Do.ZoomOut => { done = set_zoom(m,id,zoom_beside(a.tab.zoom,false)) }
+        Do.ZoomNormal => { done = set_zoom(m,id,100) }
+        // Tab 1 to 8 and the last one.
+        _ => { done = choose(m,window_id,nth_tab(a.space,place_of(act)).node.id) }
+    }
+    if done { return Ran.Done }
+    return Ran.Refused
+}

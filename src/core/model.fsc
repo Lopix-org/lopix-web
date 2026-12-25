@@ -1,0 +1,287 @@
+// The browser as plain data: windows, spaces, folders, tabs, and the list of what changed.
+// Reading is free for everybody. Changes go through edit, pages, steps and saved only.
+import std.math
+import std.mem
+import core.text
+
+const TABS = 20000 // also counts closed ones that Undo can bring back
+const FOLDERS = 1000
+const SPACES = 100
+const WINDOWS = 64
+const PANES = 1
+const STEPS = 50
+const CHANGES = 1024
+// Numbers above are damage. JSON keeps whole numbers up to here.
+const NUMBER_LIMIT = 9007199254740992u64
+const SLOTS_LIMIT = 1048576
+
+enum Kind: u8 { Window, Space, Folder, Tab, Page }
+enum Where: u8 { Windows, Spaces, Own, Pinned, Folder, Open }
+
+// Everything with a number starts with a Node. `list` is null for what was closed or removed.
+struct Node { id: u64, kind: Kind, list: *List, prev: *Node, next: *Node }
+struct List { first: *Node, last: *Node, count: i64, place: Where, owner: *Node }
+
+// What the engine shows for a tab. Its number is that of the page, 0 while none is loaded.
+// Closing keeps the whole face, so Undo brings page and address back together.
+struct Face {
+    node: Node, tab: u64, engine: u64, address: Text, title: Text, icon: u64,
+    loading: bool, progress: i64, sound: bool, attention: bool, crashed: bool, back: bool, forward: bool,
+}
+// Where a pinned tab returns to.
+struct Home { address: Text, title: Text, icon: u64 }
+struct Tab {
+    node: Node, face: *Face, home: Home, muted: bool, zoom: i64,
+    opener: u64, used: i64, seen: bool, // `seen` once it was chosen
+}
+struct Folder { node: Node, name: Text, open: bool, tabs: List }
+struct Space {
+    node: Node, name: Text, icon: i64, private: bool,
+    engine: u64, // 0 is the common one. Another number: logins of its own
+    pinned: List, open: List,
+    chosen: u64, back: u64, // `back`: the opener, while nothing else was chosen since
+}
+struct Pane { tab: u64, page: u64 }
+// `own` holds the space that only this window has, if any.
+struct Window { node: Node, private: bool, space: u64, panes: [PANES]Pane, own: List }
+
+enum What: u8 {
+    Added, Removed, Moved, Changed, // of a window, space, folder or tab
+    Shown,     // window `id` shows `page` in place of page `old`, 0 is none
+    PageNew,   // tab `id` needs `page`
+    PageEnd,   // `page` is final: nobody can bring it back
+    Forgotten, // `id` can never return. For a space `page` is its own engine
+    Step,      // the steps of Undo are others now
+    Raised,    // window `id` shall come to the front
+}
+// What of it is new, for Changed.
+const TITLE = 1u32
+const ADDRESS = 2u32
+const ICON = 4u32
+const STATE = 8u32 // loading, sound, muted, attention, crashed, back, forward
+const NAME = 16u32
+const ZOOM = 32u32
+const CHOSEN = 64u32
+const OPEN = 128u32 // a folder opened or closed
+const SPACE = 256u32 // a window shows another space
+struct Change { what: What, kind: Kind, parts: u32, id: u64, space: u64, page: u64, old: u64 }
+enum News { Nothing, Change, Late }
+
+enum Act: u8 { Close, Clear, Move, RemoveFolder, RemoveSpace, CloseWindow }
+enum Did: u8 { Moved, Removed, Faced, Chosen, Showed, Opened, Rest }
+// One thing to put back. Numbers only, because others may have changed since.
+struct Record {
+    next: *Record, did: Did, id: u64, space: u64, into: u64, place: Where, before: u64, after: u64,
+    home: Home, face: *Face,
+}
+// `id` and `count` are for the message: "Map tiles closed", "5 tabs closed".
+struct Step { number: u64, act: Act, id: u64, count: i64, made: i64, held: bool, private: u64, first: *Record }
+
+// Never copy it: the lists point back to it.
+struct Model {
+    windows: List, spaces: List, next: u64, now: i64,
+    tabs: i64, folders: i64,
+    slots: **Node, slot_count: i64, used: i64,
+    changes: *Change, change_count: u64, read: u64,
+    steps: [STEPS]Step, step_count: i64,
+    spare_records: *Record, spare_count: i64, spare_space: *Space,
+}
+
+// ---- Memory ----
+fn make[T]() -> *T { return heap_alloc_zeroed(sizeof(T)) as *T }
+
+// ---- Finding by number ----
+fn slot_of(id: u64, count: i64) -> i64 { return ((id*0x9E3779B97F4A7C15u64)>>32) as i64&(count-1) }
+fn find(m: *const Model, id: u64) -> *Node {
+    if m.slot_count == 0 || id == 0 { return null }
+    var i = slot_of(id,m.slot_count)
+    while m.slots[i] != null {
+        if m.slots[i].id == id { return m.slots[i] }
+        i = (i+1)&(m.slot_count-1)
+    }
+    return null
+}
+// Room for so many new numbers, so that nothing fails halfway.
+fn slots_for(m: *Model, more: i64) -> bool {
+    if (m.used+more)*2 <= m.slot_count { return true }
+    var count = max_i64(256,m.slot_count)
+    while count < (m.used+more)*2 { count *= 2 }
+    if count < 256 || count > SLOTS_LIMIT { return false }
+    let fresh = heap_alloc_zeroed(count*sizeof(*Node)) as **Node
+    if fresh == null { return false }
+    for i in 0..m.slot_count { if m.slots[i] != null { slot_put(fresh,count,m.slots[i]) } }
+    if m.slots != null { heap_free(m.slots as *u8) }
+    m.slots = fresh
+    m.slot_count = count
+    return true
+}
+fn slot_put(slots: **Node, count: i64, n: *Node) {
+    var i = slot_of(n.id,count)
+    while slots[i] != null { i = (i+1)&(count-1) }
+    slots[i] = n
+}
+fn enter(m: *Model, n: *Node) { slot_put(m.slots,m.slot_count,n); m.used += 1 }
+fn strike(m: *Model, id: u64) {
+    if m.slot_count == 0 { return }
+    let mask = m.slot_count-1
+    var hole = slot_of(id,m.slot_count)
+    while m.slots[hole] != null && m.slots[hole].id != id { hole = (hole+1)&mask }
+    if m.slots[hole] == null { return }
+    m.used -= 1
+    // Later ones move up when the gap would cut them off.
+    var i = hole
+    loop {
+        i = (i+1)&mask
+        let n = m.slots[i]
+        if n == null { break }
+        let from = slot_of(n.id,m.slot_count)
+        if ((i-from)&mask) >= ((i-hole)&mask) { m.slots[hole] = n; hole = i }
+    }
+    m.slots[hole] = null
+}
+fn fresh(m: *Model) -> u64 { m.next += 1; return m.next-1 }
+
+// Still there, and not closed or removed together with something?
+fn alive(n: *const Node) -> bool {
+    var at = n
+    while at != null && at.list != null {
+        if at.list.place == Where.Windows || at.list.place == Where.Spaces { return true }
+        at = at.list.owner
+    }
+    return false
+}
+fn find_kind(m: *const Model, id: u64, kind: Kind) -> *Node {
+    let n = find(m,id)
+    if n == null || n.kind != kind || !alive(n) { return null }
+    return n
+}
+fn tab(m: *const Model, id: u64) -> *Tab { return find_kind(m,id,Kind.Tab) as *Tab }
+fn folder(m: *const Model, id: u64) -> *Folder { return find_kind(m,id,Kind.Folder) as *Folder }
+fn space(m: *const Model, id: u64) -> *Space { return find_kind(m,id,Kind.Space) as *Space }
+fn window(m: *const Model, id: u64) -> *Window { return find_kind(m,id,Kind.Window) as *Window }
+// Also pages of closed tabs, until they are final. Null means: end this page.
+fn page(m: *const Model, id: u64) -> *Face {
+    let n = find(m,id)
+    if n == null || n.kind != Kind.Page { return null }
+    return n as *Face
+}
+
+// ---- Around a thing ----
+fn space_of(n: *const Node) -> *Space {
+    var at = n as *Node
+    while at != null && at.kind != Kind.Space {
+        if at.list == null { return null }
+        at = at.list.owner
+    }
+    return at as *Space
+}
+fn space_id(n: *const Node) -> u64 {
+    let s = space_of(n)
+    if s == null { return 0 }
+    return s.node.id
+}
+fn pinned(t: *const Tab) -> bool { return t.node.list != null && t.node.list.place != Where.Open }
+fn window_of(m: *const Model, space: u64) -> *Window {
+    var n = m.windows.first
+    while n != null {
+        let w = n as *Window
+        if w.space == space { return w }
+        n = n.next
+    }
+    return null
+}
+// Private windows show their own space only, and nobody else shows it.
+fn may_show(w: *const Window, s: *const Space) -> bool {
+    if s.node.list == null { return false }
+    if s.node.list.place == Where.Own { return s.node.list.owner == (&w.node) as *Node }
+    return !w.private
+}
+fn shown_tab(m: *const Model, w: *const Window) -> *Tab { return tab(m,w.panes[0].tab) }
+
+// ---- Walking in the order of the sidebar ----
+fn child(n: *const Node) -> *Node {
+    match n.kind {
+        Kind.Window => { return (n as *const Window).own.first }
+        Kind.Space => {
+            let s = n as *const Space
+            if s.pinned.first != null { return s.pinned.first }
+            return s.open.first
+        }
+        Kind.Folder => { return (n as *const Folder).tabs.first }
+        _ => { return null }
+    }
+}
+// The one after n and all that is in it, inside `top`.
+fn past(n: *const Node, top: *const Node) -> *Node {
+    var at = n
+    while at != null && at != top && at.list != null {
+        if at.next != null { return at.next }
+        let owner = at.list.owner
+        if at.list.place == Where.Pinned {
+            let s = owner as *Space
+            if s.open.first != null { return s.open.first }
+        }
+        at = owner
+    }
+    return null
+}
+fn walk(n: *const Node, top: *const Node) -> *Node {
+    let c = child(n)
+    if c != null { return c }
+    return past(n,top)
+}
+// All tabs in a space or folder: var t = first_tab(n); while t != null { ...; t = next_tab(t,n) }
+fn first_tab(top: *const Node) -> *Tab {
+    var n = top as *Node
+    while n != null && n.kind != Kind.Tab { n = walk(n,top) }
+    return n as *Tab
+}
+fn next_tab(t: *const Tab, top: *const Node) -> *Tab {
+    var n = past(&t.node,top)
+    while n != null && n.kind != Kind.Tab { n = walk(n,top) }
+    return n as *Tab
+}
+
+// ---- Lists ----
+fn link(l: *List, n: *Node, before: *Node) {
+    n.list = l
+    n.next = before
+    if before != null { n.prev = before.prev; before.prev = n } else { n.prev = l.last; l.last = n }
+    if n.prev != null { n.prev.next = n } else { l.first = n }
+    l.count += 1
+}
+fn unlink(n: *Node) {
+    let l = n.list
+    if l == null { return }
+    if n.prev != null { n.prev.next = n.next } else { l.first = n.next }
+    if n.next != null { n.next.prev = n.prev } else { l.last = n.prev }
+    l.count -= 1
+    n.list = null
+    n.prev = null
+    n.next = null
+}
+
+// ---- What changed ----
+fn tell(m: *Model, c: Change) {
+    if m.changes == null { return }
+    // Many of the same in a row are one, unless somebody has read it already.
+    if c.what == What.Changed && m.change_count > m.read {
+        let last = m.changes+((m.change_count-1)%(CHANGES as u64)) as i64
+        if last.what == What.Changed && last.id == c.id { last.parts |= c.parts; return }
+    }
+    m.changes[(m.change_count%(CHANGES as u64)) as i64] = c
+    m.change_count += 1
+}
+fn tell_of(m: *Model, what: What, n: *const Node, parts: u32) {
+    tell(m,Change { what:what,kind:n.kind,parts:parts,id:n.id,space:space_id(n) })
+}
+// Each reader keeps its own count, which starts as m.change_count after reading the model once.
+// Late: too much has happened. Read the whole model again and go on from here.
+fn next_change(m: *Model, at: *u64, out: *Change) -> News {
+    if *at == m.change_count { return News.Nothing }
+    var news = News.Change
+    if *at > m.change_count || m.change_count-*at > CHANGES as u64 { *at = m.change_count; news = News.Late }
+    else { *out = m.changes[(*at%(CHANGES as u64)) as i64]; *at += 1 }
+    if *at > m.read { m.read = *at }
+    return news
+}

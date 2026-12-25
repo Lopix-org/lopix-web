@@ -1,0 +1,398 @@
+// Steps that can be undone, pages that are kept for them, and the end of both.
+// Also `settle`, the last thing of every command: it makes the windows show what the model says.
+import std.math
+import std.mem
+import core.model
+import core.text as text
+
+const HOLD_MS = 10000
+
+// ---- Before a command ----
+// Everything that a command may need, so that it either fails before the first change or not at all.
+fn prepare(m: *Model, records: i64, numbers: i64) -> bool {
+    while m.spare_count < records {
+        let r = make[Record]()
+        if r == null { return false }
+        r.next = m.spare_records
+        m.spare_records = r
+        m.spare_count += 1
+    }
+    if m.spare_space == null { m.spare_space = make[Space]() }
+    return m.spare_space != null && slots_for(m,numbers+WINDOWS*2)
+}
+fn begin(m: *Model, act: Act, n: *const Node, count: i64) -> *Step {
+    if m.step_count == STEPS { drop_step(m,0) }
+    let s = &m.steps[m.step_count]
+    m.step_count += 1
+    *s = Step { number:fresh(m),act:act,id:n.id,count:count,made:m.now }
+    let home = space_of(n)
+    if home != null && home.private { s.private = home.node.id }
+    tell(m,Change { what:What.Step,id:s.number })
+    return s
+}
+fn record(m: *Model, s: *Step, did: Did, id: u64) -> *Record {
+    let r = m.spare_records
+    m.spare_records = r.next
+    m.spare_count -= 1
+    *r = Record { next:s.first,did:did,id:id }
+    s.first = r
+    return r
+}
+fn note_place(r: *Record, n: *const Node) {
+    r.space = space_id(n)
+    if n.list == null { return }
+    r.place = n.list.place
+    if n.list.owner != null { r.into = n.list.owner.id }
+    if n.next != null { r.before = n.next.id }
+    if n.prev != null { r.after = n.prev.id }
+}
+// Records come back for later commands, but not thousands of them.
+fn free_record(m: *Model, r: *Record) {
+    text.clear(&r.home.address)
+    text.clear(&r.home.title)
+    if r.face != null { page_end(m,r.face); free_face(r.face) }
+    if m.spare_count < 64 { *r = Record { next:m.spare_records }; m.spare_records = r; m.spare_count += 1 }
+    else { heap_free(r as *u8) }
+}
+
+// ---- Taking out and putting back ----
+fn tell_all(m: *Model, what: What, top: *const Node) {
+    tell_of(m,what,top,0)
+    if top.kind == Kind.Tab { return }
+    var n = child(top)
+    while n != null { tell_of(m,what,n,0); n = walk(n,top) }
+}
+fn take_out(m: *Model, s: *Step, n: *Node) {
+    note_place(record(m,s,Did.Removed,n.id),n)
+    tell_all(m,What.Removed,n)
+    unlink(n)
+    s.held = true
+}
+fn list_of(m: *Model, into: u64, place: Where) -> *List {
+    match place {
+        Where.Windows => { return &m.windows }
+        Where.Spaces => { return &m.spaces }
+        Where.Own => { let w = window(m,into); if w != null && w.own.count == 0 { return &w.own } }
+        Where.Pinned => { let s = space(m,into); if s != null { return &s.pinned } }
+        Where.Open => { let s = space(m,into); if s != null { return &s.open } }
+        Where.Folder => { let f = folder(m,into); if f != null { return &f.tabs } }
+    }
+    return null
+}
+// Beside its old neighbours. When its folder or space is gone, as near as possible.
+fn put_back(m: *Model, r: *const Record, n: *Node, private: u64) {
+    var l = list_of(m,r.into,r.place)
+    if l == null && (n.kind == Kind.Tab || n.kind == Kind.Folder) {
+        var s = space(m,r.space)
+        if s == null && private != 0 { s = space(m,private) }
+        if s == null { s = usual_space(m) }
+        if s != null { if r.place == Where.Open { l = &s.open } else { l = &s.pinned } }
+    }
+    if l == null && n.kind == Kind.Space { l = &m.spaces }
+    if l == null { return }
+    unlink(n)
+    let before = find(m,r.before)
+    let after = find(m,r.after)
+    var at = l.first
+    if before != null && before.list == l { at = before }
+    else if r.before == 0 { at = null }
+    else if after != null && after.list == l { at = after.next }
+    link(l,n,at)
+}
+fn usual_space(m: *const Model) -> *Space {
+    var n = m.windows.first
+    while n != null {
+        let w = n as *Window
+        if !w.private && space(m,w.space) != null { return space(m,w.space) }
+        n = n.next
+    }
+    return m.spaces.first as *Space
+}
+
+// ---- Pages ----
+fn page_new(m: *Model, t: *Tab, engine: u64) {
+    let f = t.face
+    if f.node.id != 0 { return }
+    f.node.id = fresh(m)
+    f.engine = engine
+    enter(m,&f.node)
+    tell(m,Change { what:What.PageNew,kind:Kind.Page,id:t.node.id,space:space_id(&t.node),page:f.node.id })
+}
+fn page_end(m: *Model, f: *Face) {
+    if f.node.id == 0 { return }
+    tell(m,Change { what:What.PageEnd,kind:Kind.Page,id:f.tab,page:f.node.id })
+    strike(m,f.node.id)
+    f.node.id = 0
+    f.loading = false
+    f.progress = 0
+    f.sound = false
+    f.attention = false
+    f.crashed = false
+}
+// Pages of another engine know nothing about this space's logins.
+fn fit_engine(m: *Model, top: *Node) {
+    let s = space_of(top)
+    if s == null { return }
+    var t = first_tab(top)
+    while t != null {
+        if t.face.node.id != 0 && t.face.engine != s.engine { page_end(m,t.face) }
+        t = next_tab(t,top)
+    }
+}
+fn end_pages(m: *Model, s: *Step) {
+    s.held = false
+    var r = s.first
+    while r != null {
+        if r.face != null { page_end(m,r.face) }
+        let n = find(m,r.id)
+        if r.did == Did.Removed && n != null { rest(m,n) }
+        // Nobody sees the pages of a window that was closed.
+        if r.did == Did.Rest && n != null && alive(n) && window_of(m,r.id) == null { rest(m,n) }
+        r = r.next
+    }
+}
+fn rest(m: *Model, top: *Node) {
+    var t = first_tab(top)
+    while t != null {
+        if t.face.node.id != 0 { page_end(m,t.face); if alive(&t.node) { tell_of(m,What.Changed,&t.node,STATE) } }
+        t = next_tab(t,top)
+    }
+}
+
+// ---- The end of things ----
+fn free_face(f: *Face) {
+    text.clear(&f.address)
+    text.clear(&f.title)
+    heap_free(f as *u8)
+}
+fn free_node(m: *Model, n: *Node) {
+    unlink(n)
+    var c = child(n)
+    while c != null { free_node(m,c); c = child(n) }
+    var engine: u64
+    match n.kind {
+        Kind.Tab => {
+            let t = n as *Tab
+            page_end(m,t.face)
+            free_face(t.face)
+            text.clear(&t.home.address)
+            text.clear(&t.home.title)
+            m.tabs -= 1
+        }
+        Kind.Folder => { text.clear(&(n as *Folder).name); m.folders -= 1 }
+        Kind.Space => {
+            engine = (n as *Space).engine
+            text.clear(&(n as *Space).name)
+            for i in 0..m.slot_count {
+                let other = m.slots[i]
+                if other != null && other != n && other.kind == Kind.Space && (other as *Space).engine == engine { engine = 0 }
+            }
+        }
+        _ => {}
+    }
+    tell(m,Change { what:What.Forgotten,kind:n.kind,id:n.id,page:engine })
+    strike(m,n.id)
+    heap_free(n as *u8)
+}
+fn free_records(m: *Model, first: *Record) {
+    var r = first
+    while r != null {
+        let next = r.next
+        let n = find(m,r.id)
+        if r.did == Did.Removed && n != null && n.list == null { free_node(m,n) }
+        free_record(m,r)
+        r = next
+    }
+}
+fn cut_step(m: *Model, at: i64) -> Step {
+    let s = m.steps[at]
+    m.step_count -= 1
+    for i in at..m.step_count { m.steps[i] = m.steps[i+1] }
+    return s
+}
+fn drop_step(m: *Model, at: i64) {
+    end_pages(m,&m.steps[at])
+    let s = cut_step(m,at)
+    free_records(m,s.first)
+    tell(m,Change { what:What.Step,id:s.number })
+}
+
+// ---- Undo ----
+// The newest step, for the message with "Undo". Null when there is none.
+fn last_step(m: *Model) -> *Step {
+    if m.step_count == 0 { return null }
+    return &m.steps[m.step_count-1]
+}
+// Any step can be undone, not only the newest. 0 is the newest.
+fn undo(m: *Model, number: u64) -> bool {
+    var at = m.step_count-1
+    while at >= 0 && number != 0 && m.steps[at].number != number { at -= 1 }
+    if at < 0 || !prepare(m,0,0) { return false }
+    let s = cut_step(m,at)
+    var r = s.first
+    while r != null { put_right(m,r,s.private); r = r.next }
+    r = s.first
+    while r != null {
+        let n = find(m,r.id)
+        if n != null && alive(n) { fit_engine(m,n) }
+        r = r.next
+    }
+    free_records(m,s.first)
+    tell(m,Change { what:What.Step,id:s.number })
+    settle(m)
+    return true
+}
+fn put_right(m: *Model, r: *Record, private: u64) {
+    let n = find(m,r.id)
+    if n == null { return }
+    match r.did {
+        Did.Removed => {
+            if n.list != null { return }
+            put_back(m,r,n,private)
+            tell_all(m,What.Added,n)
+        }
+        Did.Moved => {
+            if !alive(n) { return }
+            let old = space_of(n)
+            let was = n.list.place
+            put_back(m,r,n,private)
+            let now = space_of(n)
+            if now != old { leave_behind(old,n) }
+            if n.kind == Kind.Tab && (was == Where.Open) != (n.list.place == Where.Open) {
+                let t = n as *Tab
+                let home = t.home
+                t.home = r.home
+                r.home = home
+            }
+            var from: u64
+            if old != null { from = old.node.id }
+            tell(m,Change { what:What.Moved,kind:n.kind,id:n.id,space:space_id(n),old:from })
+        }
+        Did.Faced => {
+            if n.kind != Kind.Tab || !alive(n) { return }
+            let t = n as *Tab
+            let now = t.face
+            t.face = r.face
+            r.face = now
+            tell_of(m,What.Changed,n,TITLE|ADDRESS|ICON|STATE)
+        }
+        Did.Chosen => {
+            let s = space(m,r.id)
+            let t = tab(m,r.space)
+            if s != null && t != null && space_of(&t.node) == s && s.chosen != r.space {
+                s.chosen = r.space
+                s.back = 0
+                tell_of(m,What.Changed,n,CHOSEN)
+            }
+        }
+        Did.Showed => {
+            let w = window(m,r.id)
+            if w != null && window_of(m,r.space) == null { w.space = r.space }
+        }
+        Did.Opened => {
+            // The window that was made for a moved tab.
+            let w = window(m,r.id)
+            if w == null || m.windows.count < 2 || first_tab(n) != null || w.space != own_id(w) { return }
+            hide(m,w)
+            tell_all(m,What.Removed,n)
+            free_node(m,n)
+        }
+        Did.Rest => {}
+    }
+}
+fn own_id(w: *const Window) -> u64 { if w.own.first == null { return 0 }; return w.own.first.id }
+// The chosen tab went to another space without a decision who follows.
+fn leave_behind(s: *Space, gone: *const Node) {
+    if s == null { return }
+    var t = first_tab(gone)
+    while t != null {
+        if s.chosen == t.node.id { s.chosen = 0 }
+        if s.back == t.node.id { s.back = 0 }
+        t = next_tab(t,gone)
+    }
+}
+fn hide(m: *Model, w: *Window) {
+    if w.panes[0].page != 0 { tell(m,Change { what:What.Shown,kind:Kind.Window,id:w.node.id,old:w.panes[0].page }) }
+    w.panes[0] = Pane { tab:0 }
+}
+
+// ---- Time ----
+// Tells the time in milliseconds before a command and when `due` has come.
+fn tick(m: *Model, now: i64) {
+    m.now = now
+    for i in 0..m.step_count {
+        let s = &m.steps[i]
+        if s.made > now { s.made = now } // the clock was set back
+        if s.held && now-s.made >= HOLD_MS { end_pages(m,s) }
+    }
+}
+// When `tick` has work to do. -1 for never.
+fn due(m: *const Model) -> i64 {
+    var at = -1
+    for i in 0..m.step_count {
+        let end = m.steps[i].made+HOLD_MS
+        if m.steps[i].held && (at < 0 || end < at) { at = end }
+    }
+    return at
+}
+
+// ---- After a command ----
+fn settle(m: *Model) {
+    var n = m.windows.first
+    while n != null {
+        let w = n as *Window
+        n = n.next
+        var s = space(m,w.space)
+        if s != null && (!may_show(w,s) || window_of(m,w.space) != w) { s = null }
+        if s == null { s = other_space(m,w); w.space = s.node.id; tell_of(m,What.Changed,&w.node,SPACE) }
+        let t = tab(m,s.chosen)
+        var now: Pane
+        if t != null {
+            page_new(m,t,s.engine)
+            t.face.attention = false
+            now = Pane { tab:t.node.id,page:t.face.node.id }
+        }
+        let old = w.panes[0].page
+        w.panes[0] = now
+        if old != now.page { tell(m,Change { what:What.Shown,kind:Kind.Window,id:w.node.id,space:w.space,page:now.page,old:old }) }
+    }
+    // A space of one window only is not worth keeping when it is empty and out of sight,
+    // unless Undo may bring something back to it.
+    n = m.windows.first
+    while n != null {
+        let w = n as *Window
+        n = n.next
+        let own = w.own.first
+        if own != null && w.space != own.id && child(own) == null && !needed(m,own.id) { tell_of(m,What.Removed,own,0); free_node(m,own) }
+    }
+}
+fn needed(m: *const Model, space: u64) -> bool {
+    for i in 0..m.step_count {
+        var r = m.steps[i].first
+        while r != null { if r.space == space || r.id == space { return true }; r = r.next }
+    }
+    return false
+}
+// Its own one, one that no window shows, or a new one of its own.
+fn other_space(m: *Model, w: *Window) -> *Space {
+    if w.own.first != null { return w.own.first as *Space }
+    var n = m.spaces.first
+    while n != null && !w.private { if window_of(m,n.id) == null { return n as *Space }; n = n.next }
+    return own_space(m,w)
+}
+fn own_space(m: *Model, w: *Window) -> *Space {
+    let s = m.spare_space
+    m.spare_space = null
+    set_space(m,s,fresh(m))
+    s.private = w.private
+    link(&w.own,&s.node,null)
+    tell_of(m,What.Added,&s.node,0)
+    return s
+}
+fn set_space(m: *Model, s: *Space, id: u64) {
+    s.node.id = id
+    s.node.kind = Kind.Space
+    s.pinned = List { place:Where.Pinned,owner:&s.node }
+    s.open = List { place:Where.Open,owner:&s.node }
+    enter(m,&s.node)
+}
