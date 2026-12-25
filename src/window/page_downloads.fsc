@@ -1,14 +1,166 @@
-// The page Downloads.  fills it. What each function is for stands at Own in own_pages.
+// The page Downloads: everything that the list still knows, by days, newest first. What can be
+// done with a file is in downloads.fsc, for the panel and for this page.
+import std.math
+import std.mem
+import core.commands as commands
+import data.history as history
+import data.room as room
+import engine.downloads as calls
+import engine.events as ev
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
 import lopix.draw.canvas
-import lopix.theme.metrics
+import lopix.draw.icons as icons
+import lopix.ui.fields
+import lopix.ui.menu as items
 import window.browser as browser
-import window.own as own
+import window.downloads as downloads
+import window.frame as frame
+import window.lines as lines
+import window.loads as loads
+import window.own_pages as own_pages
+import window.page_head as page_head
+import window.page_history as page_history
+import window.site as site
 
-fn enter(f: *browser.Frame) -> i64 { return 0 }
-fn place(f: *browser.Frame, box: Box) {
-    kit.drawing(f.w,box,own.draw_ground,null)
-    layouts.mark(f.w,Box { x:box.x+24,y:box.y+20,w:box.w-48,h:32 },layouts.Mark { name:"Downloads",style:TypeRole.Heading,tone:layouts.Tone.Deep })
+enum Id { Search = 2300, Clear, Entry, Sure, List = 2310, None = 2320 }
+enum Entry { Open = 1, Folder, Copy, Stop, Go, Remove }
+
+// `rows` has the numbers of the downloads that are shown, `heads` where a day begins. Both are
+// made anew with every picture, because a download can change or go at any time.
+struct State { field: FieldState, lines: lines.Lines, rows: room.Bytes, heads: room.Bytes, count: i64, head_count: i64 }
+
+fn rows(s: *const State) -> []const i64 { return (s.rows.data as *const i64)[..s.count] }
+fn heads(s: *const State) -> []const i64 { return (s.heads.data as *const i64)[..s.head_count] }
+fn heads_of(f: *browser.Frame) -> []const i64 { return heads(&f.loaded) }
+fn count_of(f: *browser.Frame) -> i64 { return f.loaded.count+f.loaded.head_count }
+// A heading stands for the first row below it.
+fn row_of(f: *browser.Frame, i: i64) -> *loads.Load {
+    let s = &f.loaded
+    let n = i-lines.heads_before(heads(s),i)
+    if i < 0 || n < 0 || n >= s.count { return null }
+    return loads.by_id(&f.of.loads,rows(s)[n])
 }
-fn act(f: *browser.Frame, a: *const kit.Action) {}
+fn put(to: *room.Bytes, n: i64) { var v = n; room.add(to,((&v) as *const u8)[..sizeof(i64)]) }
+fn gather(f: *browser.Frame) {
+    let s = &f.loaded
+    let words = frame.field_text(&s.field)
+    s.rows.len = 0; s.heads.len = 0; s.count = 0; s.head_count = 0
+    var day = -1
+    var d = f.of.loads.first
+    while d != null {
+        if downloads.mine(f,d) && (loads.has_words(d.name,words) || loads.has_words(d.address,words)) {
+            let now = history.day_of(d.time)
+            if now != day || s.count == 0 { put(&s.heads,s.count+s.head_count); s.head_count += 1; day = now }
+            put(&s.rows,d.id)
+            s.count += 1
+        }
+        d = d.next
+    }
+    if s.rows.bad || s.heads.bad { leave(f); s.rows.bad = false; s.heads.bad = false }
+}
+
+fn enter(f: *browser.Frame) -> i64 { downloads.look_again(&f.of.loads); return Id.Search as i64 }
+fn leave(f: *browser.Frame) { let s = &f.loaded; room.drop(&s.rows); room.drop(&s.heads); s.count = 0; s.head_count = 0 }
+
+// ---- Drawing ----
+
+fn place(f: *browser.Frame, box: Box) {
+    let w = f.w
+    let s = &f.loaded
+    gather(f)
+    let head = page_head.Head { kind:own_pages.Kind.Downloads,field:Id.Search as i64,words:"Search downloads",name:"Clear list…" }
+    let rest = page_head.place(f,box,&head,&s.field)
+    if s.count == 0 {
+        var none = layouts.Screen { id:Id.None as i64,icon:icons.Icon.Download as i64,title:"No downloads yet",text:"Files you download appear here. Those from private windows are gone when the window closes." }
+        if s.field.edit.line.text.len > 0 { none = layouts.Screen { id:Id.None as i64,icon:icons.Icon.Search as i64,title:"Nothing found",text:"No download has this in its name or address." } }
+        layouts.screen(w,rest,&none)
+        return
+    }
+    let spec = lines.Spec { id:Id.List as i64,name:"Downloads",count:count_of,heads:heads_of,line:line,act:do }
+    lines.place(f,rest,page_head.column(box),&spec,&s.lines)
+}
+fn line(f: *browser.Frame, i: i64, l: *lines.Line) {
+    let w = f.w
+    let d = row_of(f,i)
+    if d == null { return }
+    if lines.is_head(heads(&f.loaded),i) { l.name = page_history.day_name(w,history.day_of(d.time)); return }
+    let m = history.minute_of(d.time)
+    let digit = "0123456789"
+    let clock = [digit[m/600],digit[m/60%10],':',digit[m%60/10],digit[m%10]]
+    l.time = kit.text(w,clock[..])
+    downloads.look(d)
+    l.name = kit.text(w,d.name)
+    l.note = downloads.words(w,d)
+    if d.address.len > 0 { l.note = layouts.join(w,l.note,layouts.join(w,", from ",site.host(w,d.address))) }
+    l.icon = icons.Icon.File as i64
+    if d.state == ev.Load.Running || d.state == ev.Load.Paused { l.icon = icons.Icon.Download as i64 }
+    if d.state == ev.Load.Failed { l.icon = icons.Icon.Warning as i64 }
+}
+
+// ---- What a person does ----
+
+fn act(f: *browser.Frame, a: *const kit.Action) {
+    let s = &f.loaded
+    match a.kind {
+        kit.ActionKind.Change => { if a.id == Id.Search { s.lines = lines.Lines {}; kit.refresh(f.w) } }
+        kit.ActionKind.Escape => { if a.id == Id.Search && s.field.edit.line.text.len > 0 { frame.put(&s.field,""[..]); kit.refresh(f.w) } }
+        kit.ActionKind.Submit => { if a.id == Id.Search && s.count > 0 { kit.focus(f.w,Id.List as i64) } }
+        kit.ActionKind.Press => {
+            if a.id == Id.Clear {
+                let buttons = ["Cancel","Clear"]
+                let q = kit.Question { title:"Clear the list of downloads?",body:"The files stay where they are. What is still running goes on.",buttons:buttons[..] }
+                kit.ask(f.w,Id.Sure as i64,&q)
+            }
+            if a.id == Id.Entry { entry(f,row_of(f,s.lines.chosen-1),a.row as Entry) }
+        }
+        kit.ActionKind.Answer => { if a.id == Id.Sure && a.value == 1 { clear(f) } }
+        _ => {}
+    }
+}
+// Also what the search does not show.
+fn clear(f: *browser.Frame) {
+    var d = f.of.loads.first
+    while d != null {
+        let next = d.next
+        if downloads.mine(f,d) && loads.ended(d.state) { downloads.tell(f,d,calls.Act.Forget) }
+        d = next
+    }
+}
+fn do(f: *browser.Frame, what: lines.Do, i: i64, to: i64, mods: u32) {
+    let d = row_of(f,i)
+    if d == null || lines.is_head(heads(&f.loaded),i) { return }
+    match what {
+        lines.Do.Open => { if d.state == ev.Load.Done { entry(f,d,Entry.Open) } else if d.state == ev.Load.Paused || d.can_retry { entry(f,d,Entry.Go) } }
+        lines.Do.Delete => { if loads.ended(d.state) { entry(f,d,Entry.Remove) } }
+        lines.Do.Menu => { menu(f,d) }
+        _ => {}
+    }
+}
+fn menu(f: *browser.Frame, d: *loads.Load) {
+    var l: [6]items.MenuItem
+    var n: i64
+    let row = Id.Entry as i64
+    downloads.look(d)
+    if d.state == ev.Load.Done && !d.look.missing {
+        l[n] = items.MenuItem { target:kit.key(row,Entry.Open as i64),name:"Open",icon:icons.Icon.File as i64 }; n += 1
+        l[n] = items.MenuItem { target:kit.key(row,Entry.Folder as i64),name:"Show in its folder",icon:icons.Icon.Files as i64 }; n += 1
+    }
+    if d.state == ev.Load.Paused { l[n] = items.MenuItem { target:kit.key(row,Entry.Go as i64),name:"Go on",icon:icons.Icon.Play as i64 }; n += 1 }
+    else if d.can_retry && loads.ended(d.state) && d.state != ev.Load.Done { l[n] = items.MenuItem { target:kit.key(row,Entry.Go as i64),name:"Try again",icon:icons.Icon.Restart as i64 }; n += 1 }
+    if d.address.len > 0 { l[n] = items.MenuItem { target:kit.key(row,Entry.Copy as i64),name:"Copy address",icon:icons.Icon.Copy as i64 }; n += 1 }
+    if loads.ended(d.state) { l[n] = items.MenuItem { target:kit.key(row,Entry.Remove as i64),name:"Remove from the list",shortcut:"Del",icon:icons.Icon.Close as i64 } }
+    else { l[n] = items.MenuItem { target:kit.key(row,Entry.Stop as i64),name:"Stop",icon:icons.Icon.Close as i64 } }
+    kit.menu(f.w,Id.List+2,l[..n+1])
+}
+fn entry(f: *browser.Frame, d: *loads.Load, what: Entry) {
+    if d == null { return }
+    match what {
+        Entry.Open => { downloads.start(f,d) }
+        Entry.Folder => { downloads.say(f,downloads.show(f,d)) }
+        Entry.Copy => { let _ = kit.copy(f.w,d.address) }
+        Entry.Stop => { downloads.tell(f,d,calls.Act.Cancel) }
+        Entry.Go => { downloads.again(f,d) }
+        Entry.Remove => { downloads.tell(f,d,calls.Act.Forget) }
+    }
+}
