@@ -23,6 +23,7 @@ import window.icons as icons
 import window.keep as keep
 import window.menus as menus
 import window.own_pages as own_pages
+import window.page_settings as page_settings
 import window.page as page
 import window.popup as popup
 import window.trouble as trouble
@@ -125,7 +126,7 @@ fn events(s: *browser.Seat) -> ev.Events {
         unused_key:popup.on_unused_key,buttons:buttons.on_buttons,button_menu:buttons.on_button_menu,shortcuts:buttons.on_shortcuts,popup:popup.on_popup,question:asks.on_question,question_gone:asks.on_question_gone,menu:menus.on_menu,
         download:asks.on_download,window:asks.on_window,copied:on_copied,paste:on_paste,notice:asks.on_notice,message:on_message,program:asks.on_program }
 }
-fn on_stage(to: *void, stage: ev.Stage) { let s = to as *browser.Seat; s.stage = stage; browser.refresh(s.of) }
+fn on_stage(to: *void, stage: ev.Stage) { let s = to as *browser.Seat; s.stage = stage; if stage == ev.Stage.Ready { page_settings.tell(s.of,s) }; browser.refresh(s.of) }
 
 // ---- What core changed ----
 
@@ -286,7 +287,7 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
             p.arrived = true
             if own_pages.secret(b,s) { arrive(p,own_pages.marked(b,s)); return }
             // Without the secret it was a website that led here, and the engine shows a page of its own.
-            if own_pages.named(s) != own_pages.Kind.None { p.refused = true; return }
+            if own_pages.taken(s) { p.refused = true; return }
             // The title of our page is no title for a website.
             if own_pages.of_page(p) != own_pages.Kind.None { let _ = pages.set_title(m,p.id,""[..]) }
             p.blank = false

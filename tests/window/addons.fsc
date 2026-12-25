@@ -22,6 +22,7 @@ import window.buttons as buttons
 import window.frame as frame
 import window.install as install
 import window.own_pages as own_pages
+import window.page_new as page_new
 import window.page_store as page_store
 import window.popup as popup
 import window.window as play
@@ -425,6 +426,14 @@ fn without_store() {
     play.pump()
     test_expect(!is_open(addons.Id.InstallPanel) && f.buttons == 0,"an engine that ended leaves nothing behind")
 }
+fn welcome() {
+    let f = play.front()
+    test_expect(kit.has(f.w,page_new.Id.Extensions as i64),"the welcome offers extensions")
+    play.picture("store-welcome")
+    let _ = trial.click(f.w,page_new.Id.Extensions as i64,1)
+    play.pump()
+    test_expect(own_pages.shown(f) == own_pages.Kind.Store,"and leads to the store")
+}
 fn main(argc: i64, argv: **u8) -> i64 {
     kit.picture_helper()
     sandbox.only()
@@ -441,7 +450,11 @@ fn main(argc: i64, argv: **u8) -> i64 {
     let _ = play.open()
     mem_copy_bytes(&play.b.fetch[0],"/suite/tests/store/played",26)
     play.pump()
+    welcome()
     play.state(1,SITE,"North Ridge",false,true)
+    play.pump()
+    // As after an address that a person entered.
+    frame.leave_address(play.front())
     play.pump()
     beside()
     small_page()

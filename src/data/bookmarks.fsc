@@ -32,6 +32,7 @@ struct Bookmarks {
     ids: **Node, addresses: **Node, buckets: i64,
     steps: [UNDO]Step, step_count: i64,
     changed: bool, // Save soon
+    stamp: i64, // Another number after every change
 }
 
 // ---- Memory ----
@@ -191,6 +192,7 @@ fn note(b: *Bookmarks, s: Step) {
     b.steps[b.step_count] = s
     b.step_count += 1
     b.changed = true
+    b.stamp += 1
 }
 // Adds a link, or a folder without an address. `before` is a number in the same folder, or 0
 // for the end. The new number, or 0.
@@ -255,6 +257,7 @@ fn undo(b: *Bookmarks) -> bool {
     if s.what == What.Removed && !reserve(b,1+size(s.node)) { return false }
     b.step_count -= 1
     b.changed = true
+    b.stamp += 1
     match s.what {
         What.Added => { list_tree(b,s.node,false); unlink(s.node); free_tree(s.node) }
         What.Removed => { link(s.node,s.parent,s.after); list_tree(b,s.node,true) }

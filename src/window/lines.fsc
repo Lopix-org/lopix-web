@@ -1,0 +1,291 @@
+// A list with headings for our own pages: history by days, bookmarks by folders, downloads.
+// It asks only for the lines in sight, so a hundred thousand cost nothing. The long list of
+// the kit has rows of one height and no headings; this goes when it can do that.
+import std.math
+import std.mem
+import lopix.access.bridge as at
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.draw.text as drawn
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.theme.roles
+import lopix.ui.commands as strip
+import lopix.ui.layout
+import lopix.ui.paint
+import lopix.ui.state
+import window.browser as browser
+
+const ROW = 40
+// So much more a heading takes above itself.
+const MORE = 14
+const PICTURE = 18
+// How far the pointer goes before a press becomes a drag.
+const PULL = 5
+// Where the time ends and the icon begins.
+const TIMED = 71
+
+// `time` stands before the icon. Icon is a symbol of the kit while there is no picture.
+struct Line { head: bool, time: *const u8, name: *const u8, note: *const u8, picture: Dots, icon: i64 }
+// Move: `to` is the line that it goes before, the count of lines for the end.
+enum Do { Open, Menu, Delete, Edit, Up, Down, Move }
+struct Spec {
+    // It uses this number and the three after it.
+    id: i64, name: *const u8,
+    // How many lines there are, and which of them are headings, from small to large.
+    count: fn(*browser.Frame) -> i64, heads: fn(*browser.Frame) -> []const i64,
+    line: fn(*browser.Frame, i64, *Line), act: fn(*browser.Frame, Do, i64, i64, u32),
+    // Lines can be dragged.
+    moves: bool,
+}
+// `chosen` and `hot` count from one, 0 is none.
+struct Lines { offset: i64, chosen: i64, hot: i64, pressed: i64, y: i64, gap: i64, pulled: bool, high: i64 }
+// What one picture shows. The texts live as long as it, the page may have others by then.
+struct Seen { line: Line, i: i64, y: i64 }
+struct Shown { spec: Spec, s: *Lines, seen: []Seen }
+
+// ---- Where a line lies ----
+
+fn heads_before(heads: []const i64, i: i64) -> i64 {
+    var low: i64
+    var high = heads.len
+    while low < high { let mid = (low+high)/2; if heads[mid] < i { low = mid+1 } else { high = mid } }
+    return low
+}
+fn is_head(heads: []const i64, i: i64) -> bool { let n = heads_before(heads,i); return n < heads.len && heads[n] == i }
+// The upper edge of a line, or for the count of lines the end of all.
+fn top_of(heads: []const i64, i: i64) -> i64 { return i*ROW+heads_before(heads,i)*MORE }
+fn at_height(heads: []const i64, count: i64, y: i64) -> i64 {
+    var low: i64
+    var high = count
+    while low < high { let mid = (low+high)/2; if top_of(heads,mid+1) <= y { low = mid+1 } else { high = mid } }
+    return low
+}
+fn reveal(s: *Lines, heads: []const i64, i: i64) {
+    let top = top_of(heads,i)
+    let end = top_of(heads,i+1)
+    if top < s.offset { s.offset = top }
+    if end > s.offset+s.high { s.offset = end-s.high }
+}
+
+// ---- In the window ----
+
+// `box` is the whole width of the page, `wide` that of the lines in its middle.
+fn place(f: *browser.Frame, box: Box, wide: i64, spec: *const Spec, s: *Lines) {
+    let w = f.w
+    let heads = spec.heads(f)
+    let count = spec.count(f)
+    s.high = box.h
+    if s.chosen > count { s.chosen = count }
+    if s.hot > count { s.hot = 0 }
+    let inside = kit.begin_scroll(w,spec.id+1,box,spec.name,top_of(heads,count)+24,&s.offset)
+    let offset = box.y-inside.y
+    let d = kit.take[Shown](w)
+    let seen = kit.many[Seen](w,box.h/ROW+3)
+    if d == null || seen.len == 0 { kit.end_scroll(w); return }
+    let list = Box { x:box.x+(box.w-wide)/2,y:box.y,w:wide,h:box.h }
+    var n: i64
+    var i = at_height(heads,count,offset)
+    while i < count && n < seen.len && top_of(heads,i) < offset+box.h {
+        let l = &seen[n].line
+        spec.line(f,i,l)
+        l.head = is_head(heads,i)
+        seen[n].i = i
+        seen[n].y = line_box(heads,i).y-offset
+        var role = at.NativeRole.Item
+        if l.head { role = at.NativeRole.Heading }
+        layouts.speak(w,spec.id+3,i+1,role,layouts.join(w,safe(l.name),layouts.join(w," ",safe(l.note))),Box { x:list.x,y:box.y+seen[n].y,w:wide,h:ROW })
+        n += 1
+        i += 1
+    }
+    *d = Shown { spec:*spec,s:s,seen:seen[..n] }
+    let a = kit.Area { name:spec.name,draw:draw,input:use,keys:kit.Keys.Some,role:at.NativeRole.List,data:d as *void }
+    kit.area(w,spec.id,list,&a)
+    // A control of its own, so that the menu has a place to hang on, also for the keyboard.
+    let row = lit(s)
+    if row > 0 {
+        let more = kit.Area { name:"More",draw:draw_more,input:use_more,role:at.NativeRole.Command,data:d as *void }
+        kit.area(w,spec.id+2,leading_part(w.view,list,wide-46,inside.y+line_box(heads,row-1).y+4,40,32).logical,&more)
+    }
+    kit.end_scroll(w)
+}
+fn safe(s: *const u8) -> *const u8 { if s == null { return "" }; return s }
+// The part of a line that takes the pointer. A heading has air above it.
+fn line_box(heads: []const i64, i: i64) -> Box {
+    var b = Box { y:top_of(heads,i),h:ROW }
+    if is_head(heads,i) { b.y += MORE }
+    return b
+}
+fn lit(s: *const Lines) -> i64 { if s.hot > 0 { return s.hot }; return s.chosen }
+fn hovered(w: *kit.Window, id: i64) -> bool { return same_key(w.state.hover,kit.key(id,1)) || same_key(w.state.hover,kit.key(id+2,1)) }
+
+// ---- Drawing ----
+
+fn draw(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let d = v.data as *const Shown
+    let t = v.theme
+    let hot = hovered(w,d.spec.id)
+    for &q in d.seen {
+        let l = &q.line
+        let b = Box { x:v.box.x,y:v.box.y+q.y,w:v.box.w,h:ROW }
+        var bg = t.deep
+        if d.s.hot == q.i+1 && hot { bg = wash(t,t.deep,Wash.Hover) }
+        if d.s.pulled && d.s.pressed == q.i+1 { bg = wash(t,t.deep,Wash.Tint) }
+        if bg != t.deep { edge_fill(c,b,v.percent,t.radius,0,bg,bg) }
+        if v.focused && d.s.chosen == q.i+1 { focus_outline(c,t,inset(b,2),t.radius,bg) }
+        if l.head { words(c,v,w.view,b,0,b.w-60,l.name,TypeRole.Emphasis,readable_ink(bg,t.ink)) }
+        else { row(c,v,w.view,b,l,bg) }
+    }
+    if d.s.pulled {
+        let f = w.data as *browser.Frame
+        let y = v.box.y+top_of(d.spec.heads(f),d.s.gap)-d.s.offset
+        fill(c,Box { x:v.box.x,y:y-1,w:v.box.w,h:2 },0,t.action)
+    }
+}
+fn row(c: *const Canvas, v: *const kit.AreaView, view: Viewport, b: Box, l: *const Line, bg: u32) {
+    let t = v.theme
+    var x = 12
+    let dim = readable_ink(bg,t.sub)
+    if l.time != null {
+        words(c,v,view,b,x,TIMED-x,l.time,TypeRole.Auxiliary,dim)
+        x = TIMED
+    }
+    let spot = leading_part(view,b,x,b.y+(ROW-PICTURE)/2,PICTURE,PICTURE).logical
+    if l.picture.dots != null { paint_dots(c,l.picture,spot,1.0) }
+    else { icons.paint_icon(c,l.icon,icons.measure_icon(spot.x,spot.y,PICTURE,v.percent),indicator_ink(bg,t.sub),view.rtl) }
+    x += PICTURE+13
+    // The name goes first, the address takes what is left.
+    let room = b.w-x-56
+    let wide = words(c,v,view,b,x,room,l.name,TypeRole.Body,readable_ink(bg,t.ink))
+    if room-wide-13 > 40 && l.note != null { words(c,v,view,b,x+wide+13,room-wide-13,l.note,TypeRole.Auxiliary,dim) }
+}
+fn words(c: *const Canvas, v: *const kit.AreaView, view: Viewport, b: Box, x: i64, wide: i64, s: *const u8, role: TypeRole, ink: u32) -> i64 {
+    let style = text_style(v.theme,role)
+    let n = min_i64(wide,drawn.measure_text(c,s,style,drawn.TextOptions { width:wide }).logical.w+1)
+    if n < 4 { return 0 }
+    let p = leading_part(view,b,x,b.y,n,b.h).logical
+    drawn.paint_text_centered(c,p,p.x,s,style,drawn.TextOptions { width:n },ink)
+    return n
+}
+fn draw_more(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let d = v.data as *const Shown
+    let over = hovered(w,d.spec.id)
+    if !over && !same_key(w.state.focus,kit.key(d.spec.id,1)) { return }
+    if d.s.pulled { return }
+    let t = v.theme
+    var bg = t.deep
+    if same_key(w.state.hover,kit.key(d.spec.id+2,1)) { bg = wash(t,t.deep,Wash.Press); edge_fill(c,v.box,v.percent,t.radius,0,bg,bg) }
+    icons.paint_icon(c,icons.Icon.Dots as i64,icons.measure_icon(v.box.x+12,v.box.y+8,16,v.percent),indicator_ink(bg,t.ink),w.view.rtl)
+}
+
+// ---- Pointer and keys ----
+
+fn use_more(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
+    let d = *(e.data as *const Shown)
+    if e.kind == kit.AreaKind.Up && e.button == 1 {
+        d.s.chosen = lit(d.s)
+        d.spec.act(w.data as *browser.Frame,Do.Menu,d.s.chosen-1,0,0)
+        return true
+    }
+    return e.kind == kit.AreaKind.Down || e.kind == kit.AreaKind.Move
+}
+fn use(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
+    // The next picture frees the original.
+    let d = *(e.data as *const Shown)
+    let s = d.s
+    let f = w.data as *browser.Frame
+    let y = e.y+s.offset
+    match e.kind {
+        kit.AreaKind.Move => {
+            if s.pressed > 0 && d.spec.moves && (s.pulled || max_i64(e.y-s.y,s.y-e.y) > PULL) { pull(f,&d,e.y); kit.refresh(w); return true }
+            let now = hit(f,&d,y)
+            if now == s.hot { kit.still(w) } else { s.hot = now; kit.refresh(w) }
+            return true
+        }
+        kit.AreaKind.Down => {
+            let i = hit(f,&d,y)
+            if i == 0 || (e.button > 3 && e.button < 8) { return false }
+            s.hot = i
+            s.chosen = i
+            if e.button == 1 { s.pressed = i; s.y = e.y; s.pulled = false }
+            if e.button == 3 { d.spec.act(f,Do.Menu,i-1,0,0) }
+            kit.refresh(w)
+            return true
+        }
+        kit.AreaKind.Up => {
+            let was = s.pressed
+            let pulled = s.pulled
+            s.pressed = 0
+            s.pulled = false
+            if e.button == 1 && was > 0 && pulled { d.spec.act(f,Do.Move,was-1,s.gap,0) }
+            else if (e.button == 1 && was > 0 && hit(f,&d,y) == was) || e.button == 2 {
+                let i = hit(f,&d,y)
+                // The middle button opens a new tab behind this one.
+                var mods = e.mods
+                if e.button == 2 { mods |= strip.COMMAND_CTRL }
+                if i > 0 && !is_head(d.spec.heads(f),i-1) { d.spec.act(f,Do.Open,i-1,0,mods) }
+            }
+            kit.refresh(w)
+            return true
+        }
+        kit.AreaKind.Blur => { s.pressed = 0; s.pulled = false; return true }
+        kit.AreaKind.Focus => { if s.chosen == 0 { step(f,&d,1) }; kit.refresh(w); return true }
+        kit.AreaKind.Key => { return key(w,&d,e) }
+        _ => { return false }
+    }
+}
+fn hit(f: *browser.Frame, d: *const Shown, y: i64) -> i64 {
+    let heads = d.spec.heads(f)
+    let count = d.spec.count(f)
+    let i = at_height(heads,count,y)
+    if y < 0 || i >= count { return 0 }
+    let b = line_box(heads,i)
+    if y < b.y { return 0 }
+    return i+1
+}
+// The line follows the nearest edge, and at the ends of the page the list goes on.
+fn pull(f: *browser.Frame, d: *const Shown, y: i64) {
+    let s = d.s
+    let heads = d.spec.heads(f)
+    let count = d.spec.count(f)
+    s.pulled = true
+    let end = max_i64(0,top_of(heads,count)+24-s.high)
+    if y < 20 { s.offset = max_i64(0,s.offset-ROW/2) }
+    if y > s.high-20 { s.offset = min_i64(end,s.offset+ROW/2) }
+    s.gap = at_height(heads,count,max_i64(0,y+s.offset+ROW/2))
+}
+fn step(f: *browser.Frame, d: *const Shown, by: i64) {
+    let s = d.s
+    let count = d.spec.count(f)
+    if count == 0 { return }
+    s.chosen = layout_clamp(s.chosen+by,1,count)
+    s.hot = 0
+    reveal(s,d.spec.heads(f),s.chosen-1)
+}
+fn key(w: *kit.Window, d: *const Shown, e: *const kit.AreaEvent) -> bool {
+    let s = d.s
+    let f = w.data as *browser.Frame
+    let count = d.spec.count(f)
+    if count == 0 { return false }
+    let alt = (e.mods&strip.COMMAND_ALT) != 0
+    let page = max_i64(1,s.high/ROW-1)
+    let i = s.chosen-1
+    match e.sym {
+        0xff52 => { if alt { if i >= 0 && d.spec.moves { d.spec.act(f,Do.Up,i,0,0) } } else { step(f,d,-1) } }
+        0xff54 => { if alt { if i >= 0 && d.spec.moves { d.spec.act(f,Do.Down,i,0,0) } } else { step(f,d,1) } }
+        0xff55 => { step(f,d,-page) }
+        0xff56 => { step(f,d,page) }
+        0xff50 => { step(f,d,-count) }
+        0xff57 => { step(f,d,count) }
+        0xff0d,0xff8d => { if i >= 0 && !is_head(d.spec.heads(f),i) { d.spec.act(f,Do.Open,i,0,e.mods) } }
+        0xffff => { if i >= 0 { d.spec.act(f,Do.Delete,i,0,0) } }
+        0xffbf => { if i < 0 { return false }; d.spec.act(f,Do.Edit,i,0,0) }
+        0xff67 => { if i >= 0 { s.hot = 0; d.spec.act(f,Do.Menu,i,0,0) } }
+        0xffc7 => { if (e.mods&strip.COMMAND_SHIFT) == 0 || i < 0 { return false }; s.hot = 0; d.spec.act(f,Do.Menu,i,0,0) }
+        _ => { return false }
+    }
+    kit.refresh(w)
+    return true
+}

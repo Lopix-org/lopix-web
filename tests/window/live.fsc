@@ -125,6 +125,70 @@ fn again() {
     check(desk.ended(p),"it ends again")
     proc_close(p)
 }
+// Our own pages between websites, and a website that wants to open them. make window-pages
+fn own() {
+    let args = ["/suite/lopix-web","file:///pages/own.html"]
+    var p = start(args[..])
+    if p == null { return }
+    title("Strange page","the website")
+    os_sleep_ms(300)
+    // A link, the address itself, a link for a new tab, and a window.
+    // The engine forgets the title of a page that opens a window.
+    let names = ["Strange page","Strange page","Tried a tab","file:///pages/own.html"]
+    for i, name in names {
+        on_page(100,60+i*60,1)
+        os_sleep_ms(500)
+        title(name,"what a website tries leads nowhere")
+        if bad { return }
+    }
+    desk.shot("own-website")
+    desk.with(desk.CTRL,'l'); os_sleep_ms(100)
+    desk.line("about:history")
+    title("History","our page in the same tab or its own")
+    os_sleep_ms(200); desk.shot("own-history")
+    desk.with(desk.CTRL,'l'); os_sleep_ms(100)
+    desk.line("/pages/a.html")
+    title("Local page","a website after it")
+    desk.with(desk.ALT,0xff51)
+    title("History","back")
+    desk.with(desk.ALT,0xff53)
+    title("Local page","forward")
+    desk.with(desk.ALT,0xff51)
+    title("History","back again")
+    desk.ask_to_close(id)
+    check(desk.ended(p),"it ends")
+    proc_close(p)
+    let none = ["/suite/lopix-web"]
+    p = start(none[..])
+    if p == null { return }
+    title("History","our page after the next start")
+    os_sleep_ms(500)
+    desk.with(desk.ALT,0xff53)
+    title("Local page","and what was before and after it")
+    desk.with(desk.ALT,0xff51)
+    title("History","both ways")
+    // Settings reach the engine: at its start and when they change.
+    desk.with(desk.CTRL,'t'); os_sleep_ms(200); desk.shot("own-new-tab")
+    desk.line("/pages/told.html")
+    title("signal true size 1","a website sees the settings")
+    desk.with(desk.CTRL,'l'); os_sleep_ms(100)
+    desk.line("about:settings")
+    title("Settings","our settings")
+    os_sleep_ms(200)
+    // The parts are 36 high. Privacy is the fourth, its switch the first row.
+    on_page(100,24+3*36+18,1); os_sleep_ms(200)
+    on_page(210+40+720,104,1); os_sleep_ms(200); desk.shot("own-settings")
+    desk.with(desk.CTRL,0xff09)
+    title("signal false size 1","a switch counts at once")
+    os_sleep_ms(300); desk.with(desk.CTRL,'l'); os_sleep_ms(300); desk.shot("own-l"); desk.write("about:settings"); os_sleep_ms(300); desk.shot("own-typed"); desk.key(0xff0d)
+    title("Settings","the tab that has them")
+    on_page(210+40+710,76+54+52+57+54+27,1)
+    os_sleep_ms(1500); desk.shot("own-clear")
+    desk.shot("own-again")
+    desk.ask_to_close(id)
+    check(desk.ended(p),"it ends again")
+    proc_close(p)
+}
 // A website by hand: its pictures at once, a moment later, and scrolled.
 fn website(address: *const u8) {
     let args = ["/suite/lopix-web",address]
@@ -141,6 +205,7 @@ fn website(address: *const u8) {
 fn main(argc: i64, argv: **u8) -> i64 {
     sandbox.only()
     if !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
+    if argc > 1 && argv[1][0] == '-' { own(); desk.close(); return test_finish() }
     if argc > 1 { website(argv[1]); desk.close(); return test_finish() }
     pages()
     again()

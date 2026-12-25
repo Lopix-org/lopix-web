@@ -27,7 +27,7 @@ ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind 
 	--ro-bind $(abspath $(BUILD)) /suite
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-crash window-extensions window-look site-window
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages extension two store-try lopix-web run window window-crash window-extensions window-look look-pages window-pages site-window
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
@@ -149,12 +149,18 @@ run: $(BUILD)/lopix-web $(ENGINE)/ENGINE
 	$(if $(filter no,$(CARD)),$(WITHOUT_CARD)) env DISPLAY='$(DISPLAY)' XAUTHORITY='$(XAUTHORITY)' DBUS_SESSION_BUS_ADDRESS='$(DBUS_SESSION_BUS_ADDRESS)' \
 		LOPIX_WEB_ENGINE='$(ENGINE)' $< $(OPEN)
 # Pictures of the window without a display and without pages, to compare with design/screens.
-LOOKS = window addons
-window-look: $(LOOKS:%=$(BUILD)/tests/window/%) $(BUILD)/tests/store/played
+DRAWN = window addons
+window-look: $(DRAWN:%=$(BUILD)/tests/window/%) $(BUILD)/tests/store/played
 	rm -rf build/look
 	for way in '100 dark' '100 light' '200 dark'; do set -- $$way; mkdir -p build/look/$$1-$$2; \
-		for one in $(LOOKS); do $(ISOLATE) --chdir /tmp/home --ro-bind $(abspath tests) /tests --bind $(abspath build/look) /look /suite/tests/window/$$one /look/$$1-$$2 $$1 $$2 & done; done; \
-		wait
+		for one in $(DRAWN); do $(ISOLATE) --chdir /tmp/home --ro-bind $(abspath tests) /tests --bind $(abspath build/look) /look /suite/tests/window/$$one /look/$$1-$$2 $$1 $$2 || touch build/look/failed & done; done; \
+		wait; test ! -e build/look/failed
+# The same for our own pages, in build/look-pages.
+LOOKS := 100-dark 100-light 200-dark 200-light
+look-pages: $(LOOKS:%=look-pages/%)
+look-pages/%: $(BUILD)/tests/window/pages
+	mkdir -p build/look-pages/$*
+	$(ISOLATE) --bind $(abspath build/look-pages) /look /suite/tests/window/pages /look/$* $(subst -, ,$*)
 # The browser as a person uses it, on an isolated software server with a window manager:
 SERVER ?= $(SIBLINGS)lopix-server/build/lopix-server
 WM ?= $(SIBLINGS)lopix-desktop/build/lopix-wm
@@ -174,6 +180,10 @@ window-extensions: $(BUILD)/tests/engine/extended $(BUILD)/tests/store/played $(
 window-crash: $(BUILD)/tests/window/crash $(BUILD)/lopix-web
 	mkdir -p build/crash
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/crash) /output /usr/bin/timeout -k 3 100 /suite/tests/window/crash
+# Only our own pages and a website that wants to open them: make window-pages
+window-pages: $(BUILD)/tests/window/live $(BUILD)/lopix-web
+	mkdir -p build/window
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/window) /output /usr/bin/timeout -k 3 60 /suite/tests/window/live --pages
 # A website in the window by hand, with network: make site-window ADDRESS=https://ladybird.org/ NETWORK=--share-net
 site-window: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 	mkdir -p build/window

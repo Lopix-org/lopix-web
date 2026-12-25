@@ -13,8 +13,9 @@ const TEXT = 2048
 enum Key {
     SearchAddress, SearchSuggestions, NewTabAddress, RestoreSession, BookmarksBar,
     Zoom, AskWhereToSave, DownloadFolder, HistoryDays, LopixSearch, LopixHistory,
+    PrivacySignal,
 }
-const COUNT = 11
+const COUNT = 12
 // Flags are numbers from 0 to 1 here and true or false in the file.
 struct Rule { name: *const u8, kind: json.Kind, number: i64, least: i64, most: i64, text: *const u8 }
 fn rule(k: Key) -> Rule {
@@ -33,6 +34,8 @@ fn rule(k: Key) -> Rule {
         // 0 keeps the history until the user deletes it.
         Key.HistoryDays => { return Rule { name:"history_days",kind:json.Kind.Number,most:3650,text:"" } }
         Key.LopixSearch => { return Rule { name:"lopix_search",kind:json.Kind.Flag,number:1,most:1,text:"" } }
+        // Asks websites not to sell or share what they learn (Global Privacy Control).
+        Key.PrivacySignal => { return Rule { name:"privacy_signal",kind:json.Kind.Flag,number:1,most:1,text:"" } }
         Key.LopixHistory => { return Rule { name:"lopix_history",kind:json.Kind.Flag,most:1,text:"" } }
     }
 }
@@ -109,23 +112,27 @@ fn set_text(s: *Settings, k: Key, v: []const u8) -> bool {
 fn save(s: *Settings) -> bool {
     var b: room.Bytes
     defer room.drop(&b)
-    store.begin(&s.file,&b)
+    write(s,&b)
+    if !store.save(&s.file,&b) { return false }
+    s.changed = false
+    return true
+}
+// The whole file, for whoever saves it.
+fn write(s: *const Settings, out: *room.Bytes) {
+    store.begin(&s.file,out)
     for i in 0..COUNT {
         let u = rule(i as Key)
         let name = u.name[..length(u.name)]
         match u.kind {
-            json.Kind.Flag => { json.put_flag(&b,name,s.numbers[i] != 0) }
-            json.Kind.Number => { json.put_number(&b,name,s.numbers[i]) }
-            _ => { json.put_text(&b,name,room.all(&s.texts[i])) }
+            json.Kind.Flag => { json.put_flag(out,name,s.numbers[i] != 0) }
+            json.Kind.Number => { json.put_number(out,name,s.numbers[i]) }
+            _ => { json.put_text(out,name,room.all(&s.texts[i])) }
         }
     }
     if s.root != null {
         var n = s.root.first
-        while n != null { if !known(n.name) { json.put_node(&b,n.name,n) }; n = n.next }
+        while n != null { if !known(n.name) { json.put_node(out,n.name,n) }; n = n.next }
     }
-    if !store.save(&s.file,&b) { return false }
-    s.changed = false
-    return true
 }
 fn known(name: []const u8) -> bool {
     if room.same(name,"format"[..]) { return true }

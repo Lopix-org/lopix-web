@@ -29,6 +29,10 @@ import window.keep as keep
 import window.frame as frame
 import window.own_pages as own_pages
 import window.page as page
+import window.page_bookmarks as page_bookmarks
+import window.page_history as page_history
+import window.page_new as page_new
+import window.page_settings as page_settings
 import window.page_store as page_store
 import window.popup as popup
 import window.side as side
@@ -72,7 +76,7 @@ struct Frame {
     // The page: the one on the screen, which may be the one before for a moment.
     placed: *Page, wait_until: i64,
     // The page of ours that has the place of a website, and the control of it that comes first.
-    own: own_pages.Kind, own_first: i64,
+    own: own_pages.Kind, own_first: i64, history: page_history.State, marks: page_bookmarks.State, blank_tab: u64, new_offset: i64, new_about: i64, set: page_settings.State, set_high: i64,
     // The page Extensions, how many buttons of extensions there is room for, and where the page lies.
     store: *page_store.Store, buttons: i64, list_offset: i64, page_view: Box,
     page_box: Box, percent: i64, link: room.Bytes,
@@ -93,7 +97,7 @@ struct Browser {
     // Folders, each ending in zero.
     data: [PATH]u8, config: [PATH]u8, engine: [PATH]u8, home: [PATH]u8,
     settings: settings.Settings, bookmarks: bookmarks.Bookmarks, icons: pictures.Icons, worker: worker.Worker,
-    keep: keep.Keep, asks: asks.Asks, mark: own_pages.Mark,
+    keep: keep.Keep, asks: asks.Asks, mark: own_pages.Mark, history_asked: i64, fresh: page_new.State,
     addons: addons.Addons, popup: popup.Popup, fetch: [PATH]u8,
     // `opened`: the first window is on the screen. `armed`: the timer for the engines runs.
     // `read`: the files are open. A start that another copy took over never gets there.
@@ -248,11 +252,13 @@ fn settle(b: *Browser) {
         if b.join_at == b.m.change_count && b.frame_at == b.m.change_count { break }
         join.follow(b)
         follow_windows(b)
-        for f in b.frames[..b.frame_count] { page.follow(f); own_pages.follow(f) }
+        for f in b.frames[..b.frame_count] { page.follow(f) }
         popup.follow(b)
         if b.report { report(b) }
         refresh(b)
     }
+    // Also when core has no news: after a start the tab was there before the window.
+    for f in b.frames[..b.frame_count] { own_pages.follow(f) }
     wake(b)
 }
 // The engines get what was written for them at the end of this round of the window.
@@ -341,8 +347,12 @@ fn start(b: *Browser) {
     // Addresses of the command line have come before this.
     for f in b.frames[..b.frame_count] {
         first_tab(f)
-        if window_of(f) != null && tab_of(f) != null && tab_of(f).face.address.len == 0 { frame.to_address(f) }
+        if window_of(f) == null || tab_of(f) == null || tab_of(f).face.address.len > 0 { continue }
+        page_new.begin(f)
+        if !page_new.welcome(f) { frame.to_address(f) }
     }
+    // Windows that open later are not the first start any more.
+    b.keep.first = false
     let _ = join.start(b,0)
     match_windows(b)
     trouble.came_back(b)
@@ -365,6 +375,7 @@ fn stop(b: *Browser) {
         join.stop(b)
         addons.close(b)
         keep.unlock(b)
+        page_new.close(b)
         pictures.close(&b.icons)
         saved.stop(&b.m)
     }

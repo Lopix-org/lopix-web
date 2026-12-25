@@ -1,6 +1,8 @@
 // One thread for the disk: the history and the session file. Nobody else touches either of them
 // while it runs. What it finds waits in a second list, and a message of the kit says so.
+import std.math
 import std.mem
+import std.os
 import std.sync
 import data.history as history
 import data.room as room
@@ -12,13 +14,30 @@ import store.manifest as manifest
 import window.frame as frame
 
 const WAITING = 4096
+const FILE_LIMIT = 67108864
 
-enum What { Visit, Title, Icon, WantIcon, Look, Save, Steady, Manifest, Ledger }
-struct Job { next: *Job, what: What, text: room.Bytes, more: room.Bytes, time: i64, search: *suggest.Search, about: *manifest.Info, good: bool }
+enum What { Visit, Title, Icon, WantIcon, Look, Save, Steady, List, Forget, File, ReadFile, WriteFile, Often, Manifest, Ledger }
+// What to forget: one line of the list, a page, a website, or a time.
+enum Gone { Row, Page, Site, Time }
+struct Job {
+    next: *Job, what: What, text: room.Bytes, more: room.Bytes, time: i64, search: *suggest.Search,
+    // Of List: the question with its words in `text`, and the answer in `room`. `again`: from the newest on.
+    number: i64, again: bool, ask: history.Ask, rows: []history.Row, room: room.Room,
+    // Of Often: as many as `number`.
+    often: []history.Hit,
+    // Of Forget. Of a time from `time` up to but without `until`.
+    gone: Gone, until: i64,
+    // Of File. Nobody else uses it while the thread runs.
+    file: *store.File,
+    // Of Manifest, which also uses `good`.
+    about: *manifest.Info,
+    // Of ReadFile and WriteFile: the path in `text`, the bytes in `more`, and whether it worked.
+    good: bool,
+}
 struct Worker {
     history: history.History, opened: history.Opened, keeper: *session.Keeper, app: *kit.App, ledger: store.File,
     // The newest text in the address field. Older searches stop by themselves.
-    newest: i64,
+    newest: i64, newest_list: i64,
     runs: bool, thread: Thread,
     // Shared by both threads, under the lock.
     lock: Mutex, wake: CondVar, first: *Job, last: *Job, count: i64, ending: bool, found: *Job,
@@ -58,6 +77,7 @@ fn job(what: What, text: []const u8, more: []const u8) -> *Job {
 fn free_job(@consume j: *Job) {
     room.drop(&j.text)
     room.drop(&j.more)
+    room.empty(&j.room)
     if j.search != null { suggest.clear(j.search); heap_free(j.search as *u8) }
     if j.about != null { heap_free(j.about as *u8) }
     heap_free(j as *u8)
@@ -95,6 +115,46 @@ fn look(w: *Worker, s: *suggest.Search, newest: i64) -> bool {
     j.search = s
     give(w,j)
     return true
+}
+// Part of the history. Answer: the same, with `rows`. Gone when a newer question is there.
+fn list(w: *Worker, ask: *const history.Ask, number: i64, again: bool) -> bool {
+    @atomic_store(&w.newest_list,number,release)
+    if !w.runs { return false }
+    let j = job(What.List,ask.words,""[..])
+    if j == null { return false }
+    j.ask = *ask
+    j.number = number
+    j.again = again
+    give(w,j)
+    return true
+}
+// The websites used most. Answer: the same, with `often`.
+fn often(w: *Worker, count: i64) -> bool {
+    if !w.runs { return false }
+    let j = job(What.Often,""[..],""[..])
+    if j == null { return false }
+    j.number = count
+    give(w,j)
+    return true
+}
+// Answer: the same, when it is done. `from` is the visit for Row.
+fn forget(w: *Worker, gone: Gone, address: []const u8, from: i64, until: i64) {
+    let j = job(What.Forget,address,""[..])
+    if j != null { j.gone = gone; j.time = from; j.until = until }
+    give(w,j)
+}
+// Bookmarks or settings. The bytes go to the thread, and `bytes` is empty after it.
+fn save_file(w: *Worker, file: *store.File, bytes: *room.Bytes) {
+    let j = job(What.File,""[..],""[..])
+    if j != null { j.file = file; j.text = *bytes; *bytes = room.Bytes {} }
+    give(w,j)
+}
+// A file that a person chose. Answer: the same.
+fn read_file(w: *Worker, path: []const u8) { give(w,job(What.ReadFile,path,""[..])) }
+fn write_file(w: *Worker, path: []const u8, bytes: *room.Bytes) {
+    let j = job(What.WriteFile,path,""[..])
+    if j != null { j.more = *bytes; *bytes = room.Bytes {} }
+    give(w,j)
 }
 // The bytes go to the thread, and `bytes` is empty after it.
 fn save(w: *Worker, bytes: *room.Bytes) {
@@ -177,6 +237,38 @@ fn run(w: *Worker, j: *Job) -> bool {
             tell(w,j)
             return true
         }
+        What.List => {
+            if @atomic_load(&w.newest_list,acquire) != j.number { return false }
+            j.ask.words = text
+            j.rows = rows(h,j)
+            tell(w,j)
+            return true
+        }
+        What.Forget => {
+            match j.gone {
+                Gone.Row => { let _ = history.forget_row(h,j.time) }
+                Gone.Page => { let _ = history.forget_page(h,text) }
+                Gone.Site => { let _ = history.forget_site(h,text) }
+                Gone.Time => { if j.time == 0 && j.until == 1<<62 { let _ = history.forget_all(h) } else { let _ = history.forget_time(h,j.time,j.until) } }
+            }
+            if history.damaged(h) { w.opened = history.replace(h) }
+            tell(w,j)
+            return true
+        }
+        What.Often => {
+            let all = room.many[history.Hit](&j.room,j.number)
+            j.often = all[..history.often(h,&j.room,all)]
+            tell(w,j)
+            return true
+        }
+        What.File => { let _ = store.save(j.file,&j.text) }
+        What.ReadFile => { j.good = read(text,&j.more); tell(w,j); return true }
+        What.WriteFile => {
+            var path: store.Path
+            j.good = !j.more.bad && whole(&path,text) && store.put(&path,room.all(&j.more))
+            tell(w,j)
+            return true
+        }
         What.Save => { let _ = session.save(w.keeper,&j.text) }
         What.Steady => { session.steady(w.keeper) }
         What.Ledger => { let _ = store.save(&w.ledger,&j.text) }
@@ -187,4 +279,38 @@ fn run(w: *Worker, j: *Job) -> bool {
         }
     }
     return false
+}
+// As many as asked for, which may be more than the history gives at once.
+fn rows(h: *history.History, j: *Job) -> []history.Row {
+    let all = room.many[history.Row](&j.room,j.ask.limit)
+    var ask = j.ask
+    var n: i64
+    while n < all.len {
+        ask.limit = min_i64(history.PAGE,all.len-n)
+        let some = history.list(h,&j.room,&ask)
+        for r in some { all[n] = r; n += 1 }
+        if some.len < ask.limit { break }
+        ask.before = all[n-1].time
+        ask.before_visit = all[n-1].visit
+    }
+    return all[..n]
+}
+fn whole(p: *store.Path, text: []const u8) -> bool {
+    if text.len == 0 || text.len >= store.PATH-8 { return false }
+    mem_copy_bytes(&p.text[0],text.ptr,text.len)
+    p.text[text.len] = 0
+    p.len = text.len
+    return true
+}
+// A whole file of a stranger, up to a limit.
+fn read(path: []const u8, out: *room.Bytes) -> bool {
+    var p: store.Path
+    if !whole(&p,path) { return false }
+    let fd = os_open(&p.text[0],0x80800,0) // read only, close on exec, no waiting for a pipe
+    if fd < 0 { return false }
+    var piece: [65536]u8
+    var n = store.all_of(fd,&piece[0],65536)
+    while n > 0 && out.len <= FILE_LIMIT { room.add(out,(&piece[0] as *const u8)[..n]); n = store.all_of(fd,&piece[0],65536) }
+    let _ = os_close(fd)
+    return n == 0 && !out.bad
 }
