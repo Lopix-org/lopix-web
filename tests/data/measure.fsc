@@ -90,6 +90,21 @@ fn main() -> i64 {
     from = os_clock_ns()
     check.ok(history.forget_all(&h),"all")
     say("forget everything",from)
+    // As many from another browser, in one go as an import does it.
+    var other: room.Room
+    let many = room.many[history.Visit](&other,VISITS)
+    for i, &v in many {
+        a.len = 0
+        room.add(&a,"https://www."[..]); word(&a,i%3000); room.add(&a,".example/other/"[..]); room.add_number(&a,i)
+        *v = history.Visit { address:room.copy(&other,room.all(&a)),title:room.copy(&other,room.all(&t)),time:NOW-i*300000-7,how:history.How.Link }
+    }
+    var brought: history.Brought
+    var done: i64
+    let stop = 0
+    from = os_clock_ns()
+    check.ok(many.len == VISITS && history.bring(&h,many,&brought,&done,&stop) && brought.added == VISITS,"bring")
+    say("200000 visits of another browser",from)
+    room.empty(&other)
     room.empty(&r)
     room.drop(&a)
     room.drop(&t)

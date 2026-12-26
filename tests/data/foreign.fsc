@@ -1,0 +1,203 @@
+// Other browsers: finding them, reading both kinds, and damaged and hostile profiles.
+import std.fs
+import std.mem
+import std.os
+import data.bookmarks as bookmarks
+import data.exchange as exchange
+import data.foreign as foreign
+import data.history as history
+import data.room as room
+import data.sqlite as sqlite
+import data.store as store
+import check as check
+import others
+import sandbox
+
+const NOW = 1766664000000
+var t: foreign.Take
+var h: history.History
+
+fn start(at: i64) {
+    foreign.give_back(&t)
+    var places: [foreign.PLACES]foreign.Place
+    let n = foreign.find(places[..])
+    check.ok(n > at,"a browser is there")
+    t = foreign.Take { place:places[at],marks:true,past:true,now:NOW }
+    check.ok(store.join(&t.folder,check.HOME[..],""[..]),"our folder")
+    foreign.profiles(&t)
+    if t.profile_count > 0 { t.profile = t.profiles[0]; for &p in t.profiles[..t.profile_count] { if p.main { t.profile = *p } } }
+}
+fn clean() -> bool { return !fs_exists("/tmp/home/web/import") }
+// Reads, and says whether it ended this way with nothing left behind.
+fn ends(fault: foreign.Fault, what: *const u8) {
+    foreign.give_back(&t)
+    foreign.read(&t)
+    check.ok(t.fault == fault && clean() && (fault == foreign.Fault.None || (t.entry_count == 0 && t.visit_count == 0)),what)
+}
+fn plant(b: *bookmarks.Bookmarks) -> exchange.Imported { return exchange.plant(b,t.entries[..t.entry_count],"From there"[..],NOW) }
+fn bring() -> bool { return history.bring(&h,t.visits[..t.visit_count],&t.brought,&t.done,&t.stop) }
+fn page(address: *const u8) -> history.Hit {
+    var out: [1]history.Hit
+    var r: room.Room
+    let newest = 1
+    // The title may go with the room: only numbers are read.
+    let _ = history.by_key(&h,address[8..str_len(address)],false,&r,out[..])
+    room.empty(&r)
+    return out[0]
+}
+fn number(sql: *const u8) -> i64 { return sqlite.value(&h.data,sql,-1) }
+fn child(n: *bookmarks.Node, i: i64) -> *bookmarks.Node { var c = n.first; for k in 0..i { if c != null { c = c.after } }; return c }
+fn title(n: *bookmarks.Node, want: *const u8, what: *const u8) { if n == null { check.ok(false,what); return }; check.same(n.text.title,want,what) }
+
+fn test_firefox(b: *bookmarks.Bookmarks) {
+    var theirs: sqlite.Database
+    others.firefox(&theirs)
+    start(0)
+    check.ok(!t.place.chromium && t.profile_count == 2 && str_equal(&t.profile.name[0],"default-release"),"two profiles, the used one is known")
+    check.ok(fs_exists("/tmp/home/.mozilla/firefox/ab12.default-release/places.sqlite-wal"),"it runs, and all is still in the log")
+    var before: FsStat
+    var after: FsStat
+    let _ = fs_stat("/tmp/home/.mozilla/firefox/ab12.default-release/places.sqlite",&before)
+    ends(foreign.Fault.None,"reads while it runs")
+    let _ = fs_stat("/tmp/home/.mozilla/firefox/ab12.default-release/places.sqlite",&after)
+    check.ok(before.mtime_ns == after.mtime_ns && before.size == after.size && sqlite.run(&theirs,"INSERT INTO moz_places(url) VALUES('x')"),"nothing is changed or locked there")
+    let got = plant(b)
+    check.ok(got.links == 3 && got.folders == 3 && got.skipped == 1,"three links in three folders, no script")
+    let bar = bookmarks.get(b,got.folder).first
+    title(bar,"Bookmarks bar","only the root folder with something in it")
+    title(child(bar,0),"https://weather.example/ridge","a link without a name")
+    title(child(bar,1),"Trips","in their order")
+    title(child(child(bar,1),0),"Huts","with their own names")
+    title(child(child(child(bar,1),1),0),"Stove","folders in folders")
+    check.ok(child(bar,0).added == 1700000003000 && child(child(child(bar,1),1),0).added == NOW,"with their time")
+    let count = b.count
+    check.ok(bookmarks.undo(b) && b.count < count && !bookmarks.undo(b),"one change")
+    // History.
+    let own = history.Visit { address:"https://huts.example/"[..],title:"My name"[..],time:1766660000000,how:history.How.Link }
+    check.ok(history.add(&h,&own) && bring(),"visits come in")
+    check.ok(t.brought.added == 5 && t.brought.known == 1,"without the one that we had")
+    check.ok(number("SELECT count FROM pages WHERE address='https://huts.example/'") == 3 && number("SELECT last FROM pages WHERE address='https://huts.example/'") == 1766662000000,"times and counts")
+    check.ok(number("SELECT count(*) FROM pages WHERE title='My name'") == 1 && number("SELECT count(*) FROM pages WHERE title='Weather for the ridge'") == 1,"our titles stay, new pages have theirs")
+    check.ok(number("SELECT count(*) FROM pages WHERE address LIKE '%secret%' OR address LIKE 'about%' OR address LIKE '%frame' OR address LIKE '%zip' OR address LIKE '%recipes%'") == 0 && number("SELECT count(*) FROM pages") == 4,"no passwords, parts, downloads, and no times that cannot be")
+    check.ok(page("https://weather.example/ridge").rank > page("https://jump.example/").rank+5.0,"an address that only led on counts little")
+    ends(foreign.Fault.None,"again")
+    check.ok(bring() && t.brought.added == 0 && t.brought.known == 6,"a second time there are no doubles")
+    // The limit of the settings, and stopping.
+    t.since = 1766661500000
+    ends(foreign.Fault.None,"only newer ones")
+    check.ok(t.visit_count == 3,"as many as we keep")
+    t.stop = 1
+    ends(foreign.Fault.Stopped,"stopped")
+    t.stop = 0
+    ends(foreign.Fault.None,"and once more")
+    t.stop = 1
+    check.ok(!bring() && t.brought.added == 0 && number("SELECT count(*) FROM visits") == 6,"stopped while writing: nothing of it stays")
+    t.stop = 0
+    sqlite.close(&theirs)
+}
+fn test_chromium(b: *bookmarks.Bookmarks) {
+    others.chromium()
+    start(1)
+    check.ok(t.place.chromium && t.profile_count == 1 && str_equal(&t.profile.name[0],"Person 1"),"its name, and none outside of the folder")
+    ends(foreign.Fault.None,"reads")
+    let got = plant(b)
+    check.ok(got.links == 2 && got.folders == 2 && got.skipped == 1,"bookmarks")
+    let bar = bookmarks.get(b,got.folder).first
+    title(child(bar,0),"Paper & <more>","a name is text")
+    check.ok(child(bar,0).added == 1705526400000,"years from 1601")
+    title(child(child(bar,1),0),"Boots","folders")
+    check.ok(bring() && t.brought.added == 3,"visits without parts of pages")
+    check.ok(number("SELECT count FROM pages WHERE address='https://paper.example/'") == 2 && number("SELECT how FROM visits WHERE time=1766660000000 AND page=(SELECT id FROM pages WHERE address='https://paper.example/')") == 0,"typed ones count more")
+    // A journal that is not done yet.
+    others.put(others.CHROME,"History-journal","\xd9\xd5\x05\xf9\x20\xa1\x63\xd7\0\0\0\x05/tmp/home/web/precious"[..])
+    ends(foreign.Fault.Busy,"a half change is not read")
+    others.put(others.CHROME,"History-journal",""[..])
+    t.marks = true
+    others.put(others.CHROME,"Bookmarks","{\"roots\":{\"bookmark_bar\":"[..])
+    ends(foreign.Fault.Damaged,"damaged bookmarks")
+    fs_unlink("/tmp/home/chromium/Default/Bookmarks")
+    ends(foreign.Fault.None,"no bookmarks at all are none")
+    check.ok(t.entry_count == 0 && t.visit_count == 3,"and the history comes")
+}
+fn hostile(rows: *const u8, fault: foreign.Fault, what: *const u8) {
+    fs_unlink("/tmp/home/.mozilla/firefox/ab12.default-release/places.sqlite")
+    fs_unlink("/tmp/home/.mozilla/firefox/ab12.default-release/places.sqlite-wal")
+    fs_unlink("/tmp/home/.mozilla/firefox/ab12.default-release/places.sqlite-shm")
+    var d: sqlite.Database
+    others.database(others.FOX,"places.sqlite",others.FOX_TABLES,rows,&d)
+    sqlite.close(&d)
+    ends(fault,what)
+}
+fn test_hostile(b: *bookmarks.Bookmarks) {
+    let file = "/tmp/home/.mozilla/firefox/ab12.default-release/places.sqlite"
+    start(0)
+    hostile("DROP TABLE moz_historyvisits; CREATE VIEW moz_historyvisits AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n) SELECT i AS id, 1 AS place_id, i AS visit_date, 1 AS visit_type FROM n;",foreign.Fault.Damaged,"a view in the place of a table")
+    hostile("DROP TABLE moz_places;",foreign.Fault.Damaged,"a missing table")
+    // A folder in itself, a circle, and a very deep one.
+    hostile("INSERT INTO moz_bookmarks(id,type,parent,position,guid) VALUES(1,2,0,0,'root________'),(3,2,1,0,'toolbar_____'),(4,2,3,0,'a'),(5,2,4,0,'b'),(4000,2,4000,0,'d'); UPDATE moz_bookmarks SET parent=4 WHERE id=3; INSERT INTO moz_bookmarks(id,type,parent,position,guid) VALUES(6,2,1,0,'c'),(7,2,6,0,'e'); UPDATE moz_bookmarks SET parent=7 WHERE id=6; INSERT INTO moz_bookmarks(id,type,parent,position) VALUES(8,2,1,0); INSERT INTO moz_bookmarks(id,type,parent,position) VALUES(1,2,8,0) ON CONFLICT DO UPDATE SET parent=8;",foreign.Fault.None,"circles end")
+    hostile("INSERT INTO moz_bookmarks(id,type,parent,position,title,guid) VALUES(1,2,0,0,'','root________'); WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<200) INSERT INTO moz_bookmarks(id,type,parent,position,title) SELECT i,2,i-1,0,'deep' FROM n;",foreign.Fault.None,"a deep tree")
+    let got = plant(b)
+    check.ok(got.folders > 20 && got.folders <= bookmarks.DEPTH && t.left == 1,"only as deep as ours")
+    let _ = bookmarks.undo(b)
+    hostile("INSERT INTO moz_places(id,url,title) VALUES(1,'https://a.example/'||hex(zeroblob(9000)),'long'),(2,'https://b.example/',hex(zeroblob(2000000))),(3,x'68747470733a2f2f632e6578616d706c652fff','\xff\x1b'),(4,'http://','x'),(5,7,8); INSERT INTO moz_historyvisits(place_id,visit_date,visit_type) SELECT id,1766660000000000+id,1 FROM moz_places;",foreign.Fault.None,"strange values")
+    check.ok(bring() && t.brought.added == 1 && number("SELECT max(length(title)) FROM pages") <= history.TITLE,"only what an address is, with a short title")
+    // More than the limit: the newest.
+    hostile("INSERT INTO moz_places(id,url) VALUES(1,'https://many.example/'); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<200500) INSERT INTO moz_historyvisits(place_id,visit_date,visit_type) SELECT 1,1766000000000000+i*1000,1 FROM n;",foreign.Fault.None,"very many")
+    check.ok(t.visit_count == foreign.VISITS && t.late == 500 && t.visits[0].time == 1766000200500,"the newest ones up to the limit")
+    // Files that are none.
+    var p: store.Path
+    let _ = store.join(&p,others.FOX[..],"places.sqlite"[..])
+    check.ok(store.put(&p,"This is no database, only some words that are long enough to be read as the head of one, or so it seems to be."[..]),"words")
+    ends(foreign.Fault.Damaged,"no database")
+    // The end is missing.
+    hostile(others.FOX_ROWS,foreign.Fault.None,"a good one")
+    @syscall(76,file,9000) // truncate
+    ends(foreign.Fault.Damaged,"half of a file")
+    // Too large, without the disk for it.
+    @syscall(76,file,foreign.DATABASE+1)
+    ends(foreign.Fault.Large,"too large")
+    fs_unlink(file)
+    @syscall(133,file,0x1180,0)
+    ends(foreign.Fault.Closed,"a pipe does not hold us")
+    fs_unlink(file)
+    // Links: out of the profile, within it.
+    others.put("/tmp/home/chromium/Default","secret","x"[..])
+    @syscall(88,"/tmp/home/chromium/Default/History",file)
+    ends(foreign.Fault.Closed,"a link that leads out")
+    fs_unlink(file)
+    @syscall(88,"../../../chromium/Default/History",file)
+    ends(foreign.Fault.Closed,"also with dots")
+    fs_unlink(file)
+    var d: sqlite.Database
+    others.database(others.FOX,"real.sqlite",others.FOX_TABLES,others.FOX_ROWS,&d)
+    sqlite.close(&d)
+    @syscall(88,"real.sqlite",file)
+    ends(foreign.Fault.None,"a link within it")
+    @syscall(90,"/tmp/home/.mozilla/firefox/ab12.default-release/real.sqlite",0)
+    ends(foreign.Fault.Closed,"without the right to read")
+    fs_unlink(file)
+    ends(foreign.Fault.None,"a profile that was never used")
+    check.ok(t.entry_count == 0 && t.visit_count == 0,"has nothing")
+    // Lists of profiles.
+    others.put("/tmp/home/.mozilla/firefox","profiles.ini","[Profile0]\nPath=../../chromium/Default\nName=out\n[Profile1]\nPath=/tmp/home/chromium/Default\nName=\x1b[31melsewhere\n[Profile2]\nPath=\n[Profile3\nPath"[..])
+    foreign.profiles(&t)
+    check.ok(t.profile_count == 1 && str_equal(&t.profiles[0].name[0],"[31melsewhere"),"none outside, except by its whole path")
+    others.put("/tmp/home/.mozilla/firefox","profiles.ini",""[..])
+    foreign.profiles(&t)
+    check.ok(t.profile_count == 0 && t.fault == foreign.Fault.NoProfile,"no profile")
+}
+fn main() -> i64 {
+    sandbox.only()
+    check.ok(store.folder(check.HOME[..]),"folder")
+    var none: [2]foreign.Place
+    check.ok(foreign.find(none[..]) == 0,"no browser")
+    var b: bookmarks.Bookmarks
+    check.ok(history.open(&h,check.HOME[..]) == history.Opened.New && bookmarks.open(&b,check.HOME[..]) == store.State.Missing,"ours")
+    test_firefox(&b)
+    test_chromium(&b)
+    test_hostile(&b)
+    foreign.give_back(&t)
+    bookmarks.close(&b)
+    history.close(&h)
+    return check.end()
+}

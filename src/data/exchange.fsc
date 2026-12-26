@@ -6,6 +6,8 @@ import data.letters as letters
 import data.room as room
 
 struct Imported { folder: i64, links: i64, folders: i64, skipped: i64 }
+// One line of a tree from another browser, each folder right before what is in it. Depth 0 is the top.
+struct Entry { folder: bool, deep: i64, title: []const u8, address: []const u8, added: i64 }
 enum Open { None, Link, Folder }
 
 // Everything goes into one new folder at the end, which one Undo removes.
@@ -76,23 +78,42 @@ fn read(b: *bookmarks.Bookmarks, text: []const u8, title: []const u8, now: i64) 
     if opened == Open.Link { put(b,into,room.all(&name),room.all(&link),opened,added,&out) }
     return out
 }
+// The same for a tree that was read already.
+fn plant(b: *bookmarks.Bookmarks, list: []const Entry, title: []const u8, now: i64) -> Imported {
+    var out: Imported
+    out.folder = bookmarks.add(b,bookmarks.ROOT,0,title,""[..],now)
+    // The open folder at each depth. Null when it was left out, and then so is what is in it.
+    var at: [bookmarks.DEPTH+1]*bookmarks.Node
+    at[0] = bookmarks.get(b,out.folder)
+    if out.folder == 0 { return out }
+    for &e in list {
+        if e.deep < 0 || e.deep >= bookmarks.DEPTH { out.skipped += 1; continue }
+        var added = e.added
+        if added == 0 { added = now }
+        let n = hang(b,at[e.deep],e.title,e.address,e.folder,added,&out)
+        if e.folder { at[e.deep+1] = n }
+    }
+    return out
+}
 fn put(b: *bookmarks.Bookmarks, into: *bookmarks.Node, name: []const u8, link: []const u8, kind: Open, added: i64, out: *Imported) -> *bookmarks.Node {
-    if kind == Open.Link && !welcome(link) { out.skipped += 1; return null }
-    var to = link
-    if kind == Open.Folder { to = ""[..] }
-    // Without `add`: the import is one step of Undo.
-    if !bookmarks.fits(b,into,null,0) || !bookmarks.reserve(b,1) { out.skipped += 1; return null }
     var plain: room.Bytes
     defer room.drop(&plain)
     decode(&plain,name)
-    var shown = room.all(&plain)
+    return hang(b,into,room.all(&plain),link,kind == Open.Folder,added,out)
+}
+// Without `add`: the import is one step of Undo.
+fn hang(b: *bookmarks.Bookmarks, into: *bookmarks.Node, title: []const u8, link: []const u8, folder: bool, added: i64, out: *Imported) -> *bookmarks.Node {
+    var to = link
+    if folder { to = ""[..] }
+    if (!folder && !welcome(link)) || !bookmarks.fits(b,into,null,0) || !bookmarks.reserve(b,1) { out.skipped += 1; return null }
+    var shown = title
     if shown.len == 0 { shown = to }
-    let n = bookmarks.new_node(shown,to,kind == Open.Folder,b.next,added)
+    let n = bookmarks.new_node(shown,to,folder,b.next,added)
     if n == null { out.skipped += 1; return null }
     b.next += 1
     bookmarks.link(n,into,null)
     bookmarks.list_tree(b,n,true)
-    if kind == Open.Folder { out.folders += 1 } else { out.links += 1 }
+    if folder { out.folders += 1 } else { out.links += 1 }
     return n
 }
 // Not "javascript:" or "data:", which would run a stranger's code in the page of the moment.
