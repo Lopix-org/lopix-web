@@ -33,7 +33,7 @@ struct State {
     // Answers whose texts are on the screen, and all their rows and headings in one piece each.
     answers: *worker.Job, rows: room.Bytes, heads: room.Bytes, count: i64, head_count: i64,
     // Of the newest question. `there`: an answer has come. `end`: there is nothing older.
-    number: i64, waits: bool, there: bool, end: bool,
+    newest: *i64, number: i64, waits: bool, there: bool, end: bool,
     // What the question on the screen is about.
     from: i64, until: i64,
 }
@@ -56,14 +56,21 @@ fn enter(f: *browser.Frame) -> i64 { ask(f,true); return Id.Search as i64 }
 fn ask(f: *browser.Frame, again: bool) {
     let s = &f.history
     if !again && (s.waits || s.end || !s.there) { return }
-    var text: room.Bytes
-    room.add(&text,frame.field_text(&s.field))
-    if again { f.of.history_asked += 1; s.number = f.of.history_asked }
-    var from = history.Ask { words:room.all(&text),limit:history.PAGE }
+    if s.newest == null {
+        for &slot in f.of.worker.lists { if @atomic_load(slot,acquire) == 0 { s.newest = slot; break } }
+        if s.newest == null { return }
+    }
+    if again {
+        // Numbers are unique even after the slot has gone to another window.
+        f.of.history_asked += 1
+        s.number = f.of.history_asked
+        @atomic_store(s.newest,s.number,release)
+    }
+    var from = history.Ask { words:frame.field_text(&s.field),limit:history.PAGE,newest:s.newest,number:s.number }
     if again { from.limit = min_i64(AGAIN,max_i64(history.PAGE,s.count)) }
     else if s.count > 0 { let last = &rows(s)[s.count-1]; from.before = last.time; from.before_visit = last.visit }
-    s.waits = worker.list(&f.of.worker,&from,s.number,again)
-    room.drop(&text)
+    s.waits = worker.list(&f.of.worker,&from,again)
+    if !s.waits && again { s.there = false }
 }
 fn clear(s: *State) {
     while s.answers != null { let j = s.answers; s.answers = j.next; worker.free_job(j) }
@@ -101,7 +108,12 @@ fn came(b: *browser.Browser, @consume j: *worker.Job) {
 fn changed(b: *browser.Browser) {
     for f in b.frames[..b.frame_count] { if f.own == own_pages.Kind.History { ask(f,true) } }
 }
-fn leave(f: *browser.Frame) { clear(&f.history); room.drop(&f.history.rows); room.drop(&f.history.heads) }
+fn leave(f: *browser.Frame) {
+    let s = &f.history
+    if s.newest != null { @atomic_store(s.newest,0,release); s.newest = null }
+    s.number = 0; s.waits = false
+    clear(s); room.drop(&s.rows); room.drop(&s.heads)
+}
 
 // ---- Drawing ----
 

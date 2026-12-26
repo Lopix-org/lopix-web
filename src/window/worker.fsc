@@ -51,7 +51,9 @@ struct Job {
 struct Worker {
     history: history.History, opened: history.Opened, keeper: *session.Keeper, app: *kit.App, ledger: store.File,
     // The newest text in the address field. Older searches stop by themselves.
-    newest: i64, newest_list: i64,
+    newest: i64,
+    // One slot per History window. Jobs can outlive their frame, never the worker.
+    lists: [kit.WINDOW_LIMIT]i64,
     runs: bool, thread: Thread,
     // The import that runs. Only the window's side asks.
     other: *foreign.Take,
@@ -75,6 +77,7 @@ fn start(w: *Worker, folder: []const u8, keeper: *session.Keeper, app: *kit.App)
 fn stop(w: *Worker) {
     if w.runs {
         if w.other != null { @atomic_store(&w.other.stop,1,release) }
+        for &slot in w.lists { @atomic_store(slot,0,release) }
         mutex_lock(&w.lock)
         w.ending = true
         cond_notify_all(&w.wake)
@@ -167,16 +170,15 @@ fn look(w: *Worker, s: *const suggest.Search) -> bool {
     return give(w,j)
 }
 // Part of the history. Answer: the same, with `rows`. Gone when a newer question is there.
-fn list(w: *Worker, ask: *const history.Ask, number: i64, again: bool) -> bool {
-    @atomic_store(&w.newest_list,number,release)
+fn list(w: *Worker, ask: *const history.Ask, again: bool) -> bool {
     if !w.runs { return false }
     let j = job(What.List,ask.words,""[..])
     if j == null { return false }
     j.ask = *ask
-    j.number = number
+    j.ask.words = room.all(&j.text)
+    j.number = ask.number
     j.again = again
-    let _ = give(w,j)
-    return true
+    return give(w,j)
 }
 // The websites used most. Answer: the same, with `often`.
 fn often(w: *Worker, count: i64) -> bool {
@@ -315,9 +317,9 @@ fn run(w: *Worker, j: *Job) -> bool {
             return true
         }
         What.List => {
-            if @atomic_load(&w.newest_list,acquire) != j.number { return false }
-            j.ask.words = text
+            if history.cancelled(&j.ask) { return false }
             j.rows = rows(h,j)
+            if history.cancelled(&j.ask) { return false }
             tell(w,j)
             return true
         }
@@ -412,7 +414,7 @@ fn rows(h: *history.History, j: *Job) -> []history.Row {
     let all = room.many[history.Row](&j.room,j.ask.limit)
     var ask = j.ask
     var n: i64
-    while n < all.len {
+    while n < all.len && !history.cancelled(&ask) {
         ask.limit = min_i64(history.PAGE,all.len-n)
         let some = history.list(h,&j.room,&ask)
         for r in some { all[n] = r; n += 1 }

@@ -4,11 +4,14 @@ import data.bookmarks as bookmarks
 import data.history as history
 import data.room as room
 import data.settings as settings
+import data.sqlite as sqlite
 import data.store as store
 import data.suggest as suggest
 import lopix.app.kit as kit
 import sandbox
 import window.browser as browser
+import window.frame as frame
+import window.page_history as page_history
 import window.suggestions as suggestions
 import window.worker as worker
 
@@ -16,6 +19,7 @@ var b: browser.Browser
 var app: kit.App
 var window: kit.Window
 var front: browser.Frame
+var other: browser.Frame
 
 fn address() {
     let w = &b.worker
@@ -53,6 +57,67 @@ fn address() {
     w.count = 0
     suggestions.stop(f)
 }
+// The first progress call comes during filtering. Count further calls to distinguish
+// stopping the scan from merely throwing away the answer at its end.
+var calls: i64
+var cancel: *i64
+fn progress(data: *void) -> i32 {
+    calls += 1
+    if cancel != null { @atomic_store(cancel,0,release); cancel = null }
+    return 0
+}
+fn answer() {
+    let j = worker.take(&b.worker)
+    test_expect(j != null,"a list arrived")
+    if j != null { page_history.came(&b,j) }
+}
+fn lists() {
+    let w = &b.worker
+    let d = &w.history.data
+    other.of = &b
+    b.frames[1] = &other; b.frame_count = 2
+    page_history.ask(&front,true)
+    page_history.ask(&other,true)
+    page_history.ask(&front,true)
+    test_expect(worker.one(w,false) && w.found == null,"only the obsolete question is skipped")
+    test_expect(worker.one(w,false) && worker.one(w,false),"both windows answered")
+    answer(); answer()
+    test_expect(!front.history.waits && !other.history.waits && front.history.count == 1 && other.history.count == 1,"neither window stays waiting")
+    page_history.ask(&front,true)
+    let slot = front.history.newest
+    page_history.leave(&front)
+    page_history.ask(&front,true)
+    test_expect(front.history.newest == slot && worker.one(w,false) && w.found == null,"a closed frame's queued job cannot use the recycled slot")
+    test_expect(worker.one(w,false),"the new owner receives its answer")
+    answer()
+    w.count = worker.WAITING
+    page_history.ask(&front,true)
+    test_expect(!front.history.waits,"no wait for a rejected job")
+    w.count = 0
+    test_expect(sqlite.run(d,"INSERT INTO pages(address,title,host,key,words,home,count,last,rank) VALUES('https://other.org/','Other','other.org','other.org','other',1,2400,2400,1);
+WITH RECURSIVE days(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM days WHERE n<2400)
+INSERT INTO visits(page,time,day,how) SELECT (SELECT id FROM pages WHERE host='other.org'),n,n,1 FROM days"),"many days of visits")
+    frame.put(&front.history.field,"example"[..])
+    page_history.ask(&front,true)
+    sqlite.watch(d,progress,null)
+    cancel = front.history.newest
+    test_expect(worker.one(w,false) && calls > 0 && w.found == null,"a running search sends no partial answer")
+    let stopped = calls
+    calls = 0
+    page_history.ask(&front,true)
+    test_expect(worker.one(w,false) && calls > stopped,"fewer database steps when cancelled")
+    answer()
+    test_expect(front.history.count == 1 && !front.history.waits && d.fault == 0,"the next search can finish")
+    page_history.ask(&other,true)
+    test_expect(worker.one(w,false),"first page")
+    answer()
+    let last = page_history.rows(&other.history)[history.PAGE-1].time
+    page_history.ask(&other,false)
+    test_expect(worker.one(w,false),"second page")
+    answer()
+    test_expect(other.history.count == 2*history.PAGE && page_history.rows(&other.history)[history.PAGE].time < last,"pagination still continues after the last row")
+    page_history.leave(&front); page_history.leave(&other)
+}
 fn main() -> i64 {
     sandbox.only()
     let folder = "/tmp/home/questions"[..]
@@ -64,6 +129,7 @@ fn main() -> i64 {
     front.of = &b; front.w = &window
     b.frames[0] = &front; b.frame_count = 1
     address()
+    lists()
     settings.close(&b.settings)
     history.close(&b.worker.history)
     return test_finish()

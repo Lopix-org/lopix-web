@@ -401,7 +401,14 @@ fn icon_for(h: *History, a: []const u8) -> i64 {
 // One row for each page and day, at its last visit then. `day` starts a new heading when it changes.
 struct Row { visit: i64, address: []const u8, title: []const u8, time: i64, day: i64, icon: i64 }
 // Continue after the last row of the page before with its `time` and `visit`. Zero starts at the newest.
-struct Ask { words: []const u8, before: i64, before_visit: i64, limit: i64 }
+struct Ask {
+    words: []const u8, before: i64, before_visit: i64, limit: i64,
+    // Optional, for a window that can change its question while this thread reads.
+    newest: *const i64, number: i64,
+}
+fn cancelled(ask: *const Ask) -> bool {
+    return ask.newest != null && @atomic_load(ask.newest,acquire) != ask.number
+}
 fn list(h: *History, r: *room.Room, ask: *const Ask) -> []Row {
     var none: []Row
     let limit = min_i64(max_i64(ask.limit,1),PAGE)
@@ -418,7 +425,10 @@ fn list(h: *History, r: *room.Room, ask: *const Ask) -> []Row {
     sqlite.bind(&q,before)
     sqlite.bind(&q,visit)
     var n: i64
+    var seen: i64
     while n < limit && sqlite.row(&q) {
+        if (seen&255) == 0 && cancelled(ask) { break }
+        seen += 1
         if !has_words(sqlite.bytes(&q,6),room.all(&b),&w) { continue }
         rows[n] = Row { visit:sqlite.number(&q,0),address:room.copy(r,sqlite.bytes(&q,1)),title:room.copy(r,sqlite.bytes(&q,2)),
             time:sqlite.number(&q,3),day:sqlite.number(&q,4),icon:sqlite.number(&q,5) }
@@ -426,6 +436,7 @@ fn list(h: *History, r: *room.Room, ask: *const Ask) -> []Row {
     }
     sqlite.done(&q)
     forgive(h)
+    if cancelled(ask) { return none }
     return rows[..n]
 }
 struct Words { from: [WORDS]i64, to: [WORDS]i64, count: i64 }
