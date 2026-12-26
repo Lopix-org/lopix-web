@@ -36,6 +36,7 @@ import window.own_pages as own_pages
 import window.page_settings as page_settings
 import window.part_blocking as part_blocking
 import window.page as page
+import window.part_network as part_network
 import window.popup as popup
 import window.sleep as sleep
 import window.split as split
@@ -86,6 +87,7 @@ fn start(b: *browser.Browser, number: u64) -> bool {
     var folder: store.Path
     if !profile(b,number,&folder) { s.stage = ev.Stage.Failed; return false }
     part_blocking.prepare(b,s,folder.text[..folder.len])
+    part_network.before(b,folder.text[..folder.len])
     var spoken: Spoken
     let _ = read_look(b)
     var how = setup(b,&spoken,&folder.text[0])
@@ -100,10 +102,12 @@ fn start(b: *browser.Browser, number: u64) -> bool {
 }
 struct Look { colours: [hub.ROLES]u32, dark: bool, less_motion: bool, more_contrast: bool }
 struct Spoken { list: [8][]const u8, text: [128]u8 }
-fn setup(b: *const browser.Browser, s: *Spoken, folder: *const u8) -> hub.Setup {
+fn setup(b: *browser.Browser, s: *Spoken, folder: *const u8) -> hub.Setup {
     let l = &b.look
     return hub.Setup { engine:&b.engine[0],profile:folder,downloads:&b.downloads[0],languages:s.list[..frame.languages(s.text[..],s.list[..])],
-        dark:l.dark,less_motion:l.less_motion,more_contrast:l.more_contrast }
+        dark:l.dark,less_motion:l.less_motion,more_contrast:l.more_contrast,
+        // A tab of the last time may be the first thing that this engine loads.
+        settings:part_network.told(b) }
 }
 // True when it is another one than before. Not from a window: a private one has colours of its own.
 fn read_look(b: *browser.Browser) -> bool {

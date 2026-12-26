@@ -4,6 +4,8 @@ import std.fs
 import std.math
 import std.mem
 import std.os
+import data.address as address
+import data.dns as dns
 import data.room as room
 import fetch.curl as curl
 import store.parcel as parcel
@@ -29,7 +31,10 @@ struct Job {
 }
 struct Helper {
     place: *const Place, socket: i64, folder: i64, folder_name: []const u8, multi: *void,
-    proxy: [1024]u8, proxied: bool, jobs: [parcel.JOBS]Job, count: i64,
+    proxy: [1024]u8, proxied: bool,
+    // Who knows the names of websites, ending in zero. Empty is the system. `apart`: domains that stay there.
+    dns: [2048]u8, apart: [parcel.TEXT]u8, apart_size: i64, named: bool,
+    jobs: [parcel.JOBS]Job, count: i64,
     leaving: bool, gone: bool,
 }
 var h: Helper
@@ -105,6 +110,7 @@ fn hear() -> bool {
     let text = heard.text[..heard.len]
     match heard.head.word as parcel.Word {
         parcel.Word.Proxy => { set_proxy(text) }
+        parcel.Word.Dns => { set_dns(text) }
         parcel.Word.Cancel => { for &j in h.jobs { if j.number == heard.head.number && j.number != 0 { drop(j) } } }
         parcel.Word.Get, parcel.Word.Save, parcel.Word.Chain => { begin(&heard.head,text) }
         _ => { h.gone = true }
@@ -125,7 +131,21 @@ fn set_proxy(text: []const u8) {
     h.proxy[text.len] = 0
     h.proxied = true
 }
-fn begin(q: *const parcel.Head, address: []const u8) {
+fn set_dns(text: []const u8) {
+    h.named = false
+    h.dns[0] = 0
+    h.apart_size = 0
+    var end = room.find_byte(text,'\n')
+    if end < 0 { end = text.len }
+    if end >= 2048 { return }
+    for c in text[..end] { if c <= ' ' || c > '~' { return } }
+    if end > 0 && !room.same(text[..end],dns.NOBODY[..]) && !room.starts(text,"https://"[..]) { return }
+    if end > 0 { mem_copy_bytes(&h.dns[0],text.ptr,end) }
+    h.dns[end] = 0
+    if end+1 < text.len { h.apart_size = text.len-end-1; mem_copy_bytes(&h.apart[0],text.ptr+end+1,h.apart_size) }
+    h.named = true
+}
+fn begin(q: *const parcel.Head, to: []const u8) {
     var j: *Job
     for &o in h.jobs { if o.number == 0 { j = o; break } }
     // The other side knows how many there may be.
@@ -139,18 +159,19 @@ fn begin(q: *const parcel.Head, address: []const u8) {
     if j.chain { limit = parcel.CHAIN_LIMIT }
     if j.most < 1 || j.most > limit { finish(j,parcel.Reason.Large); return }
     if !h.proxied { finish(j,parcel.Reason.Proxy); return }
+    if !h.named { finish(j,parcel.Reason.Dns); return }
     if j.chain {
-        if !parcel.is_place(address) { finish(j,parcel.Reason.Address); return }
+        if !parcel.is_place(to) { finish(j,parcel.Reason.Address); return }
         let start = "https://"[..]
         mem_copy_bytes(&j.address[0],start.ptr,start.len)
-        mem_copy_bytes(&j.address[start.len],address.ptr,address.len)
-        j.address[start.len+address.len] = '/'
+        mem_copy_bytes(&j.address[start.len],to.ptr,to.len)
+        j.address[start.len+to.len] = '/'
         go(j)
         return
     }
-    if !allowed(h.place,address) { finish(j,parcel.Reason.Address); return }
+    if !allowed(h.place,to) { finish(j,parcel.Reason.Address); return }
     if j.save && !open_file(j) { finish(j,parcel.Reason.Disk); return }
-    mem_copy_bytes(&j.address[0],address.ptr,address.len)
+    mem_copy_bytes(&j.address[0],to.ptr,to.len)
     go(j)
 }
 fn clamp(v: i64, least: i64, most: i64) -> i64 { return max_i64(least,min_i64(v,most)) }
@@ -185,11 +206,20 @@ fn go(j: *Job) {
     if j.easy == null { j.easy = curl.curl_easy_init() }
     if j.easy == null { finish(j,parcel.Reason.Network); return }
     let e = j.easy
+    // Each redirect may lead to another name. libcurl goes to nobody else when the chosen server is silent. Only
+    // the name of that server itself is asked of the system, as the engine does it.
+    var doh: *const u8
+    let host = address.split((&j.address[0] as *const u8)[..str_len(&j.address[0])]).host
+    if h.dns[0] != 0 && dns.is_asked(host) && !dns.covers(h.apart[..h.apart_size],host) {
+        if h.dns[0] == '-' { finish(j,parcel.Reason.Dns); return }
+        doh = &h.dns[0]
+    }
     let write: extern fn(*const u8, i64, i64, *void) -> i64 = arrived
     var protocols = h.place.protocols
     if j.chain { protocols = "https" }
     var bad = curl.curl_easy_setopt(e,curl.PROTOCOLS_STR,protocols)
     bad |= curl.curl_easy_setopt(e,curl.URL,&j.address[0])
+    bad |= curl.curl_easy_setopt(e,curl.DOH_URL,doh)
     // An empty text also turns off what the environment says.
     bad |= curl.curl_easy_setopt(e,curl.PROXY,&h.proxy[0])
     bad |= curl.curl_easy_setopt(e,curl.NOPROXY,"")

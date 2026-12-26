@@ -1,6 +1,7 @@
 // The settings of our window. Those of the engine stay with the Hub.
 // A new one is one name in Key and one line in `rule`. What we do not know stays in the file.
 import data.address as address
+import data.dns as dns
 import data.json as json
 import data.layout as layout
 import data.letters as letters
@@ -28,8 +29,10 @@ enum Key {
     TabPictures,
     // Whether the engine blocks, and whether it may fetch its lists. The rest: data/blocking.
     Blocking, BlockingUpdates,
+    // Who turns names into addresses. What the text means: data/dns.
+    DnsServer, DnsSigned, DnsApart,
 }
-const COUNT = 22
+const COUNT = 25
 // Flags are numbers from 0 to 1 here and true or false in the file.
 struct Rule { name: *const u8, kind: json.Kind, number: i64, least: i64, most: i64, text: *const u8 }
 fn rule(k: Key) -> Rule {
@@ -49,6 +52,10 @@ fn rule(k: Key) -> Rule {
         Key.UnloadTabs => { return Rule { name:"unload_tabs",kind:json.Kind.Number,number:2,most:2,text:"" } }
         // The card beside a tab: with a picture of the page, or only words.
         Key.TabPictures => { return Rule { name:"tab_pictures",kind:json.Kind.Flag,number:1,most:1,text:"" } }
+        // Empty is the system: the user's decision.
+        Key.DnsServer => { return Rule { name:"dns_server",kind:json.Kind.Text,text:"" } }
+        Key.DnsSigned => { return Rule { name:"dns_signed",kind:json.Kind.Flag,most:1,text:"" } }
+        Key.DnsApart => { return Rule { name:"dns_system_for",kind:json.Kind.Text,text:"" } }
         // An empty tab asks about other browsers, until somebody says no.
         Key.ImportOffer => { return Rule { name:"import_offer",kind:json.Kind.Flag,number:1,most:1,text:"" } }
         Key.Zoom => { return Rule { name:"zoom",kind:json.Kind.Number,number:100,least:25,most:500,text:"" } }
@@ -133,6 +140,8 @@ fn set_text(s: *Settings, k: Key, v: []const u8) -> bool {
         room.drop(&b)
         if !good { return false }
     }
+    if k == Key.DnsServer && !dns.usable(v) { return false }
+    if k == Key.DnsApart && !dns.all_domains(v) { return false }
     let t = &s.texts[k as i64]
     t.len = 0
     room.add(t,v)

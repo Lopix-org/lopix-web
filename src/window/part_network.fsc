@@ -1,17 +1,206 @@
-// A part of the settings: How names of websites become addresses (DNS).
+// A part of the settings: How names of websites become addresses (DNS). What is typed and what the
+// engine is told: data/dns.
+import std.math
+import std.mem
+import data.address as address
+import data.dns as dns
+import data.json as json
+import data.room as room
+import data.settings as settings
+import data.store as store
+import engine.engine as engine
+import lopix.access.bridge as at
 import lopix.app.kit as kit
+import lopix.app.layouts as layouts
 import lopix.draw.canvas
+import lopix.theme.metrics
+import lopix.ui.collection
+import lopix.ui.fields
+import lopix.ui.layout
+import store.fetch as fetch
 import window.browser as browser
+import window.frame as frame
+import window.join as join
+import window.keep as keep
+import window.page_settings as page_settings
 
-const READY = false
+const READY = true
+const ENGINE_FILE = 16<<20 // Bytes that we read of its settings.
 // Up to 2949.
-enum Id { First = 2900 }
-struct State { none: bool }
+enum Id { First = 2900, Server, Address, Signed, Apart, Said }
+// `other`: the person wants an address of their own, and none counts yet. `bad`: what stands in the field
+// of the address cannot be used, `bad_apart`: that of the domains.
+struct State { address: FieldState, apart: FieldState, other: bool, bad: bool, bad_apart: bool }
 
+fn choice(b: *const browser.Browser) -> []const u8 { return settings.text(&b.settings,settings.Key.DnsServer) }
 // The page Settings was opened.
-fn enter(f: *browser.Frame) {}
-fn place(f: *browser.Frame, r: *Box) {}
+fn enter(f: *browser.Frame) {
+    let s = &f.set.network
+    s.other = false
+    s.bad = false
+    s.bad_apart = false
+    var own = choice(f.of)
+    if dns.chosen(own) != dns.OWN { own = ""[..] }
+    frame.put(&s.address,own)
+    frame.put(&s.apart,settings.text(&f.of.settings,settings.Key.DnsApart))
+}
+
+// ---- What lies where ----
+
+fn line(f: *browser.Frame, r: *Box, id: i64, text: *const u8, ink: layouts.Ink) {
+    let w = f.w
+    kit.cut_top(w,r,10)
+    let b = kit.cut_top(w,r,layouts.measure(w,text,TypeRole.Auxiliary,r.w).h)
+    layouts.mark(w,b,layouts.Mark { name:text,style:TypeRole.Auxiliary,ink:ink,tone:layouts.Tone.Deep,wrap:true })
+    var role = at.NativeRole.Label
+    if ink == layouts.Ink.Bad { role = at.NativeRole.Alert }
+    layouts.speak(w,Id.Said as i64,id,role,text,b)
+    kit.cut_top(w,r,4)
+}
+// What counts now, as a name in a sentence.
+fn name_of(f: *browser.Frame, i: i64) -> *const u8 {
+    if i == 0 { return "the system" }
+    if i < dns.OWN { return dns.preset(i).name }
+    return kit.text(f.w,address.trim(choice(f.of)))
+}
+fn meaning(f: *browser.Frame, i: i64, way: dns.Way) -> *const u8 {
+    if i == 0 { return "The network you are in finds the addresses of websites. It can see and change which websites you look for." }
+    var what = " finds the addresses of websites instead of the network you are in, and sees which ones you look for. The questions are encrypted. When it does not answer, pages do not load."
+    if way == dns.Way.Udp { what = " finds the addresses of websites. The questions are not encrypted: the network you are in can still see and change them. When it does not answer, pages do not load." }
+    return layouts.join(f.w,name_of(f,i),what)
+}
+// The same for the common engine and all others: they have one environment.
+fn proxy(b: *const browser.Browser) -> engine.Proxy {
+    for &s in b.seats { if s.used && s.e.proxy != engine.Proxy.None { return s.e.proxy } }
+    return engine.Proxy.None
+}
+fn place(f: *browser.Frame, r: *Box) {
+    let w = f.w
+    let s = &f.set.network
+    var rooms: room.Room
+    defer room.empty(&rooms)
+    let i = dns.chosen(choice(f.of))
+    let way = dns.server(&rooms,choice(f.of)).way
+    var shown = i
+    if s.other { shown = dns.OWN }
+    var l: [dns.OWN+1]CollectionItem
+    l[0] = CollectionItem { name:"Like the system",checked:shown == 0 }
+    for k in 1..dns.OWN { l[k] = CollectionItem { name:dns.preset(k).name,checked:shown == k } }
+    l[dns.OWN] = CollectionItem { name:"Another one",checked:shown == dns.OWN }
+    let wide = page_settings.control(r)
+    kit.dropdown(w,Id.Server as i64,page_settings.row(f,r,Id.Server as i64,"Secure DNS",meaning(f,i,way),wide),"Secure DNS",l[..])
+    if shown == dns.OWN {
+        var wrong: *const u8
+        if s.bad { wrong = "This is no address of a DNS server" }
+        let b = page_settings.row(f,r,Id.Address as i64,"Its address","https:// or tls:// for an encrypted one, udp:// for any other. A name alone means https.",min_i64(400,r.w*3/5))
+        kit.field_as(w,b,FieldSpec { key:kit.key(Id.Address as i64,1),name:"Its address",placeholder:"https://dns.example/dns-query",error:wrong },&s.address)
+        if s.other || s.bad { line(f,r,1,layouts.join(w,"Until an address is there that can be used, this counts: ",name_of(f,i)),layouts.Ink.Main) }
+    }
+    let through = proxy(f.of)
+    if through == engine.Proxy.All { line(f,r,2,"This computer uses a proxy, which finds the addresses of websites itself. So nothing on this page counts for websites.",layouts.Ink.Main) }
+    if through == engine.Proxy.Some { line(f,r,2,"This computer uses a proxy, which finds the addresses of some websites itself. For those nothing on this page counts.",layouts.Ink.Main) }
+    if i == 0 { return }
+    page_settings.toggle(f,r,Id.Signed as i64,"Check signatures (DNSSEC)","Refuses addresses that somebody has changed on the way. Few websites sign theirs. The store for extensions is not checked.",settings.flag(&f.of.settings,settings.Key.DnsSigned))
+    var wrong: *const u8
+    if s.bad_apart { wrong = "One of these is no domain" }
+    let b = page_settings.row(f,r,Id.Apart as i64,"Use the system’s DNS for","Domains that only the network at home or at work knows, with everything inside of them.",min_i64(400,r.w*3/5))
+    kit.field_as(w,b,FieldSpec { key:kit.key(Id.Apart as i64,1),name:"Use the system’s DNS for",placeholder:"home.example, work.example",error:wrong,clearable:true,clear_name:"Clear" },&s.apart)
+    if way != dns.Way.Https { line(f,r,3,"The store for extensions, their updates and the look at a certificate only work with https here. With this server they do nothing, except for the domains above.",layouts.Ink.Main) }
+}
+
+// ---- What a person does ----
+
 // True when it was about this part.
-fn act(f: *browser.Frame, a: *const kit.Action) -> bool { return false }
+fn act(f: *browser.Frame, a: *const kit.Action) -> bool {
+    if a.id < Id.First || a.id > Id.First+49 { return false }
+    if a.kind != kit.ActionKind.Change && a.kind != kit.ActionKind.Toggle { return true }
+    let b = f.of
+    let s = &f.set.network
+    match a.id {
+        Id.Server => {
+            let i = a.value-1
+            if i < 0 || i > dns.OWN { return true }
+            s.bad = false
+            s.other = i == dns.OWN && dns.chosen(choice(b)) != dns.OWN
+            if i == dns.OWN { if s.other { frame.put(&s.address,""[..]); kit.focus(f.w,Id.Address as i64) } else { frame.put(&s.address,choice(b)) } }
+            else {
+                var word = ""
+                if i > 0 { word = dns.preset(i).word }
+                take(b,settings.Key.DnsServer,word[..str_len(word)])
+            }
+        }
+        Id.Address => {
+            // An empty field is no wish for the system: that has a line of its own.
+            let typed = address.trim(frame.field_text(&s.address))
+            s.bad = typed.len == 0 || !take(b,settings.Key.DnsServer,typed)
+            if !s.bad { s.other = false }
+        }
+        Id.Apart => { s.bad_apart = !take(b,settings.Key.DnsApart,frame.field_text(&s.apart)) }
+        Id.Signed => { settings.set_number(&b.settings,settings.Key.DnsSigned,a.value); all(b) }
+        _ => {}
+    }
+    kit.refresh(f.w)
+    return true
+}
+fn take(b: *browser.Browser, k: settings.Key, text: []const u8) -> bool {
+    if room.same(text,settings.text(&b.settings,k)) { return true }
+    if !settings.set_text(&b.settings,k,text) { return false }
+    all(b)
+    return true
+}
+fn all(b: *browser.Browser) {
+    for &s in b.seats { if join.runs(s) { tell(b,s) } }
+    tell_helper(b)
+    browser.wake(b)
+    keep.changed(b)
+    browser.refresh(b)
+}
+
+// ---- Who hears of it ----
+
+// The settings for an engine that starts, valid until the next call. Empty without memory, and then the engine
+// keeps what it was told the last time.
+fn told(b: *browser.Browser) -> []const u8 {
+    b.names.len = 0
+    if !dns.write(&b.names,choice(b),settings.flag(&b.settings,settings.Key.DnsSigned),settings.text(&b.settings,settings.Key.DnsApart)) { return ""[..] }
+    return room.all(&b.names)
+}
+// An engine looks for new versions and lists as soon as it starts, before it hears a word of ours. So the choice is
+// also in its own file by then. On a full disk it starts all the same: no page is faster than our first words.
+fn before(b: *browser.Browser, profile: []const u8) {
+    var folder: store.Path
+    var f: store.File
+    if !store.join(&folder,profile,"config"[..]) || !store.folder(folder.text[..folder.len]) || !store.file(&f,folder.text[..folder.len],"Settings.json"[..],0,ENGINE_FILE) { return }
+    var r: room.Room
+    defer room.empty(&r)
+    let ours = json.read(&r,told(b))
+    if ours == null { return }
+    let old = store.plain(&f,&r)
+    if old == null && f.state == store.State.Failed { return }
+    var out: room.Bytes
+    defer room.drop(&out)
+    room.add_byte(&out,'{')
+    if old == null || old.kind != json.Kind.Object { room.add(&out,"\"backgroundNetworking\":{\"features\":{\"updateChecks\":false}}"[..]) }
+    else { var n = old.first; while n != null { if json.get(ours,n.name) == null { json.put_node(&out,n.name,n) }; n = n.next } }
+    var n = ours.first
+    while n != null { json.put_node(&out,n.name,n); n = n.next }
+    room.add_byte(&out,'}')
+    if !out.bad { let _ = store.put(&f.path,room.all(&out)) }
+}
 // An engine is ready, or something changed. Private windows have engines of their own.
-fn tell(b: *browser.Browser, s: *browser.Seat) {}
+fn tell(b: *browser.Browser, s: *browser.Seat) {
+    let json = told(b)
+    if json.len > 0 { engine.change(s.e,json) }
+}
+// Our own program for the store, updates and certificates.
+fn tell_helper(b: *browser.Browser) {
+    var text: room.Bytes
+    defer room.drop(&text)
+    if dns.write_helper(&text,choice(b),settings.text(&b.settings,settings.Key.DnsApart)) { fetch.set_dns(&b.addons.fetch,&text) } else { fetch.set_dns(&b.addons.fetch,null) }
+}
+fn stops_helper(b: *const browser.Browser) -> bool {
+    var r: room.Room
+    defer room.empty(&r)
+    let i = dns.chosen(choice(b))
+    return i != 0 && dns.server(&r,choice(b)).way != dns.Way.Https
+}

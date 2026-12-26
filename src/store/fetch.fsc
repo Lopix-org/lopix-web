@@ -11,6 +11,7 @@ import store.parcel as parcel
 const ASKS = 64
 const ROUND = 256
 const PROXY_LIMIT = 1024
+const DNS_LIMIT = 16384
 
 enum What { Progress, Body, File, Failed }
 // `body` lives until the function returns. The file at `path` belongs to whoever hears of it.
@@ -29,6 +30,7 @@ struct Fetch {
     program: *const u8, folder: *const u8, // private, there already
     trace: bool, heard: fn(*void, *const Event), to: *void,
     proxy: [PROXY_LIMIT]u8, proxy_size: i64, proxy_bad: bool, proxy_sent: bool,
+    dns: [DNS_LIMIT]u8, dns_size: i64, dns_bad: bool, dns_sent: bool,
     socket: i64, process: *Process, last: *Process,
     asks: [ASKS]Ask, next: i64, running: i64, full: bool, deaf: bool,
     parcel: parcel.Parcel,
@@ -43,6 +45,15 @@ fn set_proxy(f: *Fetch, address: []const u8) {
     if f.proxy_bad || address.len == 0 { return }
     mem_copy_bytes(&f.proxy[0],address.ptr,address.len)
     f.proxy_size = address.len
+}
+// The text of data/dns.write_helper, or null when there is none: then every request fails.
+fn set_dns(f: *Fetch, text: *const room.Bytes) {
+    f.dns_sent = false
+    f.dns_size = 0
+    f.dns_bad = text == null || text.bad || text.len > DNS_LIMIT
+    if f.dns_bad || text.len == 0 { return }
+    mem_copy_bytes(&f.dns[0],text.data,text.len)
+    f.dns_size = text.len
 }
 // An answer in memory. The number, or 0 when too much is asked for already.
 fn get(f: *Fetch, address: []const u8, most: i64, patience_ms: i64) -> i64 {
@@ -113,6 +124,7 @@ fn start(f: *Fetch) -> bool {
     if f.process == null { os_close(pair[0] as i64); return false }
     f.socket = pair[0] as i64
     f.proxy_sent = false
+    f.dns_sent = false
     f.deaf = false
     f.full = false
     return true
@@ -148,11 +160,17 @@ fn push(f: *Fetch) {
     for &a in f.asks {
         if a.number == 0 || a.sent || f.running == parcel.JOBS || f.full || f.deaf { continue }
         // A failure is told by the next round, so that `get` never calls back.
-        if f.proxy_bad || (f.socket == 0 && (a.tries == 2 || !start(f))) { a.tries = 3; continue }
+        if f.proxy_bad || f.dns_bad || (f.socket == 0 && (a.tries == 2 || !start(f))) { a.tries = 3; continue }
         if !f.proxy_sent {
             let p = parcel.Head { word:parcel.Word.Proxy }
             f.proxy_sent = said(f,&p,f.proxy[..f.proxy_size])
             if !f.proxy_sent { a.tries += 1; continue }
+        }
+        if !f.dns_sent {
+            let p = parcel.Head { word:parcel.Word.Dns }
+            f.dns_sent = said(f,&p,f.dns[..f.dns_size])
+            // It may change while the helper is busy. Then there is only no room just now.
+            if !f.dns_sent { if !f.full { a.tries += 1 }; continue }
         }
         a.tries += 1
         if said(f,&a.head,a.address[..a.size]) { a.sent = true; f.running += 1 }
@@ -183,7 +201,7 @@ fn round(f: *Fetch) -> bool {
     push(f)
     for &a in f.asks {
         if a.number == 0 || a.sent || a.tries < 3 { continue }
-        if f.proxy_bad { fail(f,a,parcel.Reason.Proxy) } else { fail(f,a,parcel.Reason.Missing) }
+        if f.proxy_bad { fail(f,a,parcel.Reason.Proxy) } else if f.dns_bad { fail(f,a,parcel.Reason.Dns) } else { fail(f,a,parcel.Reason.Missing) }
     }
     return more
 }

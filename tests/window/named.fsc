@@ -1,0 +1,374 @@
+// Who is asked for the names of websites, seen on the wire: by the engine, by lopix-web-fetch and by the whole
+// browser. Servers of the test write down every question. The one at port 53 is that of the system. make window-dns
+import std.fs
+import std.io
+import std.mem
+import std.os
+import std.process
+import std.testing
+import data.address as address
+import data.dns as dns
+import data.room as room
+import engine.client as client
+import engine.engine as engine
+import engine.events as ev
+import engine.view as view
+import sandbox
+import store.fetch as fetch
+import store.parcel as parcel
+import store.secure as secure
+import window.desk as desk
+
+// Each line: who was asked, for which name, and which type.
+const ASKED = "/tmp/home/asked"
+const SYSTEM = 53
+const PLAIN = 5300
+const SILENT = 5302
+const HTTPS = 8445
+const TLS = 8853
+const WAIT = 5000
+var c: client.Client
+var f: fetch.Fetch
+var from: i64
+
+fn check(ok: bool, what: *const u8) {
+    test_expect(ok,what)
+    if !ok { io_println("  asked so far:"); let l = log(); let _ = io_write_all(1,l.ptr,l.len); if desk.count > 0 { desk.shot("fault") } }
+}
+fn took(what: *const u8) { let now = os_clock_ns(); io_print(what); client.number(" ms ",(now-from)/1000000); io_println(""); from = now }
+
+// ---- The servers ----
+
+fn bound(kind: i64, port: i64) -> i64 {
+    let s = @syscall(41,2,kind|0x80000,0) // INET and CLOEXEC
+    let one = 1i32
+    @syscall(54,s,1,2,&one,4) // REUSEADDR
+    let address: [16]u8 = [2,0,(port>>8) as u8,(port&255) as u8,127,0,0,1,0,0,0,0,0,0,0,0]
+    if s < 0 || @syscall(49,s,&address[0],16) < 0 { return -1 }
+    return s
+}
+// Every name is this computer. Other types than A have no answer. 0 when it is no question.
+fn answer(who: u8, q: []u8, n: i64) -> i64 {
+    if n < 17 || n > 480 { return 0 }
+    var line: [300]u8
+    line[0] = who
+    line[1] = ' '
+    var at = 2
+    var i = 12
+    while i < n && q[i] != 0 {
+        let size = q[i] as i64
+        if size > 63 || i+size+1 >= n { return 0 }
+        for k in 0..size { line[at] = q[i+1+k]|32; at += 1 }
+        line[at] = '.'
+        at += 1
+        i += size+1
+    }
+    if i+5 > n { return 0 }
+    let kind = (q[i+1] as i64)<<8|q[i+2] as i64
+    line[at-1] = ' '
+    line[at] = 'x'
+    if kind == 1 { line[at] = 'A' }
+    line[at+1] = '\n'
+    let to = @syscall(2,ASKED,0x401,0) // WRONLY, APPEND
+    @syscall(1,to,&line[0],at+2)
+    os_close(to)
+    i += 5
+    q[2] = 0x81; q[3] = 0x80; q[6] = 0; q[7] = 0; q[8] = 0; q[9] = 0; q[10] = 0; q[11] = 0
+    if kind != 1 { return i }
+    q[7] = 1
+    let record: [16]u8 = [0xC0,12,0,1,0,1,0,0,0,60,0,4,127,0,0,1]
+    mem_copy_bytes(&q[i],&record[0],16)
+    return i+16
+}
+fn plain(who: u8, port: i64) -> bool {
+    let s = bound(2,port)
+    if s < 0 { return false }
+    let child = @syscall(57)
+    if child != 0 { os_close(s); return child > 0 }
+    @syscall(157,1,9) // End with the parent.
+    loop {
+        var q: [600]u8
+        var to: [16]u8
+        var size = 16i32
+        let n = @syscall(45,s,&q[0],600,0,&to[0],&size)
+        let m = answer(who,q[..],n)
+        if m > 0 { @syscall(44,s,&q[0],m,0,&to[0],16) }
+    }
+}
+// The same behind a certificate: RFC 8484 or RFC 7858.
+fn hidden(who: u8, port: i64, name: *const u8) -> bool {
+    var path: [128]u8
+    let x = secure.SSL_CTX_new(secure.TLS_server_method())
+    if x == null || secure.SSL_CTX_use_certificate_chain_file(x,secure.path(name,".pem",path[..])) != 1 || secure.SSL_CTX_use_PrivateKey_file(x,secure.path(name,".key",path[..]),1) != 1 { return false }
+    let s = bound(1,port)
+    if s < 0 || @syscall(50,s,64) < 0 { return false }
+    let child = @syscall(57)
+    if child != 0 { os_close(s); return child > 0 }
+    @syscall(157,1,9)
+    @syscall(13,17,&secure.NOTHING[0],0,8)
+    loop {
+        let to = @syscall(43,s,0,0)
+        if to < 0 { continue }
+        if @syscall(57) == 0 { @syscall(157,1,9); talk(who,x,to); os_exit(0) }
+        os_close(to)
+    }
+}
+fn talk(who: u8, x: *void, to: i64) {
+    let s = secure.SSL_new(x)
+    if s == null || secure.SSL_set_fd(s,to as i32) != 1 || secure.SSL_accept(s) != 1 { return }
+    var q: [8192]u8
+    var n: i64
+    if who == 't' {
+        loop {
+            // Two bytes of length before each.
+            while n < 2 || n < 2+((q[0] as i64)<<8|q[1] as i64) { let got = secure.SSL_read(s,&q[n],(8192-n) as i32); if got <= 0 { return }; n += got as i64 }
+            let size = (q[0] as i64)<<8|q[1] as i64
+            var one: [602]u8
+            if size > 480 { return }
+            mem_copy_bytes(&one[2],&q[2],size)
+            let m = answer(who,one[2..],size)
+            one[0] = (m>>8) as u8
+            one[1] = (m&255) as u8
+            secure.SSL_write(s,&one[0],(m+2) as i32)
+            n -= size+2
+            for i in 0..n { q[i] = q[i+size+2] }
+        }
+    }
+    // One question in each connection, with its length in the head.
+    var body: i64
+    var length: i64
+    while body == 0 || n < body+length {
+        let got = secure.SSL_read(s,&q[n],(8192-n) as i32)
+        if got <= 0 { return }
+        n += got as i64
+        if body > 0 { continue }
+        let end = room.find(q[0..n],"\r\n\r\n"[..])
+        if end < 0 { continue }
+        body = end+4
+        length = 0
+        for i in 0..end-15 {
+            if !address.like(q[i..i+15],"content-length:"[..]) { continue }
+            var k = i+15
+            while q[k] == ' ' { k += 1 }
+            while q[k] >= '0' && q[k] <= '9' { length = length*10+(q[k]-'0') as i64; k += 1 }
+        }
+    }
+    let m = answer(who,q[body..],length)
+    if m == 0 { return }
+    var out: room.Bytes
+    room.add(&out,"HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nConnection: close\r\nContent-Length: "[..])
+    room.add_number(&out,m)
+    room.add(&out,"\r\n\r\n"[..])
+    room.add(&out,q[body..body+m])
+    secure.SSL_write(s,out.data,out.len as i32)
+    secure.SSL_shutdown(s)
+}
+
+// ---- What was asked ----
+
+var book: [65536]u8
+fn log() -> []const u8 {
+    let s = os_open(ASKED,0,0)
+    let n = os_read(s,&book[0],65536)
+    os_close(s)
+    if n < 0 { return ""[..] }
+    return book[0..n]
+}
+// Lines of this server that begin so. Without a name: anything at all.
+fn asked(who: u8, name: *const u8) -> i64 {
+    let l = log()
+    var n: i64
+    for i in 0..l.len { if (i == 0 || l[i-1] == '\n') && l[i] == who && room.starts(l[i+2..],name[..str_len(name)]) { n += 1 } }
+    return n
+}
+fn forget() { client.write(ASKED,"") }
+
+// ---- The engine ----
+
+fn choose(server: *const u8, signed: bool, apart: *const u8) {
+    var b: room.Bytes
+    check(dns.write(&b,server[..str_len(server)],signed,apart[..str_len(apart)]),server)
+    engine.change(&c.e,room.all(&b))
+    room.drop(&b)
+}
+fn is_over(x: *client.Client) -> bool { return x.loaded > 0 && !x.page.loading }
+fn place(name: *const u8) -> *const u8 {
+    client.keep(&c.said,"http://"[..]); client.add(&c.said,name[..str_len(name)]); client.add(&c.said,":8080/a.html"[..])
+    return &c.said.data[0]
+}
+fn loads(name: *const u8) -> bool { return client.title_is(&c,place(name),"Local page",WAIT) }
+// The page ends with a message of the engine.
+fn fails(name: *const u8) -> bool {
+    client.load(&c,place(name))
+    let over = client.until(&c,is_over,20000)
+    client.until(&c,client.never,100)
+    io_print("  its title: "); io_println(&c.title.data[0])
+    return over && !str_equal(&c.title.data[0],"Local page")
+}
+// A profile that has never heard of a DNS server: the choice comes with the start.
+fn begins(server: *const u8, apart: *const u8) -> bool {
+    var b: room.Bytes
+    defer room.drop(&b)
+    check(dns.write(&b,server[..str_len(server)],false,apart[..str_len(apart)]),server)
+    c.settings = room.all(&b)
+    let ok = client.begin(&c,"/opt/ladybird","/tmp/profile") == ev.Stage.Ready && client.open_view(&c)
+    check(ok,"the engine starts")
+    return ok
+}
+fn answers() {
+    if !begins("udp://127.0.0.1:5300","home.example") { return }
+    check(loads("one.example") && asked('p',"one.example A") > 0,"a page over the chosen server")
+    check(asked('s',"") == 0,"and the system's hears nothing, not even of the engine itself")
+    check(c.e.proxy == engine.Proxy.None,"no proxy here")
+    check(loads("nas.home.example") && asked('s',"nas.home.example A") > 0 && asked('p',"nas") == 0,"an exception goes to the system's")
+    let first = c.view
+    let o = view.Open { width:client.WIDTH,height:client.HEIGHT,scale:1.0,private:true }
+    c.view = view.open(&c.e,&o)
+    view.show(&c.e,c.view,true)
+    check(loads("private.example") && asked('p',"private.example A") > 0 && asked('s',"private") == 0,"a private page, too")
+    view.close(&c.e,c.view)
+    c.view = first
+    forget()
+    choose("https://www.northridge.example:8445/dns-query",false,"")
+    check(loads("two.example") && asked('h',"two.example A") > 0 && asked('p',"") == 0,"over https")
+    check(asked('s',"www.northridge.example") > 0 && asked('s',"") == asked('s',"www.northridge.example"),"the system's hears only the name of that server")
+    choose("tls://www.northridge.example:8853",false,"")
+    check(loads("five.example") && asked('t',"five.example A") > 0 && asked('s',"five") == 0,"over tls")
+    forget()
+    choose("",false,"")
+    check(loads("seven.example") && asked('s',"seven.example A") > 0,"like the system again")
+    check(asked('p',"") == 0 && asked('h',"") == 0 && asked('t',"") == 0,"and nobody else hears of it")
+    client.stop(&c)
+}
+// No page, and nobody else is asked.
+fn dead() {
+    if !begins("udp://127.0.0.1:5301","") { return }
+    check(fails("nobody.example") && asked('s',"") == 0 && asked('p',"") == 0,"nobody at that port")
+    took("nobody there")
+    choose("udp://127.0.0.1:5302",false,"")
+    check(fails("silent.example") && asked('s',"") == 0 && asked('p',"") == 0,"a server that is silent")
+    took("silent")
+    client.stop(&c)
+}
+fn refused() {
+    if !begins("https://www.northridge.example:8446/dns-query","") { return }
+    check(fails("three.example") && asked('s',"three") == 0,"no https server there")
+    took("no https")
+    choose("https://localhost:8447/dns-query",false,"")
+    check(fails("four.example") && asked('n',"") == 0 && asked('s',"four") == 0,"a certificate that nobody signed")
+    took("not signed")
+    choose("udp://127.0.0.1:5300",true,"")
+    check(fails("six.example") && asked('p',"six") > 0 && asked('s',"six") == 0,"signatures are checked: this server has none")
+    took("signatures")
+    client.stop(&c)
+}
+
+// ---- lopix-web-fetch ----
+
+var over: i64
+var what: fetch.What
+var why: parcel.Reason
+fn hear(to: *void, e: *const fetch.Event) { over = e.number; what = e.what; why = e.reason }
+struct Poll { fd: i32, events: i16, back: i16 }
+// Looks at a certificate, which needs the address of the name first.
+fn chain(server: *const u8, apart: *const u8, place: *const u8) -> bool {
+    var b: room.Bytes
+    check(dns.write_helper(&b,server[..str_len(server)],apart[..str_len(apart)]),server)
+    fetch.set_dns(&f,&b)
+    room.drop(&b)
+    let n = fetch.chain(&f,place[..str_len(place)],10000)
+    let end = os_clock_ns()+10000000000
+    while over != n && os_clock_ns() < end {
+        if fetch.round(&f) { continue }
+        var p = Poll { fd:fetch.fd(&f) as i32,events:1 }
+        if p.fd > 0 { @syscall(7,&p,1,20) }
+    }
+    return over == n && what == fetch.What.Body
+}
+fn own_program() {
+    @syscall(83,"/tmp/home/store",448)
+    f = fetch.Fetch { program:"/suite/fetch/lopix-web-fetch",folder:"/tmp/home/store",heard:hear }
+    forget()
+    // Each time another name, because libcurl remembers them for a minute.
+    check(chain("https://localhost:8445/dns-query","","a.example:8441") && asked('h',"a.example A") > 0 && asked('s',"") == 0,"our own program over https")
+    check(!chain("https://localhost:8446/dns-query","","b.example:8441") && why == parcel.Reason.Network && asked('s',"") == 0,"nobody there: nobody else is asked")
+    check(!chain("https://localhost:8447/dns-query","","c.example:8441") && asked('n',"") == 0 && asked('s',"") == 0,"a certificate that nobody signed: the same")
+    check(!chain("udp://127.0.0.1:5300","","d.example:8441") && why == parcel.Reason.Dns && asked('p',"") == 0 && asked('s',"") == 0,"one that libcurl cannot ask: refused")
+    check(!chain("tls://localhost:8853","","e.example:8441") && why == parcel.Reason.Dns && asked('t',"") == 0 && asked('s',"") == 0,"tls as well")
+    check(chain("udp://127.0.0.1:5300","f.example","www.f.example:8441") && asked('s',"www.f.example A") > 0,"an exception goes to the system's")
+    check(chain("tls://localhost:8853","","localhost:8441"),"this computer needs nobody")
+    forget()
+    check(chain("","","g.example:8441") && asked('s',"g.example A") > 0 && asked('h',"") == 0,"like the system")
+    fetch.stop(&f)
+    took("our own program")
+}
+
+// ---- The whole browser ----
+
+fn put(server: *const u8) {
+    var b: room.Bytes
+    room.add(&b,"{\"format\":1,\"import_offer\":false,\"dns_server\":\""[..]); room.add(&b,server[..str_len(server)]); room.add(&b,"\"}"[..]); room.add_byte(&b,0)
+    client.write(FILE,b.data)
+    room.drop(&b)
+}
+const FILE = "/tmp/home/lopix-web/settings.json"
+const ENGINE_FILE = "/tmp/home/.local/share/lopix-web/engine/config/Settings.json"
+// A restored tab has its title before it loads, so the question itself is waited for.
+fn run(word: *const u8, who: u8, title: *const u8) {
+    let args = ["/suite/lopix-web",word]
+    var n = 2
+    if word == null { n = 1 }
+    let p = proc_spawn(args[..n],null)
+    if p == null { check(false,"the browser starts"); return }
+    let id = desk.window(1)
+    check(id != 0 && desk.titled(id,"Local page"),title)
+    for i in 0..800 { if asked(who,"eight.example A") > 0 { break }; os_sleep_ms(10) }
+    os_sleep_ms(300) // A wrong question may come a little later.
+    desk.ask_to_close(id)
+    check(desk.ended(p),"it ends")
+    proc_close(p)
+}
+fn browsers() {
+    if !desk.open() { check(false,"a desktop"); return }
+    @syscall(83,"/tmp/home/lopix-web",448)
+    // Another profile has run before, so that the engine looks for new versions of itself at once.
+    for p in ["/tmp/home/.local","/tmp/home/.local/share","/tmp/home/.local/share/Ladybird"] { @syscall(83,p,448) }
+    client.write("/tmp/home/.local/share/Ladybird/UpdateCheck.json","{\"version\":1,\"firstStart\":1000}")
+    put("udp://127.0.0.1:5300")
+    forget()
+    run("http://eight.example:8080/a.html",'p',"the browser, at its first start")
+    check(asked('p',"eight.example A") > 0 && asked('s',"") == 0,"asks only the chosen server")
+    // The tab of the last time is the first thing that the engine loads, and its profile still has the choice before.
+    put("")
+    client.write(ENGINE_FILE,"{\"translationPrefersHigherQuality\":true,\"dnsSettings\":{\"mode\":\"custom\",\"server\":\"127.0.0.1\",\"port\":5300,\"type\":\"udp\"}}")
+    forget()
+    run(null,'s',"the tab of the last time")
+    let s = os_open(ENGINE_FILE,0,0)
+    let n = os_read(s,&book[0],65536)
+    os_close(s)
+    check(n > 0 && room.find(book[0..n],"\"translationPrefersHigherQuality\":true"[..]) > 0,"what else is in the file of the engine stays")
+    check(asked('s',"eight.example A") > 0 && asked('p',"") == 0,"the system's now")
+    put("udp://127.0.0.1:5300")
+    forget()
+    run(null,'p',"and once more")
+    check(asked('p',"eight.example A") > 0 && asked('s',"") == 0,"a tab of the last time is never faster than the choice")
+    desk.close()
+    took("the browser")
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    sandbox.only()
+    from = os_clock_ns()
+    if !secure.make() { io_println("no certificates"); return 1 }
+    forget()
+    // Before any thread, because each is a process of its own. Port 5302 takes questions and says nothing.
+    if !plain('s',SYSTEM) || !plain('p',PLAIN) || bound(2,SILENT) < 0 { io_println("no servers"); return 1 }
+    if !hidden('h',HTTPS,"good") || !hidden('n',8447,"self") || !hidden('t',TLS,"good") || !secure.serve(8441,"good") || !client.serve() { io_println("no servers with certificates"); return 1 }
+    took("servers")
+    if argc != 2 { return 2 }
+    let part = argv[1] as *const u8
+    if str_equal(part,"--answers") { answers(); own_program() }
+    else if str_equal(part,"--dead") { dead() }
+    else if str_equal(part,"--refused") { refused() }
+    else { browsers() }
+    return test_finish()
+}
