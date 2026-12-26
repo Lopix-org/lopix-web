@@ -5,11 +5,13 @@ import data.room as room
 import check as check
 
 const SEARCH = "https://s.example/?q=%s&x=1"
+// Set by main.
+var WAYS: address.Ways
 fn goes(typed: *const u8, to: *const u8) {
     var r: room.Room
     var n: i64
     while typed[n] != 0 { n += 1 }
-    let t = address.decide(&r,typed[..n],"/home/me"[..],SEARCH[..])
+    let t = address.decide(&r,typed[..n],"/home/me"[..],WAYS)
     check.ok(t.meaning == address.Meaning.Address,typed)
     check.same(t.address,to,typed)
     room.empty(&r)
@@ -18,7 +20,7 @@ fn searches(typed: *const u8, to: *const u8) {
     var r: room.Room
     var n: i64
     while typed[n] != 0 { n += 1 }
-    let t = address.decide(&r,typed[..n],"/home/me"[..],SEARCH[..])
+    let t = address.decide(&r,typed[..n],"/home/me"[..],WAYS)
     check.ok(t.meaning == address.Meaning.Search,typed)
     if to[0] != 0 { check.same(t.address,to,typed) }
     room.empty(&r)
@@ -33,7 +35,34 @@ fn shows(a: *const u8, before: *const u8, site: *const u8, after: *const u8) {
     check.same(s.after,after,a)
     room.empty(&r)
 }
+fn asks(ways: address.Ways, typed: *const u8, engine: *const u8, to: *const u8) {
+    var r: room.Room
+    var n: i64
+    while typed[n] != 0 { n += 1 }
+    let t = address.decide(&r,typed[..n],"/home/me"[..],ways)
+    check.same(t.engine,engine,typed)
+    check.same(t.address,to,typed)
+    room.empty(&r)
+}
+// A word before the others that belongs to another search engine.
+fn keywords() {
+    let list = [address.Keyword { word:"w"[..],name:"Lexicon"[..],template:"https://w.example/%s"[..] },address.Keyword { word:"ä1"[..],name:"Two"[..],template:"https://two.example/?q=%s"[..] }]
+    let ways = address.Ways { template:SEARCH[..],keywords:list[..] }
+    asks(ways,"w rivers","Lexicon","https://w.example/rivers")
+    asks(ways,"  W   big rivers ","Lexicon","https://w.example/big+rivers")
+    asks(ways,"w example.com","Lexicon","https://w.example/example.com")
+    asks(ways,"w /etc/x","Lexicon","https://w.example/%2Fetc%2Fx")
+    asks(ways,"Ä1 a","Two","https://two.example/?q=a")
+    asks(ways,"w","","https://s.example/?q=w&x=1")
+    asks(ways,"w ","","https://s.example/?q=w&x=1")
+    asks(ways,"wr rivers","","https://s.example/?q=wr+rivers&x=1")
+    asks(ways,"rivers w x","","https://s.example/?q=rivers+w+x&x=1")
+    asks(ways,"? w rivers","","https://s.example/?q=w+rivers&x=1")
+    asks(ways,"w.example","","https://w.example/")
+}
 fn main() -> i64 {
+    WAYS = address.Ways { template:SEARCH[..] }
+    keywords()
     goes("example.com","https://example.com/")
     goes("  Example.COM/A b?q=ä#x ","https://example.com/A%20b?q=%C3%A4#x")
     goes("example.com?a=1","https://example.com/?a=1")
@@ -72,8 +101,8 @@ fn main() -> i64 {
         from = i+1
     }
     var r: room.Room
-    check.ok(address.decide(&r,"  "[..],""[..],SEARCH[..]).meaning == address.Meaning.Nothing,"nothing typed")
-    check.ok(address.decide(&r,"hut"[..],""[..],"https://%s.example/"[..]).meaning == address.Meaning.Nothing,"words never choose the site")
+    check.ok(address.decide(&r,"  "[..],""[..],WAYS).meaning == address.Meaning.Nothing,"nothing typed")
+    check.ok(address.decide(&r,"hut"[..],""[..],address.Ways { template:"https://%s.example/"[..] }).meaning == address.Meaning.Nothing,"words never choose the site")
     room.empty(&r)
 
     shows("https://www.example.com/a/b?c","www.","example.com","/a/b?c")

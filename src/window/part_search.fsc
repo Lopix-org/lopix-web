@@ -1,88 +1,292 @@
-// A part of the settings: Which search engine the address bar uses.
+// A part of the settings: the search engines, their keywords, and whether one of them hears what is typed.
+// What they are lies in data/searches. Here: the page, its file, and what the engine needs to fetch proposals.
+import data.address as address
+import data.json as json
 import data.room as room
+import data.searches as searches
 import data.settings as settings
+import data.store as store
+import engine.engine as engine
 import lopix.app.kit as kit
+import lopix.app.layouts as layouts
 import lopix.draw.canvas
 import lopix.ui.collection
 import lopix.ui.fields
+import lopix.ui.push_button
 import std.math
 import std.mem
 import window.browser as browser
 import window.frame as frame
+import window.join as join
 import window.keep as keep
 import window.page_settings as page_settings
+import window.part_blocking as part_blocking
+import window.top as top
+import window.worker as worker
 
 // Up to 2999.
-enum Id { Engine = 2980, Address }
-// `other`: the person wants to write a search address. `bad`: it cannot be used.
-struct State { address: FieldState, other: bool, bad: bool }
+enum Id { Engine = 2980, Offers, Change, Remove, Add, Name, Address, Word, Proposes, Save, Cancel, Said }
+// `form`: the number of the engine that is being changed, NEW for another one, 0 for none.
+struct State { form: i64, name: FieldState, address: FieldState, word: FieldState, offers: FieldState, wrong: searches.Added }
+const NEW = -1
+// `told`: what each engine heard last, as a sum.
+struct Shared { data: searches.Searches, told: [browser.SEATS]u64 }
+// The engine fetches proposals only from an address in its own settings. This is its name there, whichever is used.
+const OURS = "Lopix Web"
 
-struct Site { name: *const u8, address: *const u8 }
-const SITES = 6
-fn site(i: i64) -> Site {
-    match i {
-        0 => { return Site { name:"DuckDuckGo",address:"https://duckduckgo.com/?q=%s" } }
-        1 => { return Site { name:"Startpage",address:"https://www.startpage.com/sp/search?query=%s" } }
-        2 => { return Site { name:"Ecosia",address:"https://www.ecosia.org/search?q=%s" } }
-        3 => { return Site { name:"Google",address:"https://www.google.com/search?q=%s" } }
-        4 => { return Site { name:"Bing",address:"https://www.bing.com/search?q=%s" } }
-        _ => { return Site { name:"Wikipedia",address:"https://en.wikipedia.org/w/index.php?search=%s" } }
+fn chosen(b: *const browser.Browser) -> []const u8 { return settings.text(&b.settings,settings.Key.SearchAddress) }
+// For everything that asks what typed text means.
+fn ways(b: *const browser.Browser) -> address.Ways { return searches.ways(&b.search.data,chosen(b)) }
+// Whether the one that is used proposes words at all.
+fn offers(b: *browser.Browser) -> bool { let x = searches.used(&b.search.data,chosen(b)); return x != null && x.offers.len > 0 }
+fn name(f: *browser.Frame) -> *const u8 {
+    let x = searches.used(&f.of.search.data,chosen(f.of))
+    if x == null { return "the search engine" }
+    return kit.text(f.w,room.all(&x.name))
+}
+
+// ---- Start and end ----
+
+// Behind the settings: an address that they have and nobody knows becomes an engine of the person.
+fn open(b: *browser.Browser, folder: []const u8) {
+    let _ = searches.open(&b.search.data,folder)
+    searches.adopt(&b.search.data,chosen(b))
+}
+// The worker has ended.
+fn close(b: *browser.Browser) {
+    let d = &b.search.data
+    if d.changed && !b.keep.off {
+        var bytes: room.Bytes
+        searches.write(d,&bytes)
+        let _ = store.save(&d.file,&bytes)
+        room.drop(&bytes)
     }
+    searches.close(d)
 }
-fn site_of(s: []const u8) -> i64 {
-    for i in 0..SITES { let a = site(i).address; if room.same(s,a[..str_len(a)]) { return i } }
-    return SITES
+fn save(b: *browser.Browser) {
+    let d = &b.search.data
+    // Without the worker `close` does it.
+    if b.keep.off || !b.worker.runs { return }
+    var bytes: room.Bytes
+    searches.write(d,&bytes)
+    if !bytes.bad { worker.save_file(&b.worker,&d.file,&bytes); d.changed = false }
+    room.drop(&bytes)
 }
+
+// ---- The engines ----
+
+fn told(b: *browser.Browser, s: *const browser.Seat) -> *u64 {
+    for i, &x in b.seats { if x == s { return &b.search.told[i] } }
+    return &b.search.told[0]
+}
+// An engine is about to start, and has heard nothing.
+fn prepare(b: *browser.Browser, s: *const browser.Seat) { *told(b,s) = 0 }
+// An engine is ready, or something changed. Also called for every other setting, so the same is not said twice.
+// It hears of no search engine until somebody wants proposals.
+fn tell(b: *browser.Browser, s: *browser.Seat) {
+    let last = told(b,s)
+    let on = settings.flag(&b.settings,settings.Key.SearchSuggestions) && offers(b)
+    if !on && *last == 0 { return }
+    var text: room.Bytes
+    defer room.drop(&text)
+    room.add(&text,"{\"searchEngine\":{\"custom\":["[..])
+    if on {
+        let x = searches.used(&b.search.data,chosen(b))
+        room.add_byte(&text,'{')
+        json.put_text(&text,"name"[..],OURS[..])
+        json.put_text(&text,"url"[..],room.all(&x.address))
+        json.put_text(&text,"suggestionsUrl"[..],room.all(&x.offers))
+        room.add_byte(&text,'}')
+    }
+    room.add(&text,"]}}"[..])
+    let sum = part_blocking.sum_of(room.all(&text))
+    if text.bad || sum == *last { return }
+    *last = sum
+    engine.change(s.e,room.all(&text))
+}
+fn changed(b: *browser.Browser) {
+    if b.search.data.changed { save(b) }
+    for &s in b.seats { if join.runs(s) { tell(b,s) } }
+    browser.wake(b)
+    browser.refresh(b)
+}
+
+// ---- The page ----
 
 // The page Settings was opened.
-fn enter(f: *browser.Frame) {
-    let s = &f.set.search
-    frame.put(&s.address,page_settings.text(f,settings.Key.SearchAddress))
-    s.other = false
-    s.bad = false
-}
+fn enter(f: *browser.Frame) { f.set.search.form = 0; f.set.search.wrong = searches.Added.Yes }
 fn place(f: *browser.Frame, r: *Box) {
     let w = f.w
+    let b = f.of
     let s = &f.set.search
-    var now = site_of(page_settings.text(f,settings.Key.SearchAddress))
-    if s.other { now = SITES }
-    var l: [SITES+1]CollectionItem
-    for i in 0..SITES { l[i] = CollectionItem { name:site(i).name,checked:i == now } }
-    l[SITES] = CollectionItem { name:"Another one",checked:now == SITES }
-    kit.dropdown(w,Id.Engine as i64,page_settings.row(f,r,Id.Engine as i64,"Search with","For words in the address bar.",page_settings.control(r)),"Search with",l[..])
-    if now < SITES { return }
-    var wrong: *const u8
-    if s.bad { wrong = "An address with %s is needed" }
-    let b = page_settings.row(f,r,Id.Address as i64,"Its address","%s stands for the words.",min_i64(400,r.w*3/5))
-    kit.field_as(w,b,FieldSpec { key:kit.key(Id.Address as i64,1),name:"Its address",placeholder:"https://example.org/?q=%s",error:wrong },&s.address)
+    let d = &b.search.data
+    let now = searches.used(d,chosen(b))
+    var l: [searches.MOST]CollectionItem
+    for i, &x in d.sites[..d.count] { l[i] = CollectionItem { name:kit.text(w,room.all(&x.name)),checked:x == now } }
+    kit.dropdown(w,Id.Engine as i64,page_settings.row(f,r,Id.Engine as i64,"Search with","For words in the address bar.",page_settings.control(r)),"Search with",l[..d.count])
+    let who = name(f)
+    var note = layouts.join(w,who," then sees what you type in the address bar before you press Enter, with your IP address and its cookies. Never in private windows, and never addresses.")
+    if !offers(b) { note = layouts.join(w,"No address for suggestions is known for ",layouts.join(w,who,". So nothing that you type is sent before you press Enter.")) }
+    page_settings.toggle(f,r,Id.Offers as i64,"Suggestions while you type",note,settings.flag(&b.settings,settings.Key.SearchSuggestions))
+    page_settings.title(w,r,"Search engines",Id.Said as i64)
+    page_settings.fact(f,r,Id.Said+1,"Keywords","A keyword before the words searches there: “w rivers” looks for rivers in the one with the keyword w.")
+    for &x in d.sites[..d.count] { if s.form == x.id { form(f,r,x) } else { site(f,r,x) } }
+    if s.form == NEW { page_settings.title(w,r,"New search engine",Id.Said+2); form(f,r,null); return }
+    let p = PushButton { name:"Add" }
+    var why: *const u8
+    if d.count >= searches.BUILT+searches.OWN { why = wrong(searches.Added.Full) }
+    kit.button(w,Id.Add as i64,page_settings.row(f,r,Id.Add as i64,"Add an engine","Any website that has a search.",kit.button_width(w,p)),p,why)
+}
+fn site(f: *browser.Frame, r: *Box, x: *const searches.Site) {
+    let w = f.w
+    var note = "No keyword"
+    if x.word.len > 0 { note = layouts.join(w,"Keyword: ",kit.text(w,room.all(&x.word))) }
+    let change = PushButton { name:"Change" }
+    let remove = PushButton { name:"Remove" }
+    let first = kit.button_width(w,change)
+    let last = kit.button_width(w,remove)
+    // The buttons "Change" stand below each other.
+    let own = !searches.built(x)
+    if own { note = layouts.join(w,note,layouts.join(w," · ",top.shortened(w,room.all(&x.address)))) }
+    var line = page_settings.row(f,r,Id.Change+x.id*100,kit.text(w,room.all(&x.name)),note,first+8+last)
+    let end = kit.cut_end(w,&line,last)
+    kit.cut_end(w,&line,8)
+    if own { kit.place_button(w,kit.key(Id.Remove as i64,x.id),end,remove,null) }
+    kit.place_button(w,kit.key(Id.Change as i64,x.id),line,change,null)
+}
+fn wrong(a: searches.Added) -> *const u8 {
+    match a {
+        searches.Added.Yes => { return null }
+        searches.Added.NoName => { return "It needs a name" }
+        searches.Added.NameKnown => { return "Another one has this name" }
+        searches.Added.NoAddress => { return "An address with %s is needed" }
+        searches.Added.AddressKnown => { return "This one is here already" }
+        searches.Added.NoOffers => { return "An address with %s, or nothing" }
+        searches.Added.WordLong => { return "This is too long" }
+        searches.Added.WordSpaced => { return "Only one word" }
+        searches.Added.WordAddress => { return "This reads as an address" }
+        searches.Added.WordKnown => { return "Another one has this keyword" }
+        searches.Added.Full => { return "There is no room for more" }
+    }
+}
+fn field_of(a: searches.Added) -> Id {
+    match a {
+        searches.Added.NoAddress,searches.Added.AddressKnown => { return Id.Address }
+        searches.Added.NoOffers => { return Id.Proposes }
+        searches.Added.WordLong,searches.Added.WordSpaced,searches.Added.WordAddress,searches.Added.WordKnown => { return Id.Word }
+        _ => { return Id.Name }
+    }
+}
+fn field(f: *browser.Frame, r: *Box, id: Id, name: *const u8, note: *const u8, hint: *const u8, s: *FieldState) {
+    var why: *const u8
+    if field_of(f.set.search.wrong) == id { why = wrong(f.set.search.wrong) }
+    let b = page_settings.row(f,r,id as i64,name,note,min_i64(400,r.w*3/5))
+    kit.field_as(f.w,b,FieldSpec { key:kit.key(id as i64,1),name:name,placeholder:hint,error:why },s)
+}
+// `x` is null for a new one. Those that come with the browser change only their keyword.
+fn form(f: *browser.Frame, r: *Box, x: *const searches.Site) {
+    let w = f.w
+    let s = &f.set.search
+    if x == null || !searches.built(x) {
+        field(f,r,Id.Name,"Name",null,"",&s.name)
+        field(f,r,Id.Address,"Address","%s stands for the words.","https://example.org/?q=%s",&s.address)
+        field(f,r,Id.Word,"Keyword","One short word, or nothing.","",&s.word)
+        field(f,r,Id.Proposes,"Address for suggestions","May be empty. %s stands for what is typed.","",&s.offers)
+    }
+    else { field(f,r,Id.Word,layouts.join(w,"Keyword of ",kit.text(w,room.all(&x.name))),"One short word, or nothing.","",&s.word) }
+    let good = PushButton { name:"Save",primary:true }
+    let no = PushButton { name:"Cancel" }
+    var line = kit.cut_top(w,r,54)
+    line = Box { x:line.x,y:line.y+10,w:line.w,h:34 }
+    kit.button(w,Id.Save as i64,kit.cut_end(w,&line,kit.button_width(w,good)),good,null)
+    kit.cut_end(w,&line,8)
+    kit.button(w,Id.Cancel as i64,kit.cut_end(w,&line,kit.button_width(w,no)),no,null)
+}
+
+// ---- What a person does ----
+
+fn begin(f: *browser.Frame, id: i64) {
+    let s = &f.set.search
+    let x = searches.find(&f.of.search.data,id)
+    if id != NEW && x == null { return }
+    s.form = id
+    s.wrong = searches.Added.Yes
+    for &p in [&s.name,&s.address,&s.word,&s.offers] { frame.put(*p,""[..]) }
+    var first = Id.Name
+    if x != null {
+        frame.put(&s.name,room.all(&x.name)); frame.put(&s.address,room.all(&x.address))
+        frame.put(&s.word,room.all(&x.word)); frame.put(&s.offers,room.all(&x.offers))
+        if searches.built(x) { first = Id.Word }
+    }
+    kit.focus(f.w,first as i64)
+    kit.refresh(f.w)
+}
+fn end(f: *browser.Frame) {
+    let s = &f.set.search
+    if s.form == NEW { kit.focus(f.w,Id.Add as i64) } else { kit.focus_key(f.w,kit.key(Id.Change as i64,s.form)) }
+    s.form = 0
+    kit.refresh(f.w)
+}
+fn use_address(b: *browser.Browser, a: []const u8) {
+    let _ = settings.set_text(&b.settings,settings.Key.SearchAddress,a)
+    keep.changed(b)
+}
+fn finish(f: *browser.Frame) {
+    let b = f.of
+    let s = &f.set.search
+    let d = &b.search.data
+    if s.form == 0 { return }
+    var id = s.form
+    if id == NEW { id = 0 }
+    let old = searches.find(d,id)
+    let used = old != null && old == searches.used(d,chosen(b))
+    let w = searches.Wish { name:frame.field_text(&s.name),address:frame.field_text(&s.address),offers:frame.field_text(&s.offers),word:frame.field_text(&s.word) }
+    s.wrong = searches.put(d,id,&w)
+    if s.wrong != searches.Added.Yes { kit.focus(f.w,field_of(s.wrong) as i64); kit.refresh(f.w); return }
+    // Its address is what the settings know of it.
+    if used { use_address(b,room.all(&searches.find(d,id).address)) }
+    end(f)
+    changed(b)
+}
+fn remove(f: *browser.Frame, id: i64) {
+    let b = f.of
+    let d = &b.search.data
+    let x = searches.find(d,id)
+    if x == null || searches.built(x) { return }
+    if x == searches.used(d,chosen(b)) {
+        let gone = kit.text(f.w,room.all(&x.name))
+        settings.reset(&b.settings,settings.Key.SearchAddress)
+        keep.changed(b)
+        let _ = kit.notice(f.w,frame.Id.Message as i64,layouts.join(f.w,layouts.join(f.w,gone," is removed. You search with "),layouts.join(f.w,name(f)," again.")),null)
+    }
+    searches.remove(d,id)
+    changed(b)
 }
 // True when it was about this part.
 fn act(f: *browser.Frame, a: *const kit.Action) -> bool {
-    if a.id < Id.Engine || a.id > Id.Address { return false }
-    if a.kind != kit.ActionKind.Change { return true }
-    let s = &f.set.search
-    match a.id {
-        Id.Engine => { engine_chosen(f,a.value) }
-        Id.Address => {
-            s.bad = !settings.set_text(&f.of.settings,settings.Key.SearchAddress,frame.field_text(&s.address))
-            if !s.bad { keep.changed(f.of) }
+    if a.id < Id.Engine || a.id > Id.Said { return false }
+    let b = f.of
+    let d = &b.search.data
+    match a.kind {
+        kit.ActionKind.Change,kit.ActionKind.Toggle => {
+            // A dropdown counts from zero.
+            if a.id == Id.Engine && a.value >= 0 && a.value < d.count { use_address(b,room.all(&d.sites[a.value].address)); changed(b) }
+            if a.id == Id.Offers { page_settings.put(b,settings.Key.SearchSuggestions,a.value); changed(b) }
+            if a.id >= Id.Name && a.id <= Id.Proposes { f.set.search.wrong = searches.Added.Yes }
             kit.refresh(f.w)
+        }
+        kit.ActionKind.Submit => { if a.id >= Id.Name && a.id <= Id.Proposes { finish(f) } }
+        kit.ActionKind.Press => {
+            match a.id {
+                Id.Change => { begin(f,a.row) }
+                Id.Remove => { remove(f,a.row) }
+                Id.Add => { begin(f,NEW) }
+                Id.Save => { finish(f) }
+                Id.Cancel => { end(f) }
+                _ => {}
+            }
         }
         _ => {}
     }
     return true
 }
-fn engine_chosen(f: *browser.Frame, i: i64) {
-    let s = &f.set.search
-    s.bad = false
-    s.other = i >= SITES
-    if i >= 0 && i < SITES {
-        let a = site(i).address
-        let _ = settings.set_text(&f.of.settings,settings.Key.SearchAddress,a[..str_len(a)])
-        frame.put(&s.address,a[..str_len(a)])
-        keep.changed(f.of)
-    }
-    browser.refresh(f.of)
-}
-// An engine is ready, or something changed. Private windows share the common engine, spaces with logins of their own have another.
-fn tell(b: *browser.Browser, s: *browser.Seat) {}

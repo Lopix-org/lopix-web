@@ -1,5 +1,6 @@
 // The list below the address. Tabs and bookmarks answer at once, the history a moment later
-// from its thread. Late answers for an older text are dropped.
+// from its thread. What the search engine proposes comes last, and only if somebody wants that. Late answers for an
+// older text are dropped.
 import std.mem
 import core.commands as commands
 import core.edit as edit
@@ -10,6 +11,7 @@ import data.bookmarks as bookmarks
 import data.room as room
 import data.settings as settings
 import data.suggest as suggest
+import engine.search as search
 import lopix.app.drops as drops
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
@@ -20,16 +22,23 @@ import window.commands as own_commands
 import window.frame as frame
 import window.icons as pictures
 import window.join as join
+import window.part_search as part_search
 import window.split as split
 import window.top as top
 import window.worker as worker
 
 const TABS = 2000
-const ROWS = 16
+const ROWS = 22
+// Above the numbers of all answers.
+const OFFER = 100
+// Nobody typed for so long. And so long the search engine may take: that also ends an answer without an end.
+const PAUSE = 250
+const PATIENCE = 3000
 const COMMAND = -2
 const COMMANDS = 3
-// `lead`: so many commands stand before the answers. `rows` says which answer each row of the list is, -1 for a heading, COMMAND and less for a command.
-struct Asking { number: i64, search: *suggest.Search, answer: suggest.Answer, rows: [ROWS]i64, count: i64, lead: i64 }
+// `lead`: so many commands stand before the answers. `rows` says which answer each row of the list is, -1 for a heading, COMMAND and less for a command, OFFER and more
+// for what the search engine proposes. `sent`: the engine `seat` was asked for that, and has not answered.
+struct Asking { number: i64, search: *suggest.Search, answer: suggest.Answer, rows: [ROWS]i64, count: i64, lead: i64, offers: suggest.Offers, sent: bool, seat: u64 }
 
 // The text in the field changed. `longer`: a letter was added at the end.
 fn ask(f: *browser.Frame, text: []const u8, longer: bool) {
@@ -41,18 +50,63 @@ fn ask(f: *browser.Frame, text: []const u8, longer: bool) {
     if s == null { return }
     var r: room.Room
     defer room.empty(&r)
-    let how = suggest.Ask { number:a.number,text:text,complete:longer,now:browser.now(),home:browser.zero_ended(&b.home[0]),template:settings.text(&b.settings,settings.Key.SearchAddress),only_tabs:f.only_tabs }
+    let how = suggest.Ask { number:a.number,text:text,complete:longer,now:browser.now(),home:browser.zero_ended(&b.home[0]),ways:part_search.ways(b),only_tabs:f.only_tabs }
     let open = tabs(f,&r)
     suggest.start(s,&how,open,&b.bookmarks)
     a.search = s
     suggest.finish(s,&a.answer)
     if f.only_tabs { return }
+    if may_offer(f) { let _ = kit.after(f.w,frame.Id.Offers as i64,PAUSE) }
     // The thread gets one of its own, because this one shows the first answer meanwhile.
     let t = heap_alloc_zeroed(sizeof(suggest.Search)) as *suggest.Search
     if t == null { return }
     suggest.start(t,&how,open,&b.bookmarks)
     if !worker.look(&b.worker,t,a.number) { suggest.clear(t); heap_free(t as *u8) }
 }
+// ---- What the search engine proposes ----
+
+// Only here it is decided whether something that was typed leaves the computer before Enter.
+fn may_offer(f: *browser.Frame) -> bool {
+    let b = f.of
+    return f.editing && !f.only_tabs && f.w != null && !f.w.private && !browser.private(f) && f.ask.search != null &&
+        settings.flag(&b.settings,settings.Key.SearchSuggestions) && part_search.offers(b) && suggest.may_send(&f.ask.search.typed)
+}
+fn tick(f: *browser.Frame) {
+    let a = &f.ask
+    if a.sent { end_offers(f); return }
+    if !may_offer(f) { return }
+    let space = browser.space_of(f)
+    if space == null { return }
+    let s = join.seat(f.of,space.engine)
+    if !join.runs(s) { return }
+    a.sent = true
+    a.seat = s.number
+    search.ask(s.e,a.number as u64,part_search.OURS[..],a.search.typed.words)
+    let _ = kit.after(f.w,frame.Id.Offers as i64,PATIENCE)
+    browser.wake(f.of)
+}
+fn end_offers(f: *browser.Frame) {
+    let a = &f.ask
+    if !a.sent { return }
+    a.sent = false
+    let s = join.seat(f.of,a.seat)
+    if join.runs(s) { search.stop(s.e,a.number as u64); browser.wake(f.of) }
+}
+fn offered(to: *void, number: u64, body: []const u8) {
+    let s = to as *browser.Seat
+    let b = s.of
+    for f in b.frames[..b.frame_count] {
+        let a = &f.ask
+        if !a.sent || a.number as u64 != number || a.seat != s.number { continue }
+        a.sent = false
+        if f.w == null || a.search == null { return }
+        kit.cancel(f.w,frame.Id.Offers as i64)
+        suggest.read_offers(&a.offers,body,a.search.typed.words,part_search.ways(b).template)
+        kit.refresh(f.w)
+        return
+    }
+}
+
 // Open tabs of all spaces and windows, also those that sleep, without the one that is shown. A private window
 // knows only its own, and nobody else knows those.
 fn tabs(f: *browser.Frame, r: *room.Room) -> []const suggest.Tab {
@@ -132,6 +186,8 @@ fn choose(f: *browser.Frame) {
 }
 fn stop(f: *browser.Frame) {
     let a = &f.ask
+    end_offers(f)
+    suggest.drop_offers(&a.offers)
     // One counter for all windows, so that every text has a number of its own.
     f.of.asked += 1
     a.number = f.of.asked
@@ -157,6 +213,7 @@ fn page_rows(f: *browser.Frame, out: []DropRow) -> i64 {
 fn row(f: *browser.Frame, at: i64) -> *suggest.Result {
     let a = &f.ask
     if at < 1 || at > a.count || a.rows[at-1] < 0 { return null }
+    if a.rows[at-1] >= OFFER { return &a.offers.rows[a.rows[at-1]-OFFER] }
     return &a.answer.rows[a.rows[at-1]]
 }
 fn place(f: *browser.Frame) {
@@ -186,6 +243,17 @@ fn place(f: *browser.Frame) {
             a.rows[n] = i
             n += 1
             if i == 0 && a.lead == 0 { n = found(f,typed,out[..],n) }
+        }
+        if a.offers.count > 0 && n < ROWS-1 {
+            out[n] = DropRow { heading:true,name:layouts.join(w,"Suggestions of ",part_search.name(f)) }
+            a.rows[n] = -1
+            n += 1
+            for i, &x in a.offers.rows[..a.offers.count] {
+                if n == ROWS { break }
+                out[n] = DropRow { icon:icons.Icon.Search as i64,name:kit.text(w,x.title) }
+                a.rows[n] = OFFER+i
+                n += 1
+            }
         }
     }
     if f.editing && f.only_tabs && n == 0 {
@@ -252,6 +320,10 @@ fn found(f: *browser.Frame, text: []const u8, out: []DropRow, from: i64) -> i64 
 fn one(f: *browser.Frame, x: *const suggest.Result, typed: []const u8) -> DropRow {
     let w = f.w
     let b = f.of
+    if x.kind == suggest.Kind.Search && x.engine.len > 0 {
+        let what = layouts.join(w,layouts.join(w,"Search ",kit.text(w,x.engine)),layouts.join(w," for “",kit.text(w,x.title)))
+        return DropRow { icon:icons.Icon.Search as i64,name:layouts.join(w,what,"”") }
+    }
     if x.kind == suggest.Kind.Search { return DropRow { icon:icons.Icon.Search as i64,name:kit.text(w,typed),note:"Search the web" } }
     var r: room.Room
     defer room.empty(&r)

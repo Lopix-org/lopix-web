@@ -1,5 +1,6 @@
 // What the tests with the real engine share: a window without a window, and a small web server.
 import std.io
+import std.math
 import std.mem
 import std.os
 import engine.engine as engine
@@ -295,6 +296,23 @@ fn serve() -> bool {
     }
 }
 const IGNORE: [4]u64 = [1,0,0,0]
+// A search engine: /NAME?q=WORDS is a page with the title "NAME WORDS", and /propose?q=WORDS proposes some.
+// Every such question is a line in ASKED.
+const ASKED = "/tmp/home/asked"
+fn search(to: i64, q: []const u8) {
+    var end = 5
+    while end < q.len && q[end] != ' ' { end += 1 }
+    let f = os_open(ASKED,0x80441,384) // write, create, append, close on exec
+    if f >= 0 { var line: [512]u8; let k = min_i64(511,end-5); mem_copy_bytes(&line[0],&q[5],k); line[k] = '\n'; let _ = io_write_all(f,&line[0],k+1); os_close(f) }
+    var mark = 5
+    while mark < end && q[mark] != '?' { mark += 1 }
+    if has(q.ptr,"GET /propose?") {
+        send(to,"HTTP/1.1 200 OK\r\nContent-Type: application/x-suggestions+json\r\nConnection: close\r\n\r\n[\"x\",[\"paper boat\",\"paper bridge\",\"paper bag\"]]"[..])
+        return
+    }
+    send(to,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n<title>"[..])
+    send(to,q[5..mark]); send(to," "[..]); send(to,q[min_i64(end,mark+3)..end]); send(to,"</title>"[..])
+}
 // A download of 3 MB that takes three seconds, with a name that wants to leave its folder.
 fn slow(to: i64) {
     send(to,"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"../ridge map.pdf\"\r\nContent-Length: 3000000\r\nConnection: close\r\n\r\n"[..])
@@ -330,6 +348,7 @@ fn reply(to: i64) {
         return
     }
     if has(&q[0],"GET /slow ") { slow(to); return }
+    if has(&q[0],"?q=") { search(to,q[..n]); return }
     // Says whether the browser wanted it from here and not out of any cache.
     if has(&q[0],"GET /fresh") {
         send(to,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: max-age=600\r\nConnection: close\r\n\r\n"[..])

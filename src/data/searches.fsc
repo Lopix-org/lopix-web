@@ -1,0 +1,253 @@
+// The search engines: those that come with the browser, and those of the person. Each has a name, an address with "%s"
+// for the words, a keyword, and perhaps an address that proposes words. All of it lies in search.json beside the settings.
+// Which one is used stays in settings.json, as an address: so older files keep their meaning. No window and no engine here.
+import data.address as address
+import data.json as json
+import data.letters as letters
+import data.room as room
+import data.store as store
+
+const FORMAT = 1
+const FILE_LIMIT = 1048576
+const BUILT = 6
+const OWN = 50
+// One more, for an address that the settings bring.
+const MOST = 57
+const NAME = 60
+const WORD = 20
+// As long as a text of the settings.
+const ADDRESS = 2048
+
+// The addresses for proposals answer in the form of OpenSearch: ["typed",["one","two"]].
+struct Usual { id: *const u8, name: *const u8, address: *const u8, offers: *const u8, word: *const u8 }
+fn usual(i: i64) -> Usual {
+    match i {
+        0 => { return Usual { id:"duckduckgo",name:"DuckDuckGo",address:"https://duckduckgo.com/?q=%s",offers:"https://duckduckgo.com/ac/?q=%s&type=list",word:"ddg" } }
+        1 => { return Usual { id:"startpage",name:"Startpage",address:"https://www.startpage.com/sp/search?query=%s",offers:"https://www.startpage.com/osuggestions?q=%s",word:"sp" } }
+        2 => { return Usual { id:"ecosia",name:"Ecosia",address:"https://www.ecosia.org/search?q=%s",offers:"https://ac.ecosia.org/autocomplete?q=%s&type=list",word:"eco" } }
+        3 => { return Usual { id:"google",name:"Google",address:"https://www.google.com/search?q=%s",offers:"https://www.google.com/complete/search?client=chrome&ie=utf-8&oe=utf-8&q=%s",word:"g" } }
+        4 => { return Usual { id:"bing",name:"Bing",address:"https://www.bing.com/search?q=%s",offers:"https://www.bing.com/osjson.aspx?query=%s",word:"b" } }
+        _ => { return Usual { id:"wikipedia",name:"Wikipedia",address:"https://en.wikipedia.org/w/index.php?search=%s",offers:"https://en.wikipedia.org/w/api.php?action=opensearch&search=%s",word:"w" } }
+    }
+}
+// `id` never belongs to another one while the program runs. Those that come with the browser are 1 to BUILT.
+struct Site { id: i64, name: room.Bytes, address: room.Bytes, offers: room.Bytes, word: room.Bytes }
+// `keywords` points into the sites, so this must stay where it is.
+struct Searches { file: store.File, sites: [MOST]Site, count: i64, next: i64, keywords: [MOST]address.Keyword, words: i64, changed: bool }
+
+fn all(s: *const u8) -> []const u8 { var n: i64; while s[n] != 0 { n += 1 }; return s[..n] }
+fn built(x: *const Site) -> bool { return x.id <= BUILT }
+fn find(s: *Searches, id: i64) -> *Site {
+    for &x in s.sites[..s.count] { if x.id == id { return x } }
+    return null
+}
+// The one with this address, or null.
+fn used(s: *Searches, template: []const u8) -> *Site {
+    for &x in s.sites[..s.count] { if room.same(room.all(&x.address),template) { return x } }
+    return null
+}
+// What the address bar needs to know. Valid until something changes.
+fn ways(s: *const Searches, template: []const u8) -> address.Ways { return address.Ways { template:template,keywords:s.keywords[..s.words] } }
+
+// ---- The file ----
+
+// Usable in any case.
+fn open(s: *Searches, folder: []const u8) -> store.State {
+    s.count = 0
+    s.next = BUILT+1
+    let good = store.file(&s.file,folder,"search.json"[..],FORMAT,FILE_LIMIT)
+    var r: room.Room
+    defer room.empty(&r)
+    var root: *json.Node
+    if good { root = store.read(&s.file,&r) }
+    let words = json.get(root,"keywords"[..])
+    for i in 0..BUILT {
+        let u = usual(i)
+        s.sites[i] = Site { id:i+1 }
+        room.add(&s.sites[i].name,all(u.name)); room.add(&s.sites[i].address,all(u.address)); room.add(&s.sites[i].offers,all(u.offers))
+        s.count += 1
+        let _ = set_word(s,&s.sites[i],json.text(words,all(u.id)))
+    }
+    var n: i64
+    var x = json.list(root,"own"[..],&n)
+    while x != null {
+        let w = Wish { name:json.text(x,"name"[..]),address:json.text(x,"address"[..]),offers:json.text(x,"suggestions"[..]),word:json.text(x,"keyword"[..]) }
+        bring(s,&w)
+        x = x.next
+    }
+    // One that is new in the browser never takes the keyword of the person.
+    for i in 0..BUILT { if json.get(words,all(usual(i).id)) == null { let _ = set_word(s,&s.sites[i],all(usual(i).word)) } }
+    link(s)
+    s.changed = false
+    if !good { return store.State.Failed }
+    return s.file.state
+}
+// Something wrong in the file costs only that, not the engine.
+fn bring(s: *Searches, w: *const Wish) {
+    if s.count == MOST || !works(w.address) || w.address.len > ADDRESS || used(s,w.address) != null { return }
+    var x = Site { id:s.next }
+    var name: room.Bytes
+    defer room.drop(&name)
+    letters.clean(&name,w.name,NAME+8)
+    free_name(s,&x.name,room.all(&name),w.address)
+    room.add(&x.address,w.address)
+    if works(w.offers) && w.offers.len <= ADDRESS { room.add(&x.offers,w.offers) }
+    s.sites[s.count] = x
+    s.next += 1
+    s.count += 1
+    let _ = set_word(s,&s.sites[s.count-1],w.word)
+}
+// The address of the settings, which may be one that nobody has given a name yet.
+fn adopt(s: *Searches, template: []const u8) {
+    if used(s,template) != null { return }
+    let w = Wish { name:""[..],address:template,offers:""[..],word:""[..] }
+    bring(s,&w)
+    link(s)
+    s.changed = true
+}
+// The name of the website when there is none, and with a number when somebody has it.
+fn free_name(s: *Searches, out: *room.Bytes, name: []const u8, template: []const u8) {
+    var plain: room.Bytes
+    defer room.drop(&plain)
+    room.add(&plain,name)
+    if name.len == 0 {
+        var host = address.split(template).host
+        if host.len > 4 && address.like(host[..4],"www."[..]) { host = host[4..] }
+        letters.clean(&plain,host,NAME+8)
+    }
+    for i in 1..MOST+2 {
+        out.len = 0
+        room.add(out,room.all(&plain))
+        if i > 1 { room.add_byte(out,' '); room.add_number(out,i) }
+        if !named(s,room.all(out),0) { return }
+    }
+}
+fn close(s: *Searches) {
+    for &x in s.sites[..s.count] { drop(x) }
+    s.count = 0
+    s.words = 0
+}
+fn drop(x: *Site) { room.drop(&x.name); room.drop(&x.address); room.drop(&x.offers); room.drop(&x.word) }
+fn write(s: *const Searches, out: *room.Bytes) {
+    store.begin(&s.file,out)
+    json.open(out,"keywords"[..],'{')
+    for i in 0..BUILT { json.put_text(out,all(usual(i).id),room.all(&s.sites[i].word)) }
+    json.close(out,'}')
+    json.open(out,"own"[..],'[')
+    for i in BUILT..s.count {
+        let x = &s.sites[i]
+        json.open(out,""[..],'{')
+        json.put_text(out,"name"[..],room.all(&x.name))
+        json.put_text(out,"address"[..],room.all(&x.address))
+        json.put_text(out,"suggestions"[..],room.all(&x.offers))
+        json.put_text(out,"keyword"[..],room.all(&x.word))
+        json.close(out,'}')
+    }
+    json.close(out,']')
+}
+
+// ---- What a person changes ----
+
+struct Wish { name: []const u8, address: []const u8, offers: []const u8, word: []const u8 }
+enum Added { Yes, NoName, NameKnown, NoAddress, AddressKnown, NoOffers, WordLong, WordSpaced, WordAddress, WordKnown, Full }
+
+// Changes the one with this number, or adds one for 0. Nothing changes unless the answer is Yes.
+// Of those that come with the browser only the keyword can change.
+fn put(s: *Searches, id: i64, w: *const Wish) -> Added {
+    var x: Site
+    var bad = Added.Yes
+    var old: *Site
+    if id != 0 { old = find(s,id); if old == null { return Added.Full } }
+    if old != null && built(old) { bad = set_word(s,old,w.word); if bad == Added.Yes { done(s) }; return bad }
+    letters.clean(&x.name,w.name,NAME+8)
+    letters.fold(&x.word,address.trim(w.word))
+    let to = whole(&x.address,w.address)
+    let offers = address.trim(w.offers)
+    if x.name.len == 0 { bad = Added.NoName }
+    else if named(s,room.all(&x.name),id) { bad = Added.NameKnown }
+    else if !to { bad = Added.NoAddress }
+    else { let other = used(s,room.all(&x.address)); if other != null && other.id != id { bad = Added.AddressKnown } }
+    if bad == Added.Yes { bad = word_fits(s,id,room.all(&x.word)) }
+    if bad == Added.Yes && offers.len > 0 && !whole(&x.offers,offers) { bad = Added.NoOffers }
+    if bad == Added.Yes && id == 0 && s.count >= BUILT+OWN { bad = Added.Full }
+    if bad == Added.Yes && (x.name.bad || x.word.bad) { bad = Added.Full }
+    if bad != Added.Yes { drop(&x); return bad }
+    if old == null { x.id = s.next; s.next += 1; s.sites[s.count] = x; s.count += 1 }
+    else { x.id = id; drop(old); *old = x }
+    done(s)
+    return Added.Yes
+}
+fn remove(s: *Searches, id: i64) {
+    for i in BUILT..s.count {
+        if s.sites[i].id != id { continue }
+        drop(&s.sites[i])
+        for k in i+1..s.count { s.sites[k-1] = s.sites[k] }
+        s.count -= 1
+        s.sites[s.count] = Site { id:0 }
+        done(s)
+        return
+    }
+}
+fn done(s: *Searches) { link(s); s.changed = true }
+fn link(s: *Searches) {
+    s.words = 0
+    for &x in s.sites[..s.count] {
+        if x.word.len == 0 { continue }
+        s.keywords[s.words] = address.Keyword { word:room.all(&x.word),name:room.all(&x.name),template:room.all(&x.address) }
+        s.words += 1
+    }
+}
+// Something can be searched there.
+fn works(template: []const u8) -> bool {
+    var b: room.Bytes
+    let good = letters.valid(template) && address.search(&b,"a"[..],template)
+    room.drop(&b)
+    return good
+}
+// As a person types it: https is added.
+fn whole(out: *room.Bytes, typed: []const u8) -> bool {
+    let t = address.trim(typed)
+    if room.find(t,"://"[..]) < 0 { room.add(out,"https://"[..]) }
+    room.add(out,t)
+    for c in t { if c <= ' ' || c == 127 || c == '"' || c == '\\' || c == '<' || c == '>' { return false } }
+    return !out.bad && out.len <= ADDRESS && works(room.all(out))
+}
+fn named(s: *Searches, name: []const u8, but: i64) -> bool {
+    var want: room.Bytes
+    var has: room.Bytes
+    defer room.drop(&want)
+    defer room.drop(&has)
+    letters.fold(&want,name)
+    for &x in s.sites[..s.count] {
+        has.len = 0
+        letters.fold(&has,room.all(&x.name))
+        if x.id != but && room.same(room.all(&has),room.all(&want)) { return true }
+    }
+    return false
+}
+fn set_word(s: *Searches, x: *Site, typed: []const u8) -> Added {
+    var w: room.Bytes
+    letters.fold(&w,address.trim(typed))
+    var bad = word_fits(s,x.id,room.all(&w))
+    if w.bad { bad = Added.Full }
+    if bad != Added.Yes { room.drop(&w); return bad }
+    room.drop(&x.word)
+    x.word = w
+    return bad
+}
+// Empty is none. `word` is small already.
+fn word_fits(s: *Searches, id: i64, word: []const u8) -> Added {
+    if word.len == 0 { return Added.Yes }
+    if word.len > WORD || !letters.valid(word) { return Added.WordLong }
+    for c in word { if c <= ' ' { return Added.WordSpaced } }
+    var at: i64
+    while at < word.len { let c = letters.next(word,&at); if letters.hidden(c) || c == 0xA0 { return Added.WordSpaced } }
+    // Whoever types one of these means an address, a path or, with "?", words for the usual engine.
+    for c in word { for no in ".:/\\?#@~%"[..] { if c == no { return Added.WordAddress } } }
+    var b: room.Bytes
+    let leads = address.build(&b,word,"/"[..])
+    room.drop(&b)
+    if leads { return Added.WordAddress }
+    for &x in s.sites[..s.count] { if x.id != id && room.same(room.all(&x.word),word) { return Added.WordKnown } }
+    return Added.Yes
+}

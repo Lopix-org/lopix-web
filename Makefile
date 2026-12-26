@@ -30,7 +30,7 @@ SUITE = --ro-bind $(abspath $(BUILD)) /suite
 OWN_ROOTS = --bind $(abspath $(BUILD)/$(@F).pem) $(realpath /etc/ssl/certs/ca-certificates.crt)
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --setenv LOPIX_WEB_ENGINE /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-blocking blocking-try window-sound window-tabs window-notices window-rights window-kept window-extensions window-popup window-helper helper-try window-drag window-look look-pages look-shortcuts look-import look-blocking look-marks look-custom look-tabs look-split window-split window-keys window-import window-custom window-pages window-dns site-window install install-web install-engine window-installed
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-blocking blocking-try window-sound window-tabs window-notices window-rights window-kept window-extensions window-popup window-helper helper-try window-drag window-look look-pages look-shortcuts look-import look-blocking look-marks look-custom look-tabs look-split window-split window-keys window-import window-custom window-pages window-dns window-search site-window install install-web install-engine window-installed
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 $(BUILD)/%.pem:
 	mkdir -p $(@D)
@@ -324,6 +324,10 @@ window-rights window-kept: window-%: $(BUILD)/tests/window/rights $(BUILD)/lopix
 window-pages: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 	mkdir -p build/window
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/window) /output /usr/bin/timeout -k 3 60 /suite/tests/window/live --pages
+# Search engines of your own, keywords and suggestions, with a server that writes down what it hears. Pictures are in build/search.
+window-search: $(BUILD)/tests/window/search $(BUILD)/lopix-web
+	mkdir -p build/search
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/search) /output /usr/bin/timeout -k 3 60 /suite/tests/window/search
 # Shortcuts of your own, and a website that wants to keep every key. Pictures are in build/keys.
 window-keys: $(BUILD)/tests/window/keys $(BUILD)/lopix-web
 	mkdir -p build/keys

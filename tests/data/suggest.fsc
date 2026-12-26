@@ -1,6 +1,7 @@
 // The address bar: order, choice and completion.
 import std.io
 import std.os
+import data.address as address
 import data.bookmarks as bookmarks
 import data.history as history
 import data.room as room
@@ -21,7 +22,7 @@ fn visit(b: *Bar, a: []const u8, title: []const u8, days: i64, times: i64, how: 
 }
 fn type_in(b: *Bar, text: []const u8) {
     g_newest += 1
-    let ask = suggest.Ask { number:g_newest,text:text,complete:b.complete,now:NOW,home:"/home/me"[..],template:"https://s.example/?q=%s"[..] }
+    let ask = suggest.Ask { number:g_newest,text:text,complete:b.complete,now:NOW,home:"/home/me"[..],ways:address.Ways { template:"https://s.example/?q=%s"[..] } }
     let tabs = [suggest.Tab { id:41,address:"https://huts.example/"[..],title:"Lookout hut"[..] },suggest.Tab { id:42,address:"https://Other.example/HUT"[..],title:"Other"[..] }]
     suggest.start(&b.search,&ask,tabs[..],&b.bookmarks)
     check.ok(suggest.look(&b.search,&b.history,&g_newest),"nobody typed on")
@@ -86,7 +87,7 @@ fn test(b: *Bar) {
     first(b,"hut",suggest.Kind.Search,"https://s.example/?q=hut","")
 
     // Before the history answers there is a first answer already.
-    let ask = suggest.Ask { number:g_newest,text:"zoo"[..],now:NOW,template:"https://s.example/?q=%s"[..] }
+    let ask = suggest.Ask { number:g_newest,text:"zoo"[..],now:NOW,ways:address.Ways { template:"https://s.example/?q=%s"[..] } }
     var none: []suggest.Tab
     suggest.start(&b.search,&ask,none,&b.bookmarks)
     suggest.finish(&b.search,&b.answer)
@@ -100,7 +101,7 @@ fn test(b: *Bar) {
 }
 fn enter_tabs(b: *Bar, text: []const u8) {
     g_newest += 1
-    let ask = suggest.Ask { number:g_newest,text:text,complete:true,now:NOW,template:"https://s.example/?q=%s"[..],only_tabs:true }
+    let ask = suggest.Ask { number:g_newest,text:text,complete:true,now:NOW,ways:address.Ways { template:"https://s.example/?q=%s"[..] },only_tabs:true }
     let tabs = [suggest.Tab { id:41,address:"https://huts.example/"[..],title:"Lookout hut"[..],place:"Work"[..],used:5 },suggest.Tab { id:42,address:"https://other.example/"[..],title:"Other"[..],used:9 }]
     suggest.start(&b.search,&ask,tabs[..],&b.bookmarks)
     suggest.finish(&b.search,&b.answer)
@@ -123,7 +124,7 @@ fn many(b: *Bar) {
     defer room.empty(&r)
     let tabs = room.many[suggest.Tab](&r,count)
     for i in 0..tabs.len { tabs[i] = suggest.Tab { id:i+1,address:"https://northridge.example/huts/a-long-address-of-some-page?with=words"[..],title:"The hut above the long lake, opening hours and prices"[..],place:"Work"[..] } }
-    let ask = suggest.Ask { number:1,text:"hut lake"[..],complete:true,now:NOW,template:"https://s.example/?q=%s"[..] }
+    let ask = suggest.Ask { number:1,text:"hut lake"[..],complete:true,now:NOW,ways:address.Ways { template:"https://s.example/?q=%s"[..] } }
     let from = os_clock_ns()
     for i in 0..10 { suggest.start(&b.search,&ask,tabs,&b.bookmarks); suggest.finish(&b.search,&b.answer) }
     let each = (os_clock_ns()-from)/10000

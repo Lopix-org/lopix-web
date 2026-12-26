@@ -14,6 +14,8 @@ import core.text as words
 import data.bookmarks as bookmarks
 import data.history as history
 import data.room as room_of
+import data.searches as searches
+import data.suggest as suggest
 import data.placing as placing
 import data.settings as settings
 import data.sqlite as sqlite
@@ -23,7 +25,9 @@ import engine.events as ev
 import lopix.app.kit as kit
 import lopix.app.trial as trial
 import lopix.theme.index
+import protocol.from_hub as from_hub
 import sandbox
+import wire.wire as wire
 import window.browser as browser
 import window.clearing as clearing
 import window.commands as own_commands
@@ -45,6 +49,7 @@ import window.part_downloads as part_downloads
 import window.part_permissions as part_permissions
 import window.part_network as part_network
 import window.part_search as part_search
+import window.suggestions as suggestions
 import window.window as play
 import window.worker as worker
 
@@ -665,6 +670,152 @@ fn network(w: *kit.Window) {
     play.act_with(kit.ActionKind.Toggle,part_network.Id.Signed as i64,1)
     test_expect(settings.flag(&b.settings,settings.Key.DnsSigned),"signatures")
 }
+// ---- Search engines ----
+
+// The last words that the played engine was asked about, and how often.
+var wanted: [128]u8
+var wanted_len: i64
+var wants: i64
+var wanted_id: u64
+fn hears(name: *const u8, rd: *wire.Reader) -> bool {
+    if !str_equal(name,"fetch_search_suggestions") { return false }
+    wanted_id = wire.get[u64](rd)
+    play.same(wire.get_text(rd),part_search.OURS,"by the name in its settings")
+    let q = wire.get_text(rd)
+    wanted_len = min_i64(128,q.len)
+    mem_copy_bytes(&wanted[0],q.ptr,wanted_len)
+    test_expect(wire.get[u8](rd) == 0,"never for a private page")
+    wants += 1
+    return true
+}
+fn proposes(id: u64, body: *const u8) {
+    wire.begin(&play.fake.out,from_hub.SIDE,play.number_of("request_finished"))
+    wire.put(&play.fake.out,id)
+    wire.put_bool(&play.fake.out,false)
+    wire.put_bool(&play.fake.out,true)
+    wire.put(&play.fake.out,200u32)
+    wire.put(&play.fake.out,0u32)
+    wire.put_text(&play.fake.out,body[..str_len(body)])
+    let _ = wire.end(&play.fake.out)
+    play.pump()
+}
+fn types(text: *const u8) {
+    trial.key(front().w,'l',play.CTRL)
+    trial.type_text(front().w,text[..str_len(text)])
+    play.pump()
+}
+// The pause in typing is over. True when that led to a question.
+fn asks_now() -> bool { let n = wants; let _ = trial.ring(front().w,frame.Id.Offers as i64); play.pump(); return wants > n }
+fn used() -> []const u8 { return settings.text(&play.b.settings,settings.Key.SearchAddress) }
+fn press(id: part_search.Id, row: i64) { play.act(kit.ActionKind.Press,id as i64,row); play.pump() }
+fn fill(id: part_search.Id, text: *const u8) { trial.write(front().w,id as i64,text[..str_len(text)]) }
+fn searching(w: *kit.Window) {
+    let b = play.b
+    let d = &b.search.data
+    change(part_search.Id.Engine as i64,2)
+    play.same(used(),"https://www.ecosia.org/search?q=%s","another search")
+    play.picture("web-settings-search")
+    // One of their own: first with mistakes.
+    press(part_search.Id.Add,1)
+    test_expect(kit.focused(w) == part_search.Id.Name,"the keyboard is in the form")
+    fill(part_search.Id.Name,"Hut finder")
+    fill(part_search.Id.Address,"https://find.example/")
+    press(part_search.Id.Save,1)
+    test_expect(front().set.search.wrong == searches.Added.NoAddress && d.count == searches.BUILT,"one without a place for the words does not count")
+    fill(part_search.Id.Address,"https://find.example/?q=%s")
+    fill(part_search.Id.Word,"w")
+    press(part_search.Id.Save,1)
+    test_expect(front().set.search.wrong == searches.Added.WordKnown && kit.focused(w) == part_search.Id.Word,"nor a keyword of another one")
+    play.picture("web-settings-search-wrong")
+    fill(part_search.Id.Word,"hut")
+    press(part_search.Id.Save,1)
+    test_expect(front().set.search.form == 0 && d.count == searches.BUILT+1,"added")
+    let id = d.sites[searches.BUILT].id
+    play.same(used(),"https://www.ecosia.org/search?q=%s","but not used until somebody chooses it")
+    change(part_search.Id.Engine as i64,searches.BUILT)
+    play.same(used(),"https://find.example/?q=%s","one of their own")
+    press(part_search.Id.Change,id)
+    fill(part_search.Id.Address,"find.example/all?q=%s")
+    press(part_search.Id.Save,1)
+    play.same(used(),"https://find.example/all?q=%s","its new address counts at once")
+    // Nothing leaves without a yes, and not without an address for it.
+    test_expect(!settings.flag(&b.settings,settings.Key.SearchSuggestions),"suggestions are off")
+    types("lake"); test_expect(!asks_now(),"so nobody is asked")
+    play.update.len = 0
+    trial.key(w,play.ESCAPE,0); go("about:settings")
+    change(part_search.Id.Offers as i64,1)
+    test_expect(play.update.len == 0,"this one has no address for suggestions")
+    play.picture("web-settings-search-own")
+    types("lake"); test_expect(!asks_now(),"and is not asked")
+    go("about:settings")
+    press(part_search.Id.Change,id)
+    fill(part_search.Id.Proposes,"https://find.example/s?q=%s")
+    press(part_search.Id.Save,1)
+    play.same(room_of.all(&play.update),"{\"searchEngine\":{\"custom\":[{\"name\":\"Lopix Web\",\"url\":\"https://find.example/all?q=%s\",\"suggestionsUrl\":\"https://find.example/s?q=%s\"}]}}","the engine hears where to ask")
+    offered(w)
+    go("about:settings")
+    press(part_search.Id.Remove,id)
+    play.same(used(),"https://duckduckgo.com/?q=%s","without the one in use the default counts")
+    play.same(message(),"Hut finder is removed. You search with DuckDuckGo again.","and that is said")
+    play.picture("web-settings-search-removed")
+    kit.close_notice(w)
+    test_expect(room_of.find(room_of.all(&play.update),"duckduckgo.com/ac/"[..]) > 0,"also to the engine")
+    play.update.len = 0
+    change(part_search.Id.Offers as i64,0)
+    play.same(room_of.all(&play.update),"{\"searchEngine\":{\"custom\":[]}}","off again")
+    press(part_search.Id.Change,6)
+    fill(part_search.Id.Word,"wiki")
+    press(part_search.Id.Save,1)
+    test_expect(front().set.search.form == 0,"another keyword for one of the browser")
+}
+// The list below the address.
+fn offered(w: *kit.Window) {
+    let a = &front().ask
+    types("hut rivers")
+    play.picture("web-address-keyword")
+    test_expect(a.answer.chosen && a.answer.rows[0].kind == suggest.Kind.Search,"a keyword searches")
+    play.same(a.answer.rows[0].address,"https://find.example/all?q=rivers","at its engine")
+    test_expect(!asks_now(),"and is told to nobody")
+    types("me:secret"); test_expect(!asks_now(),"nor what may be a password")
+    types("paper")
+    test_expect(asks_now() && room_of.same((&wanted[0] as *const u8)[..wanted_len],"paper"[..]),"words are asked for")
+    let old = wanted_id
+    types("paper b")
+    proposes(old,"[\"paper\",[\"paper cup\"]]")
+    test_expect(a.offers.count == 0,"a late answer is dropped")
+    test_expect(asks_now(),"the next words")
+    let chosen = front().list.chosen
+    proposes(wanted_id,"[\"paper b\",[\"paper boat\",\"paper bag\",\"paper birds how to\",\"paper bridge\",\"paper boats\",\"paper box\"]]")
+    test_expect(a.offers.count == suggest.OFFERS && front().list.chosen == chosen,"five of them, and the choice stays")
+    play.same(frame.field_text(&front().address),"paper b","so does the text")
+    play.picture("web-address-suggestions")
+    let last = a.count
+    test_expect(suggestions.row(front(),last).kind == suggest.Kind.Offer,"they are the last ones")
+    frame.chosen(front(),last)
+    play.same(frame.field_text(&front().address),"paper boats","the field shows the words of the chosen one")
+    play.log_len = 0
+    suggestions.pick(front(),last,0)
+    play.pump()
+    test_expect(room_of.starts(play.told_text(),"view_load "[..]),"and it is searched")
+    // Private windows never ask.
+    play.b.opened = false
+    let hidden = edit.new_window(&play.b.m,true)
+    let f = browser.new_frame(play.b,hidden)
+    browser.first_tab(f)
+    play.b.opened = true
+    var p = frame.program()
+    p.style = &play.style
+    trial.open(&play.app,&p,f as *void,w.native.client.w,w.native.client.h)
+    play.pump()
+    trial.key(f.w,'l',play.CTRL)
+    trial.type_text(f.w,"paper"[..])
+    let before = wants
+    let _ = trial.ring(f.w,frame.Id.Offers as i64)
+    play.pump()
+    test_expect(f.w.private && f.editing && f.ask.search != null && wants == before,"which asks nobody")
+    trial.close(f.w)
+    play.pump()
+}
 fn settings_page() {
     var w = play.open()
     var b = play.b
@@ -695,16 +846,7 @@ fn settings_page() {
     shows(own_pages.Kind.Customize,"looks are on a page of their own")
     go("about:settings")
     part(page_settings.Part.Search)
-    change(part_search.Id.Engine as i64,2)
-    play.same(settings.text(&b.settings,settings.Key.SearchAddress),"https://www.ecosia.org/search?q=%s","another search")
-    change(part_search.Id.Engine as i64,6)
-    trial.write(w,part_search.Id.Address as i64,"https://find.example/"[..])
-    change(part_search.Id.Address as i64,0)
-    play.same(settings.text(&b.settings,settings.Key.SearchAddress),"https://www.ecosia.org/search?q=%s","one without a place for the words does not count")
-    trial.write(w,part_search.Id.Address as i64,"https://find.example/?q=%s"[..])
-    change(part_search.Id.Address as i64,0)
-    play.picture("web-settings-search")
-    play.same(settings.text(&b.settings,settings.Key.SearchAddress),"https://find.example/?q=%s","one of their own")
+    searching(w)
     part(page_settings.Part.Privacy)
     play.picture("web-settings")
     // Keeping less asks first.
@@ -750,6 +892,7 @@ fn message() -> []const u8 { let s = trial.message(front().w); if s == null { re
 fn main(argc: i64, argv: **u8) -> i64 {
     sandbox.only()
     play.scale = 100
+    play.more = hears
     var light = false
     if argc > 3 {
         play.out = argv[1]

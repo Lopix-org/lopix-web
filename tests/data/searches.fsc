@@ -1,0 +1,119 @@
+// The search engines: those of the browser and of the person, their keywords, the file, and what may be asked for proposals.
+import std.fs
+import data.address as address
+import data.check as check
+import data.room as room
+import data.searches as searches
+import data.store as store
+import data.suggest as suggest
+import sandbox
+
+const FIND = "https://find.example/?q=%s"
+var s: searches.Searches
+var again: searches.Searches
+fn all(p: *const u8) -> []const u8 { return searches.all(p) }
+fn put(id: i64, name: *const u8, to: *const u8, word: *const u8, offers: *const u8, want: searches.Added) {
+    let w = searches.Wish { name:all(name),address:all(to),word:all(word),offers:all(offers) }
+    check.ok(searches.put(&s,id,&w) == want,to)
+}
+fn word(w: *const u8, want: searches.Added) { put(6,"","",w,"",want) }
+fn goes(typed: *const u8, engine: *const u8) {
+    var r: room.Room
+    check.same(address.decide(&r,all(typed),""[..],searches.ways(&s,FIND[..])).engine,engine,typed)
+    room.empty(&r)
+}
+fn save() { var b: room.Bytes; searches.write(&s,&b); check.ok(store.save(&s.file,&b),"saved"); room.drop(&b) }
+fn sent(typed: *const u8, want: bool) {
+    var r: room.Room
+    let t = address.decide(&r,all(typed),"/home/me"[..],searches.ways(&s,FIND[..]))
+    check.ok(suggest.may_send(&t) == want,typed)
+    room.empty(&r)
+}
+fn engines() {
+    check.ok(searches.open(&s,check.HOME[..]) == store.State.Missing && s.count == searches.BUILT,"those of the browser")
+    for i in 0..searches.BUILT { let u = searches.usual(i); check.ok(searches.works(all(u.address)) && searches.works(all(u.offers)) && s.sites[i].word.len > 0,u.name) }
+    // What the settings had as "Another one".
+    searches.adopt(&s,"https://www.find.example/?q=%s"[..])
+    searches.adopt(&s,"https://www.find.example/?q=%s"[..])
+    check.ok(s.count == 7 && s.changed,"an old address, once")
+    check.same(room.all(&s.sites[6].name),"find.example","with the name of its website")
+    searches.adopt(&s,"http://find.example/%s"[..])
+    check.same(room.all(&s.sites[7].name),"find.example 2","and another one there")
+    searches.remove(&s,s.sites[7].id)
+    let id = s.sites[6].id
+    put(id," My  finder ","find.example/?q=%s"," F ","find.example/s?q=%s",searches.Added.Yes)
+    check.same(room.all(&s.sites[6].name),"My finder","its own name"); check.same(room.all(&s.sites[6].address),FIND,"with https")
+    check.same(room.all(&s.sites[6].word),"f","a small keyword"); check.same(room.all(&s.sites[6].offers),"https://find.example/s?q=%s","and proposals")
+    goes("F rivers","My finder"); goes("w rivers","Wikipedia"); goes("f",""); goes("fx rivers","")
+    put(0,"","a.example/%s","","",searches.Added.NoName)
+    put(0,"google","a.example/%s","","",searches.Added.NameKnown)
+    put(0,"A",FIND,"","",searches.Added.AddressKnown)
+    for bad in ["","a.example/","https://%s.example/","javascript:%s","a.example/ %s","https:///%s","file:///%s","a.example/\"%s"] { put(0,"A",bad,"","",searches.Added.NoAddress) }
+    put(0,"A","a.example/%s","","a.example/",searches.Added.NoOffers)
+    for bad in ["two words","a\tb","a\xe2\x80\x8b"] { word(bad,searches.Added.WordSpaced) }
+    for bad in ["a.b","http:","/x","?","a?","localhost","a@b","~","1.2.3.4"] { word(bad,searches.Added.WordAddress) }
+    word("abcdefghijklmnopqrstu",searches.Added.WordLong); word("G",searches.Added.WordKnown); word("f",searches.Added.WordKnown)
+    goes("w rivers","Wikipedia")
+    word("Ü",searches.Added.Yes); goes("ü rivers","Wikipedia"); goes("w rivers","")
+    word("",searches.Added.Yes); goes("ü rivers","")
+    put(0,"Second","second.example/%s","w","",searches.Added.Yes); goes("w rivers","Second")
+}
+fn file() {
+    save()
+    var r: room.Room
+    defer room.empty(&r)
+    check.ok(searches.open(&again,check.HOME[..]) == store.State.Good && again.count == 8,"all come back")
+    check.same(room.all(&again.sites[7].word),"w","the keyword of the person"); check.ok(again.sites[5].word.len == 0,"and none stays none")
+    searches.close(&again)
+    // A keyword that the browser gives to a new one of its own, and entries that somebody spoiled.
+    check.write("search.json"[..],"{\"format\":1,\"keywords\":{\"google\":\"a b\"},\"own\":[7,{\"name\":\"One\",\"address\":\"https://one.example/%s\",\"keyword\":\"ddg\",\"suggestions\":\"x\"},{\"name\":\"One\",\"address\":\"https://two.example/%s\",\"keyword\":\"ddg\"},{\"name\":\"No\",\"address\":\"javascript:%s\"}]}"[..])
+    check.ok(searches.open(&again,check.HOME[..]) == store.State.Good && again.count == 8,"two of them can be used")
+    check.ok(again.sites[0].word.len == 0 && again.sites[3].word.len == 0 && again.sites[6].offers.len == 0 && again.sites[7].word.len == 0,"what is wrong is left out")
+    check.same(room.all(&again.sites[6].word),"ddg","the person comes first"); check.same(room.all(&again.sites[7].name),"One 2","no name twice")
+    searches.close(&again)
+    check.write("search.json"[..],"{\"format\":1,\"own\""[..])
+    check.ok(searches.open(&again,check.HOME[..]) == store.State.Damaged && again.count == searches.BUILT,"a damaged file")
+    check.ok(room.starts(check.read(&r,"search.json.damaged-1"[..]),"{\"format\""[..]),"is kept")
+    searches.close(&again)
+    check.write("search.json"[..],"{\"format\":9}"[..])
+    check.ok(searches.open(&again,check.HOME[..]) == store.State.Newer && again.count == searches.BUILT,"a newer one")
+    var b: room.Bytes
+    searches.write(&again,&b); check.ok(!store.save(&again.file,&b),"is left alone"); room.drop(&b)
+    searches.close(&again)
+    for i in s.count..searches.BUILT+searches.OWN {
+        let n = [('a' as i64+i/26) as u8,('a' as i64+i%26) as u8]
+        var to: room.Bytes
+        room.add(&to,n[..]); room.add(&to,".example/%s"[..])
+        let x = searches.Wish { name:n[..],address:room.all(&to),offers:""[..],word:""[..] }
+        check.ok(searches.put(&s,0,&x) == searches.Added.Yes,"fifty")
+        room.drop(&to)
+    }
+    put(0,"More","more.example/%s","","",searches.Added.Full)
+    searches.adopt(&s,"https://kept.example/%s"[..])
+    check.ok(searches.used(&s,"https://kept.example/%s"[..]) != null,"but the one in use always has room")
+}
+fn proposals() {
+    for good in ["rivers","big rivers","w","node js 3.14","ä ö","? rivers"] { sent(good,true) }
+    for bad in ["","f rivers","example.com","example.","node.js","192.168.1","localhost","/home/me/x y","~/x","~x y","me:secret","me:pw@a.example","me@a.example","a@b c","https://a.example/x y","http://","file:x","a/b c","\\\\nas\\x y"] { sent(bad,false) }
+    var long: [suggest.SENT+2]u8
+    for &c in long { *c = 'a' }
+    long[suggest.SENT+1] = 0
+    sent(&long[0],false); long[suggest.SENT] = 0; sent(&long[0],true)
+    var o: suggest.Offers
+    suggest.read_offers(&o,"[\"riv\",[\"RIV\",\"rivers\",\"Rivers\",5,\"\",\"  river \\u202ebed\\n\",\"a & b\",\"\\ufffd\",\"https://evil.example/\",\"four\",\"five\"],{\"x\":[1]}]"[..],"riv"[..],FIND[..])
+    check.ok(o.count == 5,"five, none twice")
+    check.same(o.rows[0].title,"rivers","the first"); check.same(o.rows[1].title,"river bed","one line, nothing hidden")
+    check.same(o.rows[2].address,"https://find.example/?q=a+%26+b","always a search")
+    check.same(o.rows[3].address,"https://find.example/?q=https%3A%2F%2Fevil.example%2F","also what looks like an address")
+    for bad in ["","{}","[]","[\"a\"]","[\"a\",\"b\"]","[\"a\",{\"b\":\"c\"}]","[\"a\",[\"b\"","<html>","[[[[","null","[\"a\",[\"b\xff\"]]"] { suggest.read_offers(&o,all(bad),"a"[..],FIND[..]); check.ok(o.count == 0,bad) }
+    suggest.drop_offers(&o)
+}
+fn main() -> i64 {
+    sandbox.only()
+    let _ = fs_mkdir_p("/tmp/home/web",0x1C0)
+    engines()
+    proposals()
+    file()
+    searches.close(&s)
+    return check.end()
+}

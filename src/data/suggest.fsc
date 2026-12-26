@@ -6,6 +6,7 @@
 import data.address as address
 import data.bookmarks as bookmarks
 import data.history as history
+import data.json as json
 import data.letters as letters
 import data.room as room
 
@@ -21,13 +22,16 @@ struct Ask {
     complete: bool,        // false after deleting, or when the cursor is not at the end
     now: i64,
     home: []const u8,      // the user's folder, for "~/"
-    template: []const u8,  // the search address with "%s"
+    ways: address.Ways,    // which search engine gets the words
     only_tabs: bool,       // nothing else is searched, and Enter goes to the first one
 }
-enum Kind { Open, Search, Tab, Page }
+// Offer: words that the search engine proposes.
+enum Kind { Open, Search, Tab, Page, Offer }
 struct Result {
     kind: Kind, address: []const u8, title: []const u8, tab: i64, bookmark: i64,
     time: i64, icon: i64, score: f64, key: []const u8, place: []const u8,
+    // Of a search with a keyword: the name of its engine.
+    engine: []const u8,
 }
 // With `chosen` the first row is what Enter does. `completion` goes behind the text, marked.
 struct Answer { number: i64, rows: [ROWS]Result, count: i64, chosen: bool, completion: []const u8 }
@@ -48,11 +52,11 @@ fn start(s: *Search, ask: *const Ask, open: []const Tab, b: *const bookmarks.Boo
     s.ask.text = room.copy(r,ask.text)
     if ask.text.len > address.LONGEST || !letters.valid(ask.text) { s.ask.text = ""[..] }
     s.ask.home = ""[..]
-    s.ask.template = ""[..]
-    if !ask.only_tabs { s.typed = address.decide(r,s.ask.text,ask.home,ask.template) }
+    s.ask.ways = address.Ways { template:""[..] }
+    if !ask.only_tabs { s.typed = address.decide(r,s.ask.text,ask.home,ask.ways) }
     var t: room.Bytes
     defer room.drop(&t)
-    if s.typed.meaning == address.Meaning.Address && address.search(&t,address.trim(s.ask.text),ask.template) { s.other = room.copy(r,room.all(&t)) }
+    if s.typed.meaning == address.Meaning.Address && address.search(&t,address.trim(s.ask.text),ask.ways.template) { s.other = room.copy(r,room.all(&t)) }
     t.len = 0
     address.add_typed_key(&t,address.trim(s.ask.text))
     s.key = room.copy(r,room.all(&t))
@@ -192,7 +196,7 @@ fn choose(s: *Search, out: *Answer, pages: []const Result) {
     match s.typed.meaning {
         address.Meaning.Nothing => {}
         address.Meaning.Address => { out.chosen = true }
-        address.Meaning.Search => { out.chosen = true; first.kind = Kind.Search; first.title = s.typed.words }
+        address.Meaning.Search => { out.chosen = true; first.kind = Kind.Search; first.title = s.typed.words; first.engine = s.typed.engine }
     }
     let end = complete(s)
     if end >= 0 {
@@ -241,4 +245,55 @@ fn suffix(s: *const Search, key: []const u8) -> []const u8 {
     // "example.com" is complete without its slash.
     if room.find_byte(key,'/') == key.len-1 && rest.len > 0 { return rest[..rest.len-1] }
     return rest
+}
+
+// ---- What the search engine proposes ----
+// Its answer is a stranger's. It comes last, is never chosen by itself and never completes anything.
+const OFFERS = 5
+// Bytes. What is longer was pasted, and is nobody else's business.
+const SENT = 100
+struct Offers { room: room.Room, rows: [OFFERS]Result, count: i64 }
+
+// Whether these words may leave the computer before somebody presses Enter. Not what is an address, may become one,
+// or has the form of a path, a name with a password or a mail address. And not with a keyword: they go to another engine.
+fn may_send(t: *const address.Typed) -> bool {
+    let w = t.words
+    if t.meaning != address.Meaning.Search || t.engine.len > 0 || w.len == 0 || w.len > SENT || w[0] == '~' { return false }
+    for c in w { if c < 32 || c == ':' || c == '/' || c == '\\' || c == '@' { return false } }
+    return address.spaced(w) || room.find_byte(w,'.') < 0
+}
+fn drop_offers(o: *Offers) { room.empty(&o.room); o.count = 0 }
+// `body` in the form of OpenSearch: ["typed",["one","two"]]. `words` is what was typed, `template` where it is searched.
+fn read_offers(o: *Offers, body: []const u8, words: []const u8, template: []const u8) {
+    drop_offers(o)
+    var r: room.Room
+    defer room.empty(&r)
+    let root = json.read(&r,body)
+    if root == null || root.kind != json.Kind.List || root.first == null || root.first.next == null || root.first.next.kind != json.Kind.List { return }
+    var n = root.first.next.first
+    var seen: room.Bytes
+    var one: room.Bytes
+    var small: room.Bytes
+    var to: room.Bytes
+    defer room.drop(&seen)
+    defer room.drop(&one)
+    defer room.drop(&small)
+    defer room.drop(&to)
+    // All that stands in the list already, each between two line ends.
+    room.add_byte(&seen,'\n'); letters.fold(&seen,words); room.add_byte(&seen,'\n')
+    while n != null && o.count < OFFERS {
+        let x = n
+        n = n.next
+        if x.kind != json.Kind.Text || x.text.len > SENT || !letters.valid(x.text) { continue }
+        one.len = 0; small.len = 0; to.len = 0
+        letters.clean(&one,x.text,SENT+8)
+        room.add_byte(&small,'\n'); letters.fold(&small,room.all(&one)); room.add_byte(&small,'\n')
+        // Broken letters were replaced by this sign.
+        if one.len == 0 || room.find(room.all(&one),"\xef\xbf\xbd"[..]) >= 0 || room.find(room.all(&seen),room.all(&small)) >= 0 { continue }
+        if !address.search(&to,room.all(&one),template) { continue }
+        o.rows[o.count] = Result { kind:Kind.Offer,address:room.copy(&o.room,room.all(&to)),title:room.copy(&o.room,room.all(&one)) }
+        o.count += 1
+        room.add(&seen,room.all(&small)[1..])
+    }
+    if o.room.bad || seen.bad || small.bad || one.bad { drop_offers(o) }
 }

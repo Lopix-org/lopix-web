@@ -1,0 +1,97 @@
+// Search engines with the real engine and a small server that plays three of them: the address of an older version,
+// a keyword, suggestions off and on, and a private window. The server writes down everything it is asked. make window-search
+import std.fs
+import std.io
+import std.mem
+import std.os
+import std.process
+import std.testing
+import data.store as store
+import engine.client as client
+import sandbox
+import window.desk as desk
+
+const FIRST = 0xff50u64
+const DOWN = 0xff54u64
+// The part Search of the settings, its dropdown and its switch, from the corner of the window.
+const PART_Y = 156
+const CHOICE_X = 1134
+const CHOICE_Y = 181
+const SWITCH_X = 1238
+const SWITCH_Y = 244
+// Longer than the pause in typing, so that a question would have arrived.
+const LONG = 600
+var id: u32
+var left: i64
+var top: i64
+var bytes: [65536]u8
+
+fn check(ok: bool, what: *const u8) {
+    test_expect(ok,what)
+    // Everything after a fault would only wait.
+    if !ok { desk.shot("fault"); desk.close(); os_exit(test_finish()) }
+}
+fn title(want: *const u8, what: *const u8) { check(desk.titled(id,want),what) }
+fn asked(word: *const u8) -> bool {
+    let f = os_open(client.ASKED,0x80000,0)
+    if f < 0 { return false }
+    let n = store.all_of(f,&bytes[0],65535)
+    os_close(f)
+    let k = str_len(word)
+    for i in 0..n-k+1 { if mem_cmp_bytes(&bytes[i],word,k) == 0 { return true } }
+    return false
+}
+fn arrives(word: *const u8, what: *const u8) { for i in 0..800 { if asked(word) { break }; os_sleep_ms(10) }; check(asked(word),what) }
+fn click(x: i64, y: i64) { desk.click(left+x,top+y,1); os_sleep_ms(200) }
+fn types(s: *const u8) { desk.with(desk.CTRL,'l'); os_sleep_ms(200); desk.write(s); os_sleep_ms(LONG) }
+fn origin() { check(id != 0 && desk.active(id) && desk.place(id,130,74,1660,918),"a window"); os_sleep_ms(100); desk.origin(id,&left,&top) }
+fn main() -> i64 {
+    sandbox.only()
+    if !client.serve() || !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
+    check(store.folder("/tmp/home/lopix-web"[..]),"a folder")
+    // The address stands only in the settings, as an older version wrote it.
+    client.write("/tmp/home/lopix-web/settings.json","{\"format\":1,\"search_address\":\"http://127.0.0.1:8080/old?q=%s\"}")
+    client.write("/tmp/home/lopix-web/search.json","{\"format\":1,\"own\":[{\"name\":\"Lexicon\",\"address\":\"http://127.0.0.1:8080/lexicon?q=%s\",\"keyword\":\"lx\"},{\"name\":\"Finder\",\"address\":\"http://127.0.0.1:8080/find?q=%s\",\"suggestions\":\"http://127.0.0.1:8080/propose?q=%s\"}]}")
+    let args = ["/suite/lopix-web","http://127.0.0.1:8080/start?q=page"]
+    let p = proc_spawn(args[..],null)
+    if p != null { id = desk.window(1) }
+    check(p != null,"it starts")
+    origin()
+    title("start page","the first page")
+    types("riverbed"); desk.key(desk.ENTER)
+    title("old riverbed","the address of an older version still searches")
+    types("lx deep lake"); desk.shot("keyword"); desk.key(desk.ENTER)
+    title("lexicon deep+lake","a keyword searches there")
+
+    // By keyboard, as a person: the second engine of their own.
+    desk.with(desk.CTRL,'t'); os_sleep_ms(200); desk.line("about:settings")
+    title("Settings","the settings")
+    os_sleep_ms(200); click(343,PART_Y); desk.shot("engines")
+    click(CHOICE_X,CHOICE_Y); desk.key(FIRST); for i in 0..7 { desk.key(DOWN) }; desk.key(desk.ENTER); os_sleep_ms(200)
+    desk.shot("chosen")
+    types("paper c"); desk.key(desk.ENTER)
+    title("find paper+c","the chosen one")
+    check(!asked("propose"),"with suggestions off nobody hears what is typed")
+
+    desk.with(desk.CTRL,'t'); os_sleep_ms(200); desk.line("about:settings")
+    title("Settings","the settings again")
+    os_sleep_ms(200); click(343,PART_Y); click(SWITCH_X,SWITCH_Y); desk.shot("on")
+    types("paper b")
+    arrives("propose?q=paper%20b\n","with them on it hears the words")
+    os_sleep_ms(300); desk.shot("suggestions")
+    // The first row is chosen, and a heading is none.
+    desk.key(DOWN); desk.key(desk.ENTER)
+    title("find paper+boat","a suggestion is searched")
+    types("lx quiet"); types("me:secret"); types("http://127.0.0.1:8080/a"); types("me@home.example")
+    check(!asked("quiet") && !asked("secret") && !asked("propose?q=me") && !asked("propose?q=http") && !asked("8080"),"no keyword, no password, no address")
+
+    desk.both('p')
+    id = desk.window(2)
+    origin()
+    types("hidden words"); desk.shot("private"); desk.key(desk.ENTER)
+    arrives("find?q=hidden+words\n","a private window searches")
+    check(!asked("propose?q=hid"),"but tells nobody what is typed")
+    proc_kill(p); proc_close(p)
+    desk.close()
+    return test_finish()
+}

@@ -57,6 +57,7 @@ import window.looks as looks
 import window.marks_bar as marks_bar
 import window.menus as menus
 import window.notices as notices
+import window.part_search as part_search
 import window.outside as outside
 import window.own as own
 import window.own_pages as own_pages
@@ -92,7 +93,7 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Bar, Mark, Find
     SiteCertificate, CertificateBack, CertificateRow, CertificateScroll, CertificateCopy, CertificateSave, Size, SizePanel,
     FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Drag, Outside,
     TopEdge, TopPeek, MoreMenu, ClosedMenu, Closed, Captured,
-    Arrange, Home, Zoom, ColourMenu, Colour, Tint, Fade, MoreSpaces, Several, SeveralSpaces, SeveralSpace, SeveralFolders, SeveralFolder, SplitButton, SplitSwap, Lists, Engine }
+    Arrange, Home, Zoom, ColourMenu, Colour, Tint, Fade, MoreSpaces, Several, SeveralSpaces, SeveralSpace, SeveralFolders, SeveralFolder, SplitButton, SplitSwap, Lists, Offers, Engine }
 const COMMANDS = 1000
 const WIDTH = 1280
 const HEIGHT = 800
@@ -441,6 +442,7 @@ fn timer(f: *browser.Frame, id: i64) {
         Id.AskClose => { asks.close_late(b); browser.settle(b) }
         Id.Drag => { drag.look(f) }
         Id.Lists => { part_blocking.tick(b) }
+        Id.Offers => { suggestions.tick(f) }
         Id.Steady => { worker.steady(&b.worker); keep.again(b) }
         _ => {}
     }
@@ -601,7 +603,8 @@ fn chosen(f: *browser.Frame, row: i64) {
     let x = suggestions.row(f,row)
     var s = room.all(&f.typed)
     if suggestions.about_page(f) { s = room.all(&f.shown) }
-    if x != null && x.address.len > 0 && x.address.len <= edits.EDIT_LIMIT && x.kind != suggest.Kind.Search { s = x.address }
+    if x != null && x.kind == suggest.Kind.Offer { s = x.title }
+    else if x != null && x.address.len > 0 && x.address.len <= edits.EDIT_LIMIT && x.kind != suggest.Kind.Search { s = x.address }
     let _ = kit.complete(&f.address,s,s.len)
 }
 fn submit(f: *browser.Frame, mods: u32) {
@@ -612,7 +615,7 @@ fn submit(f: *browser.Frame, mods: u32) {
     if t != null && t.face.address.len > 0 && words.same(text,room.all(&f.shown)) { go(f,words.read(&t.face.address),mods); return }
     var r: room.Room
     defer room.empty(&r)
-    let d = address.decide(&r,text,browser.zero_ended(&f.of.home[0]),settings.text(&f.of.settings,settings.Key.SearchAddress))
+    let d = address.decide(&r,text,browser.zero_ended(&f.of.home[0]),part_search.ways(f.of))
     if d.meaning != address.Meaning.Nothing { go(f,d.address,mods) }
 }
 // Alt or Control opens a new tab.

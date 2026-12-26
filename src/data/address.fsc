@@ -165,20 +165,32 @@ fn add_host(b: *room.Bytes, address: []const u8) {
 
 // ---- Typed text ----
 enum Meaning { Nothing, Address, Search }
-struct Typed { meaning: Meaning, address: []const u8, words: []const u8 }
+// `engine` is the name of the one whose keyword was typed, and empty for the usual one.
+struct Typed { meaning: Meaning, address: []const u8, words: []const u8, engine: []const u8 }
+// A search engine that is asked when its word stands before the others. The word is small.
+struct Keyword { word: []const u8, name: []const u8, template: []const u8 }
+// Where words are searched. `template` is the address of the usual engine with "%s" for the words.
+struct Ways { template: []const u8, keywords: []const Keyword }
 
-// `home` is for "~/". `template` is the search address with "%s" for the words.
-fn decide(r: *room.Room, typed: []const u8, home: []const u8, template: []const u8) -> Typed {
+// `home` is for "~/".
+fn decide(r: *room.Room, typed: []const u8, home: []const u8, ways: Ways) -> Typed {
     let t = trim(typed)
-    var out = Typed { address:""[..],words:""[..] }
+    var template = ways.template
+    var out = Typed { address:""[..],words:""[..],engine:""[..] }
     if t.len == 0 || t.len > LONGEST { return out }
     var b: room.Bytes
     defer room.drop(&b)
-    if t[0] != '?' && build(&b,t,home) {
+    var words = t
+    let k = keyword(t,ways.keywords)
+    if k >= 0 {
+        words = trim(t[ways.keywords[k].word.len..])
+        template = ways.keywords[k].template
+        out.engine = room.copy(r,ways.keywords[k].name)
+    }
+    else if t[0] != '?' && build(&b,t,home) {
         if !b.bad { out.meaning = Meaning.Address; out.address = room.copy(r,room.all(&b)) }
         return out
     }
-    var words = t
     if t[0] == '?' { words = trim(t[1..]) }
     b.len = 0
     if words.len == 0 || !search(&b,words,template) { return out }
@@ -186,6 +198,18 @@ fn decide(r: *room.Room, typed: []const u8, home: []const u8, template: []const 
     out.words = room.copy(r,words)
     out.address = room.copy(r,room.all(&b))
     return out
+}
+// Whose word stands before others, or -1. Alone it is a word like any other. `t` has no blanks around it.
+fn keyword(t: []const u8, list: []const Keyword) -> i64 {
+    var end: i64
+    while end < t.len && t[end] > 32 { end += 1 }
+    if list.len == 0 || end == t.len || end > 64 { return -1 }
+    var small: room.Bytes
+    defer room.drop(&small)
+    letters.fold(&small,t[..end])
+    // A letter may be longer when it is small. Such a word would be cut in the wrong place.
+    for i, k in list { if small.len == end && room.same(room.all(&small),k.word) { return i } }
+    return -1
 }
 fn trim(t: []const u8) -> []const u8 {
     var a: i64

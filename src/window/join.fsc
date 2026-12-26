@@ -38,9 +38,11 @@ import window.part_blocking as part_blocking
 import window.page as page
 import window.part_permissions as part_permissions
 import window.part_network as part_network
+import window.part_search as part_search
 import window.popup as popup
 import window.sleep as sleep
 import window.split as split
+import window.suggestions as suggestions
 import window.trouble as trouble
 import window.waiting as waiting
 import window.wishes as wishes
@@ -90,6 +92,7 @@ fn start(b: *browser.Browser, number: u64) -> bool {
     s.loads = b.downloads
     var folder: store.Path
     if !profile(b,number,&folder) { s.stage = ev.Stage.Failed; return false }
+    part_search.prepare(b,s)
     part_blocking.prepare(b,s,folder.text[..folder.len])
     part_network.before(b,folder.text[..folder.len])
     var spoken: Spoken
@@ -192,7 +195,7 @@ fn events(s: *browser.Seat) -> ev.Events {
     return ev.Events { to:s as *void,stage:on_stage,settings:part_permissions.on_settings,page:on_page,icon:on_icon,opened:on_opened,wanted:on_wanted,found:on_found,
         history:on_history,visited:on_visited,buffer:popup.on_buffer,buffer_gone:popup.on_buffer_gone,picture:popup.on_picture,
         unused_key:popup.on_unused_key,buttons:buttons.on_buttons,button_menu:buttons.on_button_menu,shortcuts:buttons.on_shortcuts,popup:popup.on_popup,question:asks.on_question,question_gone:asks.on_question_gone,menu:menus.on_menu,
-        download:downloads.on_download,window:wishes.on_window,copied:on_copied,paste:on_paste,notice:notices.on_notice,notice_gone:notices.on_gone,saved:capture.saved,media:outside.on_media,message:on_message,program:asks.on_program }
+        download:downloads.on_download,window:wishes.on_window,copied:on_copied,paste:on_paste,notice:notices.on_notice,notice_gone:notices.on_gone,saved:capture.saved,media:outside.on_media,message:on_message,offered:suggestions.offered,program:asks.on_program }
 }
 fn on_stage(to: *void, stage: ev.Stage) { let s = to as *browser.Seat; s.stage = stage; if stage == ev.Stage.Ready { page_settings.tell(s.of,s); store_button.started(&s.of.addons.page.button,s.number as i64) }; browser.refresh(s.of) }
 
