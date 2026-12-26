@@ -44,6 +44,7 @@ import window.page_settings as page_settings
 import window.part_downloads as part_downloads
 import window.part_permissions as part_permissions
 import window.part_network as part_network
+import window.part_search as part_search
 import window.window as play
 import window.worker as worker
 
@@ -540,7 +541,7 @@ fn downloads_page() {
     play.close()
 }
 fn part(p: page_settings.Part) { trial.click(front().w,page_settings.Id.Part+p as i64,1); play.pump() }
-fn change(id: page_settings.Id, value: i64) { play.act_with(kit.ActionKind.Change,id as i64,value); play.pump() }
+fn change(id: i64, value: i64) { play.act_with(kit.ActionKind.Change,id,value); play.pump() }
 fn forgetting() {
     let w = front().w
     trial.click(w,clearing.Id.Open as i64,1)
@@ -680,7 +681,7 @@ fn settings_page() {
     play.picture("web-settings-general")
     test_expect(trial.click(w,page_settings.Id.Restore as i64,1) && !settings.flag(&b.settings,settings.Key.RestoreSession),"a switch counts at once")
     play.update.len = 0
-    change(page_settings.Id.Zoom,8)
+    change(page_settings.Id.Zoom as i64,8)
     play.pump()
     play.same(room_of.all(&play.update),"{\"content\":{\"defaultZoomLevelFactor\":1.50}}{\"tabs\":{\"discardHiddenTabsAfterMinutes\":240}}{\"globalPrivacyControl\":true}{\"camera\":{\"policy\":\"ask\"},\"microphone\":{\"policy\":\"ask\"},\"notifications\":{\"policy\":\"ask\"},\"autoplay\":{\"policy\":\"block-audio\"}}{\"dnsSettings\":{\"mode\":\"system\",\"exceptions\":[]}}","the engine hears another size at once")
     trial.write(w,page_settings.Id.NewTab as i64,"two words"[..])
@@ -694,20 +695,20 @@ fn settings_page() {
     shows(own_pages.Kind.Customize,"looks are on a page of their own")
     go("about:settings")
     part(page_settings.Part.Search)
-    change(page_settings.Id.Engine,2)
+    change(part_search.Id.Engine as i64,2)
     play.same(settings.text(&b.settings,settings.Key.SearchAddress),"https://www.ecosia.org/search?q=%s","another search")
-    change(page_settings.Id.Engine,6)
-    trial.write(w,page_settings.Id.Address as i64,"https://find.example/"[..])
-    change(page_settings.Id.Address,0)
+    change(part_search.Id.Engine as i64,6)
+    trial.write(w,part_search.Id.Address as i64,"https://find.example/"[..])
+    change(part_search.Id.Address as i64,0)
     play.same(settings.text(&b.settings,settings.Key.SearchAddress),"https://www.ecosia.org/search?q=%s","one without a place for the words does not count")
-    trial.write(w,page_settings.Id.Address as i64,"https://find.example/?q=%s"[..])
-    change(page_settings.Id.Address,0)
+    trial.write(w,part_search.Id.Address as i64,"https://find.example/?q=%s"[..])
+    change(part_search.Id.Address as i64,0)
     play.picture("web-settings-search")
     play.same(settings.text(&b.settings,settings.Key.SearchAddress),"https://find.example/?q=%s","one of their own")
     part(page_settings.Part.Privacy)
     play.picture("web-settings")
     // Keeping less asks first.
-    change(page_settings.Id.Days,3)
+    change(page_settings.Id.Days as i64,3)
     test_expect(trial.question(w) != null && settings.number(&b.settings,settings.Key.HistoryDays) == 0,"a question before old history goes")
     play.picture("web-settings-sure")
     test_expect(trial.answer(w,1) && settings.number(&b.settings,settings.Key.HistoryDays) == 91,"3 months")

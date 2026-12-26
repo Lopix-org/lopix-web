@@ -43,14 +43,17 @@ import window.part_blocking as part_blocking
 import window.part_downloads as part_downloads
 import window.part_network as part_network
 import window.part_permissions as part_permissions
+import window.part_search as part_search
+import window.part_websites as part_websites
 import window.worker as worker
 
-enum Part { General, Search, Privacy, Blocking, Permissions, Network, Downloads, Shortcuts, Import, About }
-const PARTS = 10
+enum Part { General, Websites, Search, Privacy, Blocking, Permissions, Network, Downloads, Shortcuts, Import, About }
+const PARTS = 11
 // Large parts have a file of their own, `part_` and a name, with a State here, place, act and tell.
 // One that is not ready is not shown.
 fn ready(p: Part) -> bool {
     match p {
+        Part.Websites => { return part_websites.READY }
         Part.Blocking => { return part_blocking.READY }
         Part.Permissions => { return part_permissions.READY }
         Part.Network => { return part_network.READY }
@@ -58,7 +61,7 @@ fn ready(p: Part) -> bool {
         _ => { return true }
     }
 }
-enum Id { Part = 2500, Scroll = 2510, Restore, NewTab, Zoom, Looks, Engine, Address, Signal, Days, History, Sure, Said, More,
+enum Id { Part = 2500, Scroll = 2510, Restore, NewTab, Zoom, Looks, Signal, Days, History, Sure, Said, More,
     Seek, Keys, Catch, Back, Take, Leave, All, Unload, Pictures }
 const SIDE = 210
 // In a narrow page only the pictures of the parts are left.
@@ -68,21 +71,21 @@ const CONTROL = 250
 const ZOOM_COUNT = 13
 const ZOOMS: [13]i64 = [50,67,75,80,90,100,110,125,150,175,200,250,300]
 
-// `bad`: the field with this number holds what cannot be used. `other`: the person wants to
-// write a search address. `days` waits for the answer to the question.
-struct State { part: Part, offset: i64, new_tab: FieldState, search: FieldState, bad: i64, other: bool, days: i64, keys: Asking, told: page_import.Told,
-    blocking: part_blocking.State, permissions: part_permissions.State, network: part_network.State, downloads: part_downloads.State }
+// `bad`: the field with this number holds what cannot be used. `days` waits
+// for the answer to the question.
+struct State { part: Part, offset: i64, new_tab: FieldState, bad: i64, days: i64, keys: Asking, told: page_import.Told,
+    blocking: part_blocking.State, permissions: part_permissions.State, network: part_network.State, downloads: part_downloads.State, search: part_search.State, websites: part_websites.State }
 // Row numbers of commands are one more than the command. `row` waits for new keys, `super`: that key went down.
 // `clash` are keys that somebody has, which `for_row` wants. `why` says what was wrong with the last ones.
 struct Asking { seek: FieldState, row: i64, why: *const u8, super: bool, clash: shortcuts.Keys, for_row: i64, before: shortcuts.Table,
     // The line below the row is new and must come into sight, and where it ends.
     show: bool, end: i64 }
 struct Tab { f: *browser.Frame, part: Part, on: bool, slim: bool, name: *const u8, icon: i64 }
-struct Site { name: *const u8, address: *const u8 }
 
 fn name_of(p: Part) -> *const u8 {
     match p {
         Part.General => { return "General" }
+        Part.Websites => { return "Websites" }
         Part.Search => { return "Search" }
         Part.Privacy => { return "Privacy" }
         Part.Blocking => { return "Blocking" }
@@ -97,6 +100,7 @@ fn name_of(p: Part) -> *const u8 {
 fn icon_of(p: Part) -> i64 {
     match p {
         Part.General => { return icons.Icon.Sliders as i64 }
+        Part.Websites => { return icons.Icon.Browser as i64 }
         Part.Search => { return icons.Icon.Search as i64 }
         Part.Privacy => { return icons.Icon.Shield as i64 }
         Part.Blocking => { return icons.Icon.EyeOff as i64 }
@@ -107,21 +111,6 @@ fn icon_of(p: Part) -> i64 {
         Part.Import => { return icons.Icon.Upward as i64 }
         Part.About => { return icons.Icon.Info as i64 }
     }
-}
-const SITES = 6
-fn site(i: i64) -> Site {
-    match i {
-        0 => { return Site { name:"DuckDuckGo",address:"https://duckduckgo.com/?q=%s" } }
-        1 => { return Site { name:"Startpage",address:"https://www.startpage.com/sp/search?query=%s" } }
-        2 => { return Site { name:"Ecosia",address:"https://www.ecosia.org/search?q=%s" } }
-        3 => { return Site { name:"Google",address:"https://www.google.com/search?q=%s" } }
-        4 => { return Site { name:"Bing",address:"https://www.bing.com/search?q=%s" } }
-        _ => { return Site { name:"Wikipedia",address:"https://en.wikipedia.org/w/index.php?search=%s" } }
-    }
-}
-fn site_of(s: []const u8) -> i64 {
-    for i in 0..SITES { let a = site(i).address; if room.same(s,a[..str_len(a)]) { return i } }
-    return SITES
 }
 
 // ---- Effects ----
@@ -134,6 +123,8 @@ fn tell(b: *browser.Browser, s: *browser.Seat) {
     engine.set_zoom(s.e,settings.number(&b.settings,settings.Key.Zoom))
     engine.set_unload(s.e,idle.minutes(settings.number(&b.settings,settings.Key.UnloadTabs)))
     engine.set(s.e,engine.Switch.PrivacySignal,settings.flag(&b.settings,settings.Key.PrivacySignal))
+    part_websites.tell(b,s)
+    part_search.tell(b,s)
     part_blocking.tell(b,s)
     part_permissions.tell(b,s)
     part_network.tell(b,s)
@@ -156,11 +147,11 @@ fn forget_old(b: *browser.Browser) {
 fn enter(f: *browser.Frame) -> i64 {
     let s = &f.set
     frame.put(&s.new_tab,text(f,settings.Key.NewTabAddress))
-    frame.put(&s.search,text(f,settings.Key.SearchAddress))
-    s.other = false
     s.bad = 0
     stop(s)
     page_import.look(f.of)
+    part_websites.enter(f)
+    part_search.enter(f)
     part_blocking.enter(f)
     part_permissions.enter(f)
     part_network.enter(f)
@@ -202,7 +193,8 @@ fn place(f: *browser.Frame, box: Box) {
     kit.cut_top(w,&r,76)
     match s.part {
         Part.General => { general(f,&r) }
-        Part.Search => { search(f,&r) }
+        Part.Websites => { part_websites.place(f,&r) }
+        Part.Search => { part_search.place(f,&r) }
         Part.Privacy => { privacy(f,&r) }
         Part.Blocking => { part_blocking.place(f,&r) }
         Part.Permissions => { part_permissions.place(f,&r) }
@@ -292,21 +284,6 @@ fn general(f: *browser.Frame, r: *Box) {
     toggle(f,r,Id.Pictures as i64,"Pictures of tabs","When the pointer rests on a tab, its card shows the page as you left it. Only in memory, never on the disk.",number(f,settings.Key.TabPictures) != 0)
     button(f,r,Id.Looks,"Buttons, colors and layout","The order of the buttons, tabs, bookmarks bar and animations.","Customize")
     page_import.default_row(f,r)
-}
-fn search(f: *browser.Frame, r: *Box) {
-    let w = f.w
-    let s = &f.set
-    var now = site_of(text(f,settings.Key.SearchAddress))
-    if s.other { now = SITES }
-    var l: [SITES+1]CollectionItem
-    for i in 0..SITES { l[i] = CollectionItem { name:site(i).name,checked:i == now } }
-    l[SITES] = CollectionItem { name:"Another one",checked:now == SITES }
-    kit.dropdown(w,Id.Engine as i64,row(f,r,Id.Engine as i64,"Search with","For words in the address bar.",control(r)),"Search with",l[..])
-    if now < SITES { return }
-    var wrong: *const u8
-    if s.bad == Id.Address { wrong = "An address with %s is needed" }
-    let b = row(f,r,Id.Address as i64,"Its address","%s stands for the words.",min_i64(400,r.w*3/5))
-    kit.field_as(w,b,FieldSpec { key:kit.key(Id.Address as i64,1),name:"Its address",placeholder:"https://example.org/?q=%s",error:wrong },&s.search)
 }
 fn privacy(f: *browser.Frame, r: *Box) {
     let w = f.w
@@ -644,7 +621,7 @@ fn beside(p: Part, by: i64) -> i64 {
 fn act(f: *browser.Frame, a: *const kit.Action) {
     let b = f.of
     let s = &f.set
-    if part_blocking.act(f,a) || part_permissions.act(f,a) || part_network.act(f,a) || part_downloads.act(f,a) || clearing.act(f,a) { return }
+    if part_websites.act(f,a) || part_search.act(f,a) || part_blocking.act(f,a) || part_permissions.act(f,a) || part_network.act(f,a) || part_downloads.act(f,a) || clearing.act(f,a) { return }
     if a.id >= page_import.Id.Go { page_import.act(f,a); return }
     if act_keys(f,a) { return }
     if a.kind == kit.ActionKind.Answer {
@@ -668,31 +645,13 @@ fn act(f: *browser.Frame, a: *const kit.Action) {
         Id.Zoom => { let v = chosen_zoom(a.value); if v > 0 { put(b,settings.Key.Zoom,v) } }
         Id.Unload => { if a.value >= 0 && a.value < 3 { put(b,settings.Key.UnloadTabs,a.value) } }
         Id.Days => { if a.value >= 0 && a.value < CHOICES { days(f,span(a.value).days) } }
-        Id.Engine => { engine_chosen(f,a.value) }
         Id.NewTab => { new_tab(f) }
-        Id.Address => {
-            s.bad = 0
-            if settings.set_text(&b.settings,settings.Key.SearchAddress,frame.field_text(&s.search)) { keep.changed(b) } else { s.bad = Id.Address as i64 }
-            kit.refresh(f.w)
-        }
         _ => {}
     }
 }
 fn chosen_zoom(i: i64) -> i64 {
     if i < 0 || i >= ZOOM_COUNT { return 0 }
     return ZOOMS[i]
-}
-fn engine_chosen(f: *browser.Frame, i: i64) {
-    let s = &f.set
-    s.bad = 0
-    s.other = i >= SITES
-    if i >= 0 && i < SITES {
-        let a = site(i).address
-        let _ = settings.set_text(&f.of.settings,settings.Key.SearchAddress,a[..str_len(a)])
-        frame.put(&s.search,a[..str_len(a)])
-        keep.changed(f.of)
-    }
-    browser.refresh(f.of)
 }
 // Only an address that could be opened counts. Words would become a search.
 fn new_tab(f: *browser.Frame) {
