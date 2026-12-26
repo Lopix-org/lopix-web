@@ -40,6 +40,7 @@ by='-CA middle.pem -CAkey middle.key'
 one root ca '/O=Fernwood Trust/CN=Fernwood Root X1' $ec -days 3650
 one middle ca '/O=Fernwood Trust/CN=Fernwood R12' $ec -days 1000 -CA root.pem -CAkey root.key
 one good site '/CN=localhost' $ec -days 62 $by -addext subjectAltName=DNS:localhost,DNS:www.northridge.example,IP:127.0.0.1,IP:::1 &
+one store site '/CN=addons.mozilla.org' $ec -days 30 $by -addext subjectAltName=DNS:addons.mozilla.org,DNS:www.northridge.example &
 one expired site '/CN=localhost' $ec -not_before 20260101000000Z -not_after 20260301000000Z $by -addext subjectAltName=DNS:localhost &
 one other site '/CN=elsewhere.example' $ec -days 30 $by -addext subjectAltName=DNS:elsewhere.example &
 one self site '/O=Nobody/CN=localhost' -newkey rsa:2048 -days 30 -addext subjectAltName=DNS:localhost &
@@ -47,7 +48,7 @@ many=DNS:localhost; i=0; while [ $i -lt 700 ]; do many=$many,DNS:name-$i.a-rathe
 one many site '/CN=localhost' $ec -days 30 $by -addext subjectAltName=$many &
 one odd site \"/CN=$(printf 'local\\342\\200\\256host\\001 <b>')\" -utf8 -newkey ed25519 -days 30 $by -addext subjectAltName=DNS:localhost &
 wait
-for n in good expired other many odd; do cat middle.pem >>$n.pem; done
+for n in good store expired other many odd; do cat middle.pem >>$n.pem; done
 if test -w /etc/ssl/certs/ca-certificates.crt; then cat root.pem >/etc/ssl/certs/ca-certificates.crt; fi
 : >heard
 test -s good.pem && test -s expired.pem && test -s other.pem && test -s self.pem && test -s many.pem && test -s odd.pem
@@ -91,12 +92,43 @@ fn serve(port: i64, name: *const u8) -> bool {
         os_close(to)
     }
 }
+// "CONNECT name:443" comes first when a browser takes this for its proxy. Then it is every website of the
+// certificate, and answers with files of /pages.
+fn asked_for(to: i64) -> bool {
+    var q: [4096]u8
+    if @syscall(45,to,&q[0],8,2,0,0) != 8 || mem_cmp_bytes(&q[0],"CONNECT ",8) != 0 { return false } // PEEK
+    var n: i64
+    while n < 4096 && (n < 4 || mem_cmp_bytes(&q[n-4],"\r\n\r\n",4) != 0) { if os_read(to,&q[n],1) != 1 { return false }; n += 1 }
+    let yes = "HTTP/1.1 200 OK\r\n\r\n"
+    return io_write_all(to,yes,str_len(yes)) >= 0
+}
+// The page of any extension or theme is store.html, whose script looks at the address.
+fn page(s: *void, q: []const u8) {
+    var path: [64]u8
+    mem_copy_bytes(&path[0],"/pages/",7)
+    var at: i64
+    while at < 40 && 5+at < q.len && ((q[5+at] >= 'a' && q[5+at] <= 'z') || q[5+at] == '.') { path[7+at] = q[5+at]; at += 1 }
+    var file = &path[0] as *const u8
+    for i in 0..q.len-7 { if q[i] == '\r' { break }; if mem_cmp_bytes(&q[i],"/addon/",7) == 0 { file = "/pages/store.html" } }
+    let f = os_open(file,OS_O_RDONLY,0)
+    var head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+    if f < 0 { head = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
+    SSL_write(s,head,str_len(head) as i32)
+    if f >= 0 {
+        var part: [8192]u8
+        loop { let n = os_read(f,&part[0],8192); if n <= 0 { break }; SSL_write(s,&part[0],n as i32) }
+        os_close(f)
+    }
+    SSL_shutdown(s)
+}
 fn talk(c: *void, to: i64) {
+    let proxy = asked_for(to)
     let s = SSL_new(c)
     if s == null || SSL_set_fd(s,to as i32) != 1 || SSL_accept(s) != 1 { return }
     var q: [8192]u8
     let n = SSL_read(s,&q[0],8192)
     if n <= 0 { return }
+    if proxy { page(s,q[..n as i64]); return }
     let f = @syscall(2,HEARD,0x401,0) // WRONLY, APPEND
     let _ = io_write_all(f,&q[0],n as i64)
     let answer = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n<title>Secure</title><body style=\"font:30px sans-serif;margin:60px\">Encrypted"

@@ -1,0 +1,36 @@
+<!doctype html><html lang="xx"><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>…</title>
+<style>
+/* A page of our own, built like that of an extension in Mozilla's store: only what helper/ looks for. */
+:root { --ink: #15141a; --card: #fff; --ground: #f0f0f4 } @media (prefers-color-scheme: dark) { :root { --ink: #fbfbfe; --card: #2b2a33; --ground: #1c1b22 } }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 16px sans-serif }
+.Addon-header { position: absolute; left: 60px; top: 90px; width: 900px; height: 260px; background: var(--card); border-radius: 8px }
+h1 { margin: 40px } .Addon-install { position: absolute; left: 560px; top: 40px; width: 300px }
+.Button { display: inline-flex; box-sizing: border-box; align-items: center; justify-content: center; border: 1px solid transparent; text-decoration: none; cursor: pointer; font-size: 16px }
+.Button--action { background: #0060df; color: #fff } .Button--puffy { min-height: 48px; border-radius: 4px } .GetFirefoxButton-button { width: 100%; padding: 12px 18px }
+.GetFirefoxBanner { padding: 12px 60px; background: #ffe900; color: #15141a }
+</style>
+<div class="GetFirefoxBanner">Nim Firefox tu use dis.</div>
+<div id="root"></div>
+<script>
+// Draws the part with the button anew, as the script of the website does after the server's page came,
+// and once more later: with new nodes, so a button that somebody put there is gone.
+const kind = location.pathname.includes("/theme-") ? "statictheme" : "extension";
+const other = location.pathname.includes("/changed-");
+const steps = history.length;
+let draws = 0, forged = false;
+function draw() {
+  draws++;
+  root.innerHTML = `<div class="${other ? "New" : "Addon Addon-" + kind}"><header class="Addon-header"><h1>${location.pathname.split("/")[4]}</h1>
+    <div class="Addon-install"><div class="InstallButtonWrapper"><div class="GetFirefoxButton"><p class="GetFirefoxButton-callout">Yu nid Firefox</p>
+    <a class="Button Button--action GetFirefoxButton-button Button--puffy" href="https://www.firefox.com/thanks/?utm_content=rta%3AeA">Nim Firefox</a></div></div></div></header></div>`;
+}
+draw(); setTimeout(draw, 300); setTimeout(draw, 900);
+// The title says what a person sees, for the test.
+setInterval(() => {
+  const seen = [...document.querySelectorAll(".Addon-install button, .Addon-install a, .GetFirefoxButton-callout, .GetFirefoxBanner")].filter(e => e.offsetParent).map(e => e.textContent);
+  const ours = document.querySelectorAll(".lopix-web-install");
+  // The website itself cannot press it: these are no clicks of a person.
+  if (draws === 3 && ours.length && !forged) { forged = true; ours[0].click(); ours[0].dispatchEvent(new MouseEvent("click", { bubbles: true })); }
+  document.title = draws < 3 ? "…" : seen.length > 1 ? "Firefox" : seen.join() + (history.length !== steps ? " and history" : "");
+}, 50);
+</script>

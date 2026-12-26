@@ -1,0 +1,144 @@
+// "Install in Lopix Web" in the page of an extension: the browser, the real engine, a page of our own at
+// https://addons.mozilla.org, and played.fsc in place of the store. Pictures go to /output. make window-helper
+//   in_page install | others     two parts that need nothing of each other
+//   in_page ADDRESS              only looks at this page, with network: make helper-try
+import std.env
+import std.fs
+import std.io
+import std.mem
+import std.os
+import std.process
+import std.testing
+import sandbox
+import store.secure as secure
+import window.browser as browser
+import window.desk as desk
+
+const ADD = "Install in Lopix Web"
+const BUSY = "Installing…"
+const ADDED = "Installed in Lopix Web"
+const PLACE = "https://addons.mozilla.org/en-US/firefox/addon/behind_the_overlay/"
+var id: u32
+var left: i64
+var top: i64
+
+fn check(ok: bool, what: *const u8) {
+    test_expect(ok,what)
+    if ok { io_print("ok    "); io_println(what); return }
+    desk.shot("fault")
+    desk.close()
+    os_exit(test_finish())
+}
+fn title(want: *const u8, what: *const u8) { check(desk.titled(id,want),what) }
+fn start() -> *Process {
+    let args = ["/suite/lopix-web"]
+    let p = proc_spawn(args[..],null)
+    if p != null { id = desk.window(1) }
+    check(p != null && id != 0 && desk.active(id),"a window with the keyboard")
+    check(desk.place(id,130,74,1660,918),"its place")
+    os_sleep_ms(300)
+    desk.origin(id,&left,&top)
+    return p
+}
+fn go(address: *const u8) { desk.with(desk.CTRL,'l'); os_sleep_ms(100); desk.line(address) }
+// The button of the page and that of forged.html.
+fn press() { desk.click(left+1040,top+230,1) }
+// How much the store was asked for so far.
+fn asked() -> i64 { var st: FsStat; if fs_lstat("/tmp/home/played/asked",&st) != 0 { return 0 }; return st.size }
+fn light(on: bool) { if on { desk.publish("lopix-theme 1 1\nlight=1\n") } else { desk.publish("lopix-theme 1 1\nlight=0\n") }; os_sleep_ms(700) }
+fn both(dark: *const u8, bright: *const u8) { desk.go(left+700,top+700); os_sleep_ms(200); desk.shot(dark); light(true); desk.shot(bright); light(false) }
+
+// Everything that must not start an install, then a start from another folder.
+fn others() {
+    let p = start()
+    go("https://addons.mozilla.org/en-US/firefox/addon/theme-one/")
+    title("Firefox","a theme keeps the page of the website"); os_sleep_ms(400)
+    title("Firefox","and still does"); both("before-dark","before-light")
+    go("https://addons.mozilla.org/en-US/firefox/addon/changed-page/")
+    title("Firefox","so does a page that looks different"); os_sleep_ms(400)
+    title("Firefox","and still does")
+    go("https://www.northridge.example/forged.html")
+    title("Forged","another website"); os_sleep_ms(300)
+    desk.click(left+400,top+260,1); os_sleep_ms(700)
+    // The one address that it could open itself leads nowhere.
+    desk.shot("forged-tab"); desk.with(desk.CTRL,'w')
+    title("Tried 6 and 0","tries all it can, and the helper is not there")
+    go("https://addons.mozilla.org/en-US/firefox/addon/another-one/")
+    title(ADD,"the page of an extension"); os_sleep_ms(300)
+    check(asked() == 0 && desk.window(1) == id,"nothing was started, no window opened")
+    end(p)
+    // The profile lies elsewhere now, and the engine knows our extension at the old place.
+    let _ = fs_mkdir_p("/tmp/home/moved",0x1C0)
+    check(fs_rename("/tmp/home/.local/share/lopix-web","/tmp/home/moved/lopix-web") == 0 && env_set("XDG_DATA_HOME","/tmp/home/moved") == 0,"the profile is moved")
+    let q = start()
+    go(PLACE)
+    title(ADD,"the button is there, with another secret, in another folder")
+    let first = id
+    desk.both('p' as u64)
+    id = desk.window(2)
+    check(id != 0 && id != first && desk.active(id),"a private window")
+    os_sleep_ms(300)
+    go(PLACE)
+    // The title of a private window names no page. This is the yellow of its banner.
+    for i in 0..500 { if desk.dot(left+1000,top+100) == 0xFFE900 { break }; os_sleep_ms(10) }
+    os_sleep_ms(1200); desk.shot("private")
+    check(desk.dot(left+1000,top+100) == 0xFFE900,"there only the button beside the address")
+    desk.ask_to_close(id)
+    id = desk.window(1)
+    end(q)
+}
+fn end(p: *Process) { desk.ask_to_close(id); check(desk.ended(p),"it ends"); proc_close(p) }
+fn installs() {
+    let p = start()
+    go(PLACE)
+    title(ADD,"our button, after the page was drawn three times, and no word about Firefox"); os_sleep_ms(500)
+    title(ADD,"clicks of the page itself do nothing")
+    check(asked() == 0,"and nothing was asked for"); both("add-dark","add-light")
+    press()
+    title(BUSY,"a click of a person")
+    os_sleep_ms(1200); desk.shot("question")
+    check(asked() > 0,"starts our install")
+    desk.key(desk.ENTER)
+    title(ADD,"Cancel, and the button is as before")
+    press()
+    title(BUSY,"again")
+    os_sleep_ms(1200); desk.key(0xff09); os_sleep_ms(100); desk.key(desk.ENTER)
+    title(ADDED,"allowed: it is installed"); both("installed-dark","installed-light")
+    let before = asked()
+    press(); os_sleep_ms(300)
+    title(ADDED,"a click does nothing more")
+    check(asked() == before,"and asks for nothing")
+    desk.with(desk.CTRL,'r'); os_sleep_ms(300)
+    title(ADDED,"the same after a reload")
+    desk.with(desk.CTRL,'t'); os_sleep_ms(150); go("about:store"); os_sleep_ms(700)
+    desk.click(left+1182,top+234,1); os_sleep_ms(400); desk.shot("our-list")
+    go("about:extensions"); os_sleep_ms(1000); desk.shot("engine-list")
+    // Removed there, with its question.
+    desk.click(left+1282,top+173,1); os_sleep_ms(600); desk.key(desk.ENTER); os_sleep_ms(600)
+    desk.with(desk.CTRL,'w')
+    title(ADD,"the page notices that it was removed elsewhere"); os_sleep_ms(300); desk.shot("removed")
+    press()
+    title(BUSY,"and it can be installed again")
+    os_sleep_ms(1200); desk.key(desk.ENTER)
+    title(ADD,"or not")
+    end(p)
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    sandbox.only()
+    @syscall(83,"/tmp/home/played",0x1C0)
+    if argc > 1 && argv[1][0] == 'h' {
+        if !desk.open() { return 1 }
+        let p = start()
+        go(argv[1])
+        os_sleep_ms(12000); desk.shot("real-dark"); light(true); desk.shot("real-light")
+        desk.ask_to_close(id)
+        let _ = desk.ended(p)
+        proc_close(p)
+        desk.close()
+        return 0
+    }
+    if !secure.make() || !secure.serve(8441,"store") || !desk.open() { io_eprintln("no website or no desktop"); return 1 }
+    if argc > 1 && str_equal(argv[1],"install") { installs() } else { others() }
+    desk.close()
+    return test_finish()
+}
