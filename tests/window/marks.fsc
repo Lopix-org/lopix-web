@@ -9,8 +9,10 @@ import core.edit as edit
 import core.text as words
 import data.bookmarks as bookmarks
 import data.choices as choices
+import data.exchange as exchange
 import data.settings as settings
 import lopix.app.kit as kit
+import lopix.app.links as links
 import lopix.app.trial as trial
 import lopix.theme.index
 import sandbox
@@ -209,6 +211,25 @@ fn file() {
     test_expect(own_pages.shown(front()) == own_pages.Kind.Bookmarks,"Show bookmarks")
     play.picture("file-shown")
 }
+// The bar of the other browser was there, but empty: both new folders are gone again when the result shows.
+fn empty_profile() {
+    let s = &play.b.brought
+    page_import.open(front())
+    s.step = page_import.Step.End
+    s.file = false
+    s.got = exchange.Imported { folder:987654,bar:987655 }
+    browser.refresh(play.b); play.pump()
+    test_expect(kit.has(front().w,page_import.Id.Done as i64) && !kit.has(front().w,page_import.Id.ToBar as i64),"a profile without bookmarks has a result, too")
+    press(page_import.Id.Done as i64)
+}
+// More bookmarks than have room: the button at the end has the menu of the bar.
+fn crowded() {
+    for i in 0..30 { let _ = mark(bookmarks.BAR,"A bookmark with a long name","https://more.example/") }
+    browser.refresh(play.b); play.pump()
+    right(LINKS,links.MORE)
+    test_expect(take(marks_bar.Do.Folder) && kit.focused(front().w) == page_bookmarks.Id.Name,"the menu of the bar on the arrows, too")
+    press(page_bookmarks.Id.Cancel as i64)
+}
 fn main(argc: i64, argv: **u8) -> i64 {
     sandbox.only()
     play.scale = 100
@@ -233,6 +254,8 @@ fn main(argc: i64, argv: **u8) -> i64 {
     folders()
     hidden()
     file()
+    empty_profile()
+    crowded()
     play.close()
     return test_finish()
 }
