@@ -25,8 +25,9 @@ struct Node {
     parent: *Node, first: *Node, last: *Node, before: *Node, after: *Node,
     next_id: *Node, next_address: *Node,
 }
-enum What { Added, Removed, Moved, Changed }
-struct Step { what: What, node: *Node, parent: *Node, after: *Node, text: Text }
+enum What { Added, Removed, Moved, Changed, Poured }
+// Of Poured: `node` is gone, `from` in it was emptied, and `first` begins what came out of it, up to the end there.
+struct Step { what: What, node: *Node, parent: *Node, after: *Node, text: Text, from: *Node, first: *Node }
 struct Bookmarks {
     file: store.File, root: *Node, next: i64, count: i64,
     ids: **Node, addresses: **Node, buckets: i64,
@@ -183,7 +184,7 @@ fn drop_step(b: *Bookmarks, at: i64) {
     let s = b.steps[at]
     var t = s.text
     free_text(&t)
-    if s.what == What.Removed { free_tree(s.node) }
+    if s.what == What.Removed || s.what == What.Poured { free_tree(s.node) }
     for i in at+1..b.step_count { b.steps[i-1] = b.steps[i] }
     b.step_count -= 1
 }
@@ -249,12 +250,31 @@ fn remove(b: *Bookmarks, id: i64) -> bool {
     note(b,s)
     return true
 }
+// Everything in the folder `id` goes to the end of the folder `into`, as one change. The folder itself goes, and
+// so do those around it that held nothing else.
+fn pour(b: *Bookmarks, id: i64, into: i64) -> bool {
+    let from = get(b,id)
+    let to = get(b,into)
+    // Not into itself, and nothing gets deeper than it was.
+    if fixed(from) || to == null || !to.folder || from.first == null || depth(to) >= depth(from) { return false }
+    var p = to
+    while p != null { if p == from { return false }; p = p.parent }
+    let first = from.first
+    var gone = from
+    while !fixed(gone.parent) && gone.parent != to && gone.parent.first == gone.parent.last { gone = gone.parent }
+    let s = Step { what:What.Poured,node:gone,parent:gone.parent,after:gone.after,from:from,first:first }
+    while from.first != null { let n = from.first; unlink(n); link(n,to,null) }
+    list_tree(b,gone,false)
+    unlink(gone)
+    note(b,s)
+    return true
+}
 // Takes back the last change. False when there is none.
 fn undo(b: *Bookmarks) -> bool {
     if b.step_count == 0 { return false }
     let s = b.steps[b.step_count-1]
     // Others may have used the space since.
-    if s.what == What.Removed && !reserve(b,1+size(s.node)) { return false }
+    if (s.what == What.Removed || s.what == What.Poured) && !reserve(b,1+size(s.node)) { return false }
     b.step_count -= 1
     b.changed = true
     b.stamp += 1
@@ -262,6 +282,12 @@ fn undo(b: *Bookmarks) -> bool {
         What.Added => { list_tree(b,s.node,false); unlink(s.node); free_tree(s.node) }
         What.Removed => { link(s.node,s.parent,s.after); list_tree(b,s.node,true) }
         What.Moved => { unlink(s.node); link(s.node,s.parent,s.after) }
+        What.Poured => {
+            link(s.node,s.parent,s.after)
+            list_tree(b,s.node,true)
+            var n = s.first
+            while n != null { let next = n.after; unlink(n); link(n,s.from,null); n = next }
+        }
         What.Changed => {
             var now = s.node.text
             list_out(b,s.node)

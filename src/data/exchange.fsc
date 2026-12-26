@@ -5,7 +5,9 @@ import data.bookmarks as bookmarks
 import data.letters as letters
 import data.room as room
 
-struct Imported { folder: i64, links: i64, folders: i64, skipped: i64 }
+// `bar` is the folder in it that was the other browser's bookmarks bar, or 0.
+struct Imported { folder: i64, links: i64, folders: i64, skipped: i64, bar: i64 }
+const BAR = "Bookmarks bar"
 // One line of a tree from another browser, each folder right before what is in it. Depth 0 is the top.
 struct Entry { folder: bool, deep: i64, title: []const u8, address: []const u8, added: i64 }
 enum Open { None, Link, Folder }
@@ -23,6 +25,7 @@ fn read(b: *bookmarks.Bookmarks, text: []const u8, title: []const u8, now: i64) 
     // that their end does not close that folder.
     var extra: [bookmarks.DEPTH+1]i64
     var opened = Open.None
+    var is_bar = false
     var name: room.Bytes
     var link: room.Bytes
     defer room.drop(&name)
@@ -53,17 +56,18 @@ fn read(b: *bookmarks.Bookmarks, text: []const u8, title: []const u8, now: i64) 
         // Whatever comes next ends the name, also when its own end is missing.
         if opened != Open.None && (starts_link || starts_folder || list || ends || address.like(tag,"/a"[..]) || address.like(tag,"/h3"[..]) || address.like(tag,"dt"[..])) {
             let n = put(b,into,room.all(&name),room.all(&link),opened,added,&out)
-            if opened == Open.Folder { pending = n }
+            if opened == Open.Folder { pending = n; if is_bar && n != null && out.bar == 0 { out.bar = n.id } }
             opened = Open.None
         }
         if starts_link || starts_folder {
             name.len = 0
             link.len = 0
             added = now
+            is_bar = false
             opened = Open.Folder
             if starts_link { opened = Open.Link }
         }
-        i = attributes(text,i,&link,&added,starts_link || starts_folder)
+        i = attributes(text,i,&link,&added,&is_bar,starts_link || starts_folder)
         if list {
             if pending != null { into = pending; extra[bookmarks.depth(into)] = 0 }
             else { extra[bookmarks.depth(into)] += 1 }
@@ -91,7 +95,7 @@ fn plant(b: *bookmarks.Bookmarks, list: []const Entry, title: []const u8, now: i
         var added = e.added
         if added == 0 { added = now }
         let n = hang(b,at[e.deep],e.title,e.address,e.folder,added,&out)
-        if e.folder { at[e.deep+1] = n }
+        if e.folder { at[e.deep+1] = n; if e.deep == 0 && n != null && out.bar == 0 && room.same(e.title,BAR[..]) { out.bar = n.id } }
     }
     return out
 }
@@ -125,7 +129,7 @@ fn add_plain(b: *room.Bytes, text: []const u8) {
     if text.len > 4096 { room.add(b,text[..4096]) } else { room.add(b,text) }
 }
 // Reads up to the end of the tag and returns the place behind it.
-fn attributes(text: []const u8, start: i64, link: *room.Bytes, added: *i64, use: bool) -> i64 {
+fn attributes(text: []const u8, start: i64, link: *room.Bytes, added: *i64, bar: *bool, use: bool) -> i64 {
     var i = start
     while i < text.len && text[i] != '>' {
         let from = i
@@ -148,6 +152,7 @@ fn attributes(text: []const u8, start: i64, link: *room.Bytes, added: *i64, use:
         if i < text.len && (quote == '"' || quote == '\'') { i += 1 }
         if !use { continue }
         if address.like(name,"href"[..]) && value.len <= address.LONGEST { link.len = 0; decode(link,value) }
+        if address.like(name,"personal_toolbar_folder"[..]) { *bar = address.like(value,"true"[..]) }
         if address.like(name,"add_date"[..]) {
             let seconds = room.number(value)
             // Some programs write milliseconds.
