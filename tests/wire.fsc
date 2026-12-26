@@ -78,6 +78,35 @@ fn wide_from(c: *Try, bytes: []const u8, want: []const u8, name: *const u8) {
 fn origin(name: []const u8) -> t.Origin {
     return t.Origin { which:0,tuple:t.Tuple { scheme:wire.some("https"[..]),host:t.Host { which:2,name:name },port:wire.some(8443u16) } }
 }
+// Messages that waited go on without a copy, and a large one gets its shared memory only then.
+fn waited(file: i64) {
+    let free = next_file()
+    var early = wire.Writer { early:true }
+    var out: wire.Writer
+    wire.begin(&early,1,2)
+    wire.put(&early,3u64)
+    wire.put_file(&early,file)
+    test_expect(wire.end(&early),"a small one")
+    wire.begin(&early,1,3)
+    wire.put_file(&early,file)
+    for i in 0..wire.INLINE_LIMIT/8 { wire.put(&early,i) }
+    test_expect(wire.end(&early) && next_file() == free+2,"a large one has only the file that it was given")
+    let small = early.frames[0].data
+    test_expect(wire.hand_on(&early,&out) && out.frames[0].data == small && out.frames[0].count == 1,"the small one is the same memory")
+    test_expect(wire.hand_on(&early,&out) && early.first == early.len && next_file() == free+3,"nothing is left behind")
+    let f = &out.frames[1]
+    var head: [3]u32
+    var files: [2]i32
+    var body: [3]i64
+    mem_copy_bytes((&head[0]) as *u8,f.data,wire.HEAD)
+    test_expect(f.len == wire.HEAD && f.count == 2 && head[0] == 2 && head[1] as i64 == wire.INLINE_LIMIT+8 && head[2] == 2,"the large one is in shared memory")
+    mem_copy_bytes((&files[0]) as *u8,f.data+f.len,8)
+    test_expect(@syscall(17,files[1] as i64,&body[0],24,0) == 24 && body[1] == 0 && body[2] == 1,"which is its last file, and whole")
+    wire.writer_free(&early)
+    wire.writer_free(&out)
+    test_eq_i64(next_file(),free,"no file stays open")
+}
+fn next_file() -> i64 { let f = @syscall(32,0); @syscall(3,f); return f }
 fn main() -> i64 {
     var c: Try
     edge = os_mmap(PAGE*2)
@@ -133,6 +162,7 @@ fn main() -> i64 {
     let _ = wire.get_bool(at_edge(&c,two[..],0))
     test_expect(c.rd.bad,"a truth value of 2")
 
+    waited(c.files[0])
     wire.room_free(&c.room)
     wire.writer_free(&c.wr)
     for f in c.files { os_close(f) }

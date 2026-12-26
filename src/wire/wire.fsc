@@ -164,7 +164,8 @@ fn get_many[T](r: *Reader, count: u64) -> []T {
 // The numbers of its files stand behind the bytes, four bytes each.
 struct Frame { data: *u8, len: i64, sent: i64, count: i64 }
 struct Body { data: *u8, len: i64, cap: i64 }
-struct Writer { body: Body, files: [FILES_OUT]i32, count: i64, bad: bool, frames: *Frame, first: i64, len: i64, cap: i64 }
+// `early`: nothing is sent from here. Large messages stay as they are until hand_on, because something in them is still missing.
+struct Writer { body: Body, files: [FILES_OUT]i32, count: i64, bad: bool, frames: *Frame, first: i64, len: i64, cap: i64, early: bool }
 
 fn put[T](w: *Writer, value: T) {
     var v = value
@@ -261,7 +262,7 @@ fn end(w: *Writer) -> bool {
     var kind: u8
     let size = w.body.len
     var inside = size
-    if !w.bad && size > INLINE_LIMIT {
+    if !w.bad && size > INLINE_LIMIT && !w.early {
         let memory = sealed("message",w.body.data[0..size],MESSAGE_SEALS)
         if memory < 0 { w.bad = true }
         else { w.files[w.count] = memory as i32; w.count += 1; kind = 2; inside = 0 }
@@ -281,6 +282,29 @@ fn end(w: *Writer) -> bool {
     w.frames[w.len] = Frame { data:data,len:HEAD+inside,count:w.count }
     w.len += 1
     w.count = 0
+    return true
+}
+// The oldest message of an early writer goes to `w`, with its files and without a copy. False: it stays there.
+@must_use
+fn hand_on(early: *Writer, w: *Writer) -> bool {
+    let f = early.frames+early.first
+    if !more_frames(w) { return false }
+    if f.len > HEAD+INLINE_LIMIT {
+        let memory = sealed("message",(f.data as *const u8)[HEAD..f.len],MESSAGE_SEALS)
+        if memory < 0 { return false }
+        let data = grab(HEAD+(f.count+1)*4)
+        if data == null { @syscall(3,memory); return false }
+        let head = [2u32,(f.len-HEAD) as u32,(f.count+1) as u32]
+        let last = memory as i32
+        mem_copy_bytes(data,(&head[0]) as *const u8,HEAD)
+        mem_copy_bytes(data+HEAD,f.data+f.len,f.count*4)
+        mem_copy_bytes(data+HEAD+f.count*4,(&last) as *const u8,4)
+        heap_free(f.data)
+        *f = Frame { data:data,len:HEAD,count:f.count+1 }
+    }
+    w.frames[w.len] = *f
+    w.len += 1
+    early.first += 1
     return true
 }
 fn more_frames(w: *Writer) -> bool {

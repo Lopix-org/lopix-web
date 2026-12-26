@@ -306,44 +306,29 @@ fn created(e: *Engine, rd: *wire.Reader, number: u64) -> bool {
     v.id = a.view_id
     let early = v.early
     v.early = null
-    for i in early.first..early.len { if !send_early(e,v,early.frames+i) { return false } }
+    var good = true
+    while good && early.first < early.len { good = send_early(e,v,early) }
+    // Also what could not go.
     wire.writer_free(early)
     heap_free(early as *u8)
+    if !good { return false }
     if v.focused { to_hub.active_view_changed(&e.h.link.out,wire.some(v.id)) }
     windows.again(e,v)
     view.state(e,v,rd,&a.state)
     return true
 }
-// Sends a message that waited, now with the number of its view, which is always its first field.
-fn send_early(e: *Engine, v: *View, f: *wire.Frame) -> bool {
-    var head: [3]u32
-    mem_copy_bytes((&head[0]) as *u8,f.data,wire.HEAD)
-    let size = head[1] as i64
-    let w = &e.h.link.out
-    w.body.len = 0
-    w.count = 0
-    w.bad = false
-    var own = f.count
-    var files: [wire.FILES_OUT]i32
-    mem_copy_bytes((&files[0]) as *u8,f.data+f.len,f.count*4)
-    if (head[0]&255) == 2 {
-        // A large one, in the last file.
-        own -= 1
-        let p = wire.grab(size)
-        if p == null { return false }
-        defer heap_free(p)
-        if !link.read_shared(files[own] as i64,p,size) { return false }
-        wire.put_bytes(w,p,size)
-    }
-    else { wire.put_bytes(w,f.data+wire.HEAD,size) }
-    if size < 16 || w.bad { return false }
-    mem_copy_bytes(w.body.data+8,(&v.id) as *const u8,8)
-    for i in 0..own { wire.put_file(w,files[i] as i64) }
+// Sends the oldest message that waited, now with the number of its view, which is always its first field.
+fn send_early(e: *Engine, v: *View, early: *wire.Writer) -> bool {
+    let f = early.frames+early.first
+    let body = f.data+wire.HEAD
+    let size = f.len-wire.HEAD
+    if size < 16 { return false }
+    mem_copy_bytes(body+8,(&v.id) as *const u8,8)
     var number: i32
     var extra: i32
-    mem_copy_bytes((&number) as *u8,w.body.data+4,4)
-    if size >= 20 { mem_copy_bytes((&extra) as *u8,w.body.data+16,4) }
-    if !wire.end(w) { return false }
+    mem_copy_bytes((&number) as *u8,body+4,4)
+    if size >= 20 { mem_copy_bytes((&extra) as *u8,body+16,4) }
+    if !wire.hand_on(early,&e.h.link.out) { return false }
     if view.has_answer(number+1) { wait_for(e,number+1,v.number,extra as i64) }
     return true
 }

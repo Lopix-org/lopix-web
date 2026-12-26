@@ -211,6 +211,35 @@ fn early() {
     stop()
     test_expect(files() == before,"no file stays open")
 }
+// When a waiting message cannot go, the engine ends, and all that waited goes with it, also files of later ones.
+fn early_fault() {
+    let before = files()
+    start()
+    let v = open()
+    var colours: [hub.ROLES]u32
+    let s = hub.Setup { dark:true }
+    engine.restyle(&e,&s,&colours[0])
+    let large = heap_alloc(100000)
+    if large == null { test_expect(false,"memory"); return }
+    mem_set_bytes(large,'a',100000)
+    mem_copy_bytes(large,"data:,",6)
+    test_expect(view.load(&e,v,(large as *const u8)[0..100000]),"a long address")
+    heap_free(large)
+    engine.restyle(&e,&s,&colours[0])
+    pump()
+    created(7)
+    link.flush(&fake)
+    // No further file can be opened, which a large message needs.
+    var usual: [2]u64
+    @syscall(97,7,&usual[0])
+    let none = [3u64,usual[1]]
+    @syscall(160,7,&none[0])
+    engine.round(&e)
+    @syscall(160,7,&usual[0])
+    test_expect(e.stage == ev.Stage.Ended,"the engine ends")
+    stop()
+    test_eq_i64(files(),before,"and no file stays open")
+}
 // Another look of the desktop reaches open views, one that is still being made, and later ones.
 fn looks() {
     let before = files()
@@ -766,6 +795,7 @@ fn typing() {
 }
 fn main() -> i64 {
     early()
+    early_fault()
     looks()
     closed()
     states()
