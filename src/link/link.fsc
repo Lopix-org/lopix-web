@@ -17,7 +17,8 @@ const NESTED = 8
 
 struct Link {
     socket: i64, pid: i64, out: wire.Writer,
-    into: *u8, len: i64, files: [FILES]i64, count: i64,
+    // What came and nobody has read yet: from `from` to `len`.
+    into: *u8, from: i64, len: i64, files: [FILES]i64, count: i64,
     heard: from_hub.Heard, to: *void,
     // Hears every answer that no `ask` waits for.
     late: fn(*void, i32, *wire.Reader),
@@ -52,6 +53,7 @@ fn close(l: *Link) {
     l.socket = 0
     for i in 0..l.count { os_close(l.files[i]) }
     l.count = 0
+    l.from = 0
     l.len = 0
     if l.into != null { heap_free(l.into) }
     l.into = null
@@ -90,6 +92,12 @@ fn flush(l: *Link) -> bool {
 
 // ---- In ----
 fn fill(l: *Link) -> i64 {
+    // Only here, and only when a whole message may not fit any more behind the unread part, which is the beginning of one.
+    if l.from > 0 && BUFFER-l.len < wire.HEAD+wire.INLINE_LIMIT {
+        l.len -= l.from
+        mem_move_bytes(l.into,l.into+l.from,l.len)
+        l.from = 0
+    }
     var vector = Vector { data:l.into+l.len,len:BUFFER-l.len }
     var control: [1040]u8
     var p = Packet { vector:&vector,count:1,control:&control[0],control_len:1040 }
@@ -116,14 +124,15 @@ fn fill(l: *Link) -> i64 {
     return n
 }
 fn drop_front(l: *Link, bytes: i64) {
-    l.len -= bytes
-    if l.len > 0 { mem_move_bytes(l.into,l.into+bytes,l.len) }
+    l.from += bytes
+    if l.from == l.len { l.from = 0; l.len = 0 }
 }
 // One message from the buffer. False when there is no whole one.
 fn one(l: *Link) -> bool {
-    if l.len < wire.HEAD || l.broken != null { return false }
+    if l.len-l.from < wire.HEAD || l.broken != null { return false }
+    let next = l.into+l.from
     var head: [3]u32
-    mem_copy_bytes((&head[0]) as *u8,l.into,wire.HEAD)
+    mem_copy_bytes((&head[0]) as *u8,next,wire.HEAD)
     let kind = head[0]&255
     let size = head[1] as i64
     let files = head[2] as i64
@@ -136,7 +145,7 @@ fn one(l: *Link) -> bool {
     }
     var inside = size
     if shared { inside = 0 }
-    if l.len < wire.HEAD+inside { return false }
+    if l.len-l.from < wire.HEAD+inside { return false }
     if l.count < files { fail(l,"files of a message are missing"); return false }
     // The message gets its own copy. A function that asks the engine something comes back here.
     var room: wire.Room
@@ -149,7 +158,7 @@ fn one(l: *Link) -> bool {
     var whole = data != null
     var own = files
     if whole && shared { own -= 1; whole = read_shared(mine[own],data,size) }
-    if whole && !shared { mem_copy_bytes(data,l.into+wire.HEAD,size) }
+    if whole && !shared { mem_copy_bytes(data,next+wire.HEAD,size) }
     drop_front(l,wire.HEAD+inside)
     if whole { hand_over(l,data[0..size],mine[..own],&room) }
     else { fail(l,"a message could not be read") }

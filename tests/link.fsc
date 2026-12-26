@@ -197,6 +197,39 @@ fn whole_messages() {
     test_eq_i64(open_files(),before,"whole messages leave no file")
 }
 
+// Many at once: none of them moves those behind it. Only the last part goes to the front when the buffer is full.
+fn many_messages() {
+    let before = open_files()
+    start()
+    let size_of_one = 12+TITLE_SIZE
+    for i in 0..128 { title() }
+    test_eq_i64(link.fill(&ours),128*size_of_one,"all come with one read")
+    for i in 1..128 { test_expect(link.one(&ours) && ours.from == i*size_of_one && ours.len == 128*size_of_one,"what is not read yet stays where it is") }
+    test_expect(link.one(&ours) && ours.from == 0 && ours.len == 0,"and the last one leaves an empty buffer")
+    test_expect(seen.titles == 128 && seen.plain,"all arrive")
+    // Four megabytes of different sizes, so that messages end anywhere in the buffer.
+    seen.titles = 0
+    let w = &engine.out
+    for i in 0..200 {
+        let size = 1+(i*7919)%60000
+        wire.begin(w,from_hub.SIDE,number_of("view_request_alert"))
+        wire.put(w,1u64)
+        wire.put_bool(w,true)
+        wire.put(w,size as u32)
+        for k in 0..size { wire.put(w,120u8) }
+        test_expect(wire.end(w),"a message")
+        link.flush(&engine)
+        if i%3 == 0 { while !link.flush(&engine) { hear() }; hear(); test_eq_i64(seen.last,size,"the last one so far"); test_expect(ours.from == 0 && ours.len == 0,"with nothing left") }
+        // One read, and only one message of it: the rest and the next ones lie further back each time.
+        else { link.fill(&ours); link.one(&ours) }
+    }
+    for i in 0..1000 { if link.flush(&engine) { break }; hear() }
+    hear()
+    test_expect(seen.titles == 200 && ours.broken == null && ours.damaged == 0,"messages of all sizes arrive whole")
+    stop()
+    test_eq_i64(open_files(),before,"many messages leave no file")
+}
+
 struct Html { count: i64, good: i64 }
 var html: Html
 fn read_html(to: *void, rd: *wire.Reader) -> bool {
@@ -299,6 +332,7 @@ fn asking() {
 fn main() -> i64 {
     memory = @syscall(319,"empty",1)
     whole_messages()
+    many_messages()
     damaged_messages()
     damaged_frames()
     sending()
