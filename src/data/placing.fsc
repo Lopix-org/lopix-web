@@ -1,0 +1,139 @@
+// A finished download goes to another folder than the one the engine wrote it to: the engine takes its
+// folder at its start and asks nobody. Nothing is ever written over, unless a person has said so.
+import std.fs
+import std.math
+import std.mem
+import std.os
+import data.filename as filename
+import data.room as room
+import data.store as store
+
+const PIECE = 1048576
+
+// ---- The folder ----
+
+enum Fault { None, NoPath, Missing, NoFolder, Closed }
+// What was typed as a whole path without "//", "." and an end of "/". "~/" is the home folder.
+fn whole(out: *room.Bytes, typed: []const u8, home: []const u8) -> bool {
+    var s = typed
+    while s.len > 0 && s[0] == ' ' { s = s[1..] }
+    while s.len > 0 && s[s.len-1] == ' ' { s = s[..s.len-1] }
+    var all: room.Bytes
+    defer room.drop(&all)
+    if s.len > 0 && s[0] == '~' && (s.len == 1 || s[1] == '/') { room.add(&all,home); s = s[1..] }
+    room.add(&all,s)
+    let p = room.all(&all)
+    if all.bad || p.len < 1 || p[0] != '/' || p.len >= store.PATH-300 { return false }
+    for c in p { if c < 32 || c == 127 { return false } }
+    var from = 1
+    for i in 1..p.len+1 {
+        if i < p.len && p[i] != '/' { continue }
+        let part = p[from..i]
+        from = i+1
+        if part.len == 0 || room.same(part,"."[..]) { continue }
+        // Where this leads depends on links, and the engine reads it in another way than the system.
+        if room.same(part,".."[..]) { return false }
+        room.add_byte(out,'/')
+        room.add(out,part)
+    }
+    return out.len > 0 && !out.bad
+}
+// Whether files can be saved there.
+fn look(folder: []const u8) -> Fault {
+    var p: store.Path
+    var st: FsStat
+    if folder.len < 1 || folder[0] != '/' || !store.join(&p,folder,""[..]) { return Fault.NoPath }
+    if fs_stat(&p.text[0],&st) != 0 { return Fault.Missing }
+    if st.kind != FS_KIND_DIR { return Fault.NoFolder }
+    if @syscall(21,&p.text[0],3) != 0 { return Fault.Closed } // access: write and enter
+    return Fault.None
+}
+fn folder_of(path: []const u8) -> []const u8 {
+    for i in 0..path.len rev { if path[i] == '/' { return path[..i] } }
+    return ""[..]
+}
+
+// ---- The file ----
+
+// Later pieces of a long copy call `between`, so that others get their turn.
+struct Way { between: fn(*void), with: *void }
+enum End { Done, Gone, Failed }
+
+// Puts the file into the folder under this name, or the next free one: "map (1).pdf". `to` is where it is then.
+// With `over` it replaces what has that name.
+fn move(from: []const u8, folder: []const u8, name: []const u8, over: bool, way: *const Way, to: *store.Path) -> End {
+    var a: store.Path
+    var st: FsStat
+    if name.len < 1 || room.find_byte(name,'/') >= 0 || !store.join(&a,from,""[..]) { return End.Failed }
+    // Never what a link leads to, and no folder.
+    if fs_lstat(&a.text[0],&st) != 0 { return End.Gone }
+    if st.kind != FS_KIND_FILE { return End.Failed }
+    let e = named(&a,folder,name,over,to)
+    if e == 0 { return End.Done }
+    if e != -18 { return End.Failed } // EXDEV: another disk
+    var half: store.Path
+    if !copy(&a,&st,folder,way,&half) { return End.Failed }
+    if named(&half,folder,name,over,to) != 0 { let _ = fs_unlink(&half.text[0]); return End.Failed }
+    // It is there now. That the first one stays too is no loss.
+    let _ = fs_unlink(&a.text[0])
+    return End.Done
+}
+fn named(a: *const store.Path, folder: []const u8, name: []const u8, over: bool, to: *store.Path) -> i64 {
+    for i in 0..1000 {
+        var line: room.Bytes
+        defer room.drop(&line)
+        numbered(&line,name,i)
+        if line.bad || !store.join(to,folder,room.all(&line)) { return -36 }
+        var flags = 1 // renameat2: NOREPLACE
+        if over { flags = 0 }
+        let e = @syscall(316,-100,&a.text[0],-100,&to.text[0],flags)
+        if e != -17 { return e } // EEXIST
+    }
+    return -17
+}
+fn numbered(out: *room.Bytes, name: []const u8, i: i64) {
+    if i == 0 { room.add(out,name); return }
+    let tail = filename.ending(name)
+    room.add(out,name[..name.len-tail.len])
+    room.add(out," ("[..])
+    room.add_number(out,i)
+    room.add_byte(out,')')
+    room.add(out,tail)
+}
+// Into a new file beside its later place.
+fn copy(a: *const store.Path, was: *const FsStat, folder: []const u8, way: *const Way, half: *store.Path) -> bool {
+    var name: [38]u8
+    mem_copy_bytes(&name[0],".lopix",6)
+    if !store.secret(name[6..]) || !store.join(half,folder,name[..]) { return false }
+    let from = os_open(&a.text[0],0xA0000,0) // NOFOLLOW, CLOEXEC
+    if from < 0 { return false }
+    defer os_close(from)
+    let to = @syscall(2,&half.text[0],0xA00C1,0x180) // WRONLY, CREAT, EXCL, NOFOLLOW, CLOEXEC. 0600
+    if to < 0 { return false }
+    var good = bytes(from,to,was.size,way)
+    // With the rights of the first one, and safely on the disk before that one goes.
+    good = good && @syscall(91,to,was.mode&0x1b6) == 0 && @syscall(74,to) == 0
+    good = os_close(to) >= 0 && good
+    if !good { let _ = fs_unlink(&half.text[0]) }
+    return good
+}
+fn bytes(from: i64, to: i64, size: i64, way: *const Way) -> bool {
+    let piece = room.grab(PIECE)
+    if piece == null { return false }
+    defer heap_free(piece)
+    var all: i64
+    loop {
+        let n = store.all_of(from,piece,PIECE)
+        if n < 0 { return false }
+        if n == 0 { return all == size }
+        var k: i64
+        while k < n {
+            let e = os_write(to,piece+k,n-k)
+            if e == -4 { continue }
+            if e <= 0 { return false }
+            k += e
+        }
+        all += n
+        if way.between != null { way.between(way.with) }
+    }
+}

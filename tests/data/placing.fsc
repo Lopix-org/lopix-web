@@ -1,0 +1,52 @@
+// Where downloads go: folders that were typed, names that are taken, another disk.
+import std.fs
+import std.os
+import data.placing as placing
+import data.room as room
+import data.store as store
+import check as check
+import sandbox
+
+const TO = "/tmp/home/web/to"
+fn typed(s: []const u8, want: *const u8, what: *const u8) {
+    var b: room.Bytes
+    defer room.drop(&b)
+    if !placing.whole(&b,s,"/home/anna"[..]) { b.len = 0 }
+    check.same(room.all(&b),want,what)
+}
+fn move(from: []const u8, folder: []const u8, name: []const u8, over: bool, to: *store.Path) -> placing.End {
+    let way = placing.Way { with:null }
+    return placing.move(from,folder,name,over,&way,to)
+}
+fn holds(name: []const u8, want: *const u8) { var r: room.Room; check.same(check.read(&r,name),want,want); room.empty(&r) }
+fn main() -> i64 {
+    sandbox.only()
+    typed(" ~/Maps// "[..],"/home/anna/Maps","home, and nothing double")
+    typed("/a/./b/"[..],"/a/b","a point is where it is")
+    typed("Maps"[..],"","no whole path")
+    typed("/a/../b"[..],"","no way back")
+    typed("/"[..],"","not everything")
+    typed("/a\nb"[..],"","one line")
+    check.ok(fs_mkdir_p(TO,0x1C0) == 0,"a folder")
+    check.ok(placing.look(TO[..]) == placing.Fault.None && placing.look("/tmp/home/web/no"[..]) == placing.Fault.Missing,"there or not")
+    check.ok(placing.look("/usr"[..]) == placing.Fault.Closed,"not writable")
+    check.write("a.pdf"[..],"first"[..]); check.write("to/map.pdf"[..],"old"[..])
+    check.ok(placing.look("/tmp/home/web/a.pdf"[..]) == placing.Fault.NoFolder,"a file is no folder")
+    var to: store.Path
+    check.ok(move("/tmp/home/web/a.pdf"[..],TO[..],"map.pdf"[..],false,&to) == placing.End.Done,"a name that is taken")
+    check.same(to.text[..to.len],"/tmp/home/web/to/map (1).pdf","the next one")
+    holds("to/map.pdf"[..],"old"); holds("to/map (1).pdf"[..],"first")
+    check.ok(move("/tmp/home/web/a.pdf"[..],TO[..],"map.pdf"[..],false,&to) == placing.End.Gone,"it was moved")
+    check.write("a.pdf"[..],"second"[..])
+    check.ok(move("/tmp/home/web/a.pdf"[..],TO[..],"map.pdf"[..],true,&to) == placing.End.Done,"a person said so")
+    holds("to/map.pdf"[..],"second")
+    @syscall(88,"/tmp/home/web/to/map.pdf","/tmp/home/web/link")
+    check.ok(move("/tmp/home/web/link"[..],TO[..],"x"[..],false,&to) == placing.End.Failed && move("/tmp/home/web/to/map.pdf"[..],TO[..],"../x"[..],false,&to) == placing.End.Failed,"no link, and only a name")
+    // /dev/shm is another disk.
+    check.ok(fs_mkdir_p("/dev/shm/far",0x1C0) == 0,"another disk")
+    check.ok(move("/tmp/home/web/to/map.pdf"[..],"/dev/shm/far"[..],"map.pdf"[..],false,&to) == placing.End.Done && fs_exists("/dev/shm/far/map.pdf") && !fs_exists("/tmp/home/web/to/map.pdf"),"copied there")
+    check.ok(move("/dev/shm/far/map.pdf"[..],"/usr"[..],"map.pdf"[..],false,&to) == placing.End.Failed && fs_exists("/dev/shm/far/map.pdf"),"a folder that is closed: it stays")
+    check.ok(move("/dev/shm/far/map.pdf"[..],TO[..],"map.pdf"[..],false,&to) == placing.End.Done,"and back")
+    holds("to/map.pdf"[..],"second")
+    return check.end()
+}

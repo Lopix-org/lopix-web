@@ -263,7 +263,7 @@ fn started(e: *Engine, rd: *wire.Reader) -> bool {
     var a: to_hub.InitializeAnswer
     if !to_hub.read_initialize_answer(rd,&a) { return false }
     e.stage = ev.Stage.Ready
-    look_for_updates(e,a.state.settings_json)
+    learn(e,a.state.settings_json)
     if e.on.stage != null { e.on.stage(e.on.to,ev.Stage.Ready) }
     for &d in a.state.downloads { downloads.tell(e,rd,d) }
     return true
@@ -370,7 +370,11 @@ fn change(e: *Engine, json: []const u8) {
 }
 fn on_settings(to: *void, rd: *wire.Reader, m: *const from_hub.SettingsChanged) {
     let e = to as *Engine
-    look_for_updates(e,m.settings_json)
+    learn(e,m.settings_json)
+}
+fn learn(e: *Engine, json: []const u8) {
+    look_for_updates(e,json)
+    if e.on.settings != null { e.on.settings(e.on.to,json) }
 }
 fn look_for_updates(e: *Engine, json: []const u8) {
     let want = "\"updateChecks\":false"[..]

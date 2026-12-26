@@ -1,8 +1,10 @@
 // What a website may do for ever or until it is closed: the engine keeps it for each profile,
 // tells it with every state of a page, and changes it when we say so.
 import std.mem
+import engine.address as address
 import engine.engine as engine
 import engine.events as ev
+import engine.text as text
 import protocol.to_hub as to_hub
 import protocol.types as t
 import wire.wire as wire
@@ -55,7 +57,9 @@ fn keep(o: *Site, s: *const t.ViewState) {
 fn allow(e: *engine.Engine, view: u64, right: ev.Right, how: ev.Grant) {
     let v = engine.find(e,view)
     if v == null || v.id == 0 || !v.origin.has { return }
-    let o = &v.origin
+    say(e,v,&v.origin,right,how)
+}
+fn say(e: *engine.Engine, v: *const engine.View, o: *const Site, right: ev.Right, how: ev.Grant) {
     var q = t.Origin { which:0 }
     q.tuple.scheme.has = true
     q.tuple.scheme.value = (&o.scheme[0] as *const u8)[..o.scheme_len]
@@ -72,4 +76,43 @@ fn allow(e: *engine.Engine, view: u64, right: ev.Right, how: ev.Grant) {
         ev.Grant.Ask => { var none: wire.Optional[t.PermissionDecision]; let _ = to_hub.view_set_site_permission(&e.h.link.out,v.id,&q,name,none) }
         _ => {}
     }
+}
+// The same as Ask, for any website by the text that the engine has for it: "https://a.example:8443". `view` is one
+// of the same profile and not private. False when it cannot be said, such as for a website with six numbers.
+fn forget(e: *engine.Engine, view: u64, site: []const u8, right: ev.Right) -> bool {
+    let v = engine.find(e,view)
+    var o: Site
+    if v == null || v.id == 0 || !read(&o,site) { return false }
+    say(e,v,&o,right,ev.Grant.Ask)
+    return true
+}
+fn read(o: *Site, site: []const u8) -> bool {
+    *o = Site { has:true }
+    var at: i64
+    while at < site.len && site[at] != ':' { at += 1 }
+    if at < 1 || at > 16 || !text.starts(site[at..],"://"[..]) { return false }
+    mem_copy_bytes(&o.scheme[0],site.ptr,at)
+    o.scheme_len = at
+    var host = site[at+3..]
+    for i in 0..host.len {
+        if host[i] != ':' { continue }
+        let port = host[i+1..]
+        if !address.number(port,65535) { return false }
+        for c in port { o.port = (o.port as i64*10+(c-'0') as i64) as u16 }
+        o.has_port = true
+        host = host[..i]
+        break
+    }
+    if host.len < 1 || host.len > 253 { return false }
+    for c in host { if !address.letter(c) && !address.digit(c) && c != '.' && c != '-' && c != '_' { return false } }
+    if address.is_ipv4(host) {
+        var part: u32
+        for c in host { if c == '.' { o.four = o.four<<8|part; part = 0 } else { part = part*10+(c-'0') as u32 } }
+        o.four = o.four<<8|part
+        return true
+    }
+    o.which = 2
+    mem_copy_bytes(&o.name[0],host.ptr,host.len)
+    o.name_len = host.len
+    return true
 }

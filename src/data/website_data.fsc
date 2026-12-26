@@ -194,3 +194,26 @@ fn remove(p: *const store.Path, deep: i64) -> bool {
     fs_dir_close(dir)
     return good && fs_rmdir(&p.text[0]) == 0
 }
+
+// ---- All of them ----
+
+// Every engine has its profile in the folder of our data: "engine", and "engine-3" for a space with logins of
+// its own. The worst answer counts.
+fn forget_all(data: []const u8, w: *const Wish) -> End {
+    var at: store.Path
+    if !store.join(&at,data,""[..]) { return End.Failed }
+    let dir = fs_dir_open(&at.text[0])
+    if dir == null { return End.Failed }
+    defer fs_dir_close(dir)
+    var worst = End.Done
+    var e: FsDirEntry
+    while fs_dir_next(dir,&e) {
+        let name = e.name[..e.name_len]
+        if !room.same(name,"engine"[..]) && !(room.starts(name,"engine-"[..]) && room.number(name[7..]) > 0) { continue }
+        var p: store.Path
+        if !store.join(&p,data,name) { return End.Failed }
+        let end = forget(p.text[..p.len],w)
+        if end as i64 > worst as i64 { worst = end }
+    }
+    return worst
+}
