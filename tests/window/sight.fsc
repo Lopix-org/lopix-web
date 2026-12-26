@@ -1,0 +1,182 @@
+// Pages of a window that nobody can see draw nothing. First the decision from plain facts, then what the engine
+// hears of it and how many pictures come, against the played Hub of tests/window/window.fsc. It paints as the
+// real engine does: only what it was told to be visible.
+import std.mem
+import std.testing
+import core.commands as commands
+import core.edit as edit
+import lopix.app.kit as kit
+import lopix.app.parts as parts
+import lopix.app.rounds as rounds
+import lopix.app.trial as trial
+import protocol.types as t
+import wire.wire as wire
+import window.browser as browser
+import window.commands as own_commands
+import window.frame as frame
+import window.sight as sight
+import window.signs as signs
+import window.steady as steady
+import window.window as play
+
+const VIEWS = 16
+var seen: [VIEWS]bool
+var chosen: [VIEWS]bool
+// Messages about it, pictures that came, and how often the window was arranged again.
+var said: i64
+var came: i64
+var now: i64
+
+fn heard(name: *const u8, rd: *wire.Reader) -> bool {
+    if str_equal(name,"view_set_system_visibility_state") {
+        let id = wire.get[u64](rd) as i64
+        if id < VIEWS { seen[id] = wire.get[u8](rd) == t.VisibilityState.Visible as u8 }
+        said += 1
+        return true
+    }
+    if str_equal(name,"view_set_current_tab_of_window") {
+        let id = wire.get[u64](rd) as i64
+        if id < VIEWS { chosen[id] = wire.get_bool(rd) }
+        return true
+    }
+    return steady.heard(name,rd)
+}
+fn f() -> *browser.Frame { return play.front() }
+fn visible() -> sight.Facts { return sight.Facts { known:true,mapped:true,viewable:true,managed:true,placed:true,shown:true } }
+
+fn decision() {
+    var a = visible()
+    test_expect(!sight.unseen(&a),"an ordinary window")
+    a.known = false; a.mapped = false; a.hidden = true
+    test_expect(!sight.unseen(&a),"nothing is known, so it is visible")
+    a = visible(); a.mapped = false; a.viewable = false; a.managed = false
+    test_expect(sight.unseen(&a),"not mapped, also without a window manager")
+    a = visible(); a.hidden = true
+    test_expect(sight.unseen(&a),"hidden, but kept mapped for its small picture")
+    a.managed = false
+    test_expect(!sight.unseen(&a),"what a dead window manager has left")
+    a = visible(); a.iconic = true; a.viewable = false
+    test_expect(sight.unseen(&a),"an icon")
+    a.viewable = true
+    test_expect(!sight.unseen(&a),"Iconic, but it is on the screen")
+    a = visible(); a.current = 1
+    test_expect(sight.unseen(&a),"on another workspace")
+    a.desktop = sight.EVERYWHERE
+    test_expect(!sight.unseen(&a),"on every workspace")
+    a.desktop = 0; a.sticky = true
+    test_expect(!sight.unseen(&a),"sticky")
+    a.sticky = false; a.placed = false
+    test_expect(!sight.unseen(&a),"without a workspace of its own")
+    a.placed = true; a.shown = false
+    test_expect(!sight.unseen(&a),"nobody says which one is shown")
+    a.shown = true; a.managed = false
+    test_expect(!sight.unseen(&a),"and without a window manager the numbers are old")
+    a.managed = true; a.several = true
+    test_expect(!sight.unseen(&a),"it may be on another monitor")
+    a.viewable = false
+    test_expect(sight.unseen(&a),"unless its frame is not there")
+}
+// As if the display had just said this.
+fn say(a: sight.Facts) {
+    f().own_signs.facts = a
+    signs.decide(f(),now)
+    if signs.tell(play.b) { browser.arm(play.b) }
+    steady.tick(); steady.tick()
+}
+fn away() { var a = visible(); a.hidden = true; say(a) }
+fn gone() { away(); now += signs.GRACE_MS; away(); steady.rest(); said = 0 }
+fn back() { say(visible()) }
+// So many refreshes of the engine: whatever is visible paints.
+fn film(id: u64, many: i64) {
+    for i in 0..many { if seen[id as i64] { steady.shot(id); came += 1 }; steady.read(); steady.tick() }
+}
+
+fn minimized() {
+    test_expect(seen[1] && chosen[1],"the page in front is visible")
+    film(1,100)
+    test_expect(came == 100,"it paints at every refresh")
+    came = 0
+    steady.rest(); said = 0
+    away()
+    test_expect(seen[1] && said == 0,"for a moment nothing happens")
+    back()
+    now += signs.GRACE_MS*2
+    away()
+    test_expect(seen[1] && said == 0,"and coming back begins the time anew")
+    now += signs.GRACE_MS; away()
+    test_expect(!seen[1] && said == 1,"then the page hears it, once")
+    test_expect(chosen[1],"it stays the page in front, so the engine does not unload it")
+    film(1,100)
+    test_expect(came == 0,"and paints nothing")
+    test_expect(steady.views[0] == 0 && said == 1,"all this draws no window and says nothing twice")
+    back()
+    test_expect(seen[1] && said == 2,"back at once, without a wait")
+    film(1,100)
+    test_expect(came == 100,"and it paints")
+    test_expect(steady.views[0] == 0,"still without a new picture of the window")
+    came = 0
+}
+// What has to go on.
+fn needed() {
+    gone()
+    let p = f().placed
+    p.about.camera = true
+    let _ = signs.tell(play.b); steady.turn()
+    test_expect(seen[1],"a page that uses the camera")
+    p.about.camera = false; p.about.microphone = true
+    let _ = signs.tell(play.b); steady.turn()
+    test_expect(seen[1],"or the microphone")
+    p.about.microphone = false; p.about.place = true
+    let _ = signs.tell(play.b); steady.turn()
+    test_expect(seen[1],"or the place")
+    p.about.place = false
+    let _ = signs.tell(play.b); steady.turn()
+    test_expect(!seen[1],"until that ends")
+    play.b.capture.until = kit.now()+60000; play.b.capture.view = p.view
+    let _ = signs.tell(play.b); steady.turn()
+    test_expect(seen[1],"a picture of the page is being made")
+    play.b.capture.until = 0
+    let _ = signs.tell(play.b); steady.turn()
+    test_expect(!seen[1],"it is there")
+    back()
+}
+fn tabs() {
+    gone()
+    own_commands.run(f(),commands.Do.NewTab,0)
+    steady.turn()
+    let p = browser.page_of(f())
+    test_expect(p != null && p.view != f().of.pages.next.view && !chosen[1] && chosen[2],"another tab in a window out of sight")
+    test_expect(!seen[1] && seen[2],"a page without a picture may paint its first one")
+    steady.buffers(2,2); steady.next = 0
+    steady.shot(2); steady.turn()
+    test_expect(p.painted && !seen[2],"and is hidden after that")
+    back()
+    test_expect(!seen[1] && seen[2],"in sight only the chosen one is visible")
+    let _ = edit.choose(&play.b.m,f().window,f().of.pages.next.tab); browser.settle(play.b); steady.turn()
+    test_expect(seen[1] && !seen[2],"and tabs change as ever")
+}
+fn pair() {
+    let m = &play.b.m
+    let first = browser.page_of(f()).tab
+    let _ = edit.pair(m,first,play.b.pages.tab,first)
+    browser.settle(play.b); steady.turn()
+    test_expect(browser.pane_page(f(),1) != null && seen[1] && seen[2],"two pages beside each other")
+    gone()
+    test_expect(!seen[1] && !seen[2],"neither paints out of sight")
+    back()
+    test_expect(seen[1] && seen[2],"and both are back")
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    decision()
+    steady.start(argc,argv)
+    play.more = heard
+    // What was told before this listened.
+    seen[1] = true; chosen[1] = true
+    steady.buffers(1,1); steady.shot(1); steady.rest()
+    minimized()
+    needed()
+    tabs()
+    pair()
+    play.close()
+    return test_finish()
+}

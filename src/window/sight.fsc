@@ -1,0 +1,29 @@
+// Whether a person can see a window, from plain facts. signs.fsc collects them from the display.
+// Without a window, so tests/window/sight.fsc can ask everything. When unsure: visible.
+
+// A window on every workspace.
+const EVERYWHERE = 0xffffffffu32
+
+struct Facts {
+    // The display has answered.
+    known: bool,
+    // The window itself is mapped. `viewable`: and so is all that it lies in, such as its frame.
+    mapped: bool, viewable: bool,
+    // A window manager lives. What an old one has left on a window says nothing.
+    managed: bool,
+    // WM_STATE says Iconic. _NET_WM_STATE has HIDDEN, or STICKY.
+    iconic: bool, hidden: bool, sticky: bool,
+    // The workspace of the window and the one on the screen, each with whether it is known.
+    placed: bool, desktop: u32, shown: bool, current: u32,
+    // More than one, or nobody knows how many.
+    several: bool,
+}
+fn unseen(f: *const Facts) -> bool {
+    if !f.known { return false }
+    if !f.mapped { return true }
+    if !f.managed { return false }
+    if f.hidden || (f.iconic && !f.viewable) { return true }
+    if f.sticky || !f.placed || !f.shown || f.desktop == EVERYWHERE || f.desktop == f.current { return false }
+    // Some window managers show another workspace on each monitor and name only the one with the keyboard.
+    return !f.several || !f.viewable
+}

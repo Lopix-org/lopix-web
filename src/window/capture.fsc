@@ -24,7 +24,7 @@ const HEAD = "screenshot-"
 const STAMP = "2026-12-25-13-05-09"
 
 // One at a time, as in the engine. `until` is 0 when none is on its way.
-struct Capture { until: i64, seat: u64, private: bool, title: room.Bytes, path: room.Bytes }
+struct Capture { until: i64, seat: u64, view: u64, private: bool, title: room.Bytes, path: room.Bytes }
 
 fn take(f: *browser.Frame, p: *browser.Page, whole: bool) {
     let c = &f.of.capture
@@ -33,7 +33,7 @@ fn take(f: *browser.Frame, p: *browser.Page, whole: bool) {
     if c.until > now { downloads.say(f,"The picture before is not ready yet"); return }
     if f.of.downloads[0] == 0 || !fs_exists(&f.of.downloads[0]) { downloads.say(f,"There is no folder for downloads"); return }
     if !view.picture(p.seat.e,p.view,whole) { return }
-    *c = Capture { until:now+WAIT_MS,seat:p.seat.number,private:p.private,title:c.title,path:c.path }
+    *c = Capture { until:now+WAIT_MS,seat:p.seat.number,view:p.view,private:p.private,title:c.title,path:c.path }
     c.title.len = 0
     // A name of a file would tell for ever what was open in a private window.
     let t = model.tab(&f.of.m,p.tab)

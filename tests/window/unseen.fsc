@@ -1,0 +1,159 @@
+// Windows that nobody can see, with the real engine: their pages stop drawing, their sound goes on, and they are
+// right at once when they come back. make window-unseen
+import std.io
+import std.mem
+import std.os
+import std.process
+import std.testing
+import engine.client as client
+import lopix.x11.core as x
+import lopix.x11.events as ev
+import lopix.x11.properties as prop
+import lopix.x11.windows as win
+import sandbox
+import window.desk as desk
+
+const PAGE_X = 900
+const PAGE_Y = 700
+const EVERYWHERE = 0xffffffffu32
+const COLOURS: [2]i64 = [0x206040,0xc06020]
+var id: u32
+var left: i64
+var top: i64
+// How often the page was hidden, which is its colour, too.
+var times: i64
+struct Said { visible: bool, drawn: i64, played: i64, right: bool }
+
+fn check(ok: bool, what: *const u8) {
+    test_expect(ok,what)
+    if !ok { desk.shot("fault"); desk.close(); os_exit(test_finish()) }
+}
+fn said() -> Said {
+    var s: Said
+    var text: [300]u8
+    let n = prop.get8(&desk.d,id,prop.atom(&desk.d,"_NET_WM_NAME"[..]),prop.atom(&desk.d,"UTF8_STRING"[..]),text[..299])
+    if n < 12 { return s }
+    s.visible = mem_cmp_bytes(&text[0],"visible ",8) == 0
+    if !s.visible && mem_cmp_bytes(&text[0],"hidden ",7) != 0 { return s }
+    var at = 0
+    var numbers: [2]i64
+    for &k in numbers {
+        while at < n && text[at] != ' ' { at += 1 }
+        at += 1
+        while at < n && text[at] >= '0' && text[at] <= '9' { *k = *k*10+(text[at]-'0') as i64; at += 1 }
+    }
+    s.drawn = numbers[0]; s.played = numbers[1]; s.right = true
+    return s
+}
+fn waits(visible: bool, what: *const u8) {
+    for i in 0..500 { let s = said(); if s.right && s.visible == visible { check(true,what); return }; os_sleep_ms(10) }
+    check(false,what)
+}
+// How much the page did in a second and a half.
+fn measure() -> Said {
+    os_sleep_ms(300)
+    let a = said()
+    os_sleep_ms(1500)
+    let b = said()
+    return Said { visible:b.visible,drawn:b.drawn-a.drawn,played:b.played-a.played,right:a.right && b.right }
+}
+fn counted(name: *const u8, m: Said) { io_print("  "); io_print(name); io_print(": drawn "); io_print_i64(m.drawn); io_print(", tenths played "); io_print_i64(m.played); io_println("") }
+fn draws(what: *const u8) { let m = measure(); counted(what,m); check(m.right && m.visible && m.drawn > 30,what) }
+fn rests(what: *const u8) {
+    waits(false,what)
+    times += 1
+    let m = measure()
+    counted(what,m)
+    check(m.right && !m.visible && m.drawn == 0,"it draws nothing")
+    check(m.played >= 10,"and its film with sound goes on")
+}
+// The colour that the page has now, never the bars of the window or nothing, and soon the new one.
+fn right() {
+    var wrong: i64
+    for i in 0..300 {
+        let c = desk.dot(left+PAGE_X,top+PAGE_Y)
+        if c == COLOURS[times%2] { check(wrong == 0,"never an empty picture"); return }
+        // Only the colour from before is allowed until then.
+        if c != COLOURS[(times+1)%2] { wrong += 1 }
+        os_sleep_ms(5)
+    }
+    check(false,"the picture of now")
+}
+fn ask(window: u32, name: []const u8, one: u32, two: u32) {
+    let m = ev.Message { window:window,atom:prop.atom(&desk.d,name),data:[one,two,0,0,0] }
+    ev.send_message(&desk.d,desk.d.screen.root,0x180000,&m)
+}
+fn seen_again(what: *const u8) {
+    for i in 0..500 { var a: win.Attributes; if win.attributes(&desk.d,id,&a) == 0 && a.map_state == 2 { break }; os_sleep_ms(2) }
+    right()
+    waits(true,what)
+}
+fn workspace(n: u32) { ask(desk.d.screen.root,"_NET_CURRENT_DESKTOP"[..],n,0) }
+
+fn main() -> i64 {
+    sandbox.only()
+    if !client.serve() || !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
+    let args = ["/suite/lopix-web","http://127.0.0.1:8080/unseen.html"]
+    let p = proc_spawn(args[..],null)
+    if p == null { return 1 }
+    id = desk.window(1)
+    check(id != 0 && desk.active(id) && desk.place(id,130,74,1660,918),"a window")
+    os_sleep_ms(100)
+    desk.origin(id,&left,&top)
+    waits(true,"the page")
+    right()
+    desk.click(left+PAGE_X,top+PAGE_Y,1)
+    for i in 0..300 { if said().played > 0 { break }; os_sleep_ms(10) }
+    draws("in sight")
+    // Another window above all of it.
+    let cover = x.window(&desk.d,desk.d.screen.root,0,0,1920,1080,0x101010,0,true)
+    x.map_window(&desk.d,cover)
+    os_sleep_ms(700)
+    draws("covered")
+    x.destroy(&desk.d,cover)
+
+    ask(id,"WM_CHANGE_STATE"[..],3,0)
+    rests("minimized")
+    ask(id,"_NET_ACTIVE_WINDOW"[..],2,0)
+    seen_again("back from there")
+    draws("again in sight")
+
+    // The window manager of Lopix takes its workspaces, "A" and "B" here, from this list and not from the standard request.
+    let plan = [1u32,9,2,2,1,1,65,2,1,66]
+    prop.put32(&desk.d,desk.d.screen.root,prop.atom(&desk.d,"_LOPIX_WORKSPACE_PLAN_V1"[..]),6,plan[..])
+    os_sleep_ms(200)
+    workspace(1)
+    rests("on another workspace")
+    workspace(0)
+    seen_again("back on its own")
+    draws("there")
+    // For a moment only: the page does not hear of it.
+    workspace(1); os_sleep_ms(150); workspace(0)
+    os_sleep_ms(700)
+    right()
+    ask(id,"_NET_WM_DESKTOP"[..],EVERYWHERE,2)
+    os_sleep_ms(200)
+    workspace(1)
+    os_sleep_ms(700)
+    draws("on every workspace")
+    ask(id,"_NET_WM_DESKTOP"[..],0,2)
+    rests("on one again, which is not shown")
+
+    // The window manager ends, and nobody takes back what it wrote on the window.
+    proc_kill(desk.started[1])
+    seen_again("without a window manager")
+    draws("whatever stands there")
+    win.unmap(&desk.d,id)
+    rests("not mapped")
+    x.map_window(&desk.d,id)
+    os_sleep_ms(50)
+    desk.origin(id,&left,&top)
+    seen_again("mapped")
+    draws("at the end")
+    desk.shot("end")
+    desk.ask_to_close(id)
+    check(desk.ended(p),"it ends")
+    proc_close(p)
+    desk.close()
+    return test_finish()
+}

@@ -1,0 +1,224 @@
+// What the display says of our windows: who can be seen. The kit does not tell it, so this has a connection of its
+// own, which hears the window manager and never disturbs that of the kit. sight.fsc decides.
+import std.math
+import engine.engine as engine
+import engine.view as view
+import lopix.app.kit as kit
+import lopix.x11.core as x
+import lopix.x11.events as events
+import lopix.x11.monitors as monitors
+import lopix.x11.properties as prop
+import lopix.x11.windows as windows
+import window.browser as browser
+import window.frame as frame
+import window.join as join
+import window.sight as sight
+
+// Out of sight for so long before a page hears of it, because a workspace may slide away or come back at once.
+// Back in sight it hears it without delay.
+const GRACE_MS = 500
+// Windows around ours, such as the frame of the window manager.
+const AROUND = 6
+const ROUNDS = 16
+const ATOM = 4u32
+const CARDINAL = 6u32
+const WINDOW = 33u32
+
+struct Signs {
+    d: x.Display, open: bool,
+    state: u32, states: u32, hidden: u32, sticky: u32, desktop: u32, current: u32, check: u32,
+    // The window that a living window manager keeps, else 0.
+    manager: u32, shown: bool, here: u32, several: bool, monitors: monitors.Watch,
+    // Has to be read again: what is common to all windows.
+    stale: bool,
+}
+// Of one window. `out`: it cannot be seen, and its pages know. `since`: it cannot, but they do not know yet.
+struct Own { id: u32, around: [AROUND]u32, facts: sight.Facts, stale: bool, out: bool, since: i64 }
+
+fn begin(b: *browser.Browser) {
+    let s = &b.signs
+    // Without a display, as in a test, everything counts as visible.
+    if s.open || b.app == null || !b.app.native.open || !x.connect(null,&s.d) { return }
+    s.open = true
+    let d = &s.d
+    s.state = prop.atom(d,"WM_STATE"[..])
+    s.states = prop.atom(d,"_NET_WM_STATE"[..])
+    s.hidden = prop.atom(d,"_NET_WM_STATE_HIDDEN"[..])
+    s.sticky = prop.atom(d,"_NET_WM_STATE_STICKY"[..])
+    s.desktop = prop.atom(d,"_NET_WM_DESKTOP"[..])
+    s.current = prop.atom(d,"_NET_CURRENT_DESKTOP"[..])
+    s.check = prop.atom(d,"_NET_SUPPORTING_WM_CHECK"[..])
+    x.select_events(d,d.screen.root,events.PROPERTY)
+    let _ = monitors.follow_monitors(d,&s.monitors)
+    s.stale = true
+    round(b)
+}
+fn end(b: *browser.Browser) {
+    let s = &b.signs
+    if s.open { x.disconnect(&s.d) }
+    *s = Signs {}
+}
+// The window that hears it may be gone.
+fn watch(b: *browser.Browser) {
+    let f = browser.any(b)
+    if b.signs.open && f != null { let _ = kit.watch(f.w,frame.Id.Signs as i64,x.xcb_get_file_descriptor(b.signs.d.conn) as i64) }
+}
+// The display or the timer has something. It changes nothing in a window, only what the engines have to hear.
+fn heard(b: *browser.Browser) {
+    round(b)
+    if tell(b) { browser.arm(b) }
+}
+// After every round of the browser: a window or a page may be new.
+fn follow(b: *browser.Browser) {
+    if b.signs.open { for f in b.frames[..b.frame_count] { if lives(f) && f.w.native.id != f.own_signs.id { round(b); break } } }
+    let _ = tell(b)
+}
+fn lives(f: *const browser.Frame) -> bool { return f.w != null && !f.closed && f.w.native.id != 0 }
+
+// ---- Reading ----
+
+// Reading answers can bring events, too, and then the socket has nothing more to wake us. So until none is left.
+fn round(b: *browser.Browser) {
+    let s = &b.signs
+    for i in 0..ROUNDS {
+        if !s.open { break }
+        var e: events.Event
+        loop {
+            let n = events.next(&s.d,false,&e)
+            if n < 0 { lost(b); break }
+            if n == 0 { break }
+            hear(b,&e)
+        }
+        if !s.open || !read(b) { break }
+    }
+    let now = kit.now()
+    for f in b.frames[..b.frame_count] { if lives(f) { decide(f,now) } }
+}
+// The display has closed this connection. Nothing is known any more.
+fn lost(b: *browser.Browser) {
+    let f = browser.any(b)
+    if f != null { kit.unwatch(f.w,frame.Id.Signs as i64) }
+    end(b)
+    for g in b.frames[..b.frame_count] { g.own_signs = Own {} }
+}
+fn hear(b: *browser.Browser, e: *const events.Event) {
+    let s = &b.signs
+    if monitors.monitor_event(&s.monitors,e) { let _ = monitors.update_monitors(&s.d,&s.monitors,e); s.stale = true; return }
+    if e.kind == 28 && e.window == s.d.screen.root { if e.atom == s.current || e.atom == s.check { s.stale = true }; return }
+    // The window manager has ended.
+    if e.kind == 17 && e.window == s.manager { s.stale = true; return }
+    for f in b.frames[..b.frame_count] {
+        let o = &f.own_signs
+        if o.id == 0 { continue }
+        if e.kind == 28 { if e.window == o.id && (e.atom == s.state || e.atom == s.states || e.atom == s.desktop) { o.stale = true }; continue }
+        if e.kind < 17 || e.kind > 21 { continue }
+        if e.window == o.id { o.stale = true }
+        for id in o.around { if id != 0 && id == e.window { o.stale = true } }
+    }
+}
+// False when nothing had to be read.
+fn read(b: *browser.Browser) -> bool {
+    let s = &b.signs
+    let common = s.stale
+    if common {
+        s.stale = false
+        s.manager = manager(s)
+        var one: [1]u32
+        s.shown = prop.get32(&s.d,s.d.screen.root,s.current,CARDINAL,one[..]) == 1
+        s.here = one[0]
+        s.several = s.monitors.current.count != 1 || s.monitors.current.fallback
+    }
+    var some = common
+    for f in b.frames[..b.frame_count] {
+        if !lives(f) { continue }
+        let o = &f.own_signs
+        if o.id != f.w.native.id { *o = Own { id:f.w.native.id,out:o.out,stale:true }; x.select_events(&s.d,o.id,events.PROPERTY|events.STRUCTURE) }
+        if o.stale { o.stale = false; look(s,o); some = true }
+        o.facts.managed = s.manager != 0
+        o.facts.shown = s.shown
+        o.facts.current = s.here
+        o.facts.several = s.several
+    }
+    return some
+}
+fn manager(s: *const Signs) -> u32 {
+    let d = &s.d
+    var id: [1]u32
+    var own: [1]u32
+    if prop.get32(d,d.screen.root,s.check,WINDOW,id[..]) != 1 || id[0] == 0 { return 0 }
+    // To hear of its end. First this, so that an end after it is not missed.
+    if x.select_events(d,id[0],events.STRUCTURE) != 0 { return 0 }
+    if prop.get32(d,id[0],s.check,WINDOW,own[..]) != 1 || own[0] != id[0] { return 0 }
+    return id[0]
+}
+fn look(s: *const Signs, o: *Own) {
+    let d = &s.d
+    o.facts = sight.Facts {}
+    // Before the rest is read: a window manager may show our frame again without a word on our window.
+    around(d,o)
+    let facts = &o.facts
+    var a: windows.Attributes
+    if windows.attributes(d,o.id,&a) != 0 { return }
+    facts.known = true
+    facts.mapped = a.map_state != 0
+    facts.viewable = a.map_state == 2
+    var state: [2]u32
+    facts.iconic = prop.get32(d,o.id,s.state,s.state,state[..]) > 0 && state[0] == 3
+    var list: [32]u32
+    for id in list[..max_i64(0,prop.get32(d,o.id,s.states,ATOM,list[..]))] {
+        if id == s.hidden { facts.hidden = true }
+        if id == s.sticky { facts.sticky = true }
+    }
+    var one: [1]u32
+    facts.placed = prop.get32(d,o.id,s.desktop,CARDINAL,one[..]) == 1
+    facts.desktop = one[0]
+}
+fn around(d: *const x.Display, o: *Own) {
+    var id = o.id
+    for &slot in o.around {
+        *slot = 0
+        if id == 0 { continue }
+        var none: [1]u32
+        var t: windows.Tree
+        let rc = windows.query_tree(d,id,none[..0],&t)
+        // -2: it has children, which nobody asked for.
+        if (rc != 0 && rc != -2) || t.parent == 0 || t.parent == t.root { id = 0; continue }
+        id = t.parent
+        *slot = id
+        x.select_events(d,id,events.STRUCTURE)
+    }
+}
+
+// ---- What the pages hear ----
+
+fn decide(f: *browser.Frame, now: i64) {
+    let o = &f.own_signs
+    if !sight.unseen(&o.facts) { o.out = false; o.since = 0; return }
+    if o.out { return }
+    if o.since == 0 { o.since = now }
+    if now-o.since >= GRACE_MS { o.out = true; o.since = 0; return }
+    let _ = kit.after(f.w,frame.Id.Signs as i64,GRACE_MS-(now-o.since))
+}
+// Whether the engine has to draw this page, which stands in front in its window.
+fn in_sight(p: *const browser.Page) -> bool { return p.frame == null || !p.frame.own_signs.out || needed(p) }
+// Hidden, it would never get its first picture, camera and place would end with the permission for once, and a
+// picture of the whole page would not come.
+fn needed(p: *const browser.Page) -> bool {
+    let a = &p.about
+    let c = &p.seat.of.capture
+    return !p.painted || a.camera || a.microphone || a.place || (c.view == p.view && c.seat == p.seat.number && c.until > kit.now())
+}
+// True when there was something to tell.
+fn tell(b: *browser.Browser) -> bool {
+    if b.ending { return false }
+    var some = false
+    for f in b.frames[..b.frame_count] {
+        for i in 0..2 {
+            let p = browser.pane_page(f,i)
+            if p == null || p.frame != f || !join.runs(p.seat) { continue }
+            let on = in_sight(p)
+            if on != p.drawn { p.drawn = on; view.visible(p.seat.e,p.view,on); some = true }
+        }
+    }
+    return some
+}

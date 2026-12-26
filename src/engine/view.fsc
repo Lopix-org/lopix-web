@@ -151,12 +151,20 @@ fn resize(e: *engine.Engine, view: u64, width: i32, height: i32, scale: f64) {
 }
 // A hidden page draws nothing. The window keeps its last picture for the way back.
 fn show(e: *engine.Engine, view: u64, on: bool) {
+    visible(e,view,on)
+    front(e,view,on)
+}
+fn visible(e: *engine.Engine, view: u64, on: bool) {
     let v = engine.find(e,view)
     if v == null { return }
     var state = t.VisibilityState.Hidden
     if on { state = t.VisibilityState.Visible }
     to_hub.view_set_system_visibility_state(engine.out(e,v),v.id,state)
-    to_hub.view_set_current_tab_of_window(engine.out(e,v),v.id,on)
+}
+// Its tab is the chosen one of a window. The engine never proposes such a page for unloading, seen or not.
+fn front(e: *engine.Engine, view: u64, on: bool) {
+    let v = engine.find(e,view)
+    if v != null { to_hub.view_set_current_tab_of_window(engine.out(e,v),v.id,on) }
 }
 fn focus(e: *engine.Engine, view: u64, on: bool) {
     let v = engine.find(e,view)

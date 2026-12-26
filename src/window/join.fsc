@@ -41,6 +41,7 @@ import window.part_network as part_network
 import window.part_search as part_search
 import window.part_websites as part_websites
 import window.popup as popup
+import window.signs as signs
 import window.sleep as sleep
 import window.split as split
 import window.suggestions as suggestions
@@ -267,7 +268,13 @@ fn leave_engine(b: *browser.Browser, number: u64) {
     *s = browser.Seat { of:b }
     browser.watch(b)
 }
-fn show(p: *browser.Page, on: bool) { if p != null && runs(p.seat) { view.show(p.seat.e,p.view,on) } }
+// Its window may be out of sight, see signs.fsc.
+fn show(p: *browser.Page, on: bool) {
+    if p == null || !runs(p.seat) { return }
+    p.drawn = on && signs.in_sight(p)
+    view.visible(p.seat.e,p.view,p.drawn)
+    view.front(p.seat.e,p.view,on)
+}
 fn shown(b: *browser.Browser, f: *browser.Frame) {
     for i in 0..model.PANES {
         let p = browser.pane_page(f,i)

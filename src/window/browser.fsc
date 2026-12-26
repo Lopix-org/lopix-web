@@ -57,6 +57,7 @@ import window.part_search as part_search
 import window.popup as popup
 import window.saving as saving
 import window.side as side
+import window.signs as signs
 import window.split as split
 import window.suggestions as suggestions
 import window.top as top
@@ -97,6 +98,8 @@ struct Page {
     about: ev.Page,
     // It has shown something, so there is a picture to switch to.
     painted: bool, fine_until: i64,
+    // The engine was told to draw it.
+    drawn: bool,
     // A person has clicked or typed in it. When it was asked whether it may close, else 0.
     // `unloading`: a person wants it unloaded.
     unloading: bool, touched: bool, closing: i64, stage: stages.Stage, frame: *Frame,
@@ -145,6 +148,8 @@ struct Frame {
     asks: asks.Shown, extras: menus.Extras, certificate: certificate.State,
     // The panel with the size of the website was open.
     sizing: bool,
+    // Whether a person can see this window.
+    own_signs: signs.Own,
 }
 struct Browser {
     m: model.Model, app: *kit.App,
@@ -178,6 +183,7 @@ struct Browser {
     names: room.Bytes,
     // The page that waits for the clipboard.
     paste_from: *Seat, paste: u64,
+    signs: signs.Signs,
 }
 
 // Milliseconds since 1970, as core and data count.
@@ -348,6 +354,7 @@ fn follow(b: *Browser) {
     saving.next(b)
     saving.tell_gone(b)
     outside.round(b)
+    signs.follow(b)
 }
 // The engines get what was written for them at the end of this round of the window.
 fn wake(b: *Browser) { b.loud = true; arm(b) }
@@ -412,6 +419,7 @@ fn watch(b: *Browser) {
         if fd >= 0 { let _ = kit.watch(f.w,frame.Id.Engine as i64+i,fd) } else { kit.unwatch(f.w,frame.Id.Engine as i64+i) }
     }
     addons.watch(b)
+    signs.watch(b)
     keep.again(b)
     part_blocking.arm(b)
     wake(b)
@@ -462,6 +470,7 @@ fn start(b: *Browser) {
     if b.opened { return }
     b.opened = true
     outside.begin(b)
+    signs.begin(b)
     // Addresses of the command line have come before this.
     for f in b.frames[..b.frame_count] {
         first_tab(f)
@@ -483,6 +492,7 @@ fn leave(b: *Browser) {
     if b.ending { return }
     b.ending = true
     extras.end(&b.extras)
+    signs.end(b)
     addons.leave(b)
     worker.stop(&b.worker)
     if b.read { keep.close(b) }

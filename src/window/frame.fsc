@@ -74,6 +74,7 @@ import window.page_settings as page_settings
 import window.popup as popup
 import window.several as several
 import window.side as side
+import window.signs as signs
 import window.site as site
 import window.split as split
 import window.size as size
@@ -92,7 +93,7 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Bar, Mark, Find
     Site, SitePanel, SiteCamera, SitePlace, SiteMicrophone, SiteNotices, SiteChoice, SiteBlock, SiteDark,
     LoadsPanel, LoadsFolder, Load, LoadShow, LoadStop, LoadGo, LoadForget, LoadPlace,
     SiteCertificate, CertificateBack, CertificateRow, CertificateScroll, CertificateCopy, CertificateSave, Size, SizePanel,
-    FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Drag, Outside,
+    FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Drag, Outside, Signs,
     TopEdge, TopPeek, MoreMenu, ClosedMenu, Closed, Captured,
     Arrange, Home, Zoom, ColourMenu, Colour, Tint, Fade, MoreSpaces, Several, SeveralSpaces, SeveralSpace, SeveralFolders, SeveralFolder, SplitButton, SplitSwap, Lists, Offers, Engine }
 const COMMANDS = 1000
@@ -394,7 +395,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         kit.ActionKind.Paste => { if a.id == Id.Clipboard { pasted(b,a.text) }; if a.id == Id.AskSecret { secret.pasted(w,a.id,a.text) } }
         kit.ActionKind.File => { if a.id == Id.AskFile { asks.file_chosen(b,a) }; if a.id == Id.LoadPlace { saving.chosen(f,a) }; if a.id == Id.CertificateSave { certificate.file(f,a) }; if a.id == Id.LoadShow { downloads.say(f,kit.text(w,a.text)) } }
         kit.ActionKind.Notified => { notices.act(f,a) }
-        kit.ActionKind.Ready => { if a.id == Id.Outside { outside.round(b) }; if a.id >= Id.Engine { pump(f); return } }
+        kit.ActionKind.Ready => { if a.id == Id.Signs { unseen(f); return }; if a.id == Id.Outside { outside.round(b) }; if a.id >= Id.Engine { pump(f); return } }
         kit.ActionKind.Timer => { timer(f,a.id); return }
         kit.ActionKind.Message => { if a.id == Id.Found { found(b) }; return }
         kit.ActionKind.Undo => { if a.id == Id.Captured { capture.show(f) } else { own_commands.undo(f) } }
@@ -435,11 +436,18 @@ fn pump(f: *browser.Frame) {
     let w = f.w
     if browser.pump(f.of) { kit.still(w) }
 }
+// The window looks the same, seen or not. Only the engines hear of it.
+fn unseen(f: *browser.Frame) {
+    let w = f.w
+    signs.heard(f.of)
+    kit.still(w)
+}
 fn timer(f: *browser.Frame, id: i64) {
     let b = f.of
     match id {
         Id.Begin => { browser.start(b) }
         Id.Pump => { pump(f) }
+        Id.Signs => { unseen(f) }
         Id.Due => { browser.settle(b) }
         // Core has no news then, so settle alone would not look.
         Id.Hold => { page.follow(f); kit.refresh(f.w); browser.settle(b) }
