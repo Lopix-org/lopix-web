@@ -1,5 +1,6 @@
 // What the card of the player keeps of a song, without a window: when it comes back after a person sent it away,
 // whose page a song is of, and its small picture. The card itself: make window-sound
+import std.mem
 import std.testing
 import engine.events as ev
 import window.playing as playing
@@ -11,24 +12,18 @@ var small: [9216]u32
 
 fn main() -> i64 {
     var q = ev.Playing { any:true,playing:true,pause:true,title:"Upper path"[..],artist:"North Ridge"[..] }
-    playing.heard(&n,&q,&count)
-    test_expect(n.used && n.playing && n.order == 1 && !n.pictured && n.title[0] == 'U' && n.artist[10] == 'e',"a song")
-    n.closed = true
+    test_expect(playing.heard(&n,&q,&count),"it begins")
+    test_expect(n.used && n.playing && n.order == 1 && n.picture == 0 && n.title[0] == 'U' && n.artist[10] == 'e',"a song")
     q.title = "Lower path"[..]
-    playing.heard(&n,&q,&count)
-    test_expect(n.closed && n.order == 1 && n.title[0] == 'L',"the next title is no new beginning")
+    test_expect(!playing.heard(&n,&q,&count) && n.order == 1 && n.title[0] == 'L',"the next title is no new beginning")
     q.playing = false
-    playing.heard(&n,&q,&count)
-    test_expect(n.closed && !n.playing,"a pause neither")
+    test_expect(!playing.heard(&n,&q,&count) && !n.playing,"a pause neither")
     q.playing = true
-    playing.heard(&n,&q,&count)
-    test_expect(!n.closed && n.order == 2,"playing again is one")
+    test_expect(playing.heard(&n,&q,&count) && n.order == 2,"playing again is one")
     q = ev.Playing { any:true,private:true,playing:true }
-    playing.heard(&n,&q,&count)
-    test_expect(n.private && n.title[0] == 0 && n.artist[0] == 0 && n.order == 3,"nothing of the song before stays for a private window")
+    test_expect(playing.heard(&n,&q,&count) && n.private && n.title[0] == 0 && n.artist[0] == 0 && n.order == 3,"nothing of the song before stays for a private window")
     q.any = false
-    playing.heard(&n,&q,&count)
-    test_expect(!n.used,"it ends")
+    test_expect(!playing.heard(&n,&q,&count) && !n.used,"it ends")
 
     test_expect(playing.alike("Upper path"[..],"Upper path - Ridge Radio"[..]) && playing.alike("Upper path"[..],"(1) Upper path"[..]),"a page called after its song")
     test_expect(!playing.alike("Upper path"[..],"Upper pat"[..]) && !playing.alike(""[..],"Upper path"[..]) && !playing.alike("a"[..],"a"[..]),"and others")
@@ -37,5 +32,11 @@ fn main() -> i64 {
     test_expect(playing.shrink(&i,small[..]) && small[0] == 1 && small[95] == 0xffffffff && small[48] == 0xff000000,"the middle of a wide picture")
     i.pixels = null
     test_expect(!playing.shrink(&i,small[..]),"no picture")
+
+    var t: playing.Told
+    test_expect(playing.read("12/play/Upper%20p%C3%A4th%2f1/"[..],&t) && t.tab == 12 && t.now == playing.Now.Play && str_equal(&t.title[0],"Upper päth/1") && t.artist[0] == 0,"what the helper tells")
+    test_expect(playing.read("7/silent//A%0Ab"[..],&t) && t.now == playing.Now.Silent && t.title[0] == 0 && str_equal(&t.artist[0],"A b"),"without a title, and one line")
+    test_expect(playing.read("7/none/%ff/100%"[..],&t) && t.title[0] == 0 && str_equal(&t.artist[0],"100%"),"no text, and no code")
+    for bad in ["","12","12/play","12/play/x","12/play/x/y/z","0/play//","x/play//","-1/play//","12/dance//","99999999999999999999/play//"] { test_expect(!playing.read(bad[..str_len(bad)],&t),bad) }
     return test_finish()
 }

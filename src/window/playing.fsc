@@ -1,5 +1,6 @@
-// The card at the foot of the tabs: what plays in a tab that is out of sight, with a way to it, pause, next and mute.
-// The engine names one song for all its tabs, and not which tab it is of.
+// The cards at the foot of the tabs: what plays in tabs that are out of sight, each with a way to it, pause and mute.
+// Our helper tells what plays in each tab. The engine names one song for all its tabs, but it has the picture and
+// can go to the next one. In a private window there is only the engine.
 import std.math
 import std.mem
 import core.edit as edit
@@ -9,7 +10,10 @@ import data.address as address
 import data.choices as choices
 import data.room as room
 import engine.desktop as desktop
+import engine.engine as engine
 import engine.events as ev
+import engine.text as addresses
+import engine.windows as windows
 import lopix.access.bridge as at
 import lopix.app.kit as kit
 import lopix.draw.canvas
@@ -24,6 +28,7 @@ import lopix.ui.paint
 import lopix.ui.push_button
 import window.browser as browser
 import window.frame as frame
+import window.icons as pictures
 import window.join as join
 import window.top as top
 import window.wishes as wishes
@@ -35,24 +40,39 @@ const HIGH = 52
 const BUTTON = 28
 // So much stays for the tabs, or there is no card.
 const LEAST = 180
+const CARDS = 3
+const ORDERS = 8
 
-// What one engine plays. `closed`: a person sent the card away, until something begins again.
+// What one engine plays. `picture`: another number is another picture, 0 is none.
 struct Song {
-    used: bool, private: bool, playing: bool, play: bool, pause: bool, next: bool, closed: bool, order: u64,
-    title: [LONG]u8, artist: [LONG]u8, pictured: bool, art: [ART*ART]u32,
+    used: bool, private: bool, playing: bool, play: bool, pause: bool, next: bool, order: u64,
+    title: [LONG]u8, artist: [LONG]u8, picture: u64, art: [ART*ART]u32,
 }
+// What the helper says about a tab. Silent: a film without sound. None also when there is no helper.
+enum Now { None, Pause, Silent, Play }
+struct Told { tab: u64, now: Now, title: [LONG]u8, artist: [LONG]u8 }
+// Of each page. `since` keeps the place of its card, 0 without one. `away`: a person hid the card until it plays
+// again. The picture stays when the engine goes on to another tab, as long as the title does: `art_title`.
+struct Mine { now: Now, title: [LONG]u8, artist: [LONG]u8, since: u64, away: bool, art: *u32, picture: u64, art_title: u64 }
+// `poll`: the question of the helper that waits for the next one.
+struct Order { view: u64, pause: bool }
+struct Orders { poll: u64, list: [ORDERS]Order, count: i64 }
 
 // ---- Without a window ----
 
-fn heard(n: *Song, q: *const ev.Playing, count: *u64) {
-    if !q.any { *n = Song { used:false }; return }
+// True when something begins.
+fn heard(n: *Song, q: *const ev.Playing, count: *u64) -> bool {
+    if !q.any { *n = Song { used:false }; return false }
     let fresh = !n.used || n.private != q.private
     if fresh { *n = Song { used:true,private:q.private } }
-    if fresh || (q.playing && !n.playing) { *count += 1; n.order = *count; n.closed = false }
+    let begins = fresh || (q.playing && !n.playing)
+    if begins { *count += 1; n.order = *count }
     n.playing = q.playing; n.play = q.play; n.pause = q.pause; n.next = q.next
     player.cut(&n.title[0],q.title)
     player.cut(&n.artist[0],q.artist)
-    n.pictured = shrink(&q.picture,n.art[..])
+    n.picture = 0
+    if shrink(&q.picture,n.art[..]) { *count += 1; n.picture = *count }
+    return begins
 }
 // The middle of a picture as a square, each dot the mean of those that fall on it.
 fn shrink(i: *const ev.Image, to: []u32) -> bool {
@@ -88,78 +108,220 @@ fn alike(song: []const u8, page: []const u8) -> bool {
     return false
 }
 
+// "12/play/Upper%20path/North%20Ridge", from the helper. The words are of a website.
+fn read(path: []const u8, q: *Told) -> bool {
+    var at: i64
+    var part: [4][]const u8
+    for i in 0..4 {
+        let from = at
+        while at < path.len && path[at] != '/' { at += 1 }
+        part[i] = path[from..at]
+        if i < 3 && at == path.len { return false }
+        at += 1
+    }
+    if at <= path.len || part[0].len < 1 || part[0].len > 18 { return false }
+    var n: u64
+    for c in part[0] { if c < '0' || c > '9' { return false }; n = n*10+(c-'0') as u64 }
+    *q = Told { tab:n }
+    var known = false
+    for i, word in ["none","pause","silent","play"] { if words.same(part[1],word[..str_len(word)]) { q.now = i as Now; known = true } }
+    if !known || n == 0 { return false }
+    plain(&q.title[0],part[2]); plain(&q.artist[0],part[3])
+    return true
+}
+fn plain(to: *u8, s: []const u8) {
+    var out: [1024]u8
+    var n: i64
+    var i: i64
+    while i < s.len && n < 1024 {
+        out[n] = s[i]
+        if s[i] == '%' && i+2 < s.len && digit(s[i+1]) >= 0 && digit(s[i+2]) >= 0 { out[n] = (digit(s[i+1])*16+digit(s[i+2])) as u8; i += 2 }
+        n += 1; i += 1
+    }
+    player.cut(to,out[..n])
+}
+fn digit(c: u8) -> i64 {
+    if c >= '0' && c <= '9' { return (c-'0') as i64 }
+    let low = c|32
+    if low >= 'a' && low <= 'f' { return (low-'a') as i64+10 }
+    return -1
+}
+
+// ---- What is told ----
+
+fn whole(s: *const u8) -> []const u8 { return browser.zero_ended(s) }
+fn on_song(s: *browser.Seat, q: *const ev.Playing) {
+    if !heard(&s.song,q,&s.of.plays) { return }
+    let p = page_of(s)
+    if p != null { p.card.away = false }
+}
+fn told(s: *browser.Seat, path: []const u8) {
+    var q: Told
+    if !read(path,&q) { return }
+    let v = engine.seen(s.e,q.tab)
+    if v == null { return }
+    let p = join.of_view(s,v.number)
+    if p == null || p.private { return }
+    let c = &p.card
+    if q.now == Now.Play && c.now != Now.Play { s.of.plays += 1; p.sounded = s.of.plays; c.away = false }
+    c.now = q.now
+    c.title = q.title
+    c.artist = q.artist
+    browser.refresh(s.of)
+}
+// Another website is there. The helper tells by itself when the one before is gone.
+fn arrived(p: *browser.Page) { if !p.about.sound && p.card.now == Now.None { p.sounded = 0 } }
+fn drop(p: *browser.Page) { if p.card.art != null { heap_free(p.card.art as *u8); p.card.art = null } }
+fn lost(s: *browser.Seat) { s.song = Song { used:false }; s.orders = Orders { poll:0 } }
+
+fn answer(s: *browser.Seat, number: u64, word: []const u8) {
+    windows.done(s.e,number,word,0)
+    browser.wake(s.of)
+}
+fn waits(s: *browser.Seat, number: u64) {
+    if s.orders.poll != 0 { answer(s,s.orders.poll,"no"[..]) }
+    s.orders.poll = number
+    give(s)
+}
+fn order(p: *browser.Page, pause: bool) {
+    let v = engine.find(p.seat.e,p.view)
+    let o = &p.seat.orders
+    if v == null || o.count == ORDERS { return }
+    o.list[o.count] = Order { view:v.id,pause:pause }
+    o.count += 1
+    give(p.seat)
+}
+fn give(s: *browser.Seat) {
+    let o = &s.orders
+    if o.poll == 0 || o.count == 0 { return }
+    var line: room.Bytes
+    defer room.drop(&line)
+    if o.list[0].pause { room.add(&line,"pause "[..]) } else { room.add(&line,"play "[..]) }
+    room.add_number(&line,o.list[0].view as i64)
+    o.count -= 1
+    for i in 0..o.count { o.list[i] = o.list[i+1] }
+    let number = o.poll
+    o.poll = 0
+    answer(s,number,room.all(&line))
+}
+
 // ---- Which tab ----
 
-// Of all pages that made a sound the one that is called like the song, else the last one. Null: nobody knows.
+// Whose song the engine names. The helper knows the title in each page. Without it, it is a page that made a
+// sound: the one that is called like the song, else the last one. Null: nobody knows.
 fn page_of(s: *browser.Seat) -> *browser.Page {
     let n = &s.song
     if !n.used { return null }
-    let title = browser.zero_ended(&n.title[0])
+    let title = whole(&n.title[0])
     var best: *browser.Page
-    var named = false
+    var most: i64
     var p = s.of.pages
     while p != null {
         let t = model.tab(&s.of.m,p.tab)
         if p.seat == s && p.private == n.private && p.sounded != 0 && t != null && t.face.node.id == p.id {
-            let like = alike(title,words.read(&t.face.title))
-            if best == null || (like && !named) || (like == named && p.sounded > best.sounded) { best = p; named = like }
+            var like: i64
+            if alike(title,words.read(&t.face.title)) { like = 1 }
+            if p.card.now == Now.Play || p.card.now == Now.Pause {
+                if p.card.title[0] == 0 { like *= 2 } else { like = 2*(words.same(whole(&p.card.title[0]),title) as i64) }
+            }
+            if best == null || like > most || (like == most && p.sounded > best.sounded) { best = p; most = like }
         }
         p = p.next
     }
     return best
 }
-// What the card of this window is about: what began last, unless a person sees that page anyway.
-fn shown(f: *browser.Frame, page: **browser.Page) -> *browser.Seat {
+// `lead`: it is the song of the engine, whose words reach it.
+struct Item { page: *browser.Page, lead: bool }
+// The cards of this window, the oldest first. The newest ones when there are too many.
+fn collect(f: *browser.Frame, out: []Item) -> i64 {
     let b = f.of
     let private = browser.private(f)
-    var best: *browser.Seat
-    for &s in b.seats {
-        let n = &s.song
-        if !s.used || !n.used || n.closed || n.private != private || (best != null && n.order < best.song.order) { continue }
-        let p = page_of(s)
-        if p == null { continue }
+    var leads: [browser.SEATS]*browser.Page
+    for i, &s in b.seats { if s.used { leads[i] = page_of(s) } }
+    var n: i64
+    var p = b.pages
+    while p != null {
+        let now = p
+        p = p.next
+        let c = &now.card
+        let t = model.tab(&b.m,now.tab)
+        if now.private != private || t == null || t.face.node.id != now.id { continue }
+        var lead = false
+        for q in leads { if q == now { lead = true } }
+        if c.now == Now.Silent || (c.now == Now.None && !lead) { c.since = 0; continue }
+        if lead { keep(now) }
+        if c.away || join.in_sight(b,now) { continue }
         // Nothing of a private window is told in another one.
-        if private {
-            let w = model.window_of(&b.m,model.space_id(&model.tab(&b.m,p.tab).node))
-            if w == null || w.node.id != f.window { continue }
+        if private { let w = model.window_of(&b.m,model.space_id(&t.node)); if w == null || w.node.id != f.window { continue } }
+        if c.since == 0 { b.plays += 1; c.since = b.plays }
+        if n == out.len {
+            if n == 0 || c.since < out[0].page.card.since { continue }
+            for i in 1..n { out[i-1] = out[i] }
+            n -= 1
         }
-        best = s
-        *page = p
+        var at = n
+        while at > 0 && out[at-1].page.card.since > c.since { out[at] = out[at-1]; at -= 1 }
+        out[at] = Item { page:now,lead:lead }
+        n += 1
     }
-    if best == null || join.in_sight(b,*page) { return null }
-    return best
+    return n
+}
+// The engine shows a picture only as long as this is its song.
+fn keep(p: *browser.Page) {
+    let n = &p.seat.song
+    let c = &p.card
+    if n.picture == 0 || n.picture == c.picture { return }
+    if c.art == null { c.art = heap_alloc(ART*ART*4) as *u32 }
+    if c.art == null { return }
+    mem_copy_bytes(c.art as *u8,(&n.art[0]) as *const u8,ART*ART*4)
+    c.picture = n.picture
+    c.art_title = addresses.sum(1,whole(&n.title[0]))
+}
+fn plays(i: *const Item) -> bool {
+    if i.page.card.now == Now.None { return i.page.seat.song.playing }
+    return i.page.card.now == Now.Play
 }
 
 // ---- The card ----
 
-struct Card { title: *const u8, below: *const u8, art: *const u32, alone: bool }
+struct Card { tab: u64, title: *const u8, below: *const u8, art: Dots, small: bool, alone: bool }
 fn place(f: *browser.Frame, room: *Box) {
     let w = f.w
-    var p: *browser.Page
-    let s = shown(f,&p)
-    if s == null { return }
-    let n = &s.song
-    let t = model.tab(&f.of.m,p.tab)
     let alone = choices.icons(&f.of.settings)
     var high = HIGH
     if alone { high = 2*34+2 }
-    if room.h < high+12+LEAST { return }
+    var list: [CARDS]Item
+    let fits = max_i64(0,min_i64(CARDS,(room.h-LEAST-8)/(high+4)))
+    let n = collect(f,list[..fits])
+    if n == 0 { return }
     kit.cut_bottom(w,room,8)
-    var box = kit.cut_bottom(w,room,high)
-    kit.cut_bottom(w,room,4)
+    // A new one comes on top, so that the others stay below the pointer.
+    for i in 0..n { card(f,&list[i],i,kit.cut_bottom(w,room,high),alone); kit.cut_bottom(w,room,4) }
+}
+fn card(f: *browser.Frame, i: *const Item, number: i64, space: Box, alone: bool) {
+    let w = f.w
+    let p = i.page
+    let n = &p.seat.song
+    let t = model.tab(&f.of.m,p.tab)
+    var box = space
     let c = kit.take[Card](w)
     if c == null { return }
-    var title = browser.zero_ended(&n.title[0])
+    var title = whole(&p.card.title[0])
+    var artist = whole(&p.card.artist[0])
+    if i.lead { title = whole(&n.title[0]); artist = whole(&n.artist[0]) }
+    let sum = addresses.sum(1,title)
     if title.len == 0 { title = top.title_of(t) }
-    *c = Card { title:kit.text(w,title),below:kit.text(w,browser.zero_ended(&n.artist[0])),alone:alone }
-    if n.artist[0] == 0 { c.below = website(w,t) }
-    if n.pictured { c.art = &n.art[0] as *const u32 }
-    let go = kit.Area { name:kit.text(w,title),input:use_card,draw:draw_card,keys:kit.Keys.Some,role:at.NativeRole.Command,data:c as *void }
+    *c = Card { tab:p.tab,title:kit.text(w,title),below:kit.text(w,artist),alone:alone }
+    if artist.len == 0 { c.below = website(w,t) }
+    if p.card.art != null && p.card.art_title == sum && (!i.lead || n.picture != 0) { c.art = Dots { dots:p.card.art as *const u32,wide:ART,high:ART } }
+    else { c.art = pictures.find(&f.of.icons,t.face.icon); c.small = true }
+    let go = kit.Area { name:c.title,input:use_card,draw:draw_card,keys:kit.Keys.Some,role:at.NativeRole.Command,data:c as *void }
+    let id = frame.Id.Playing as i64+number
     if alone {
         box = Box { x:box.x+(box.w-34)/2,y:box.y,w:34,h:box.h }
-        kit.area(w,frame.Id.Playing as i64,kit.cut_top(w,&box,34),&go)
+        kit.area(w,id,kit.cut_top(w,&box,34),&go)
         kit.cut_top(w,&box,2)
-        play_button(w,n,box)
+        play_button(w,i,box)
         return
     }
     kit.cut_start(w,&box,8)
@@ -169,26 +331,29 @@ fn place(f: *browser.Frame, room: *Box) {
     kit.cut_end(w,&box,6)
     // Paused there is nothing to mute, so the same place sends the card away.
     let last = button_box(w,&box)
-    if n.playing {
+    if plays(i) {
         var b = PushButton { name:"Mute this tab",icon:icons.Icon.Volume as i64,plain:true,symbol:true }
         if t.muted { b.name = "Unmute this tab"; b.icon = icons.Icon.VolumeMuted as i64 }
-        kit.button(w,frame.Id.PlayingMute as i64,last,b,null)
-    } else { kit.button(w,frame.Id.PlayingClose as i64,last,PushButton { name:"Hide until it plays again",icon:icons.Icon.Close as i64,plain:true,symbol:true,quiet:true },null) }
-    if n.next && wide { kit.button(w,frame.Id.PlayingNext as i64,button_box(w,&box),PushButton { name:"Next",icon:icons.Icon.NextTrack as i64,plain:true,symbol:true },null) }
-    play_button(w,n,button_box(w,&box))
-    kit.area(w,frame.Id.Playing as i64,box,&go)
+        kit.place_button(w,kit.key(frame.Id.PlayingMute as i64,p.tab as i64),last,b,null)
+    } else { kit.place_button(w,kit.key(frame.Id.PlayingClose as i64,p.tab as i64),last,PushButton { name:"Hide until it plays again",icon:icons.Icon.Close as i64,plain:true,symbol:true,quiet:true },null) }
+    if i.lead && n.next && wide { kit.place_button(w,kit.key(frame.Id.PlayingNext as i64,p.tab as i64),button_box(w,&box),PushButton { name:"Next",icon:icons.Icon.NextTrack as i64,plain:true,symbol:true },null) }
+    play_button(w,i,button_box(w,&box))
+    kit.area(w,id,box,&go)
 }
 fn button_box(w: *kit.Window, box: *Box) -> Box {
     let b = kit.cut_end(w,box,BUTTON)
     return Box { x:b.x,y:b.y+(b.h-BUTTON)/2,w:b.w,h:BUTTON }
 }
-fn play_button(w: *kit.Window, n: *const Song, box: Box) {
+fn play_button(w: *kit.Window, i: *const Item, box: Box) {
+    let n = &i.page.seat.song
     var b = PushButton { name:"Play",icon:icons.Icon.Play as i64,plain:true,symbol:true }
     var can = n.play
-    if n.playing { b.name = "Pause"; b.icon = icons.Icon.Pause as i64; can = n.pause }
+    if plays(i) { b.name = "Pause"; b.icon = icons.Icon.Pause as i64; can = n.pause }
+    // The helper asks no website.
+    if i.page.card.now != Now.None { can = true }
     var reason: *const u8
     if !can { reason = "This website does not allow it" }
-    kit.button(w,frame.Id.PlayingPause as i64,box,b,reason)
+    kit.place_button(w,kit.key(frame.Id.PlayingPause as i64,i.page.tab as i64),box,b,reason)
 }
 fn website(w: *kit.Window, t: *const model.Tab) -> *const u8 {
     var r: room.Room
@@ -205,11 +370,13 @@ fn draw_card(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaVi
     if s.alone { from = 0 }
     let side = min_i64(36,v.box.h)
     let b = leading_part(w.view,v.box,from,v.box.y+(v.box.h-side)/2,side,side).logical
-    if s.art != null { paint_dots(c,Dots { dots:s.art,wide:ART,high:ART },b,1.0) }
+    if s.art.dots != null && !s.small { paint_dots(c,s.art,b,1.0) }
     else {
         let ground = wash(t,t.base,Wash.Press)
+        let sign = leading_part(w.view,b,(side-18)/2,b.y+(side-18)/2,18,18).logical
         device_round(c,snapped(b,v.percent),v.percent,t.radius,ground)
-        icons.paint_icon(c,icons.Icon.Music as i64,icons.measure_icon(b.x+(side-18)/2,b.y+(side-18)/2,18,v.percent),indicator_ink(ground,t.key),w.view.rtl)
+        if s.art.dots != null { paint_dots(c,s.art,sign,1.0) }
+        else { icons.paint_icon(c,icons.Icon.Music as i64,icons.measure_icon(sign.x,sign.y,18,v.percent),indicator_ink(ground,t.key),w.view.rtl) }
     }
     if !s.alone {
         let start = from+side+10
@@ -228,11 +395,9 @@ fn draw_card(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaVi
 fn use_card(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
     let f = w.data as *browser.Frame
     if e.kind == kit.AreaKind.Up || (e.kind == kit.AreaKind.Key && (e.sym == 0xff0d || e.sym == ' ')) {
-        var p: *browser.Page
-        if shown(f,&p) == null { return true }
         browser.begin(f.of)
         f.peek = false
-        bring(f.of,p.tab)
+        bring(f.of,(e.data as *const Card).tab)
         browser.settle(f.of)
         return true
     }
@@ -247,18 +412,24 @@ fn bring(b: *browser.Browser, tab: u64) {
 }
 fn press(f: *browser.Frame, a: *const kit.Action) -> bool {
     if a.id < frame.Id.PlayingPause as i64 || a.id > frame.Id.PlayingClose as i64 { return false }
-    var p: *browser.Page
-    let s = shown(f,&p)
-    if s == null { return true }
-    match a.id {
-        frame.Id.PlayingPause => {
-            var what = desktop.Play.Play
-            if s.song.playing { what = desktop.Play.Pause }
-            desktop.media(s.e,what,0.0)
+    var list: [CARDS]Item
+    let n = collect(f,list[..])
+    for &i in list[..n] {
+        let p = i.page
+        if p.tab as i64 != a.row { continue }
+        match a.id {
+            frame.Id.PlayingPause => {
+                let pause = plays(i)
+                var what = desktop.Play.Play
+                if pause { what = desktop.Play.Pause }
+                // Through the engine the website hears it as a key of the keyboard.
+                if i.lead && ((pause && p.seat.song.pause) || (!pause && p.seat.song.play)) { desktop.media(p.seat.e,what,0.0) }
+                else { order(p,pause) }
+            }
+            frame.Id.PlayingNext => { if i.lead { desktop.media(p.seat.e,desktop.Play.Next,0.0) } }
+            frame.Id.PlayingMute => { let _ = edit.set_muted(&f.of.m,p.tab,!model.tab(&f.of.m,p.tab).muted) }
+            _ => { p.card.away = true }
         }
-        frame.Id.PlayingNext => { desktop.media(s.e,desktop.Play.Next,0.0) }
-        frame.Id.PlayingMute => { let _ = edit.set_muted(&f.of.m,p.tab,!model.tab(&f.of.m,p.tab).muted) }
-        _ => { s.song.closed = true }
     }
     return true
 }

@@ -43,6 +43,11 @@ fn state(what: *const u8) -> bool {
 fn address(s: *const u8) { desk.with(desk.CTRL,'l'); os_sleep_ms(150); desk.line(s) }
 fn origin() { check(desk.place(id,130,74,1660,918),"its place"); os_sleep_ms(100); desk.origin(id,&left,&top) }
 
+// Something in the accent colour in the place of a mark in the list.
+fn marked(x: i64, y: i64) -> bool {
+    for i in 0..256 { let c = desk.dot(x-8+i%16,y-8+i/16); if (c>>16&255) > 200 && (c&255) < 130 { return true } }
+    return false
+}
 fn main() -> i64 {
     sandbox.only()
     let _ = env_set("DBUS_SESSION_BUS_ADDRESS",listen.ADDRESS)
@@ -92,6 +97,25 @@ fn main() -> i64 {
     title("Local page","another tab again")
     listen.clear(&l); listen.call(&l,"org.mpris.MediaPlayer2","Raise",null,null)
     title("playing","the tab that plays comes to the front")
+    // Two at once, and a film without sound. The engine speaks for the last one only, our helper for each tab.
+    let another = [[SOUND,"Sound page"],["127.0.0.1:8080/film.html","film plays"],["127.0.0.1:8080/a.html","Local page"]]
+    for i, one in another {
+        desk.with(desk.CTRL,'t'); os_sleep_ms(200); desk.line(one[0])
+        title(one[1],one[1])
+        if i == 0 { desk.click(left+PAGE_X+100,top+PAGE_Y+50,1); title("playing","the second plays too") }
+        if i == 1 { desk.click(left+PAGE_X+100,top+PAGE_Y+50,1); title("film unmuted","not muted, and it goes on") }
+    }
+    os_sleep_ms(600); desk.shot("two")
+    check(marked(left+215,top+227),"the film has its mark, though it has no sound")
+    listen.clear(&l); desk.click(left+CARD_END-28,top+CARD_Y,1)
+    os_sleep_ms(1500); desk.go(left+600,top+400); os_sleep_ms(200); desk.shot("two-paused")
+    check(!listen.has(&l,"Paused") && state("PlaybackStatus Playing"),"the other one goes on")
+    desk.click(left+60,top+CARD_Y,1)
+    title("paused","only the first was paused")
+    desk.click(left+100,top+191,1); title("Local page","the last tab")
+    desk.click(left+CARD_END-28,top+CARD_Y,1); os_sleep_ms(800)
+    desk.click(left+60,top+CARD_Y,1)
+    title("playing","and plays again by its card")
     // How far a download is.
     listen.clear(&l)
     address("127.0.0.1:8080/slow")
@@ -111,13 +135,15 @@ fn main() -> i64 {
     desk.click(left+PAGE_X+100,top+PAGE_Y+20,1)
     check(hears("NameOwnerChanged"),"it plays there, and the player goes away")
     os_sleep_ms(500); listen.read(&l)
-    check(!listen.has(&l,"path") && !listen.has(&l,"Ladybird") && !listen.has(&l,"cover"),"nothing of the private window is told")
+    // The normal window plays "Lower path" and may say so until then. The private page is at "Upper path".
+    check(!listen.has(&l,"Upper path") && !listen.has(&l,"Ladybird") && !listen.has(&l,"cover"),"nothing of the private window is told")
     listen.show(&l)
     desk.shot("private")
     // Its own card is only in this window.
+    listen.clear(&l)
     desk.with(desk.CTRL,'t'); os_sleep_ms(600); desk.shot("private-card")
     listen.read(&l)
-    check(!listen.has(&l,"path"),"nor of its card")
+    check(!listen.has(&l,"path") && !listen.has(&l,"Playing"),"nor of its card, and nothing else either")
     listen.clear(&l)
     desk.ask_to_close(id)
     id = desk.window(1)

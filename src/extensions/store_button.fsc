@@ -1,5 +1,5 @@
-// The small extension of our own that puts "Install in Lopix Web" into the pages of Mozilla's store,
-// and what it asks the window. Its files are in helper/. Without a window.
+// The small extension of our own: it puts "Install in Lopix Web" into the pages of Mozilla's store and tells
+// what plays in a tab. And what it asks the window. Its files are in helper/. Without a window.
 import std.fs
 import std.mem
 import std.os
@@ -13,12 +13,14 @@ const SECRET = 32
 const MANIFEST = @embed_bytes("../../helper/manifest.json")
 const STYLE = @embed_bytes("../../helper/page.css")
 const PAGE = @embed_bytes("../../helper/page.js")
+const PLAYER = @embed_bytes("../../helper/player.js")
 const WINDOW = @embed_bytes("../../helper/window.js")
 
 struct Button { secret: [SECRET]u8, folder: store.Path, on: bool }
 // Look: which word belongs on the button. Add: install it. Wait: tell when the install has ended.
 // Gone: the engine does not have it any more.
-enum Word { None, Look, Add, Wait, Gone }
+// Now: what plays in a tab, and Next: it waits for what a person wants there. window/playing.fsc has both.
+enum Word { None, Look, Add, Wait, Gone, Now, Next }
 
 // Writes the files. False: there is no such button, and everything else works.
 fn open(b: *Button, data: []const u8) -> bool {
@@ -32,8 +34,8 @@ fn open(b: *Button, data: []const u8) -> bool {
     if at < 0 { return false }
     room.add(&code,WINDOW[..at]); room.add(&code,b.secret[..]); room.add(&code,WINDOW[at+str_len(MARK)..])
     if code.bad { return false }
-    let names = ["manifest.json","page.css","page.js","window.js"]
-    let texts = [MANIFEST,STYLE,PAGE,room.all(&code)]
+    let names = ["manifest.json","page.css","page.js","player.js","window.js"]
+    let texts = [MANIFEST,STYLE,PAGE,PLAYER,room.all(&code)]
     for i, name in names { if !keep(home,name,texts[i]) { return false } }
     b.on = true
     return true
@@ -78,7 +80,7 @@ fn read(b: *const Button, address: []const u8, path: *[]const u8) -> Word {
     var rest = address[head.len+n+1..]
     if rest.len <= SECRET || rest[SECRET] != '/' || !room.same(rest[..SECRET],b.secret[..]) { return Word.None }
     rest = rest[SECRET+1..]
-    for i, word in ["look/","add/","wait/","gone/"] {
+    for i, word in ["look/","add/","wait/","gone/","now/","next/"] {
         let w = word[..str_len(word)]
         if room.starts(rest,w) { *path = rest[w.len..]; return (i+1) as Word }
     }

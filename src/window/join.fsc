@@ -176,7 +176,7 @@ fn lost(s: *browser.Seat) {
     waiting.drop_seat(&b.asks.waiting,s.number)
     loads.drop_seat(&b.loads,s.number)
     extras.gone(&b.extras,s.number)
-    s.song = playing.Song { used:false }
+    playing.lost(s)
     pages.engine_lost(&b.m,s.number)
 }
 // Stops it for a moment. `start` brings its pages back.
@@ -361,6 +361,7 @@ fn drop(p: *browser.Page) {
     if b.pages == p { b.pages = p.next }
     else { var q = b.pages; while q != null { if q.next == p { q.next = p.next }; q = q.next } }
     if p.private { part_websites.private_gone(p.seat) }
+    playing.drop(p)
     heap_free(p as *u8)
 }
 // What a person typed or chose, in the tab that is shown. `address` comes from data/address.
@@ -429,7 +430,7 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
         ev.Change.Raise => { let _ = wishes.bring(b,p.tab) }
         ev.Change.Called => { notices.bring(b,p.tab,p.id) }
         ev.Change.Grants => { notices.follow(p,s); page.heard(p,what) }
-        ev.Change.Committed => { if !about.sound { p.sounded = 0 }; cards.arrived(p); if !p.private && !on_source(p) { view.save(own.e,p.view) } }
+        ev.Change.Committed => { playing.arrived(p); cards.arrived(p); if !p.private && !on_source(p) { view.save(own.e,p.view) } }
         ev.Change.MayClose => { asks.closed(p) }
         ev.Change.Stays => { p.closing = 0 }
         ev.Change.Proposed => { sleep.proposed(p) }
