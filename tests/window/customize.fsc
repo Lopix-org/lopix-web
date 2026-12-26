@@ -1,0 +1,218 @@
+// The page Customize in the real window with the real engine: a person drags buttons and uses the menu
+// with the keyboard, a second window follows, and its website counts its sizes. make window-custom
+import std.io
+import std.mem
+import std.os
+import std.process
+import std.testing
+import data.layout as order
+import data.settings as settings
+import sandbox
+import window.desk as desk
+
+const CONFIG = "/tmp/home/lopix-web"
+const MENU = 0xff67u64
+const DOWN = 0xff54u64
+const F11 = 0xffc8u64
+// The first window has the page Customize, the second one a website. Both are to be seen a little.
+var first: u32
+var second: u32
+var x: i64
+var y: i64
+var bad: bool
+fn check(ok: bool, what: *const u8) { test_expect(ok,what); if !ok && !bad { bad = true; desk.shot("fault") } }
+fn title(id: u32, want: *const u8, what: *const u8) { if !bad { check(desk.titled(id,want),what) } }
+// A size that comes late would come within this time.
+fn stays(want: *const u8, what: *const u8) { title(second,want,what); os_sleep_ms(300); title(second,want,what) }
+fn front(id: u32) {
+    if id == first { desk.click(100,45,1) } else { desk.click(1700,125,1) }
+    check(desk.active(id),"in front")
+}
+
+// What the program has written tells the state.
+fn stands(o: order.Own, p: order.Place, what: *const u8) {
+    if bad { return }
+    for i in 0..300 {
+        var s: settings.Settings
+        let _ = settings.open(&s,CONFIG[..])
+        let at = order.of_own(&s.buttons,o)
+        let there = at >= 0 && s.buttons.items[at].place == p
+        settings.close(&s)
+        if there { return }
+        os_sleep_ms(10)
+    }
+    check(false,what)
+}
+fn pull(ax: i64, ay: i64, bx: i64, by: i64, name: *const u8) {
+    if bad { return }
+    desk.go(x+ax,y+ay)
+    desk.XTestFakeButtonEvent(desk.keys,1,1,0)
+    for i in 1..9 { desk.go(x+ax+(bx-ax)*i/8,y+ay+(by-ay)*i/8); os_sleep_ms(10) }
+    if name != null { os_sleep_ms(300); desk.shot(name) }
+    desk.XTestFakeButtonEvent(desk.keys,1,0,0)
+    desk.XSync(desk.keys,0)
+}
+fn press(ax: i64, ay: i64) { if !bad { desk.click(x+ax,y+ay,1) } }
+// The bar between two buttons and the address has the colour of the space.
+fn bar() -> i64 { return desk.dot(x+155,y+22) }
+fn becomes(want: i64, same: bool, what: *const u8) {
+    for i in 0..200 { if (bar() == want) == same { return }; os_sleep_ms(10) }
+    check(false,what)
+}
+
+fn buttons() {
+    // The first button of the box has the keyboard: its menu, and there the second line.
+    desk.key(desk.ENTER); os_sleep_ms(150)
+    for i in 0..2 { desk.key(DOWN); os_sleep_ms(50) }
+    desk.shot("web-customize-menu")
+    desk.key(desk.ENTER)
+    stands(order.Own.Home,order.Place.Right,"to the bar with the keyboard")
+    os_sleep_ms(200)
+    desk.key(MENU); os_sleep_ms(150)
+    for i in 0..3 { desk.key(DOWN); os_sleep_ms(40) }
+    desk.shot("web-customize-menu-bar")
+    desk.key(desk.ENTER)
+    stands(order.Own.Home,order.Place.Unused,"and away again")
+    os_sleep_ms(200)
+    pull(870,313,52,22,"web-customize-drag")
+    stands(order.Own.Home,order.Place.Left,"box to bar")
+    pull(61,22,205,893,null)
+    stands(order.Own.Home,order.Place.Foot,"bar to foot")
+    // The other window has it there, too, and it works.
+    front(second)
+    let ax = x
+    let ay = y
+    desk.origin(second,&x,&y)
+    desk.shot("web-second")
+    press(207,893)
+    title(second,"New tab","a new tab, by the button in the second window")
+    desk.with(desk.CTRL,'w')
+    title(second,"0 full","closed again")
+    front(first)
+    x = ax; y = ay
+    pull(207,893,900,330,null)
+    stands(order.Own.Home,order.Place.Unused,"foot to box")
+    pull(870,313,52,22,null)
+    stands(order.Own.Home,order.Place.Left,"it stays in the bar for the next start")
+}
+// The website in the second window is told once, whatever changes in the first.
+fn looks() {
+    // From the middle of the page, which moves when the tabs change.
+    press(1352,470)
+    stays("1 icons","tabs as icons: one new size")
+    look("web-tabs-icons")
+    press(1446-108,522)
+    stays("1 icons","at the right: the same size")
+    press(1284-108,470)
+    os_sleep_ms(250)
+    stays("2 full","with names: one new size")
+    look("web-tabs-right")
+    front(second)
+    let ax = x
+    desk.key(F11)
+    os_sleep_ms(500)
+    let page = desk.dot(1800,300)
+    desk.go(1919,500)
+    os_sleep_ms(400); desk.shot("web-full-right")
+    check(desk.dot(1800,300) != page,"in full screen the tabs come out at the right")
+    desk.go(900,500)
+    desk.key(F11)
+    os_sleep_ms(500)
+    desk.click(1000,600,1)
+    title(second,"0 full","as before")
+    front(first)
+    x = ax
+    press(1376-260,522)
+    os_sleep_ms(250)
+    press(1244,574)
+    os_sleep_ms(250); look("web-tabs-compact")
+    press(1440,574)
+    os_sleep_ms(250); look("web-tabs-large")
+    press(1348,574)
+    press(1432,470)
+    stays("1 hidden","away: one new size")
+    look("web-tabs-hidden")
+    // Without the tabs there is neither a margin nor the bar with bookmarks.
+    press(1284-130,470-32)
+    stays("2 full","back: one new size")
+    press(915,575)
+    stays("3 square","without round corners: one new size")
+    look("web-page-square")
+    press(915+4,575)
+    stays("4 full","and with them")
+    look("web-page-round")
+}
+fn look(name: *const u8) { if bad { return }; front(second); os_sleep_ms(250); desk.shot(name); front(first) }
+fn colours() {
+    let plain = bar()
+    press(558,470)
+    becomes(plain,false,"a colour for this space")
+    os_sleep_ms(300)
+    let iris = bar()
+    press(243,893); os_sleep_ms(300)
+    desk.write("Work"); desk.key(desk.ENTER)
+    title(first,"","another space")
+    becomes(plain,true,"which looks as the desktop")
+    // Back, with a picture on the way.
+    press(25,893)
+    os_sleep_ms(60); desk.shot("web-space-half")
+    becomes(iris,true,"the first one has kept its colour")
+    title(first,"Customize","and its page")
+}
+fn main() -> i64 {
+    sandbox.only()
+    if !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
+    let args = ["/suite/lopix-web","file:///pages/a.html"]
+    var p = proc_spawn(args[..],null)
+    if p == null { return 1 }
+    first = desk.window(1)
+    check(first != 0 && desk.active(first) && desk.place(first,10,60,1660,918),"a window")
+    title(first,"Local page","a page")
+    desk.with(desk.CTRL,'n')
+    second = desk.window(2)
+    check(second != 0 && desk.active(second) && desk.place(second,230,140,1660,918),"a second window")
+    os_sleep_ms(200)
+    desk.with(desk.CTRL,'l'); os_sleep_ms(150)
+    desk.line("/pages/sizes.html")
+    os_sleep_ms(500)
+    desk.click(1000,600,1)
+    title(second,"0 full","a website")
+    // With a movement, and yet once.
+    desk.with(desk.CTRL,'b'); stays("1 hidden","the tabs go: one new size")
+    desk.with(desk.CTRL,'b'); stays("2 full","they come back: one new size")
+    desk.click(1000,600,1)
+    title(second,"0 full","from zero")
+    front(first)
+    desk.origin(first,&x,&y)
+    desk.with(desk.CTRL,'l'); os_sleep_ms(150)
+    desk.line("about:customize")
+    title(first,"Customize","the page")
+    os_sleep_ms(300); desk.shot("web-customize")
+    if !bad { buttons() }
+    if !bad { looks() }
+    if !bad { colours() }
+    let was = bar()
+    desk.ask_to_close(second)
+    check(desk.window(1) == first,"one closed")
+    desk.ask_to_close(first)
+    check(desk.ended(p),"it ends")
+    proc_close(p)
+    if !bad {
+        let again = ["/suite/lopix-web"]
+        p = proc_spawn(again[..],null)
+        first = desk.window(1)
+        check(p != null && desk.active(first) && desk.place(first,10,60,1660,918),"another start")
+        title(first,"Customize","with the same tab")
+        desk.origin(first,&x,&y)
+        becomes(was,true,"the colour is back")
+        os_sleep_ms(200); desk.shot("web-again")
+        // The button stands where it was put.
+        press(61,22)
+        title(first,"New tab","and the button works")
+        desk.ask_to_close(first)
+        check(desk.ended(p),"it ends again")
+        proc_close(p)
+    }
+    desk.close()
+    return test_finish()
+}

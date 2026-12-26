@@ -177,12 +177,13 @@ fn line(l: *menus.List, what: Do, name: *const u8, icon: icons.Icon, off: bool, 
     menus.add(l,i)
 }
 // `anchor` is the control with the keyboard, 0 for the place of the pointer.
-fn menu(f: *browser.Frame, at: i64) {
+fn menu(f: *browser.Frame, at: i64, anchor: i64) {
     var l: menus.List
-    if at >= 0 { add_lines(f,&l,at); menus.line(&l) }
-    menus.command(f,&l,commands.Do.Customize,"Customize…",icons.Icon.Sliders,false)
+    let there = bar.customizing(f)
+    if at >= 0 { add_lines(f,&l,at); if !there { menus.line(&l) } }
+    if at < 0 || !there { menus.command(f,&l,commands.Do.Customize,"Customize…",icons.Icon.Sliders,false) }
     f.of.turn += 1
-    kit.menu(f.w,0,l.items[..l.count])
+    kit.menu(f.w,anchor,l.items[..l.count])
 }
 fn chosen(f: *browser.Frame, what: Do) {
     let b = f.of
@@ -213,7 +214,7 @@ fn about_name(l: *const order.Layout, x: *const order.Item) -> i64 {
 // The right button, or the menu key. False when it was on nothing of ours.
 fn context(f: *browser.Frame, a: *const kit.Action) -> bool {
     let at = bar.item_of(f,a.id,a.row)
-    if at >= 0 { menu(f,at); return true }
+    if at >= 0 { menu(f,at,0); return true }
     if a.id != 0 && a.id != frame.Id.Bar as i64 { return false }
     // Beside everything: only on the bars, and not on a page of ours.
     let w = f.w
@@ -221,7 +222,7 @@ fn context(f: *browser.Frame, a: *const kit.Action) -> bool {
     let x = (w.drag.spot.x-w.native.client.x)*100/w.view.percent
     let y = (w.drag.spot.y-w.native.client.y)*100/w.view.percent
     if x >= p.x && x < p.x+p.w && y >= p.y && y < p.y+p.h { return false }
-    menu(f,-1)
+    menu(f,-1,0)
     return true
 }
 

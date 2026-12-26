@@ -255,6 +255,11 @@ window-pages: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 window-keys: $(BUILD)/tests/window/keys $(BUILD)/lopix-web
 	mkdir -p build/keys
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/keys) /output /usr/bin/timeout -k 3 60 /suite/tests/window/keys
+# Customize by hand, with movements, two windows and the real engine. Pictures are in build/custom.
+window-custom: MOTION = 1
+window-custom: $(BUILD)/tests/window/customize $(BUILD)/lopix-web
+	mkdir -p build/custom
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/custom) /output /usr/bin/timeout -k 3 60 /suite/tests/window/customize
 # A website in the window by hand, with network: make site-window ADDRESS=https://ladybird.org/ NETWORK=--share-net
 site-window: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 	mkdir -p build/window

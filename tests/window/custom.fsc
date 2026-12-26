@@ -99,6 +99,7 @@ fn keyboard() {
     kit.focus(w,bar.HANDLE+at(order.Own.History))
     trial.settle(w)
     trial.key(w,0xff0d,0)
+    test_expect(w.app.menu.popup.views[0].bounds.y > 100,"the menu hangs from what has the keyboard")
     test_expect(choose(frame.Id.Arrange as i64,custom.Do.Bar as i64) && stands(order.Own.History) == order.Place.Right,"box to bar with the keyboard")
     test_expect(kit.focused(w) == frame.id_of(commands.Do.History),"which goes along")
     trial.key(w,MENU_KEY,0)
@@ -158,6 +159,8 @@ fn colours() {
     trial.pass(w,60)
     let half = w.theme.face
     test_expect(half != there && trial.moving(w),"the colour is on its way")
+    let l = &front().tabs.view.box
+    test_expect(l.x+l.w <= front().page_view.x,"the list ends where the page begins")
     play.picture("web-space-half")
     trial.pass(w,200)
     trial.pass(w,200)
@@ -303,6 +306,15 @@ fn tabs_looks() {
     custom.set(f,settings.Key.Animations,0)
     play.pump()
 }
+// A window that has nothing to do asks for no other round, or it would never sleep.
+fn rest() {
+    // Without a display no timer ends by itself.
+    kit.cancel(front().w,frame.Id.Pump as i64)
+    browser.pump(play.b)
+    var again = false
+    for &t in play.app.rounds.timers { if t.window != null && t.id == frame.Id.Pump as i64 { again = true } }
+    test_expect(!again,"it sleeps")
+}
 fn narrow() {
     let f = front()
     let w = f.w
@@ -376,6 +388,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     sizes()
     bookmarks_bar()
     tabs_looks()
+    rest()
     narrow()
     two_and_again()
     return test_finish()

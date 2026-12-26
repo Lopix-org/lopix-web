@@ -305,13 +305,13 @@ fn use(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
         kit.AreaKind.Down => { if e.button == 1 { custom.hold(f,h.item,at_x,at_y) }; return true }
         kit.AreaKind.Move => { if f.custom.held == 0 { kit.still(w); return true }; custom.drag(f,at_x,at_y); return true }
         kit.AreaKind.Up => {
-            if e.button == 3 { custom.menu(f,h.item); return true }
+            if e.button == 3 { custom.menu(f,h.item,0); return true }
             if e.button != 1 || f.custom.held == 0 { return true }
             if !custom.let_go(f) { press(f,h) }
             return true
         }
         kit.AreaKind.Key => {
-            if e.sym == 0xff0d || e.sym == ' ' || e.sym == 0xff67 { custom.menu(f,h.item); return true }
+            if e.sym == 0xff0d || e.sym == ' ' || e.sym == 0xff67 { custom.menu(f,h.item,HANDLE+h.item); return true }
             var step: i64
             if e.sym == 0xff51 || e.sym == 0xff52 { step = -1 }
             if e.sym == 0xff53 || e.sym == 0xff54 { step = 1 }
@@ -327,7 +327,7 @@ fn use(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
 // A click does what the button does. In the box it asks where to.
 fn press(f: *browser.Frame, h: *const Handle) {
     let x = &custom.buttons_of(f.of).items[h.item]
-    if h.tile || order.is(x,order.Own.Gap) { custom.menu(f,h.item); return }
+    if h.tile || order.is(x,order.Own.Gap) { custom.menu(f,h.item,0); return }
     var a = kit.Action { kind:kit.ActionKind.Press,id:addons.Id.Button as i64,row:row_of(f,x) }
     if x.own >= 0 { let l = look(f,browser.tab_of(f),x.own as order.Own); a.id = l.id; a.row = 1; if l.reason != null { return } }
     frame.act(f as *void,f.w,&a)
