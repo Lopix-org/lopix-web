@@ -12,6 +12,9 @@ import core.model as model
 import core.pages as pages
 import core.text as words
 import data.bookmarks as bookmarks
+import data.blocking as blocking
+import data.dns as dns
+import data.finds as finds
 import data.history as history
 import data.room as room_of
 import data.searches as searches
@@ -23,6 +26,7 @@ import data.store as store
 import engine.engine as engine
 import engine.events as ev
 import lopix.app.kit as kit
+import lopix.app.layouts as layouts
 import lopix.app.trial as trial
 import lopix.theme.index
 import protocol.from_hub as from_hub
@@ -32,6 +36,7 @@ import window.browser as browser
 import window.clearing as clearing
 import window.commands as own_commands
 import window.downloads as downloads
+import window.finding as finding
 import window.frame as frame
 import window.icons as pictures
 import window.join as join
@@ -41,11 +46,13 @@ import window.own_pages as own_pages
 import window.page as page
 import window.page_about as page_about
 import window.page_bookmarks as page_bookmarks
+import window.page_customize as page_customize
 import window.page_downloads as page_downloads
 import window.page_history as page_history
 import window.page_import as page_import
 import window.page_new as page_new
 import window.page_settings as page_settings
+import window.part_blocking as part_blocking
 import window.part_downloads as part_downloads
 import window.part_permissions as part_permissions
 import window.part_network as part_network
@@ -788,6 +795,140 @@ fn network(w: *kit.Window) {
     play.act_with(kit.ActionKind.Toggle,part_network.Id.Signed as i64,1)
     test_expect(settings.flag(&b.settings,settings.Key.DnsSigned),"signatures")
 }
+// ---- Find a setting ----
+
+var in_table: [finds.COUNT]bool
+// Rows that come from lists: languages, search engines, other browsers. The lists of the makers for other languages, too.
+fn of_a_list(id: i64) -> bool {
+    return (id >= part_websites.LANGUAGE && id < part_websites.LANGUAGE+100) || (id > part_search.Id.Change+99 && id < part_search.Id.Change+10000) ||
+        (id > page_import.Id.Go*10 && id < page_import.Id.File*10) || (id >= part_blocking.Id.List+blocking.GENERAL && id < part_blocking.Id.List+blocking.LISTS)
+}
+fn row_there(id: i64, name: *const u8, control: i64) {
+    var here = front().set.part as i64 as finds.Part
+    if front().own == own_pages.Kind.Customize { here = finds.Part.Customize }
+    for i in 0..finds.COUNT { let x = finds.find(i); if x.part == here && finding.named(x,name) { in_table[i] = true; return } }
+    // Without a control it only tells something.
+    if control > 0 && !of_a_list(id) { test_expect(false,layouts.join(front().w,"this row has no line in data/finds: ",name)) }
+}
+// Every row is in the table, and every line of the table has its row.
+fn no_drift() {
+    let s = &front().set
+    s.find.heard = row_there
+    for round in 0..2 {
+        // Some rows are there only with a DNS server of their own.
+        if round == 1 { part(page_settings.Part.Network); change(part_network.Id.Server as i64,dns.OWN); change(part_network.Id.Server as i64,1) }
+        for i in 0..page_settings.PARTS { part(i as page_settings.Part) }
+    }
+    own_pages.show(front(),own_pages.Kind.Customize)
+    browser.settle(play.b)
+    play.pump()
+    s.find.heard = null
+    for i in 0..finds.COUNT { let x = finds.find(i); if !x.loose && !in_table[i] { test_expect(false,layouts.join(front().w,"no such row: ",x.name)) } }
+    settings.reset(&play.b.settings,settings.Key.DnsServer)
+    part_network.all(play.b)
+    own_commands.run(front(),commands.Do.Settings,0)
+    browser.settle(play.b)
+    play.pump()
+}
+fn seek(text: *const u8) {
+    let w = front().w
+    trial.key(w,'f',play.CTRL)
+    test_expect(kit.focused(w) == finding.Id.Field,"Ctrl+F goes to the field")
+    trial.type_text(w,text[..str_len(text)])
+    play.pump()
+}
+// Enter leads to this control, and it is in sight.
+fn leads(text: *const u8, id: i64) {
+    let w = front().w
+    seek(text)
+    trial.submit(w,false)
+    play.pump()
+    let b = trial.spot(w,id,1)
+    test_expect(kit.focused(w) == id && b.w > 0 && b.y > 0 && b.y+b.h < w.native.client.h,text)
+}
+fn find_setting() {
+    let w = front().w
+    let s = &front().set
+    own_commands.run(front(),commands.Do.Settings,0)
+    browser.settle(play.b)
+    play.pump()
+    no_drift()
+    seek("dark mode")
+    test_expect(s.find.count > 1,"results in the place of the part")
+    play.picture("web-settings-find")
+    trial.key(w,0xff54,0)
+    test_expect(s.find.chosen == 1 && kit.focused(w) == finding.Id.Field,"down, and the keyboard stays in the field")
+    trial.key(w,0xff52,0)
+    trial.key(w,0xff52,0)
+    test_expect(s.find.chosen == 0,"and up")
+    trial.key(w,play.ESCAPE,0)
+    test_expect(!finding.searching(front()) && kit.focused(w) == finding.Id.Field,"Escape empties the field")
+    trial.key(w,play.ESCAPE,0)
+    test_expect(kit.focused(w) == page_settings.Id.Part+s.part as i64,"and once more leaves it")
+    seek("b")
+    for i in 0..60 { trial.key(w,0xff54,0) }
+    test_expect(s.find.chosen == s.find.count-1 && s.find.offset > 0,"to the last one, which comes into sight")
+    seek("nothing like this")
+    test_expect(s.find.count == 0,"nothing found")
+    play.picture("web-settings-find-none")
+    trial.submit(w,false)
+    part(page_settings.Part.Privacy)
+    test_expect(!finding.searching(front()) && s.part == page_settings.Part.Privacy,"a part ends the search")
+    leads("adblock",part_blocking.Id.On as i64)
+    leads("own rules",part_blocking.Id.Rules as i64)
+    test_expect(s.offset > 0,"far down")
+    play.picture("web-settings-find-there")
+    leads("zoom",part_websites.Id.Size as i64)
+    leads("language",part_websites.Id.Choice as i64)
+    leads("clear history",clearing.Id.Open as i64)
+    leads("autoplay",part_permissions.Id.Play as i64)
+    // A click on a result. The middle of one row, because there is only one.
+    seek("save files path")
+    test_expect(s.find.count == 1,"only one")
+    // False, because the press takes the results away.
+    let _ = trial.click(w,finding.Id.List as i64,1)
+    play.pump()
+    test_expect(kit.focused(w) == part_downloads.Id.Folder,"a click does the same as Enter")
+    // One shortcut among many, although others were looked for before.
+    part(page_settings.Part.Shortcuts)
+    trial.write(w,page_settings.Id.Seek as i64,"space"[..])
+    seek("print")
+    trial.submit(w,false)
+    play.pump()
+    let k = w.state.focus
+    test_expect(k.name == page_settings.Id.Keys && k.object == kit.key(1,commands.Do.Print as i64+1).object && s.offset > 0,"a shortcut")
+    play.picture("web-settings-find-shortcut")
+    // The other page. The keyboard is on the choice that counts.
+    for id in [page_customize.Id.Row+2,page_customize.Id.Tint as i64,page_customize.Id.Colour as i64] {
+        var word = "side of tabs"
+        if id == page_customize.Id.Tint { word = "color bars too" }
+        if id == page_customize.Id.Colour { word = "color of space" }
+        seek(word)
+        trial.submit(w,false)
+        play.pump()
+        shows(own_pages.Kind.Customize,word)
+        test_expect(kit.focused(w) == id,word)
+        own_commands.run(front(),commands.Do.Settings,0)
+        browser.settle(play.b)
+        play.pump()
+    }
+    // Only the pictures of the parts have room.
+    trial.resize(w,700*play.scale/100,700*play.scale/100)
+    play.pump()
+    test_expect(!kit.has(w,finding.Id.Field as i64),"a button in a narrow page")
+    trial.click(w,finding.Id.Opener as i64,1)
+    play.pump()
+    test_expect(kit.focused(w) == finding.Id.Field,"which opens the field")
+    play.picture("web-settings-find-narrow-empty")
+    trial.type_text(w,"cookies"[..])
+    play.picture("web-settings-find-narrow")
+    trial.submit(w,false)
+    play.pump()
+    test_expect(!kit.has(w,finding.Id.Field as i64) && kit.focused(w) == clearing.Id.AtEnd,"and closes it at the end")
+    play.picture("web-settings-find-narrow-there")
+    trial.resize(w,1660*play.scale/100,918*play.scale/100)
+    part(page_settings.Part.General)
+}
 // ---- Search engines ----
 
 // The last words that the played engine was asked about, and how often.
@@ -952,6 +1093,7 @@ fn settings_page() {
     shows(own_pages.Kind.Settings,"the page")
     test_expect(kit.focused(w) == page_settings.Id.Part,"with the keyboard at the side")
     play.picture("web-settings-general")
+    find_setting()
     test_expect(trial.click(w,page_settings.Id.Restore as i64,1) && !settings.flag(&b.settings,settings.Key.RestoreSession),"a switch counts at once")
     trial.write(w,page_settings.Id.NewTab as i64,"two words"[..])
     play.act_with(kit.ActionKind.Change,page_settings.Id.NewTab as i64,0)

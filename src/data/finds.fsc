@@ -1,0 +1,191 @@
+// "Find a setting": every setting with its part and other words for it. Without a window.
+// A new row of the settings gets a line here, or window/finds fails.
+import std.mem
+import core.commands as commands
+import data.letters as letters
+import data.room as room
+import data.shortcuts as shortcuts
+
+// The parts as they stand on the page, and behind them the page Customize.
+enum Part { General, Websites, Search, Privacy, Blocking, Permissions, Network, Downloads, Shortcuts, Import, About, Customize }
+fn name_of(p: Part) -> *const u8 {
+    match p {
+        Part.General => { return "General" }
+        Part.Websites => { return "Websites" }
+        Part.Search => { return "Search" }
+        Part.Privacy => { return "Privacy" }
+        Part.Blocking => { return "Blocking" }
+        Part.Permissions => { return "Permissions" }
+        Part.Network => { return "Network" }
+        Part.Downloads => { return "Downloads" }
+        Part.Shortcuts => { return "Shortcuts" }
+        Part.Import => { return "Import" }
+        Part.About => { return "About" }
+        Part.Customize => { return "Customize" }
+    }
+}
+
+// `name` is that of the row, letter by letter, and `words` what else people call it, with what matters in its note.
+// `end`: the name of the row changes, but always ends so. `loose`: no row has this name, so it only opens the part.
+struct Find { part: Part, name: *const u8, words: *const u8, end: *const u8, loose: bool }
+const COUNT = 62
+fn find(i: i64) -> Find {
+    match i {
+        0 => { return Find { part:Part.General,name:"Open the tabs of the last time",words:"restore session startup start continue pinned reopen previous" } }
+        1 => { return Find { part:Part.General,name:"A new tab shows",words:"homepage home page start startpage address empty often used websites" } }
+        2 => { return Find { part:Part.General,name:"Unload tabs you do not use",words:"sleep suspend discard memory ram save hours" } }
+        3 => { return Find { part:Part.General,name:"Pictures of tabs",words:"preview thumbnail card hover pointer" } }
+        4 => { return Find { part:Part.General,name:"Buttons, colors and layout",words:"customize toolbar theme colours look appearance animations bookmarks bar order" } }
+        5 => { return Find { part:Part.General,name:"Default browser",words:"make standard links other programs open",end:"your default browser" } }
+
+        6 => { return Find { part:Part.Websites,name:"Colors of websites",words:"dark mode light theme night colours scheme look" } }
+        7 => { return Find { part:Part.Websites,name:"Make all websites dark",words:"dark mode force night theme invert colors colours" } }
+        8 => { return Find { part:Part.Websites,name:"Always show scrollbars",words:"scroll bars scrolling" } }
+        9 => { return Find { part:Part.Websites,name:"Middle click pastes",words:"mouse button wheel paste selected text primary selection" } }
+        10 => { return Find { part:Part.Websites,name:"Middle click scrolls",words:"mouse button wheel autoscroll automatic scrolling pointer" } }
+        11 => { return Find { part:Part.Websites,name:"One more language",words:"languages translation locale add system preferred" } }
+        12 => { return Find { part:Part.Websites,name:"Size of websites",words:"zoom font text letters larger smaller scale percent" } }
+
+        13 => { return Find { part:Part.Search,name:"Search with",words:"engine default provider google duckduckgo words address bar" } }
+        14 => { return Find { part:Part.Search,name:"Suggestions while you type",words:"proposals autocomplete completion address bar private" } }
+        15 => { return Find { part:Part.Search,name:"Keywords",words:"bang shortcut search engines words" } }
+        16 => { return Find { part:Part.Search,name:"Add an engine",words:"new own custom search website" } }
+
+        17 => { return Find { part:Part.Privacy,name:"Ask websites not to track you",words:"do dnt tracking global control gpc signal trackers sell" } }
+        18 => { return Find { part:Part.Privacy,name:"Keep history for",words:"days weeks months year old visited" } }
+        19 => { return Find { part:Part.Privacy,name:"History",words:"pages visited days show" } }
+        20 => { return Find { part:Part.Privacy,name:"Delete data",words:"clear history remove erase browsing cookies cache cached stored files downloads list" } }
+        21 => { return Find { part:Part.Privacy,name:"Delete cookies and stored files when Lopix Web closes",words:"clear remove data exit quit end sign signed out logout logins site storage" } }
+
+        22 => { return Find { part:Part.Blocking,name:"Block adverts and trackers",words:"adblock adblocker ads ad blocker advertising tracking ublock content lists" } }
+        23 => { return Find { part:Part.Blocking,name:"Keep the lists up to date",words:"update filter fetch day adblock ip address" } }
+        24 => { return Find { part:Part.Blocking,name:"Adverts",words:"ads advertising easylist adblock list filter" } }
+        25 => { return Find { part:Part.Blocking,name:"Trackers",words:"tracking easyprivacy list filter scripts invisible pictures" } }
+        26 => { return Find { part:Part.Blocking,name:"Cookie banners",words:"cookies consent popups gdpr question notice easylist list filter" } }
+        27 => { return Find { part:Part.Blocking,name:"Annoyances",words:"popups newsletters windows fanboy list filter" } }
+        28 => { return Find { part:Part.Blocking,name:"Social media",words:"networks buttons share fanboy list filter" } }
+        29 => { return Find { part:Part.Blocking,name:"Warnings about blocking",words:"adblock messages stop anti list filter" } }
+        30 => { return Find { part:Part.Blocking,name:"For your language",words:"languages other adverts ads adblock country lists filter" } }
+        31 => { return Find { part:Part.Blocking,name:"Another list",words:"own custom add filter adblock https address subscription" } }
+        32 => { return Find { part:Part.Blocking,name:"Your own rules",words:"custom filter adblock ads element line" } }
+
+        33 => { return Find { part:Part.Permissions,name:"Camera",words:"webcam video allow block ask refuse question" } }
+        34 => { return Find { part:Part.Permissions,name:"Microphone",words:"mic audio sound recording allow block ask" } }
+        35 => { return Find { part:Part.Permissions,name:"Notifications",words:"notify messages push alerts allow block ask private windows" } }
+        36 => { return Find { part:Part.Permissions,name:"Play sound and video by themselves",words:"autoplay automatic media audio mute allow never" } }
+        37 => { return Find { part:Part.Permissions,name:"For one website: play by itself",words:"autoplay exceptions sound video site" } }
+        38 => { return Find { part:Part.Permissions,name:"The website",words:"exceptions add autoplay site" } }
+
+        39 => { return Find { part:Part.Network,name:"Secure DNS",words:"doh dot over https tls encrypted names server addresses quad9 cloudflare resolver" } }
+        40 => { return Find { part:Part.Network,name:"Its address",words:"dns server own another custom doh https tls udp" } }
+        41 => { return Find { part:Part.Network,name:"Check signatures (DNSSEC)",words:"secure dns signed refuses changed addresses" } }
+        42 => { return Find { part:Part.Network,name:"Use the system’s DNS for",words:"exceptions domains home work local network secure doh" } }
+
+        43 => { return Find { part:Part.Downloads,name:"Save files in",words:"download folder directory location place path desktop" } }
+        44 => { return Find { part:Part.Downloads,name:"The folder now",words:"open downloads directory show" } }
+        45 => { return Find { part:Part.Downloads,name:"Always ask where to save",words:"download folder question location window files" } }
+
+        46 => { return Find { part:Part.Shortcuts,name:"All shortcuts",words:"keyboard keys hotkeys restore reset defaults" } }
+
+        47 => { return Find { part:Part.Import,name:"Import from another browser",words:"bookmarks history firefox librewolf zen chromium chrome brave vivaldi edge move switch profile",loose:true } }
+        48 => { return Find { part:Part.Import,name:"A file with bookmarks",words:"import html choose load" } }
+
+        49 => { return Find { part:Part.About,name:"Lopix Web",words:"version update licences licenses help ladybird more" } }
+        50 => { return Find { part:Part.About,name:"Your bookmarks, history and logins",words:"profile folder data files path backup" } }
+        51 => { return Find { part:Part.About,name:"These settings",words:"config configuration file json path backup" } }
+
+        52 => { return Find { part:Part.Customize,name:"Buttons",words:"toolbar bar icons order move add remove drag extensions",loose:true } }
+        53 => { return Find { part:Part.Customize,name:"Color of the space",words:"colours accent theme window look",loose:true } }
+        54 => { return Find { part:Part.Customize,name:"Color the bars too",words:"colours tint theme tabs space" } }
+        55 => { return Find { part:Part.Customize,name:"Rounded page",words:"round corners margin border" } }
+        56 => { return Find { part:Part.Customize,name:"Animations",words:"motion movement effects reduce speed" } }
+        57 => { return Find { part:Part.Customize,name:"Tabs",words:"layout sidebar vertical icons hide hidden full width" } }
+        58 => { return Find { part:Part.Customize,name:"Side of the tabs",words:"layout sidebar left right position" } }
+        59 => { return Find { part:Part.Customize,name:"Height of rows",words:"layout tabs compact large density size" } }
+        60 => { return Find { part:Part.Customize,name:"Bookmarks bar",words:"layout toolbar favorites favourites show hide always never" } }
+        _ => { return Find { part:Part.Customize,name:"Restore defaults",words:"layout reset colors buttons customize",loose:true } }
+    }
+}
+
+// ---- Searching ----
+
+// `at` below COUNT is a line of the table, and COUNT plus a command its shortcut.
+struct Hit { at: i64, score: i64 }
+fn is_command(h: Hit) -> bool { return h.at >= COUNT }
+fn command_of(h: Hit) -> commands.Do { return (h.at-COUNT) as commands.Do }
+fn title(h: Hit) -> *const u8 { if is_command(h) { return commands.command(command_of(h)).title }; return find(h.at).name }
+fn part_of(h: Hit) -> Part { if is_command(h) { return Part.Shortcuts }; return find(h.at).part }
+
+fn all(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+// What stands between words: also the curly signs of printing, from E2 80 on. Other letters belong to words.
+fn gap(s: []const u8, i: i64) -> i64 {
+    let c = s[i]
+    if c == 0xE2 && i+2 < s.len && s[i+1] == 0x80 { return 3 }
+    if c > 127 || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') { return 0 }
+    return 1
+}
+// The next word from `at` on, in text of small letters. Empty at the end.
+fn word(s: []const u8, at: *i64) -> []const u8 {
+    while *at < s.len { let n = gap(s,*at); if n == 0 { break }; *at += n }
+    let from = *at
+    while *at < s.len && gap(s,*at) == 0 { *at += 1 }
+    return s[from..*at]
+}
+// 0: no word of the text begins so. 2: one is the same.
+fn begins(text: *const u8, typed: []const u8) -> i64 {
+    var small: room.Bytes
+    defer room.drop(&small)
+    letters.fold(&small,all(text))
+    var at: i64
+    var best: i64
+    loop {
+        let w = word(room.all(&small),&at)
+        if w.len == 0 { return best }
+        if room.same(w,typed) { return 2 }
+        if room.starts(w,typed) { best = 1 }
+    }
+}
+// 0: one of the typed words is nowhere. What the name says comes before all other words, and settings before shortcuts.
+fn fits(h: i64, typed: []const u8) -> i64 {
+    let x = Hit { at:h }
+    var words = "keyboard shortcuts keys hotkeys"
+    if h < COUNT { words = find(h).words }
+    let part = name_of(part_of(x))
+    var at: i64
+    var sum: i64
+    var count: i64
+    loop {
+        let w = word(typed,&at)
+        if w.len == 0 { break }
+        count += 1
+        let a = begins(title(x),w)
+        let b = begins(words,w)
+        let c = begins(part,w)
+        if a > 0 && h >= COUNT { sum += a }
+        else if a > 0 { sum += 100+a*10 }
+        else if b > 0 && h < COUNT { sum += 10+b*4 }
+        else if b+c > 0 { sum += 1 }
+        else { return 0 }
+    }
+    // Two words are no better than one.
+    if count > 1 { sum = (sum+count-1)/count }
+    return sum
+}
+// The best first, others as in the table. How many there are.
+fn search(text: []const u8, out: []Hit) -> i64 {
+    var typed: room.Bytes
+    defer room.drop(&typed)
+    letters.fold(&typed,text)
+    var n: i64
+    for i in 0..COUNT+commands.COMMAND_COUNT {
+        if i >= COUNT && !shortcuts.can((i-COUNT) as commands.Do) { continue }
+        let score = fits(i,room.all(&typed))
+        var k = n
+        while k > 0 && out[k-1].score < score { k -= 1 }
+        if score == 0 || k >= out.len { continue }
+        if n < out.len { n += 1 }
+        for j in k+1..n rev { out[j] = out[j-1] }
+        out[k] = Hit { at:i,score:score }
+    }
+    return n
+}

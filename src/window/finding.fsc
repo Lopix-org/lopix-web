@@ -1,0 +1,299 @@
+// "Find a setting" on the page Settings: the field, the results in the place of a part, and the way to the row.
+// What is found and in which order: data/finds.
+import std.math
+import std.mem
+import core.commands as commands
+import data.address as address
+import data.finds as finds
+import lopix.access.bridge as at
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.draw.text as drawn
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.theme.roles
+import lopix.ui.edit as edits
+import lopix.ui.fields
+import lopix.ui.layout
+import lopix.ui.paint
+import lopix.ui.push_button
+import lopix.ui.state
+import window.browser as browser
+import window.commands as own_commands
+import window.frame as frame
+import window.own_pages as own_pages
+import window.page_customize as page_customize
+import window.page_import as page_import
+import window.page_settings as page_settings
+
+// Up to 2599. Next and Before are the arrows while somebody types.
+enum Id { Field = 2580, Opener, Scroll, List, Next, Before, None }
+const HIGH = 34
+// So much the field at the top of a narrow page takes.
+const TOP = 58
+const MOST = 40
+const ROW = 52
+const HEAD = 76
+// `open`: in a narrow page the field is there. `chosen` counts from zero, `hot` from one.
+struct State { field: FieldState, open: bool, hits: [MOST]finds.Hit, count: i64, chosen: i64, hot: i64, offset: i64, high: i64, goal: Goal,
+    // Only a test sets it: it hears of every row that is drawn, with its number, its name and the room for a control.
+    heard: fn(i64,*const u8,i64) }
+// The row to go to: a hit of data/finds. Its controls are the nodes of the kit from `from` to `to`. `near`: it is in sight.
+struct Goal { on: bool, near: bool, met: bool, at: i64, id: i64, y: i64, h: i64, from: i64, to: i64 }
+struct Row { icon: i64, name: *const u8, note: *const u8, strong: []const drawn.TextSpan }
+
+fn typed(f: *browser.Frame) -> []const u8 { return address.trim(frame.field_text(&f.set.find.field)) }
+fn searching(f: *browser.Frame) -> bool { return typed(f).len > 0 }
+
+// ---- What lies where ----
+
+fn field(f: *browser.Frame, b: Box) {
+    kit.field_as(f.w,b,FieldSpec { key:kit.key(Id.Field as i64,1),role:FieldRole.Search,name:"Find a setting",placeholder:"Find a setting",clearable:true,clear_name:"Clear" },&f.set.find.field)
+}
+// Above the parts. A narrow page has only room for a button there.
+fn at_side(f: *browser.Frame, b: Box, slim: bool) {
+    if !slim { field(f,b); return }
+    kit.button(f.w,Id.Opener as i64,b,PushButton { name:"Find a setting",icon:icons.Icon.Search as i64,symbol:true,quiet:true },null)
+}
+// Gives the room that is left for the page.
+fn at_top(f: *browser.Frame, page: Box) -> Box {
+    if !f.set.find.open && !searching(f) { return page }
+    field(f,Box { x:page.x+16,y:page.y+16,w:page.w-32,h:HIGH })
+    return Box { x:page.x,y:page.y+TOP,w:page.w,h:max_i64(0,page.h-TOP) }
+}
+fn results(f: *browser.Frame, page: Box, air: i64, wide: i64) {
+    let w = f.w
+    let s = &f.set.find
+    s.high = page.h
+    if kit.focused(w) == Id.Field { kit.shortcut(w,Id.Next as i64,0xff54,0); kit.shortcut(w,Id.Before as i64,0xff52,0) }
+    if s.count == 0 {
+        let none = layouts.Screen { id:Id.None as i64,icon:icons.Icon.Search as i64,title:"Nothing found",text:"No setting has all these words." }
+        layouts.screen(w,page,&none)
+        return
+    }
+    let inside = kit.begin_scroll(w,Id.Scroll as i64,page,"Results",HEAD+s.count*ROW+24,&s.offset)
+    let r = leading_part(w.view,inside,air,inside.y,wide,inside.h).logical
+    let head = Box { x:r.x,y:r.y+26,w:wide,h:32 }
+    kit.drawing(w,head,page_settings.draw_title,"Results" as *void)
+    layouts.speak(w,Id.None as i64,1,at.NativeRole.Heading,"Results",head)
+    let rows = kit.many[Row](w,s.count)
+    // The rows begin at the edge of the page, and their ground a little before it.
+    let list = Box { x:r.x-12,y:r.y+HEAD,w:wide+24,h:s.count*ROW }
+    for i, &row in rows {
+        let h = s.hits[i]
+        let part = finds.part_of(h)
+        let name = finds.title(h)
+        *row = Row { icon:icon_of(part),name:name,note:finds.name_of(part),strong:kit.matches(w,name,typed(f)) }
+        if finds.is_command(h) { let keys = own_commands.keys_of(f.of,finds.command_of(h)); if keys[0] != 0 { row.note = layouts.join(w,"Shortcuts · ",keys) } }
+        layouts.speak(w,Id.List as i64,i+1,at.NativeRole.Item,layouts.join(w,name,layouts.join(w,", ",row.note)),Box { x:list.x,y:list.y+i*ROW,w:list.w,h:ROW })
+    }
+    if rows.len > 0 {
+        let a = kit.Area { name:"Results",value:rows[s.chosen].name,draw:draw,input:use,role:at.NativeRole.List,data:rows.ptr as *void }
+        kit.area(w,Id.List as i64,list,&a)
+    }
+    kit.end_scroll(w)
+}
+fn icon_of(p: finds.Part) -> i64 {
+    if p == finds.Part.Customize { return icons.Icon.Palette as i64 }
+    return page_settings.icon_of(p as i64 as page_settings.Part)
+}
+fn draw(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let f = w.data as *browser.Frame
+    let s = &f.set.find
+    let t = v.theme
+    let hot = same_key(w.state.hover,kit.key(Id.List as i64,1))
+    let rows = (v.data as *const Row)[..s.count]
+    for i, &row in rows {
+        let b = Box { x:v.box.x,y:v.box.y+i*ROW,w:v.box.w,h:ROW }
+        var bg = t.deep
+        var ink = readable_ink(bg,t.ink)
+        var dim = readable_ink(bg,t.sub)
+        if i == s.chosen { bg = t.tint; ink = t.on_tint; dim = t.on_tint }
+        else if hot && s.hot == i+1 { bg = wash(t,t.deep,Wash.Hover) }
+        if bg != t.deep { edge_fill(c,b,v.percent,t.radius,0,bg,bg) }
+        let spot = leading_part(w.view,b,12,b.y+(ROW-18)/2,18,18).logical
+        icons.paint_icon(c,row.icon,icons.measure_icon(spot.x,spot.y,18,v.percent),indicator_ink(bg,dim),w.view.rtl)
+        let name = leading_part(w.view,b,44,b.y+6,b.w-56,21).logical
+        let note = leading_part(w.view,b,44,b.y+27,b.w-56,18).logical
+        drawn.paint_text_centered(c,name,name.x,row.name,text_style(t,TypeRole.Body),drawn.TextOptions { width:name.w,rtl:w.view.rtl,strong:row.strong },ink)
+        drawn.paint_text_centered(c,note,note.x,row.note,text_style(t,TypeRole.Auxiliary),drawn.TextOptions { width:note.w,rtl:w.view.rtl },dim)
+    }
+}
+
+// ---- What a person does ----
+
+fn use(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
+    let f = w.data as *browser.Frame
+    let s = &f.set.find
+    let i = e.y/ROW
+    let there = e.y >= 0 && i < s.count
+    if e.kind == kit.AreaKind.Move {
+        var now = 0
+        if there { now = i+1 }
+        if now == s.hot { kit.still(w) } else { s.hot = now; kit.refresh(w) }
+        return true
+    }
+    if e.kind == kit.AreaKind.Down && e.button == 1 && there { s.chosen = i; kit.refresh(w); return true }
+    if e.kind == kit.AreaKind.Up && e.button == 1 {
+        // A press that was pulled away does nothing.
+        if there && i == s.chosen { browser.begin(f.of); go(f,s.hits[i]); browser.settle(f.of) }
+        return true
+    }
+    return false
+}
+// Ctrl+F.
+fn begin(f: *browser.Frame) {
+    let s = &f.set.find
+    page_settings.stop(&f.set)
+    s.open = true
+    let _ = edits.edit_select_all(&s.field.edit)
+    kit.focus(f.w,Id.Field as i64)
+    kit.refresh(f.w)
+}
+fn end(f: *browser.Frame) {
+    let s = &f.set.find
+    frame.put(&s.field,""[..])
+    s.open = false
+    s.count = 0
+    s.goal.on = false
+}
+// Escape. The kit empties the field first, and then this leaves it.
+fn leave(f: *browser.Frame) -> bool {
+    if own_pages.shown(f) != own_pages.Kind.Settings || kit.focused(f.w) != Id.Field { return false }
+    end(f)
+    kit.focus(f.w,page_settings.Id.Part+f.set.part as i64)
+    kit.refresh(f.w)
+    return true
+}
+fn look(f: *browser.Frame) {
+    let s = &f.set.find
+    page_settings.stop(&f.set)
+    let n = finds.search(typed(f),s.hits[..])
+    s.count = 0
+    for h in s.hits[..n] {
+        let p = finds.part_of(h)
+        if p == finds.Part.Customize || page_settings.ready(p as i64 as page_settings.Part) { s.hits[s.count] = h; s.count += 1 }
+    }
+    s.chosen = 0
+    s.hot = 0
+    s.offset = 0
+}
+fn step(f: *browser.Frame, by: i64) {
+    let s = &f.set.find
+    s.chosen = max_i64(0,min_i64(s.count-1,s.chosen+by))
+    let top = HEAD+s.chosen*ROW
+    // The first one shows the heading, too.
+    if s.chosen == 0 { s.offset = 0 } else if top < s.offset { s.offset = top }
+    if top+ROW > s.offset+s.high { s.offset = top+ROW-s.high }
+}
+// True when it was about this.
+fn act(f: *browser.Frame, a: *const kit.Action) -> bool {
+    if a.id < Id.Field || a.id > Id.None { return false }
+    let s = &f.set.find
+    match a.kind {
+        kit.ActionKind.Change => { if a.id == Id.Field { look(f) } }
+        kit.ActionKind.Submit => { if a.id == Id.Field && searching(f) && s.count > 0 { go(f,s.hits[s.chosen]) } }
+        kit.ActionKind.Press => {
+            if a.id == Id.Opener { if s.open { end(f) } else { begin(f) } }
+            // The keyboard may have gone elsewhere since the last picture.
+            if kit.focused(f.w) == Id.Field { if a.id == Id.Next { step(f,1) }; if a.id == Id.Before { step(f,-1) } }
+        }
+        _ => {}
+    }
+    kit.refresh(f.w)
+    return true
+}
+
+// ---- To the row ----
+
+fn go(f: *browser.Frame, h: finds.Hit) {
+    let part = finds.part_of(h)
+    end(f)
+    f.set.find.goal = Goal { on:true,at:h.at }
+    if part == finds.Part.Customize { own_pages.show(f,own_pages.Kind.Customize); return }
+    page_settings.choose(f,part as i64 as page_settings.Part)
+    f.set.find.goal = Goal { on:true,at:h.at }
+    // A search among the shortcuts could hide this one.
+    if finds.is_command(h) { frame.put(&f.set.keys.seek,""[..]) }
+}
+// Before the rows of a page are placed.
+fn start(f: *browser.Frame) { let g = &f.set.find.goal; g.met = false; g.from = 0; g.to = 0 }
+// Every row of the settings comes by here, before its control is placed. `row` is that of a command, or 0.
+fn meet(f: *browser.Frame, b: Box, id: i64, name: *const u8, control: i64, row: i64) {
+    let s = &f.set.find
+    if s.heard != null && row == 0 { s.heard(id,name,control) }
+    let g = &s.goal
+    if !g.on { return }
+    let n = kit.picture(f.w).node_count
+    if g.met && g.to == 0 { g.to = n }
+    if g.met || !is(g.at,name,row) { return }
+    g.met = true
+    g.id = id
+    g.y = b.y
+    g.h = b.h
+    g.from = n
+    if control == 0 { g.to = n }
+}
+fn is(at_hit: i64, name: *const u8, row: i64) -> bool {
+    if at_hit >= finds.COUNT { return row == at_hit-finds.COUNT+1 }
+    if row != 0 { return false }
+    return named(finds.find(at_hit),name)
+}
+fn named(x: finds.Find, name: *const u8) -> bool {
+    if x.loose { return false }
+    if x.end == null { return str_equal(x.name,name) }
+    let n = str_len(name)
+    let k = str_len(x.end)
+    return n >= k && str_equal(name+n-k,x.end)
+}
+// After the rows were placed: `inside` is all of the page, `box` what is seen of it. `still`: its height was known.
+// First the row comes into sight, and with the next picture the keyboard goes there. Both at once would scroll twice.
+fn arrive(f: *browser.Frame, box: Box, inside: Box, high: i64, still: bool, offset: *i64) {
+    let g = &f.set.find.goal
+    if !g.on { return }
+    let w = f.w
+    if !g.met {
+        g.on = false
+        let k = other(f,g.at)
+        if k != 0 { focus(w,k,1,kit.picture(w).node_count) }
+        return
+    }
+    if !still { return }
+    if !g.near {
+        g.near = true
+        let top = g.y-inside.y
+        *offset = 0
+        if top+g.h > box.h { *offset = max_i64(0,min_i64(high-box.h,top-(box.h-g.h)/2)) }
+        kit.refresh(w)
+        return
+    }
+    g.on = false
+    var end = g.to
+    if end == 0 { end = kit.picture(w).node_count }
+    focus(w,g.id,g.from,end)
+}
+// What stands in no row.
+fn other(f: *browser.Frame, i: i64) -> i64 {
+    if i >= finds.COUNT { return 0 }
+    let x = finds.find(i)
+    if !x.loose { return 0 }
+    if x.part == finds.Part.Import { return page_import.Id.Go as i64 }
+    if str_equal(x.name,"Color of the space") { return page_customize.Id.Colour as i64 }
+    if str_equal(x.name,"Restore defaults") { return page_customize.Id.Restore as i64 }
+    return 0
+}
+// The control with this number among them, else the first one. A row may have a button before its field.
+fn focus(w: *kit.Window, id: i64, from: i64, to: i64) {
+    var first = -1
+    let nodes = kit.nodes(w)
+    for i in from..min_i64(to,nodes.len) {
+        let n = nodes[i]
+        if n.disabled || n.hidden || n.skip_tab { continue }
+        if n.key.name == id { kit.focus_key(w,n.key); return }
+        if first < 0 { first = i }
+    }
+    // One that stands elsewhere is named only by its number.
+    if first >= 0 && from > 1 { kit.focus_key(w,nodes[first].key) }
+}

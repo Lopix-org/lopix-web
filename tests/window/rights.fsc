@@ -9,6 +9,7 @@ import std.mem
 import std.os
 import std.process
 import std.testing
+import data.finds as finds
 import data.store as store
 import engine.client as client
 import lopix.board as board
@@ -28,13 +29,6 @@ const DOWN = 0xff54u64
 const LAST = 0xff57u64
 // A yes counts only after half a second.
 const GUARD = 700
-// The parts of the settings, from the top of the window.
-const WEBSITES = 156
-const SEARCH = 192
-const PRIVACY = 228
-const PERMISSIONS = 300
-const NETWORK = 336
-const DOWNLOADS = 372
 var b: board.Board
 var id: u32
 var left: i64
@@ -78,16 +72,16 @@ fn start(to: *const u8) -> *Process {
 }
 fn end(p: *Process) { desk.ask_to_close(id); check(desk.ended(p),"it ends"); proc_close(p) }
 // In a tab of its own.
-fn part(y: i64) {
+fn part(p: finds.Part) {
     desk.with(desk.CTRL,'t'); rest(200); desk.line("about:settings")
     title("Settings","the settings")
-    rest(200); click(343,y); rest(200)
+    rest(200); click(desk.PARTS_X,desk.part_y(p)); rest(200)
 }
 fn back(to: *const u8) { desk.with(desk.CTRL,'w'); title(to,"back to the website") }
 // Things of tests/pages/notices.html, from 0.
 fn thing(n: i64) { click(269+60+n*110,103) }
 fn notifications(last: bool, name: *const u8) {
-    part(PERMISSIONS)
+    part(finds.Part.Permissions)
     click(1134,288); rest(200)
     if last { desk.key(LAST) } else { desk.key(FIRST) }
     desk.key(desk.ENTER); rest(200); desk.shot(name)
@@ -105,14 +99,14 @@ fn rights() {
 
     // The engine writes what was allowed into its file.
     for i in 0..300 { if holds("/tmp/home/.local/share/lopix-web/engine/config/Permissions.json","allow") { break }; rest(10) }
-    part(PERMISSIONS)
+    part(finds.Part.Permissions)
     desk.shot("exceptions"); click(1220,562); rest(300); desk.shot("forgotten")
     back("ask granted")
     thing(0); rest(GUARD); click(260,130)
     title("ask default","a website that was forgotten asks again")
 
     // What it may play: the engine keeps it, as its own file says.
-    part(PERMISSIONS)
+    part(finds.Part.Permissions)
     click(1000,508); rest(100); desk.line("127.0.0.1:8080"); rest(500); desk.shot("exception-play")
     let kept = "/tmp/home/.local/share/lopix-web/engine/config/Settings.json"
     for i in 0..300 { if holds(kept,"127.0.0.1:8080") { break }; rest(10) }
@@ -122,10 +116,10 @@ fn rights() {
     check(!holds(kept,"127.0.0.1:8080"),"and not any more")
 
     // The third of the search engines. The played window cannot show which number the kit gives.
-    part(SEARCH)
+    part(finds.Part.Search)
     click(1134,181); rest(200); desk.key(FIRST); desk.key(DOWN); desk.key(DOWN); desk.key(desk.ENTER); rest(200); desk.shot("search")
     // Secure DNS: the system, Quad9, Cloudflare.
-    part(NETWORK)
+    part(finds.Part.Network)
     click(1134,181); rest(200); desk.key(FIRST); desk.key(DOWN); desk.key(DOWN); desk.key(desk.ENTER); rest(200); desk.shot("dns")
     end(p)
     check(holds("/tmp/home/lopix-web/settings.json","www.ecosia.org"),"a dropdown takes what was chosen")
@@ -142,14 +136,14 @@ fn kept() {
     check(store.folder("/tmp/home/Maps"[..]),"a folder")
     let p = start("http://127.0.0.1:8080/stored.html")
     title(ALL,"and is there after a start")
-    part(DOWNLOADS)
+    part(finds.Part.Downloads)
     click(1000,189); rest(100); desk.write("/tmp/home/Maps"); rest(300); desk.shot("folder")
     address("127.0.0.1:8080/slow")
     there("/tmp/home/Maps/ridge map.pdf","a download in the new folder, without a restart")
     check(!fs_exists("/tmp/home/Downloads/ridge map.pdf"),"and not in the old one")
 
     desk.with(desk.CTRL,'w'); rest(200)
-    part(DOWNLOADS)
+    part(finds.Part.Downloads)
     click(1238,363); rest(200); desk.shot("ask-where")
     b.file = "file:///tmp/home/chosen.pdf"
     listen.clear(&b.l)
@@ -159,7 +153,7 @@ fn kept() {
     check(!fs_exists("/tmp/home/Maps/ridge map (1).pdf"),"and nowhere else")
 
     desk.with(desk.CTRL,'w'); rest(200)
-    part(PRIVACY)
+    part(finds.Part.Privacy)
     click(1197,400); rest(GUARD); click(848,335); rest(200); desk.shot("delete")
     click(996,617); rest(300)
     desk.shot("deleting")
@@ -168,7 +162,7 @@ fn kept() {
     address("127.0.0.1:8080/stored.html?put"); title(ALL,"websites can store again")
 
     address(STORED); rest(500)
-    part(PRIVACY)
+    part(finds.Part.Privacy)
     click(1238,455); rest(300); desk.shot("at-end")
     end(p)
     check(fs_exists(DATA) && !holds(DATA,"anna"),"nothing stays in the file at the end")
@@ -196,7 +190,7 @@ fn websites() {
     let page = "http://127.0.0.1:8080/websites.html"
     let p = start(page)
     rest(1500); desk.shot("start")
-    part(WEBSITES); desk.shot("part")
+    part(finds.Part.Websites); desk.shot("part")
     click(1134,181); rest(200); desk.key(LAST); desk.key(desk.ENTER); rest(200); desk.shot("dark")
     desk.with(desk.CTRL,'w')
     becomes("dark en-US,en 100","an open page hears that it is dark")
@@ -206,14 +200,14 @@ fn websites() {
     desk.with(desk.CTRL,'=')
     becomes("dark en-US,en 110 ridge","a size of its own")
 
-    part(WEBSITES)
+    part(finds.Part.Websites)
     click(1134,181); rest(200); desk.key(FIRST); desk.key(DOWN); desk.key(desk.ENTER); rest(200)
     click(1146,637); rest(200); desk.shot("order")
     go_down(); desk.shot("sizes"); click(1214,857); rest(200); desk.shot("no-sizes")
     desk.with(desk.CTRL,'w')
     becomes("light en,en-US 100 ridge","light, another order of languages and no size of its own, all without a new start")
 
-    part(WEBSITES)
+    part(finds.Part.Websites)
     click(1238,244); rest(200)
     desk.with(desk.CTRL,'w')
     ground(true,"a white page is made dark"); desk.shot("forced")

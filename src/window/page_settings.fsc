@@ -4,6 +4,7 @@ import std.math
 import std.mem
 import core.commands as commands
 import data.address as address
+import data.finds as finds
 import data.history as history
 import data.room as room
 import data.settings as settings
@@ -31,6 +32,7 @@ import window.buttons as buttons
 import window.cards as cards
 import window.clearing as clearing
 import window.commands as own_commands
+import window.finding as finding
 import window.frame as frame
 import window.idle as idle
 import window.join as join
@@ -64,6 +66,8 @@ fn ready(p: Part) -> bool {
 enum Id { Part = 2500, Scroll = 2515, Restore, NewTab, Looks, Signal, Days, History, Sure, Said, More,
     Seek, Keys, Catch, Back, Take, Leave, All, Unload, Pictures }
 const SIDE = 210
+// Below the field "Find a setting".
+const PARTS_TOP = 62
 // In a narrow page only the pictures of the parts are left.
 const SLIM = 56
 const WIDE = 740
@@ -72,7 +76,7 @@ const CONTROL = 250
 // `bad`: the field with this number holds what cannot be used. `days` waits
 // for the answer to the question.
 struct State { part: Part, offset: i64, new_tab: FieldState, bad: i64, days: i64, keys: Asking, told: page_import.Told,
-    blocking: part_blocking.State, permissions: part_permissions.State, network: part_network.State, downloads: part_downloads.State, search: part_search.State, websites: part_websites.State }
+    blocking: part_blocking.State, permissions: part_permissions.State, network: part_network.State, downloads: part_downloads.State, search: part_search.State, websites: part_websites.State, find: finding.State }
 // Row numbers of commands are one more than the command. `row` waits for new keys, `super`: that key went down.
 // `clash` are keys that somebody has, which `for_row` wants. `why` says what was wrong with the last ones.
 struct Asking { seek: FieldState, row: i64, why: *const u8, super: bool, clash: shortcuts.Keys, for_row: i64, before: shortcuts.Table,
@@ -80,21 +84,8 @@ struct Asking { seek: FieldState, row: i64, why: *const u8, super: bool, clash: 
     show: bool, end: i64 }
 struct Tab { f: *browser.Frame, part: Part, on: bool, slim: bool, name: *const u8, icon: i64 }
 
-fn name_of(p: Part) -> *const u8 {
-    match p {
-        Part.General => { return "General" }
-        Part.Websites => { return "Websites" }
-        Part.Search => { return "Search" }
-        Part.Privacy => { return "Privacy" }
-        Part.Blocking => { return "Blocking" }
-        Part.Permissions => { return "Permissions" }
-        Part.Network => { return "Network" }
-        Part.Downloads => { return "Downloads" }
-        Part.Shortcuts => { return "Shortcuts" }
-        Part.Import => { return "Import" }
-        Part.About => { return "About" }
-    }
-}
+// The same names as in data/finds, in the same order.
+fn name_of(p: Part) -> *const u8 { return finds.name_of(p as i64 as finds.Part) }
 fn icon_of(p: Part) -> i64 {
     match p {
         Part.General => { return icons.Icon.Sliders as i64 }
@@ -146,6 +137,7 @@ fn enter(f: *browser.Frame) -> i64 {
     frame.put(&s.new_tab,text(f,settings.Key.NewTabAddress))
     s.bad = 0
     stop(s)
+    finding.end(f)
     page_import.look(f.of)
     part_websites.enter(f)
     part_search.enter(f)
@@ -164,21 +156,26 @@ fn place(f: *browser.Frame, box: Box) {
     if slim { side = SLIM }
     let bar = leading_part(w.view,box,0,box.y,side,box.h).logical
     kit.drawing(w,bar,draw_side,null)
+    let finds_now = finding.searching(f)
+    finding.at_side(f,Box { x:bar.x+10,y:bar.y+16,w:bar.w-21,h:finding.HIGH },slim)
     var line: i64
     for i in 0..PARTS {
         if !ready(i as Part) { continue }
         let t = kit.take[Tab](w)
         if t == null { return }
-        *t = Tab { f:f,part:i as Part,on:s.part as i64 == i,slim:slim,name:name_of(i as Part),icon:icon_of(i as Part) }
+        *t = Tab { f:f,part:i as Part,on:s.part as i64 == i && !finds_now,slim:slim,name:name_of(i as Part),icon:icon_of(i as Part) }
         let a = kit.Area { name:t.name,draw:draw_tab,input:use_tab,keys:kit.Keys.Some,role:at.NativeRole.Tab,data:t as *void }
-        kit.area(w,Id.Part+i,Box { x:bar.x+10,y:bar.y+24+line*36,w:bar.w-21,h:36 },&a)
+        kit.area(w,Id.Part+i,Box { x:bar.x+10,y:bar.y+PARTS_TOP+line*36,w:bar.w-21,h:36 },&a)
         line += 1
     }
-    let page = leading_part(w.view,box,side,box.y,box.w-side,box.h).logical
+    var page = leading_part(w.view,box,side,box.y,box.w-side,box.h).logical
+    if slim { page = finding.at_top(f,page) }
     var air = 40
     if slim { air = 16 }
     let wide = min_i64(WIDE,page.w-2*air)
     if wide < 120 { return }
+    if finds_now { finding.results(f,page,air,wide); clearing.place(f); return }
+    finding.start(f)
     // The height is known only after the rows were placed, so it is that of the last time.
     let inside = kit.begin_scroll(w,Id.Scroll as i64,page,name_of(s.part),f.set_high,&s.offset)
     var r = leading_part(w.view,inside,air,inside.y,wide,inside.h).logical
@@ -213,6 +210,7 @@ fn place(f: *browser.Frame, box: Box) {
         if s.keys.end > page.y+page.h { s.offset += s.keys.end-page.y-page.h; kit.refresh(w) }
     }
     let high = r.y-inside.y+24
+    finding.arrive(f,page,inside,high,high == f.set_high,&s.offset)
     if high != f.set_high { f.set_high = high; kit.refresh(w) }
 }
 // Name and note at the start, and the room for a control at the end.
@@ -224,6 +222,7 @@ fn row(f: *browser.Frame, r: *Box, id: i64, name: *const u8, note: *const u8, co
     if note != null { h2 = layouts.measure(w,note,TypeRole.Auxiliary,wide).h }
     let high = max_i64(34,h1+h2)+18
     let b = kit.cut_top(w,r,high)
+    finding.meet(f,b,id,name,control,0)
     let top = b.y+(high-1-h1-h2)/2
     layouts.mark(w,leading_part(w.view,b,0,top,wide,h1).logical,layouts.Mark { name:name,style:TypeRole.Body,tone:layouts.Tone.Deep,wrap:true })
     if note != null {
@@ -362,6 +361,7 @@ fn key_row(f: *browser.Frame, r: *Box, row: i64, name: *const u8, keys: *const u
     let s = &f.set.keys
     let act = command_of(row)
     let b = kit.cut_top(w,r,ROW)
+    finding.meet(f,b,Id.Keys as i64,name,1,row)
     let wide = min_i64(KEYS_WIDE,b.w/2)
     let d = kit.take[KeyRow](w)
     if d == null { return }
@@ -592,14 +592,19 @@ fn use_tab(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
         if e.sym == 0xff54 { to = beside(d.part,1) }
     }
     if to >= 0 {
-        d.f.set.part = to as Part
-        stop(&d.f.set)
-        d.f.set.offset = 0
-        kit.focus(w,Id.Part+to)
-        kit.refresh(w)
+        choose(d.f,to as Part)
         return true
     }
     return e.kind == kit.AreaKind.Up || e.kind == kit.AreaKind.Focus || e.kind == kit.AreaKind.Blur
+}
+fn choose(f: *browser.Frame, p: Part) {
+    let s = &f.set
+    finding.end(f)
+    stop(s)
+    s.part = p
+    s.offset = 0
+    kit.focus(f.w,Id.Part+p as i64)
+    kit.refresh(f.w)
 }
 // The next part that is shown, or this one at the end.
 fn beside(p: Part, by: i64) -> i64 {
@@ -610,6 +615,7 @@ fn beside(p: Part, by: i64) -> i64 {
 fn act(f: *browser.Frame, a: *const kit.Action) {
     let b = f.of
     let s = &f.set
+    if finding.act(f,a) { return }
     if part_websites.act(f,a) || part_search.act(f,a) || part_blocking.act(f,a) || part_permissions.act(f,a) || part_network.act(f,a) || part_downloads.act(f,a) || clearing.act(f,a) { return }
     if a.id >= page_import.Id.Go { page_import.act(f,a); return }
     if act_keys(f,a) { return }

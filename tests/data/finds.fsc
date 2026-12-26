@@ -1,0 +1,58 @@
+// "Find a setting": which words lead where, and in what order.
+import std.io
+import std.mem
+import data.check as check
+import data.finds as finds
+
+var hits: [40]finds.Hit
+fn first(typed: *const u8, part: finds.Part, name: *const u8) {
+    let n = finds.search(finds.all(typed),hits[..])
+    check.ok(n > 0 && finds.part_of(hits[0]) == part && str_equal(finds.title(hits[0]),name),typed)
+    if n > 0 && !str_equal(finds.title(hits[0]),name) { io_print("  first is "); io_println(finds.title(hits[0])) }
+}
+// Somewhere among the first five.
+fn near(typed: *const u8, name: *const u8) {
+    let n = finds.search(finds.all(typed),hits[..])
+    for i in 0..n { if i < 5 && str_equal(finds.title(hits[i]),name) { return } }
+    check.ok(false,typed)
+}
+fn none(typed: *const u8) { check.ok(finds.search(finds.all(typed),hits[..]) == 0,typed) }
+fn main() -> i64 {
+    first("adblock",finds.Part.Blocking,"Block adverts and trackers")
+    first("ads",finds.Part.Blocking,"Block adverts and trackers")
+    first("dark mode",finds.Part.Websites,"Make all websites dark")
+    near("dark mode","Colors of websites")
+    first("doh",finds.Part.Network,"Secure DNS")
+    first("cookies",finds.Part.Privacy,"Delete cookies and stored files when Lopix Web closes")
+    near("cookies","Delete data")
+    near("cookies","Cookie banners")
+    first("cache",finds.Part.Privacy,"Delete data")
+    first("homepage",finds.Part.General,"A new tab shows")
+    first("zoom",finds.Part.Websites,"Size of websites")
+    first("font size",finds.Part.Websites,"Size of websites")
+    first("language",finds.Part.Websites,"One more language")
+    first("autoplay",finds.Part.Permissions,"Play sound and video by themselves")
+    first("clear history",finds.Part.Privacy,"Delete data")
+    first("scroll",finds.Part.Websites,"Always show scrollbars")
+    near("scroll","Middle click scrolls")
+    first("default browser",finds.Part.General,"Default browser")
+    first("bookmarks bar",finds.Part.Customize,"Bookmarks bar")
+    first("animations",finds.Part.Customize,"Animations")
+    // Capitals, other signs between words, and only the beginning of a word.
+    first("  SECURE-dns ",finds.Part.Network,"Secure DNS")
+    first("dnssec",finds.Part.Network,"Check signatures (DNSSEC)")
+    none("password")
+    none("crollbars")
+    none("dark cookies")
+    none("zoom é")
+    none(" - ")
+    // The setting comes before the shortcut with the same words.
+    first("new tab",finds.Part.General,"A new tab shows")
+    check.ok(finds.is_command(hits[1]) && str_equal(finds.title(hits[1]),"New tab"),"then the shortcut")
+    first("duplicate",finds.Part.Shortcuts,"Duplicate")
+    // More than there is room for.
+    check.ok(finds.search("s"[..],hits[..3]) == 3 && hits[0].score >= hits[2].score,"only the best")
+    var i: i64
+    check.same(finds.word("“über”"[..],&i),"über","accents belong to letters, curly signs do not")
+    return check.end()
+}
