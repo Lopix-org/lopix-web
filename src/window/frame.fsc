@@ -53,6 +53,7 @@ import window.icons as pictures
 import window.join as join
 import window.keep as keep
 import window.looks as looks
+import window.marks_bar as marks_bar
 import window.menus as menus
 import window.notices as notices
 import window.outside as outside
@@ -145,6 +146,7 @@ fn view(data: *void, w: *kit.Window) {
     site.place(f)
     size.panel(f)
     top.name_panel(f)
+    page_bookmarks.panel_at_bar(f)
     buttons.list_panel(f)
     popup.place(f)
     install.place(f)
@@ -377,7 +379,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
             else if model.folder(m,a.row as u64) != null { let _ = commands.run(m,commands.Do.FolderToggle,f.window,a.row as u64) }
             else { let _ = edit.set_muted(m,a.row as u64,a.value == 1) }
         }
-        kit.ActionKind.Context => { if a.id == Id.Tabs { side.context(f,a.row) } else if a.id == Id.Divider { split.menu(f) } else { let _ = custom.context(f,a) } }
+        kit.ActionKind.Context => { if a.id == Id.Tabs { side.context(f,a.row) } else if a.id == Id.Divider { split.menu(f) } else if !marks_bar.context(f,a) { let _ = custom.context(f,a) } }
         kit.ActionKind.Move => { if a.move.out { split.dropped(f,a) } else { side.move(f,&a.move) } }
         kit.ActionKind.Drop => { drag.dropped(f,a) }
         kit.ActionKind.Open => { top.open_word(f,a.text) }
@@ -445,7 +447,8 @@ fn found(b: *browser.Browser) {
         if j.what == worker.What.List { page_history.came(b,j); continue }
         if j.what == worker.What.Often { page_new.came(b,j); continue }
         if j.what == worker.What.WriteFile && j.number == worker.Whose.Certificate as i64 { certificate.saved(b,j); worker.free_job(j); continue }
-        if j.what == worker.What.ReadFile || j.what == worker.What.WriteFile { page_bookmarks.came(b,j); worker.free_job(j); continue }
+        if j.what == worker.What.ReadFile { page_import.file_came(b,j); worker.free_job(j); continue }
+        if j.what == worker.What.WriteFile { page_bookmarks.came(b,j); worker.free_job(j); continue }
         if j.what == worker.What.Forget { page_history.changed(b); page_new.ask(b) }
         else if j.what == worker.What.Look { suggestions.came(b,j) }
         else if j.what == worker.What.Manifest { addons.read(b,j) }

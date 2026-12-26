@@ -1,0 +1,156 @@
+// The menus of the bookmarks bar: of a bookmark, a folder and the empty bar. The panel for name and address is that
+// of the page Bookmarks, hung below the bar, so the website stays where it is.
+import std.mem
+import core.commands as commands
+import core.edit as edit
+import core.text as words
+import data.bookmarks as bookmarks
+import data.choices as choices
+import data.settings as settings
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.draw.icons as icons
+import lopix.ui.menu as items
+import window.browser as browser
+import window.commands as own_commands
+import window.custom as custom
+import window.frame as frame
+import window.menus as menus
+import window.page_bookmarks as page_bookmarks
+import window.page_import as page_import
+import window.split as split
+import window.top as top
+
+enum Do { Open = 1, Beside, Copy, Edit, Remove, Folder, All }
+// So many tabs open without a question, and never more than MOST at once.
+const FEW = 15
+const MOST = 50
+
+fn line(l: *menus.List, what: Do, name: *const u8, icon: icons.Icon, reason: *const u8) {
+    menus.add(l,items.MenuItem { target:kit.key(page_bookmarks.Id.OnBar as i64,what as i64),name:name,icon:icon as i64,reason:reason,danger:what == Do.Remove })
+}
+// The right button or the menu key. False when it was not on the bar.
+fn context(f: *browser.Frame, a: *const kit.Action) -> bool {
+    if a.id != frame.Id.Links && a.id != frame.Id.Bar { return false }
+    let s = &f.marks
+    var n: *bookmarks.Node
+    if a.id == frame.Id.Links { n = top.nth(f,a.key.object) }
+    s.row = a.key.object
+    if n == null { empty(f); return true }
+    s.on = n.id
+    s.opener = kit.focused(f.w)
+    var l: menus.List
+    if n.folder {
+        let count = links_in(n)
+        var why: *const u8
+        if count == 0 { why = "There are no bookmarks in it" }
+        if count > MOST { why = "More than 50 at once are too many" }
+        line(&l,Do.All,"Open all in tabs",icons.Icon.Layers,why)
+        menus.line(&l)
+        line(&l,Do.Folder,"New folder…",icons.Icon.Files,null)
+        line(&l,Do.Edit,"Rename…",icons.Icon.Edit,null)
+    } else {
+        line(&l,Do.Open,"Open in new tab",icons.Icon.Plus,null)
+        var why: *const u8
+        if split.why(browser.tab_of(f)) != null { why = "Only beside a website" }
+        line(&l,Do.Beside,"Open in split view",icons.Icon.SplitView,why)
+        line(&l,Do.Copy,"Copy address",icons.Icon.Copy,null)
+        menus.line(&l)
+        line(&l,Do.Edit,"Edit…",icons.Icon.Edit,null)
+    }
+    line(&l,Do.Remove,"Remove",icons.Icon.Trash,null)
+    menus.line(&l)
+    if !n.folder { line(&l,Do.Folder,"New folder…",icons.Icon.Files,null) }
+    menus.command(f,&l,commands.Do.Bookmarks,"Manage bookmarks",icons.Icon.Star,false)
+    f.of.turn += 1
+    kit.menu(f.w,0,l.items[..l.count])
+    return true
+}
+fn import_line(l: *menus.List) { menus.add(l,items.MenuItem { target:kit.key(page_import.Id.Open as i64,1),name:"Import bookmarks…",icon:icons.Icon.Download as i64 }) }
+// Beside all bookmarks, and on what stands there when there are none.
+fn empty(f: *browser.Frame) {
+    f.marks.on = bookmarks.BAR
+    f.marks.opener = kit.focused(f.w)
+    var l: menus.List
+    menus.command(f,&l,commands.Do.Bookmark,"Bookmark this page",icons.Icon.Star,false)
+    let first = &l.items[0]
+    let t = browser.tab_of(f)
+    if first.reason != null { first.reason = "There is no website to bookmark" }
+    else if t != null && bookmarks.has(&f.of.bookmarks,words.read(&t.face.address)) != null { first.reason = "It has a bookmark already" }
+    line(&l,Do.Folder,"New folder…",icons.Icon.Files,null)
+    menus.line(&l)
+    import_line(&l)
+    menus.command(f,&l,commands.Do.Bookmarks,"Manage bookmarks",icons.Icon.Star,false)
+    menus.line(&l)
+    menus.add(&l,items.MenuItem { target:kit.key(page_bookmarks.Id.ShownMenu as i64,1),role:items.MenuRole.Submenu,name:"Show this bar",icon:icons.Icon.Eye as i64 })
+    menus.command(f,&l,commands.Do.Customize,"Customize…",icons.Icon.Sliders,false)
+    f.of.turn += 1
+    kit.menu(f.w,0,l.items[..l.count])
+    var s: menus.List
+    let now = settings.number(&f.of.settings,settings.Key.BookmarksBar)
+    for i, name in ["Always","Only on a new tab","Never"] { menus.add(&s,items.MenuItem { target:kit.key(page_bookmarks.Id.Shown as i64,i+1),role:items.MenuRole.Radio,name:name,checked:i == now }) }
+    kit.submenu(f.w,page_bookmarks.Id.ShownMenu as i64,1,s.items[..s.count])
+}
+fn links_in(n: *const bookmarks.Node) -> i64 {
+    var count: i64
+    var c = n.first
+    while c != null { if !c.folder { count += 1 }; c = c.after }
+    return count
+}
+
+// ---- What a person does ----
+
+fn chosen(f: *browser.Frame, what: Do) {
+    let b = f.of
+    let s = &f.marks
+    let n = bookmarks.get(&b.bookmarks,s.on)
+    if n == null { let _ = kit.notice(f.w,page_bookmarks.Id.None as i64,"This bookmark is gone already",null); return }
+    match what {
+        Do.Open => { let _ = edit.open_tab(&b.m,edit.Open { window:f.window,address:n.text.address,background:true }) }
+        Do.Beside => {
+            let t = browser.tab_of(f)
+            if split.why(t) != null { return }
+            let id = edit.open_tab(&b.m,edit.Open { window:f.window,address:n.text.address,background:true })
+            if id != 0 { split.pair(f,t.node.id,id) }
+        }
+        Do.Copy => { let _ = kit.copy(f.w,n.text.address) }
+        Do.Edit => { page_bookmarks.edit_node(f,n,true) }
+        Do.Remove => { page_bookmarks.remove(f,n) }
+        Do.Folder => {
+            // Behind the one that was clicked, because a folder in a folder is not to be seen from the bar.
+            var before: i64
+            if n.id != bookmarks.BAR && n.after != null { before = n.after.id }
+            page_bookmarks.open_panel(f,page_bookmarks.Panel.New,bookmarks.BAR,before,""[..],""[..],true)
+        }
+        Do.All => {
+            let count = links_in(n)
+            if count <= FEW { open_all(f); return }
+            let buttons = ["Cancel","Open"]
+            let q = kit.Question { title:layouts.join(f.w,layouts.join(f.w,"Open ",frame.number(f.w,count," tabs")),layouts.join(f.w," from “",layouts.join(f.w,kit.text(f.w,n.text.title),"”?"))),
+                body:"So many websites at once take memory and time to load.",buttons:buttons[..] }
+            kit.ask(f.w,page_bookmarks.Id.Sure as i64,&q)
+        }
+    }
+}
+// A new tab comes above the others, so the last one goes first, and the first is the one to be seen.
+fn open_all(f: *browser.Frame) {
+    let n = bookmarks.get(&f.of.bookmarks,f.marks.on)
+    if n == null { return }
+    var left = links_in(n)
+    if left > MOST { return }
+    var c = n.last
+    while c != null {
+        if !c.folder { left -= 1; let _ = edit.open_tab(&f.of.m,edit.Open { window:f.window,address:c.text.address,background:left > 0 }) }
+        c = c.before
+    }
+    frame.leave_address(f)
+}
+fn show(f: *browser.Frame, value: i64) {
+    custom.set(f,settings.Key.BookmarksBar,value)
+    if value != choices.NEVER { return }
+    // Without the bar its menu is gone, too.
+    var how = "The bookmarks bar is hidden. Customize brings it back."
+    let keys = own_commands.keys_of(f.of,commands.Do.BookmarksBar)
+    if keys[0] != 0 { how = layouts.join(f.w,"The bookmarks bar is hidden. ",layouts.join(f.w,keys," brings it back.")) }
+    let _ = kit.notice(f.w,page_bookmarks.Id.None as i64,how,null)
+}

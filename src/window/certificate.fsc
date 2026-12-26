@@ -32,6 +32,7 @@ import window.addons as addons
 import window.browser as browser
 import window.frame as frame
 import window.page_history as page_history
+import window.page_import as page_import
 import window.worker as worker
 
 const WIDE = 430
@@ -127,14 +128,14 @@ fn save(f: *browser.Frame) {
     }
     if n == 0 { let plain = "certificate"[..]; mem_copy_bytes(&name[0],plain.ptr,plain.len); n = plain.len }
     let ask = kit.FileAsk { title:"Save the certificate",name:layouts.join(f.w,kit.text(f.w,name[..n]),".pem") }
-    let _ = kit.save_file(f.w,frame.Id.CertificateSave as i64,&ask)
+    if !kit.save_file(f.w,frame.Id.CertificateSave as i64,&ask) { let _ = kit.notice(f.w,frame.Id.Message as i64,page_import.OTHER,null) }
 }
 // The person has chosen a place.
 fn file(f: *browser.Frame, a: *const kit.Action) {
     let s = &f.certificate
     if a.value == kit.FileEnd.Picked && a.files.len > 0 && !s.file.bad && s.file.len > 0 {
         let path = a.files[0]
-        worker.write_file(&f.of.worker,path[..str_len(path)],&s.file,worker.Whose.Certificate)
+        if !worker.write_file(&f.of.worker,path[..str_len(path)],&s.file,worker.Whose.Certificate) { let _ = kit.notice(f.w,frame.Id.Message as i64,"The certificate could not be written there",null) }
     } else if a.value != kit.FileEnd.Cancelled { let _ = kit.notice(f.w,frame.Id.Message as i64,kit.text(f.w,a.text),null) }
     room.drop(&s.file)
 }

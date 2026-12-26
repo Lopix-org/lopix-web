@@ -4,6 +4,7 @@ import std.math
 import std.mem
 import core.edit as edit
 import data.bookmarks as bookmarks
+import data.choices as choices
 import data.defaults as defaults
 import data.exchange as exchange
 import data.foreign as foreign
@@ -23,6 +24,7 @@ import lopix.ui.push_button
 import window.browser as browser
 import window.frame as frame
 import window.keep as keep
+import window.marks_bar as marks_bar
 import window.own_pages as own_pages
 import window.page_bookmarks as page_bookmarks
 import window.page_history as page_history
@@ -31,14 +33,21 @@ import window.page_settings as page_settings
 import window.worker as worker
 
 // The settings have the numbers below these.
-enum Id { Go = 2560, File, Profile, Marks, Past, Start, Cancel, Stop, Show, Done, Said, Track, Tick, Default }
+enum Id { Go = 2560, File, Profile, Marks, Past, Start, Cancel, Stop, Show, Done, Said, Track, Tick, Default, Open, ToBar }
 enum Step { List, Asking, Choose, Work, End }
 // The same for all windows. `take` belongs to the worker while its answer is awaited.
 struct State {
     step: Step, places: [foreign.PLACES]foreign.Place, count: i64, take: foreign.Take,
     marks: bool, past: bool, got: exchange.Imported,
+    // The result is that of a file, and this window asked for it.
+    file: bool, asker: u64,
     now: defaults.Now, claimed: defaults.Claimed,
 }
+
+// What the last click did, in the window where it was: nothing here may stay without an answer.
+struct Told { text: *const u8, bad: bool }
+const OTHER = "Another window for files is open already. It may be behind this one."
+const BUSY = "Lopix Web cannot read files just now. Try again, or start it again."
 
 // Only whether folders exist, and the small lists of the desktop about programs.
 fn look(b: *browser.Browser) {
@@ -124,13 +133,22 @@ fn list(f: *browser.Frame, r: *Box) {
         if p.note != null { where = layouts.join(w,p.note,layouts.join(w,", ",where)) }
         button(f,r,Id.Go,i+1,p.name,where,"Import…")
     }
-    if s.count == 0 { page_settings.fact(f,r,Id.Said+5,"No other browser was found","Firefox, LibreWolf, Zen, Chromium, Chrome, Brave, Vivaldi and Edge are looked for.") }
+    if s.count == 0 { page_settings.fact(f,r,Id.Said+20,"No other browser was found","Firefox, LibreWolf, Zen, Chromium, Chrome, Brave, Vivaldi and Edge are looked for.") }
     button(f,r,Id.File,1,"A file with bookmarks","HTML, as every browser can export it","Choose…")
+    if s.step == Step.Asking { line(f,r,layouts.join(w,"Looking for profiles of ",layouts.join(w,s.take.place.name,"…")),layouts.Ink.Main) } else { told(f,r) }
+}
+fn line(f: *browser.Frame, r: *Box, text: *const u8, ink: layouts.Ink) { kit.cut_top(f.w,r,14); words(f,r,6,text,ink) }
+fn told(f: *browser.Frame, r: *Box) {
+    let t = &f.set.told
+    var ink = layouts.Ink.Main
+    if t.bad { ink = layouts.Ink.Bad }
+    if t.text != null { line(f,r,t.text,ink) }
 }
 fn heading(f: *browser.Frame, r: *Box) {
     let p = &f.of.brought.take.place
     var name = p.name
-    if p.note != null { name = layouts.join(f.w,name,layouts.join(f.w," – ",p.note)) }
+    if f.of.brought.file { name = "A file with bookmarks" }
+    else if p.note != null { name = layouts.join(f.w,name,layouts.join(f.w," – ",p.note)) }
     kit.cut_top(f.w,r,-24)
     page_settings.title(f.w,r,name,95)
 }
@@ -152,6 +170,7 @@ fn choose(f: *browser.Frame, r: *Box) {
     words(f,r,2,layouts.join(w,"Passwords and cookies are not taken. Nothing is changed in ",layouts.join(w,t.place.name,", and it may stay open.")),layouts.Ink.Sub)
     var none: *const u8
     if !s.marks && !s.past { none = "Choose bookmarks, history or both" }
+    told(f,r)
     buttons(f,r,Id.Cancel,"Cancel",Id.Start,"Import",none)
 }
 fn name_of(p: *const foreign.Profile) -> []const u8 { return (&p.name[0] as *const u8)[..str_len(&p.name[0])] }
@@ -208,9 +227,15 @@ fn end(f: *browser.Frame, r: *Box) {
         if s.got.links == 0 { a = "No bookmarks" }
         let out = s.got.skipped+t.left
         var note = "In a new folder"
+        let into = bookmarks.get(&f.of.bookmarks,s.got.folder)
+        if into != null { note = layouts.join(w,"In the new folder “",layouts.join(w,kit.text(w,into.text.title),"”")) }
+        // What was poured onto the bar has no folder any more.
+        if s.got.links > 0 && into == null { note = "On your bookmarks bar" }
+        else if s.got.bar != 0 && bookmarks.get(&f.of.bookmarks,s.got.bar) == null { note = layouts.join(w,"On your bookmarks bar, the others in the folder “",layouts.join(w,kit.text(w,into.text.title),"”")) }
         if s.got.links == 0 { note = "This profile has none that can be used here." }
         if out > 0 { note = layouts.join(w,note,layouts.join(w,". Left out, because they are no websites, too deep or too many: ",frame.number(w,out,""))) }
         page_settings.fact(f,r,Id.Marks as i64,a,note)
+        if for_bar(f.of) != 0 { button(f,r,Id.ToBar,1,"Your bookmarks bar is empty","You can take them back again.","Put them on the bar") }
     }
     if s.past {
         var a = many(w,t.brought.added,"1 visit"," visits")
@@ -241,14 +266,24 @@ fn wrong(e: foreign.Fault) -> *const u8 {
 
 // ---- What a person does ----
 
+// Also when the person has gone to another page meanwhile.
+fn say(f: *browser.Frame, text: *const u8, bad: bool) {
+    f.set.told = Told { text:text,bad:bad }
+    if bad && !shown(f) { let _ = kit.notice(f.w,Id.Said as i64,text,null) }
+    kit.refresh(f.w)
+}
+fn quiet(f: *browser.Frame) { f.set.told = Told { bad:false } }
 fn ask(f: *browser.Frame, i: i64) {
     let s = &f.of.brought
-    if i < 0 || i >= s.count || s.step != Step.List || f.of.worker.other != null { return }
+    if i < 0 || i >= s.count || s.step != Step.List { return }
+    quiet(f)
+    if f.of.worker.other != null { say(f,"Another import still runs. Wait until it has ended.",true); return }
     foreign.give_back(&s.take)
     s.take = foreign.Take { place:s.places[i] }
     s.marks = true
     s.past = true
-    if worker.from_other(&f.of.worker,&s.take,worker.What.Profiles) { s.step = Step.Asking }
+    s.file = false
+    if worker.from_other(&f.of.worker,&s.take,worker.What.Profiles) { s.step = Step.Asking } else { say(f,BUSY,true) }
 }
 fn begin(f: *browser.Frame) {
     let b = f.of
@@ -267,8 +302,10 @@ fn begin(f: *browser.Frame) {
     t.total = 0
     t.brought = history.Brought { added:0 }
     s.got = exchange.Imported { folder:0 }
-    if !store.join(&t.folder,browser.folder_of(b),""[..]) { return }
-    if worker.from_other(&b.worker,t,worker.What.Foreign) { s.step = Step.Work; kit.focus(f.w,Id.Stop as i64) }
+    quiet(f)
+    if !store.join(&t.folder,browser.folder_of(b),""[..]) || !worker.from_other(&b.worker,t,worker.What.Foreign) { say(f,BUSY,true); return }
+    s.step = Step.Work
+    kit.focus(f.w,Id.Stop as i64)
 }
 fn shown(f: *browser.Frame) -> bool { return own_pages.shown(f) == own_pages.Kind.Settings && f.set.part == page_settings.Part.Import }
 // The keyboard goes to what comes next, in each window that shows it.
@@ -316,24 +353,88 @@ fn act(f: *browser.Frame, a: *const kit.Action) {
         if a.id == Id.Past { s.past = a.value == 1 }
         if a.id == Id.Profile && a.value >= 1 && a.value <= s.take.profile_count { s.take.profile = s.take.profiles[a.value-1] }
     }
+    if a.kind == kit.ActionKind.File && a.id == Id.File { picked(f,a) }
+    // The button on the empty bar, in the place of bookmarks.
+    if a.kind == kit.ActionKind.Context && a.id == Id.Open { marks_bar.empty(f) }
     if a.kind == kit.ActionKind.Press {
         match a.id {
             Id.Go => { ask(f,a.row-1) }
             Id.File => { from_file(f) }
             Id.Start => { begin(f) }
             Id.Stop => { if s.step == Step.Work { @atomic_store(&s.take.stop,1,release) } }
-            Id.Cancel,Id.Done => { if s.step == Step.Choose || s.step == Step.End { s.step = Step.List; kit.focus(w,Id.Go as i64) } }
+            Id.Cancel,Id.Done => { if s.step == Step.Choose || s.step == Step.End { s.step = Step.List; quiet(f); if s.count > 0 { kit.focus(w,Id.Go as i64) } else { kit.focus(w,Id.File as i64) } } }
             Id.Show => { if s.step == Step.End { s.step = Step.List; own_pages.show(f,own_pages.Kind.Bookmarks); if s.got.folder != 0 { page_bookmarks.follow(f,s.got.folder) } } }
+            Id.Open => { open(f) }
+            Id.ToBar => { to_bar(f) }
             Id.Default => { claim(f) }
             _ => {}
         }
     }
     browser.refresh(b)
 }
+
+// ---- A file with bookmarks ----
+
+// The window of the desktop may need some seconds, or never come.
 fn from_file(f: *browser.Frame) {
-    own_pages.show(f,own_pages.Kind.Bookmarks)
-    let p = kit.Action { kind:kit.ActionKind.Press,id:page_bookmarks.Id.Import as i64,row:1 }
-    page_bookmarks.act(f,&p)
+    let q = kit.FileAsk { title:"Import bookmarks from an HTML file" }
+    if kit.open_file(f.w,Id.File as i64,&q) { say(f,"Choose the file in the window that opens. That can take a few seconds.",false) } else { say(f,OTHER,true) }
+}
+fn picked(f: *browser.Frame, a: *const kit.Action) {
+    if a.value == kit.FileEnd.Cancelled { say(f,"No file was chosen.",false); return }
+    if a.value != kit.FileEnd.Picked || a.files.len == 0 { say(f,"The window for files could not be opened. This desktop has none, or it did not answer. Try again, or import from a browser.",true); return }
+    if !worker.read_file(&f.of.worker,a.files[0][..str_len(a.files[0])]) { say(f,BUSY,true); return }
+    f.of.brought.asker = f.window
+    say(f,"Reading the file…",false)
+}
+fn file_came(b: *browser.Browser, j: *const worker.Job) {
+    let s = &b.brought
+    var f = browser.frame_of(b,s.asker)
+    if f == null || f.w == null { f = browser.any(b) }
+    if f == null { return }
+    if !j.good { say(f,"This file could not be read. It may be gone, or larger than 64 MB.",true); return }
+    let got = exchange.read(&b.bookmarks,room.all(&j.more),"Imported"[..],browser.now())
+    if got.links == 0 {
+        // The empty folder goes again.
+        if got.folder != 0 { let _ = bookmarks.undo(&b.bookmarks) }
+        say(f,"There are no bookmarks in this file. It must be the HTML file that a browser exports.",true)
+        return
+    }
+    quiet(f)
+    page_bookmarks.follow(f,got.folder)
+    // Not in the middle of an import from a browser.
+    if s.step == Step.List || s.step == Step.End {
+        s.step = Step.End
+        s.file = true
+        s.got = got
+        s.marks = true
+        s.past = false
+        s.take.fault = foreign.Fault.None
+        s.take.left = 0
+        next(b,Id.Done)
+    }
+    page_bookmarks.told(f,many(f.w,got.links,"1 bookmark imported"," bookmarks imported"))
+    page_bookmarks.saved(f)
+}
+
+// ---- Onto the bar ----
+
+// The folder whose bookmarks can go there: that of the other browser's bar, else all of them. 0 when the bar has
+// some already, or is never shown.
+fn for_bar(b: *const browser.Browser) -> i64 {
+    let bar = bookmarks.get(&b.bookmarks,bookmarks.BAR)
+    if bar == null || bar.first != null || settings.number(&b.settings,settings.Key.BookmarksBar) == choices.NEVER { return 0 }
+    for id in [b.brought.got.bar,b.brought.got.folder] {
+        let n = bookmarks.get(&b.bookmarks,id)
+        if !bookmarks.fixed(n) && n.first != null { return id }
+    }
+    return 0
+}
+fn to_bar(f: *browser.Frame) {
+    if !bookmarks.pour(&f.of.bookmarks,for_bar(f.of),bookmarks.BAR) { say(f,"They could not be put on the bar.",true); return }
+    kit.focus(f.w,Id.Done as i64)
+    page_bookmarks.told(f,"The bookmarks are on the bar")
+    page_bookmarks.saved(f)
 }
 
 // ---- The default browser ----

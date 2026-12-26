@@ -40,6 +40,7 @@ import window.icons as pictures
 import window.join as join
 import window.looks as looks
 import window.own_pages as own_pages
+import window.page_import as page_import
 import window.page_new as page_new
 import window.suggestions as suggestions
 import window.site as site
@@ -52,6 +53,7 @@ const SYMBOL = 18
 // 42 of 100, as in the pictures.
 const OFF = 107
 const MARKS = LINK_ROW
+const LINK_HIGH = 28
 const MANY_MARKS = 200
 
 fn title_of(t: *const model.Tab) -> []const u8 {
@@ -235,7 +237,12 @@ fn bookmarks_bar(f: *browser.Frame, box: Box) {
     drag.on_links(w,frame.Id.Bar)
     let bar = bookmarks.get(&b.bookmarks,bookmarks.BAR)
     if bar == null || bar.first == null {
-        layouts.mark(w,Box { x:row.x+6,y:row.y,w:row.w-6,h:row.h-4 },layouts.Mark { name:"Bookmarks you add appear here",style:TypeRole.Auxiliary,ink:layouts.Ink.Sub })
+        let says = "Bookmarks you add appear here"
+        let p = PushButton { name:"Import…",plain:true }
+        var rest = leading_part(w.view,row,6,row.y+(row.h-LINK_HIGH)/2,row.w-6,LINK_HIGH).logical
+        layouts.mark(w,kit.cut_start(w,&rest,layouts.measure(w,says,TypeRole.Auxiliary,400).w+1),layouts.Mark { name:says,style:TypeRole.Auxiliary,ink:layouts.Ink.Sub })
+        kit.cut_start(w,&rest,8)
+        kit.button(w,page_import.Id.Open as i64,kit.cut_start(w,&rest,kit.button_width(w,p)),p,null)
         return
     }
     let out = kit.many[LinkRow](w,MANY_MARKS)

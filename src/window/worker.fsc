@@ -92,9 +92,10 @@ fn free_job(@consume j: *Job) {
     if j.about != null { heap_free(j.about as *u8) }
     heap_free(j as *u8)
 }
-fn give(w: *Worker, @consume j: *Job) {
-    if j == null { return }
-    if !w.runs { free_job(j); return }
+// False when nobody will do it.
+fn give(w: *Worker, @consume j: *Job) -> bool {
+    if j == null { return false }
+    if !w.runs { free_job(j); return false }
     mutex_lock(&w.lock)
     let full = w.count >= WAITING
     if !full {
@@ -105,17 +106,18 @@ fn give(w: *Worker, @consume j: *Job) {
     }
     mutex_unlock(&w.lock)
     if full { free_job(j) }
+    return !full
 }
 fn visit(w: *Worker, address: []const u8, title: []const u8, time: i64, only_title: bool) {
     var what = What.Visit
     if only_title { what = What.Title }
     let j = job(what,address,title)
     if j != null { j.time = time }
-    give(w,j)
+    let _ = give(w,j)
 }
-fn icon(w: *Worker, address: []const u8, picture: []const u8) { if picture.len > 0 { give(w,job(What.Icon,address,picture)) } }
+fn icon(w: *Worker, address: []const u8, picture: []const u8) { if picture.len > 0 { let _ = give(w,job(What.Icon,address,picture)) } }
 // Answer: a message Id.Found, then the job from take, for free_job.
-fn want_icon(w: *Worker, address: []const u8) { if w.runs { give(w,job(What.WantIcon,address,""[..])) } }
+fn want_icon(w: *Worker, address: []const u8) { if w.runs { let _ = give(w,job(What.WantIcon,address,""[..])) } }
 // Answer: the same. The search belongs to this thread until then.
 fn look(w: *Worker, s: *suggest.Search, newest: i64) -> bool {
     @atomic_store(&w.newest,newest,release)
@@ -123,7 +125,7 @@ fn look(w: *Worker, s: *suggest.Search, newest: i64) -> bool {
     let j = job(What.Look,""[..],""[..])
     if j == null { return false }
     j.search = s
-    give(w,j)
+    let _ = give(w,j)
     return true
 }
 // Part of the history. Answer: the same, with `rows`. Gone when a newer question is there.
@@ -135,7 +137,7 @@ fn list(w: *Worker, ask: *const history.Ask, number: i64, again: bool) -> bool {
     j.ask = *ask
     j.number = number
     j.again = again
-    give(w,j)
+    let _ = give(w,j)
     return true
 }
 // The websites used most. Answer: the same, with `often`.
@@ -144,40 +146,40 @@ fn often(w: *Worker, count: i64) -> bool {
     let j = job(What.Often,""[..],""[..])
     if j == null { return false }
     j.number = count
-    give(w,j)
+    let _ = give(w,j)
     return true
 }
 // Answer: the same, when it is done. `from` is the visit for Row.
 fn forget(w: *Worker, gone: Gone, address: []const u8, from: i64, until: i64) {
     let j = job(What.Forget,address,""[..])
     if j != null { j.gone = gone; j.time = from; j.until = until }
-    give(w,j)
+    let _ = give(w,j)
 }
 // Bookmarks or settings. The bytes go to the thread, and `bytes` is empty after it.
 fn save_file(w: *Worker, file: *store.File, bytes: *room.Bytes) {
     let j = job(What.File,""[..],""[..])
     if j != null { j.file = file; j.text = *bytes; *bytes = room.Bytes {} }
-    give(w,j)
+    let _ = give(w,j)
 }
-// A file that a person chose. Answer: the same.
-fn read_file(w: *Worker, path: []const u8) { give(w,job(What.ReadFile,path,""[..])) }
+// A file that a person chose. Answer: the same. False when there will be none.
+fn read_file(w: *Worker, path: []const u8) -> bool { return give(w,job(What.ReadFile,path,""[..])) }
 enum Whose { Bookmarks, Certificate }
-fn write_file(w: *Worker, path: []const u8, bytes: *room.Bytes, whose: Whose) {
+fn write_file(w: *Worker, path: []const u8, bytes: *room.Bytes, whose: Whose) -> bool {
     let j = job(What.WriteFile,path,""[..])
     if j != null { j.number = whose as i64; j.more = *bytes; *bytes = room.Bytes {} }
-    give(w,j)
+    return give(w,j)
 }
 // The bytes go to the thread, and `bytes` is empty after it.
 fn save(w: *Worker, bytes: *room.Bytes) {
     let j = job(What.Save,""[..],""[..])
     if j != null { j.text = *bytes; *bytes = room.Bytes {} }
-    give(w,j)
+    let _ = give(w,j)
 }
 // The bytes of extensions.json, as save.
 fn ledger(w: *Worker, bytes: *room.Bytes) {
     let j = job(What.Ledger,""[..],""[..])
     if j != null { j.text = *bytes; *bytes = room.Bytes {} }
-    give(w,j)
+    let _ = give(w,j)
 }
 // Answer: Id.Found and the job, with `number` in `time`. Unpacking and checksums take a while.
 fn manifest_of(w: *Worker, path: []const u8, user: []const u8, number: i64) -> bool {
@@ -188,7 +190,7 @@ fn manifest_of(w: *Worker, path: []const u8, user: []const u8, number: i64) -> b
     j.about = heap_alloc_zeroed(sizeof(manifest.Info)) as *manifest.Info
     j.time = number
     if j.about == null || j.text.bad { free_job(j); return false }
-    give(w,j)
+    let _ = give(w,j)
     return true
 }
 // The profiles of another browser, or what is in one of them. Answer: the same, with the visits already in our
@@ -201,10 +203,11 @@ fn from_other(w: *Worker, t: *foreign.Take, what: What) -> bool {
     t.between = between
     t.with = w as *void
     w.other = t
-    give(w,j)
-    return true
+    if give(w,j) { return true }
+    w.other = null
+    return false
 }
-fn steady(w: *Worker) { give(w,job(What.Steady,""[..],""[..])) }
+fn steady(w: *Worker) { let _ = give(w,job(What.Steady,""[..],""[..])) }
 
 // ---- The thread ----
 

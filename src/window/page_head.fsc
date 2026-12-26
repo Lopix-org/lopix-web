@@ -1,5 +1,5 @@
 // What history, bookmarks and downloads have in common: the row that leads from one to the
-// other, and a search field with a button at its end.
+// other, and a search field with a button beside it.
 import std.math
 import lopix.access.bridge as at
 import lopix.app.kit as kit
@@ -13,6 +13,7 @@ import lopix.theme.roles
 import lopix.ui.fields
 import lopix.ui.layout
 import lopix.ui.paint
+import lopix.ui.push_button
 import lopix.ui.state
 import window.browser as browser
 import window.frame as frame
@@ -54,34 +55,16 @@ fn place(f: *browser.Frame, box: Box, h: *const Head, s: *FieldState) -> Box {
         kit.area(w,own_pages.first(h.kind)+EACH_TAB+kind as i64,leading_part(w.view,row,x,row.y,n,TABS).logical,&a)
         x += n+18
     }
-    let b = Box { x:c.x,y:c.y+TOP+TABS+18,w:c.w,h:FIELD }
-    var tail: i64
-    if h.name != null { tail = layouts.measure(w,h.name,TypeRole.Emphasis,300).w+32 }
-    kit.field_as(w,b,FieldSpec { key:kit.key(h.field,1),role:FieldRole.Search,name:h.words,placeholder:h.words,clearable:tail == 0,clear_name:"Clear",tail:tail },s)
+    var b = Box { x:c.x,y:c.y+TOP+TABS+18,w:c.w,h:FIELD }
     if h.name != null {
-        // The buttons of the kit stand on the ground of the window, and this one is in a field.
-        let a = kit.Area { name:h.name,draw:draw_end,input:use_end,keys:kit.Keys.Some,role:at.NativeRole.Command,data:h.name as *void }
-        kit.area(w,own_pages.first(h.kind)+END,leading_part(w.view,b,b.w-tail,b.y+(FIELD-26)/2,tail-5,26).logical,&a)
+        // Beside the field, not in it: a field with the keyboard takes every press in its box, also in its `tail`.
+        let p = PushButton { name:h.name }
+        let at = kit.cut_end(w,&b,kit.button_width(w,p))
+        kit.cut_end(w,&b,8)
+        kit.place_button(w,kit.key(own_pages.first(h.kind)+END,1),at,p,null)
     }
+    kit.field_as(w,b,FieldSpec { key:kit.key(h.field,1),role:FieldRole.Search,name:h.words,placeholder:h.words,clearable:true,clear_name:"Clear" },s)
     return Box { x:box.x,y:box.y+HIGH,w:box.w,h:max_i64(0,box.h-HIGH) }
-}
-fn draw_end(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
-    let t = v.theme
-    let b = v.box
-    var bg = t.deep
-    if same_key(w.state.hover,kit.key(own_pages.first((w.data as *browser.Frame).own)+END,1)) { bg = wash(t,t.deep,Wash.Hover); edge_fill(c,b,v.percent,t.radius,0,bg,bg) }
-    if v.focused { focus_outline(c,t,inset(b,3),t.radius,bg) }
-    let p = leading_part(w.view,b,13,b.y,b.w-13,b.h).logical
-    drawn.paint_text_centered(c,p,p.x,v.data as *const u8,text_style(t,TypeRole.Emphasis),drawn.TextOptions { width:p.w },readable_ink(bg,t.sub))
-}
-fn use_end(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
-    if (e.kind == kit.AreaKind.Up && e.button == 1) || (e.kind == kit.AreaKind.Key && (e.sym == 0xff0d || e.sym == ' ')) {
-        let f = w.data as *browser.Frame
-        let a = kit.Action { kind:kit.ActionKind.Press,id:own_pages.first(f.own)+END,row:1 }
-        frame.act(f as *void,w,&a)
-        return true
-    }
-    return e.kind == kit.AreaKind.Down || e.kind == kit.AreaKind.Focus || e.kind == kit.AreaKind.Blur
 }
 fn draw_line(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) { device_fill(c,snapped(v.box,v.percent),v.percent,wash(v.theme,v.theme.deep,Wash.Line)) }
 fn draw_tab(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {

@@ -10,6 +10,7 @@ import data.room as room
 import lopix.access.bridge as at
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
+import lopix.app.panels as panels
 import lopix.draw.canvas
 import lopix.draw.icons as icons
 import lopix.theme.metrics
@@ -21,13 +22,17 @@ import window.frame as frame
 import window.icons as pictures
 import window.keep as keep
 import window.lines as lines
+import window.marks_bar as marks_bar
 import window.own_pages as own_pages
 import window.page_head as page_head
 import window.page_history as page_history
+import window.page_import as page_import
 import window.top as top
 import window.worker as worker
 
-enum Id { Search = 2200, Import, Entry, Told, From, To, List = 2210, None = 2220, Panel = 2230, Text, Name, Link, Cancel, Done }
+enum Id { Search = 2200, Import, Entry, Told, To, List = 2210, None = 2220, Panel = 2230, Text, Name, Link, Cancel, Done,
+    // Of the menus of the bar, which are in marks_bar.
+    OnBar = 2240, ShownMenu, Shown, Sure }
 enum Entry { Open = 1, Copy, Edit, Remove, Folder, Up, Down, Export }
 enum Panel { None, Link, Folder, New }
 
@@ -39,6 +44,10 @@ struct State {
     stamp: i64, made: bool,
     // The panel: what it is for and about.
     panel: Panel, about: i64, name: FieldState, link: FieldState,
+    // It hangs from this control of the bar, 0 for the middle of the window. A new folder comes before `before`.
+    at: i64, before: i64,
+    // The menu of the bar: about which bookmark, in which row, and what had the keyboard.
+    on: i64, row: i64, opener: i64,
     // The change that the message can take back is the last one, while the stamp is this.
     undo: i64,
 }
@@ -138,7 +147,7 @@ fn place(f: *browser.Frame, box: Box) {
         let spec = lines.Spec { id:Id.List as i64,name:"Bookmarks",count:count_of,heads:heads_of,line:line,act:do,moves:!searching(s) }
         lines.place(f,rest,page_head.column(box),&spec,&s.lines)
     }
-    panel(f)
+    if s.at == 0 { panel(f) }
 }
 fn line(f: *browser.Frame, i: i64, l: *lines.Line) {
     let w = f.w
@@ -232,8 +241,11 @@ fn act(f: *browser.Frame, a: *const kit.Action) {
         }
         kit.ActionKind.Undo => { if a.id == Id.Told && s.undo == f.of.bookmarks.stamp && bookmarks.undo(&f.of.bookmarks) { saved(f) } }
         kit.ActionKind.File => { file(f,a) }
+        kit.ActionKind.Answer => { if a.id == Id.Sure && a.value == 1 { marks_bar.open_all(f) } }
         kit.ActionKind.Press => {
-            if a.id == Id.Import { let q = kit.FileAsk { title:"Import bookmarks from an HTML file" }; let _ = kit.open_file(f.w,Id.From as i64,&q) }
+            if a.id == Id.Import { page_import.open(f) }
+            if a.id == Id.OnBar { marks_bar.chosen(f,a.row as marks_bar.Do) }
+            if a.id == Id.Shown { marks_bar.show(f,a.row-1) }
             if a.id == Id.Entry { entry(f,a.row as Entry) }
             if a.id == Id.Cancel { close(f) }
             if a.id == Id.Done { done(f) }
@@ -248,7 +260,7 @@ fn do(f: *browser.Frame, what: lines.Do, i: i64, to: i64, mods: u32) {
     match what {
         lines.Do.Open => { if !n.folder { frame.go(f,n.text.address,mods) } }
         lines.Do.Delete => { remove(f,n) }
-        lines.Do.Edit => { edit_node(f,n) }
+        lines.Do.Edit => { edit_node(f,n,false) }
         lines.Do.Up => { step(f,i,false) }
         lines.Do.Down => { step(f,i,true) }
         lines.Do.Move => { move(f,n,to) }
@@ -285,65 +297,58 @@ fn entry(f: *browser.Frame, what: Entry) {
     match what {
         Entry.Open => { let _ = edit.open_tab(&f.of.m,edit.Open { window:f.window,address:n.text.address,background:true,beside:true }) }
         Entry.Copy => { let _ = kit.copy(f.w,n.text.address) }
-        Entry.Edit => { edit_node(f,n) }
+        Entry.Edit => { edit_node(f,n,false) }
         Entry.Remove => { remove(f,n) }
-        Entry.Folder => { open_panel(f,Panel.New,n.id,""[..],""[..]) }
+        Entry.Folder => { open_panel(f,Panel.New,n.id,0,""[..],""[..],false) }
         Entry.Up => { step(f,i,false) }
         Entry.Down => { step(f,i,true) }
-        Entry.Export => { let q = kit.FileAsk { title:"Export bookmarks",name:"bookmarks.html" }; let _ = kit.save_file(f.w,Id.To as i64,&q) }
+        Entry.Export => {
+            let q = kit.FileAsk { title:"Export bookmarks",name:"bookmarks.html" }
+            if !kit.save_file(f.w,Id.To as i64,&q) { let _ = kit.notice(f.w,Id.None as i64,page_import.OTHER,null) }
+        }
     }
 }
 fn file(f: *browser.Frame, a: *const kit.Action) {
     if a.value == kit.FileEnd.Cancelled { return }
     if a.value != kit.FileEnd.Picked || a.files.len == 0 { let _ = kit.notice(f.w,Id.None as i64,kit.text(f.w,a.text),null); return }
     let path = a.files[0][..str_len(a.files[0])]
-    if a.id == Id.From { worker.read_file(&f.of.worker,path); return }
     var out: room.Bytes
     exchange.write(&f.of.bookmarks,&out)
-    worker.write_file(&f.of.worker,path,&out,worker.Whose.Bookmarks)
+    if !worker.write_file(&f.of.worker,path,&out,worker.Whose.Bookmarks) { let _ = kit.notice(f.w,Id.None as i64,"The bookmarks could not be written there",null) }
     room.drop(&out)
 }
-// A file was read or written by the worker.
+// The file was written by the worker.
 fn came(b: *browser.Browser, j: *const worker.Job) {
     let f = browser.any(b)
     if f == null { return }
-    let w = f.w
-    if j.what == worker.What.WriteFile {
-        var said = "Bookmarks exported"
-        if !j.good { said = "The bookmarks could not be written there" }
-        let _ = kit.notice(w,Id.None as i64,said,null)
-        return
-    }
-    if !j.good { let _ = kit.notice(w,Id.None as i64,"This file could not be read",null); return }
-    let got = exchange.read(&b.bookmarks,room.all(&j.more),"Imported"[..],browser.now())
-    if got.links == 0 {
-        // The empty folder goes again.
-        if got.folder != 0 { let _ = bookmarks.undo(&b.bookmarks) }
-        let _ = kit.notice(w,Id.None as i64,"There are no bookmarks in this file",null)
-        return
-    }
-    follow(f,got.folder)
-    var said = layouts.join(w,frame.number(w,got.links," bookmarks imported"),"")
-    if got.links == 1 { said = "1 bookmark imported" }
-    if got.skipped > 0 { said = layouts.join(w,said,layouts.join(w,", ",frame.number(w,got.skipped," left out"))) }
-    told(f,said)
-    saved(f)
+    var said = "Bookmarks exported"
+    if !j.good { said = "The bookmarks could not be written there" }
+    let _ = kit.notice(f.w,Id.None as i64,said,null)
 }
 
 // ---- The panel for name and address ----
 
-fn edit_node(f: *browser.Frame, n: *const bookmarks.Node) {
-    if n.folder { if !bookmarks.fixed(n) { open_panel(f,Panel.Folder,n.id,n.text.title,""[..]) } }
-    else { open_panel(f,Panel.Link,n.id,n.text.title,n.text.address) }
+fn edit_node(f: *browser.Frame, n: *const bookmarks.Node, at_bar: bool) {
+    if n.folder { if !bookmarks.fixed(n) { open_panel(f,Panel.Folder,n.id,0,n.text.title,""[..],at_bar) } }
+    else { open_panel(f,Panel.Link,n.id,0,n.text.title,n.text.address,at_bar) }
 }
-fn open_panel(f: *browser.Frame, what: Panel, about: i64, name: []const u8, link: []const u8) {
+fn open_panel(f: *browser.Frame, what: Panel, about: i64, before: i64, name: []const u8, link: []const u8, at_bar: bool) {
     let s = &f.marks
     s.panel = what
     s.about = about
+    s.before = before
+    s.at = 0
+    var opener = Id.List as i64
+    if at_bar {
+        s.at = frame.Id.Links as i64
+        if s.on == bookmarks.BAR { s.at = frame.Id.Bar as i64; s.row = 1 }
+        opener = s.opener
+        if opener == 0 { opener = s.at }
+    }
     frame.put(&s.name,name)
     frame.put(&s.link,link)
     // An address longer than the field takes stays as it is.
-    kit.open_panel(f.w,Id.Panel as i64,Id.List as i64,Id.Name as i64)
+    kit.open_panel(f.w,Id.Panel as i64,opener,Id.Name as i64)
 }
 fn close(f: *browser.Frame) { f.marks.panel = Panel.None; kit.close_panel(f.w) }
 fn wrong(s: *const State) -> *const u8 {
@@ -358,7 +363,7 @@ fn done(f: *browser.Frame) {
     var id = s.about
     var good = true
     match s.panel {
-        Panel.New => { id = bookmarks.add(b,s.about,0,frame.field_text(&s.name),""[..],browser.now()); good = id != 0 }
+        Panel.New => { id = bookmarks.add(b,s.about,s.before,frame.field_text(&s.name),""[..],browser.now()); good = id != 0 }
         Panel.Folder => { good = bookmarks.change(b,id,frame.field_text(&s.name),""[..]) }
         _ => { good = bookmarks.change(b,id,frame.field_text(&s.name),frame.field_text(&s.link)) }
     }
@@ -367,6 +372,8 @@ fn done(f: *browser.Frame) {
     follow(f,id)
     saved(f)
 }
+// Below the bar, whatever the window shows.
+fn panel_at_bar(f: *browser.Frame) { if f.marks.at != 0 { panel(f) } }
 fn panel(f: *browser.Frame) {
     let w = f.w
     let s = &f.marks
@@ -374,12 +381,20 @@ fn panel(f: *browser.Frame) {
     var title = "New folder"
     if s.panel == Panel.Link { title = "Edit bookmark" }
     if s.panel == Panel.Folder { title = "Rename folder" }
-    let wide = min_i64(458,w.area.w-16)
-    var high = 24+24+12+61+20+34+20
+    // Heading, field with its name, buttons.
+    var high = 24+16+61+20+34
     if s.panel == Panel.Link { high += 16+61 }
-    let box = Box { x:w.area.x+(w.area.w-wide)/2,y:w.area.y+max_i64(0,(w.area.h-high)/2),w:wide,h:min_i64(high,w.area.h) }
-    if !kit.question_panel(w,Id.Panel as i64,box) { return }
-    var rest = Box { x:box.x+24,y:box.y+20,w:wide-48,h:high-40 }
+    var rest: Box
+    if s.at != 0 {
+        let hung = panels.PanelAt { id:Id.Panel as i64,name:title,at:s.at,row:s.row,width:360,height:high+32 }
+        if !kit.hanging_panel(w,&hung,&rest) { return }
+        rest = inset(rest,16)
+    } else {
+        let wide = min_i64(458,w.area.w-16)
+        let box = Box { x:w.area.x+(w.area.w-wide)/2,y:w.area.y+max_i64(0,(w.area.h-high-40)/2),w:wide,h:min_i64(high+40,w.area.h) }
+        if !kit.question_panel(w,Id.Panel as i64,box) { return }
+        rest = Box { x:box.x+24,y:box.y+20,w:wide-48,h:high }
+    }
     let head = kit.cut_top(w,&rest,24)
     layouts.mark(w,head,layouts.Mark { name:title,style:TypeRole.Module,tone:layouts.Tone.Face })
     layouts.speak(w,Id.Text as i64,1,at.NativeRole.Heading,title,head)
