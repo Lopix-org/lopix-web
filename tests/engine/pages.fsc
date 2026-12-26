@@ -4,6 +4,7 @@ import std.fs
 import std.io
 import std.mem
 import std.os
+import data.websites as websites
 import engine.client as client
 import engine.engine as engine
 import engine.events as ev
@@ -96,6 +97,28 @@ fn certificates() {
     check(client.title_is(&c,PLAY,"Play",WAIT),"the page of before")
 }
 
+// The engine leaves out a language that it does not know, without a word.
+fn languages() {
+    var line: [600]u8
+    var want: [600]u8
+    var n = str_len("{\"languages\":[")
+    mem_copy_bytes(&line[0],"{\"languages\":[",n)
+    var m = str_len("light ")
+    mem_copy_bytes(&want[0],"light ",m)
+    for i in 0..websites.COMMON {
+        let code = websites.common(i).code
+        let s = code[..str_len(code)]
+        if i > 0 { line[n] = ','; n += 1; want[m] = ','; m += 1 }
+        line[n] = '"'; mem_copy_bytes(&line[n+1],s.ptr,s.len); line[n+1+s.len] = '"'; n += s.len+2
+        mem_copy_bytes(&want[m],s.ptr,s.len); m += s.len
+    }
+    line[n] = ']'; line[n+1] = '}'
+    mem_copy_bytes(&want[m]," 100",5)
+    engine.change(&c.e,(&line[0] as *const u8)[..n+2])
+    check(client.title_is(&c,"http://127.0.0.1:8080/websites.html",&want[0],WAIT),"it knows every language that we offer")
+    engine.change(&c.e,"{\"languages\":[\"en-US\",\"en\"]}"[..])
+}
+
 fn main(argc: i64, argv: **u8) -> i64 {
     sandbox.only()
     if argc < 2 { return 2 }
@@ -159,6 +182,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     view.act(&c.e,c.view,view.Act.ZoomReset)
     check(client.until(&c,not_zoomed,WAIT),"normal again")
     sizes()
+    languages()
     certificates()
 
     // Full screen, new tabs, menus, downloads

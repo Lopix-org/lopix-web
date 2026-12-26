@@ -39,6 +39,7 @@ import window.page as page
 import window.part_permissions as part_permissions
 import window.part_network as part_network
 import window.part_search as part_search
+import window.part_websites as part_websites
 import window.popup as popup
 import window.sleep as sleep
 import window.split as split
@@ -119,6 +120,7 @@ fn setup(b: *browser.Browser, s: *Spoken, folder: *const u8) -> hub.Setup {
 // Valid until the next call.
 fn first_words(b: *browser.Browser) -> []const u8 {
     if part_network.told(b).len == 0 { b.names.len = 0 }
+    part_websites.first(b,&b.names)
     part_blocking.first(b,&b.names)
     if b.names.bad { return ""[..] }
     return room.all(&b.names)
@@ -187,6 +189,7 @@ fn stop(b: *browser.Browser) {
         engine.stop(s.e)
         drop_pages(s)
         part_permissions.close(s)
+        part_websites.close(s)
         heap_free(s.e as *u8)
         *s = browser.Seat { of:b }
     }
@@ -259,6 +262,7 @@ fn leave_engine(b: *browser.Browser, number: u64) {
     loads.drop_seat(&b.loads,number)
     extras.gone(&b.extras,number)
     part_permissions.close(s)
+    part_websites.close(s)
     heap_free(s.e as *u8)
     *s = browser.Seat { of:b }
     browser.watch(b)
@@ -344,6 +348,7 @@ fn drop(p: *browser.Page) {
     room.drop(&p.source)
     if b.pages == p { b.pages = p.next }
     else { var q = b.pages; while q != null { if q.next == p { q.next = p.next }; q = q.next } }
+    if p.private { part_websites.private_gone(p.seat) }
     heap_free(p as *u8)
 }
 // What a person typed or chose, in the tab that is shown. `address` comes from data/address.
