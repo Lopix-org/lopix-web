@@ -1,0 +1,290 @@
+// The page Customize in a window without a display, with the played Hub of window.fsc: dragging, the
+// keyboard, two windows, Undo, colours, and what moves. With a folder it writes pictures: make look-custom
+import std.math
+import std.testing
+import core.commands as commands
+import core.edit as edit
+import core.model as model
+import data.choices as choices
+import data.layout as order
+import data.settings as settings
+import lopix.app.input as pointer
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.theme.accents
+import lopix.theme.index
+import lopix.ui.state as input
+import sandbox
+import window.bar as bar
+import window.browser as browser
+import window.commands as own_commands
+import window.custom as custom
+import window.frame as frame
+import window.menus as menus
+import window.own_pages as own_pages
+import window.page_customize as page
+import window.window as play
+
+const MENU_KEY = 0xff67u32
+fn front() -> *browser.Frame { return play.front() }
+fn at(o: order.Own) -> i64 { return order.of_own(custom.buttons_of(play.b),o) }
+fn stands(o: order.Own) -> order.Place { return custom.buttons_of(play.b).items[at(o)].place }
+fn spot(o: order.Own) -> Box { return front().custom.spots[at(o)] }
+fn middle(b: Box) -> Box { return Box { x:b.x+b.w/2,y:b.y+b.h/2 } }
+// Takes hold in the middle of a control, and lets go there, in units of the window.
+fn pull(from: Box, x: i64, y: i64, let_go: bool) {
+    let w = front().w
+    let s = middle(from)
+    let p = w.view.percent
+    for i in 0..5 {
+        var e = pointer.Event { kind:input.InputKind.Move,time:1000,x:s.x*p/100,y:s.y*p/100 }
+        if i == 1 { e.kind = input.InputKind.Down; e.button = 1 }
+        if i == 2 { e.x = (s.x+x)/2*p/100; e.y = (s.y+y)/2*p/100 }
+        if i > 2 { e.x = x*p/100; e.y = y*p/100 }
+        if i == 4 { if !let_go { return }; e.kind = input.InputKind.Up; e.button = 1 }
+        e.rx = e.x+w.native.client.x
+        e.ry = e.y+w.native.client.y
+        pointer.event(w,&e)
+        trial.settle(w)
+    }
+    play.pump()
+}
+fn tile(o: order.Own) -> Box {
+    let b = trial.spot(front().w,bar.HANDLE+at(o),1)
+    let p = front().w.view.percent
+    return Box { x:b.x*100/p,y:b.y*100/p,w:b.w*100/p,h:b.h*100/p }
+}
+fn go(address: *const u8) {
+    trial.key(front().w,'l',play.CTRL)
+    trial.type_text(front().w,play_text(address))
+    trial.submit(front().w,false)
+    play.pump()
+}
+fn play_text(s: *const u8) -> []const u8 { var n: i64; while s[n] != 0 { n += 1 }; return s[..n] }
+fn press(id: i64) { let _ = trial.click(front().w,id,1); play.pump() }
+fn choose(id: i64, row: i64) -> bool { let ok = trial.choose(front().w,id,row); play.pump(); return ok }
+
+fn dragging() {
+    test_expect(own_pages.shown(front()) == own_pages.Kind.Customize,"the page")
+    play.picture("web-customize")
+    // Box to bar, bar to foot, foot to box.
+    let resting = kit.picture(front().w).count
+    let back = spot(order.Own.Back)
+    pull(tile(order.Own.Home),back.x+3,back.y+10,false)
+    test_expect(front().custom.moving && custom.landing(front()).ok && stands(order.Own.Home) == order.Place.Unused,"on its way nothing changes")
+    play.picture("web-customize-drag")
+    test_expect(front().custom.moving && kit.picture(front().w).count > resting,"but the button and the line are drawn")
+    pull(tile(order.Own.Home),back.x+3,back.y+10,true)
+    test_expect(stands(order.Own.Home) == order.Place.Left && at(order.Own.Home) == at(order.Own.Back)-1 && kit.has(front().w,frame.Id.Home as i64),"box to bar, where the line was")
+    let foot = front().custom.foot
+    pull(spot(order.Own.Home),foot.x+foot.w-60,foot.y+10,true)
+    test_expect(stands(order.Own.Home) == order.Place.Foot && spot(order.Own.Home).y > foot.y-5,"bar to foot")
+    let box = front().custom.box
+    pull(spot(order.Own.Home),box.x+20,box.y+20,true)
+    test_expect(stands(order.Own.Home) == order.Place.Unused && !kit.has(front().w,frame.Id.Home as i64),"foot to box")
+    pull(spot(order.Own.Menu),box.x+20,box.y+20,true)
+    test_expect(stands(order.Own.Menu) == order.Place.Right,"the menu cannot leave")
+    pull(spot(order.Own.Back),front().page_view.x+300,box.y+box.h+60,true)
+    test_expect(stands(order.Own.Back) == order.Place.Left,"beside everything nothing happens")
+    // A click is no drag.
+    pull(spot(order.Own.Tabs),spot(order.Own.Tabs).x+17,spot(order.Own.Tabs).y+17,true)
+    test_expect(!front().beside,"a click does what the button does")
+    pull(spot(order.Own.Tabs),spot(order.Own.Tabs).x+17,spot(order.Own.Tabs).y+17,true)
+    test_expect(front().beside,"and again")
+}
+fn keyboard() {
+    let w = front().w
+    kit.focus(w,bar.HANDLE+at(order.Own.History))
+    trial.settle(w)
+    trial.key(w,0xff0d,0)
+    test_expect(choose(frame.Id.Arrange as i64,custom.Do.Bar as i64) && stands(order.Own.History) == order.Place.Right,"box to bar with the keyboard")
+    test_expect(kit.focused(w) == frame.id_of(commands.Do.History),"which goes along")
+    trial.key(w,MENU_KEY,0)
+    let was = at(order.Own.History)
+    test_expect(choose(frame.Id.Arrange as i64,custom.Do.Right as i64) && at(order.Own.History) == was+1,"one to the right")
+    trial.key(w,MENU_KEY,0)
+    test_expect(choose(frame.Id.Arrange as i64,custom.Do.Foot as i64) && stands(order.Own.History) == order.Place.Foot,"to the foot")
+    trial.key(w,MENU_KEY,0)
+    test_expect(choose(frame.Id.Arrange as i64,custom.Do.Remove as i64) && stands(order.Own.History) == order.Place.Unused,"and away")
+    kit.focus(w,frame.Id.More as i64)
+    trial.settle(w)
+    trial.key(w,MENU_KEY,0)
+    test_expect(!choose(frame.Id.Arrange as i64,custom.Do.Remove as i64),"the menu cannot be removed")
+    trial.key(w,play.ESCAPE,0)
+}
+fn undone() {
+    press(page.Id.Undo as i64)
+    test_expect(stands(order.Own.History) == order.Place.Foot,"undo takes back one")
+    press(page.Id.Restore as i64)
+    test_expect(stands(order.Own.History) == order.Place.Unused,"defaults")
+    press(page.Id.Undo as i64)
+    test_expect(stands(order.Own.History) == order.Place.Foot,"which can be undone")
+}
+fn colours() {
+    let w = front().w
+    let s = browser.space_of(front())
+    let desk = w.theme.action
+    test_expect(w.theme.motion_ms == 0,"the pictures here stand still")
+    let _ = edit.rename(&play.b.m,s.node.id,"Trail map"[..])
+    play.act_with(kit.ActionKind.Change,page.Id.Colour as i64,WindowAccent.Lagoon as i64)
+    play.pump()
+    test_expect(s.accent == WindowAccent.Lagoon as i64 && w.theme.action != desk,"a colour for the space")
+    play.picture("web-space-lagoon")
+    press(page.Id.Tint as i64)
+    test_expect(s.plain && !w.look.tinted,"not on the bars")
+    press(page.Id.Undo as i64)
+    test_expect(!s.plain && w.look.tinted,"and back")
+    let first = s.node.id
+    let second = edit.new_space(&play.b.m,front().window,"Work"[..],icons.Icon.Briefcase as i64,false)
+    browser.settle(play.b)
+    play.pump()
+    test_expect(w.theme.action == desk && browser.space_of(front()).node.id == second,"another space has the look of the desktop")
+    trial.click(w,frame.Id.TitleMenu as i64,1)
+    test_expect(choose(frame.Id.ColourMenu as i64,1) && choose(frame.Id.Colour as i64,WindowAccent.Orchid as i64+1),"its menu has colours, too")
+    test_expect(browser.space_of(front()).accent == WindowAccent.Orchid as i64 && w.look.accent == WindowAccent.Orchid,"which count at once")
+    play.picture("web-space-orchid")
+    // A desktop with movements: the bars are on their way while the lists slide.
+    let there = w.theme.face
+    front().w.app.style.theme.motion_ms = 115
+    w.theme.motion_ms = 115
+    front().look.last = w.theme
+    trial.motion(w,100)
+    trial.settle(w)
+    let _ = edit.switch_space(&play.b.m,front().window,first)
+    browser.settle(play.b)
+    trial.settle(w)
+    trial.pass(w,60)
+    let half = w.theme.face
+    test_expect(half != there && trial.moving(w),"the colour is on its way")
+    play.picture("web-space-half")
+    trial.pass(w,200)
+    trial.pass(w,200)
+    test_expect(w.theme.face != half && w.look.accent == WindowAccent.Lagoon && !trial.moving(w),"and rests")
+}
+fn sizes() {
+    let w = front().w
+    let f = front()
+    // The page has one size before and one after, whichever way.
+    for way in 0..2 {
+        let old = f.page_view
+        own_commands.run(f,commands.Do.Sidebar,0)
+        trial.settle(w)
+        var changes: i64
+        var last = old
+        for i in 0..12 {
+            if f.page_view.w != last.w || f.page_view.h != last.h { changes += 1; last = f.page_view }
+            trial.pass(w,30)
+        }
+        test_expect(changes == 1 && !trial.moving(w),"the page gets one new size")
+        test_expect(f.beside == (way == 1) && f.margins == f.beside,"at the end of it")
+    }
+    kit.motion(w,0)
+    let round = f.page_view
+    custom.set(f,settings.Key.RoundedPage,0)
+    play.pump()
+    test_expect(f.page_view.w == round.w+8 && !f.round,"without round corners there is no margin")
+    play.picture("web-page-square")
+    custom.set(f,settings.Key.RoundedPage,1)
+    custom.set(f,settings.Key.Animations,0)
+    play.pump()
+    test_expect(w.app.pulse.less == 100,"no movements")
+    custom.set(f,settings.Key.Animations,1)
+    play.pump()
+    test_expect(w.app.pulse.less == 50,"short ones")
+    custom.set(f,settings.Key.Animations,0)
+    play.pump()
+}
+fn bookmarks_bar() {
+    let f = front()
+    custom.set(f,settings.Key.BookmarksBar,choices.NEW_TAB)
+    play.pump()
+    test_expect(!kit.has(f.w,frame.Id.Bar as i64),"not beside a page")
+    own_commands.run(f,commands.Do.NewTab,0)
+    play.pump()
+    test_expect(kit.has(f.w,frame.Id.Bar as i64),"but on a new tab")
+    test_expect(!kit.has(f.w,bar.HANDLE+at(order.Own.Back)),"and there no button can be dragged")
+    own_commands.run(f,commands.Do.BookmarksBar,0)
+    play.pump()
+    test_expect(!kit.has(f.w,frame.Id.Bar as i64),"never, by its shortcut")
+    trial.right_click(f.w,frame.id_of(commands.Do.Back),1)
+    test_expect(choose(frame.id_of(commands.Do.Customize),menus.SHOWN),"the right button on a button leads to the page")
+    test_expect(own_pages.shown(f) == own_pages.Kind.Customize,"there it is")
+}
+fn narrow() {
+    let f = front()
+    let w = f.w
+    // Everything into the bar.
+    for i in 0..custom.buttons_of(play.b).count {
+        let l = custom.buttons_of(play.b)
+        for k in 0..l.count { if l.items[k].place == order.Place.Unused && !order.is(&l.items[k],order.Own.Gap) { let _ = custom.put(f,k,order.Place.Left,-1); break } }
+    }
+    for wide in [900,480] {
+        trial.resize(w,wide*w.view.percent/100,800*w.view.percent/100)
+        play.pump()
+        test_expect(f.custom.address.w >= 150 && f.custom.spots[at(order.Own.Menu)].w > 0,"the address keeps its room")
+        var end: i64
+        for k in 0..custom.buttons_of(play.b).count { let b = f.custom.spots[k]; if custom.buttons_of(play.b).items[k].place == order.Place.Left { end = max_i64(end,b.x+b.w) } }
+        test_expect(end <= f.custom.address.x,"and nothing lies above it")
+        if wide == 900 { play.picture("web-customize-narrow") }
+    }
+    test_expect(f.custom.spots[at(order.Own.Home)].w == 0,"what has no room")
+    trial.click(w,frame.Id.More as i64,1)
+    test_expect(choose(frame.Id.Home as i64,1),"is in the menu")
+    trial.resize(w,1280*w.view.percent/100,800*w.view.percent/100)
+    play.pump()
+}
+fn two_and_again() {
+    let b = play.b
+    let _ = commands.run(&b.m,commands.Do.NewPrivate,front().window,0)
+    b.opened = false
+    let other = browser.new_frame(b,b.m.windows.last.id)
+    browser.first_tab(other)
+    b.opened = true
+    var pr = frame.program()
+    pr.style = &play.style
+    trial.open(&play.app,&pr,other as *void,1280,800)
+    play.pump()
+    custom.restore(front())
+    let _ = custom.put(front(),at(order.Own.Settings),order.Place.Right,at(order.Own.Menu))
+    play.pump()
+    test_expect(other.custom.spots[at(order.Own.Settings)].w > 0 && kit.has(other.w,frame.id_of(commands.Do.Settings)),"the other window follows")
+    custom.colour(other,browser.space_of(other).node.id,WindowAccent.Leaf as i64,false)
+    play.pump()
+    test_expect(other.w.look.accent == WindowAccent.Leaf && front().w.look.accent != WindowAccent.Leaf,"a private window has its colour alone")
+    trial.close(other.w)
+    play.pump()
+    custom.colour(front(),browser.space_of(front()).node.id,WindowAccent.Sky as i64,true)
+    play.pump()
+    play.close()
+    let w = play.open()
+    play.pump()
+    test_expect(stands(order.Own.Settings) == order.Place.Right && spot(order.Own.Settings).w > 0,"the order comes back")
+    test_expect(w.look.accent == WindowAccent.Sky && !w.look.tinted,"and the colour with its space")
+    play.close()
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    sandbox.only()
+    play.scale = 100
+    var light = false
+    if argc > 3 {
+        play.out = argv[1]
+        if argv[2][0] == '2' { play.scale = 200 }
+        light = argv[3][0] == 'l'
+    }
+    test_expect(resolve(Appearance { scale:play.scale,light:light,reduced_motion:true },&play.style.theme),"theme")
+    let w = play.open()
+    play.pump()
+    go("about:customize")
+    dragging()
+    keyboard()
+    undone()
+    colours()
+    go("about:customize")
+    sizes()
+    bookmarks_bar()
+    narrow()
+    two_and_again()
+    return test_finish()
+}

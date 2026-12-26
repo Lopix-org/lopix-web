@@ -258,7 +258,9 @@ fn drag(f: *browser.Frame, x: i64, y: i64) {
     let s = &f.custom
     s.x = x
     s.y = y
-    if abs_i64(x-s.x0) > 4 || abs_i64(y-s.y0) > 4 { s.moving = true }
+    // An area that took an event is painted again, but nobody asks where things lie now.
+    if s.moving { kit.refresh(f.w) }
+    if abs_i64(x-s.x0) > 4 || abs_i64(y-s.y0) > 4 { s.moving = true; kit.refresh(f.w) }
 }
 // True when it was moved, else it was a click.
 fn let_go(f: *browser.Frame) -> bool {
@@ -270,5 +272,6 @@ fn let_go(f: *browser.Frame) -> bool {
     }
     s.held = 0
     s.moving = false
+    kit.refresh(f.w)
     return moved
 }

@@ -28,7 +28,7 @@ ISOLATE = bwrap --die-with-parent --unshare-all $(NETWORK) --clearenv --ro-bind 
 SUITE = --ro-bind $(abspath $(BUILD)) /suite
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --setenv LOPIX_WEB_ENGINE /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-sound window-notices window-extensions window-popup window-drag window-look look-pages look-shortcuts window-keys window-pages site-window install install-web install-engine window-installed
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-sound window-notices window-extensions window-popup window-drag window-look look-pages look-shortcuts look-custom window-keys window-custom window-pages site-window install install-web install-engine window-installed
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 # The generated files are part of the repository: an engine update shows what changed.
 protocol: build/tools/protocol
@@ -187,6 +187,11 @@ look-shortcuts: $(LOOKS:%=look-shortcuts/%)
 look-shortcuts/%: $(BUILD)/tests/window/shortcuts
 	mkdir -p build/look-shortcuts/$*
 	$(ISOLATE) --bind $(abspath build/look-shortcuts) /look /suite/tests/window/shortcuts /look/$* $(subst -, ,$*)
+# The page Customize, colours of spaces and the middle of a movement. In build/look-custom.
+look-custom: $(LOOKS:%=look-custom/%)
+look-custom/%: $(BUILD)/tests/window/custom
+	mkdir -p build/look-custom/$*
+	$(ISOLATE) --bind $(abspath build/look-custom) /look /suite/tests/window/custom /look/$* $(subst -, ,$*)
 # The browser as a person uses it, on an isolated software server with a window manager:
 SERVER ?= $(SIBLINGS)lopix-server/build/lopix-server
 WM ?= $(SIBLINGS)lopix-desktop/build/lopix-wm
