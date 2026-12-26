@@ -1,0 +1,147 @@
+// Split view in the model: two tabs beside each other, what ends the pair, and what Undo brings back.
+import core.choice as choice
+import core.commands
+import core.edit
+import core.help
+import core.model
+import core.pages
+import core.saved
+import core.steps
+
+var w: u64
+var s: *Space
+var a: u64
+var b: u64
+var c: u64
+fn beside(m: *const Model) -> u64 { return window(m,w).panes[1].tab }
+fn are(m: *const Model, left: u64, right: u64) -> bool {
+    let x = tab(m,left)
+    let y = tab(m,right)
+    return x != null && y != null && x.partner == right && y.partner == left && !x.right && y.right && x.share == y.share
+}
+fn alone(m: *const Model, id: u64) -> bool { return tab(m,id) != null && tab(m,id).partner == 0 }
+fn sees(m: *const Model, active: u64, other: u64) -> bool { return shown(m,w) == active && beside(m) == other }
+
+fn choosing(m: *Model) {
+    expect(m,pair(m,a,a,a) == 0 && pair(m,a,999,a) == 0 && end_pair(m,a) == 0,"no pair with itself or with nobody")
+    expect(m,pair(m,a,b,a) != 0 && are(m,a,b) && sees(m,a,b),"a pair with the first one active")
+    expect(m,tab(m,a).face.node.id != 0 && tab(m,b).face.node.id != 0 && tab(m,a).share == 500,"both have a page and a half")
+    expect(m,pair(m,a,b,a) == 0,"it is there already")
+    // Another active one: nothing goes out of sight.
+    var at = m.change_count
+    var ch: Change
+    var hidden = false
+    var said: i64
+    choose(m,w,b)
+    while next_change(m,&at,&ch) == News.Change { if ch.what == What.Hidden { hidden = true }; if ch.what == What.Shown { said += 1 } }
+    expect(m,sees(m,b,a) && !hidden && said == 1,"the other page becomes active")
+    expect(m,run(m,Do.OtherPage,w,0) == Ran.Done && sees(m,a,b),"and back by the command")
+    // Both are in sight, for attention and unloading.
+    set_attention(m,tab(m,b).face.node.id,true)
+    expect(m,!tab(m,b).face.attention && !possible(m,Do.Unload,w,b) && !possible(m,Do.Unload,w,a),"both count as visible")
+    tick(m,500)
+    choose(m,w,c)
+    expect(m,sees(m,c,0) && are(m,a,b) && tab(m,b).used == 500 && possible(m,Do.Unload,w,b),"a third tab is alone")
+    unload(m,b)
+    choose(m,w,b)
+    expect(m,sees(m,b,a) && tab(m,b).face.node.id != 0,"either of them brings both back")
+    expect(m,set_share(m,b,300) && tab(m,a).share == 300 && !set_share(m,b,300) && !set_share(m,b,50) && !set_share(m,c,300),"the share belongs to both")
+}
+fn undoing(m: *Model) {
+    choose(m,w,c)
+    pair(m,a,b,b)
+    expect(m,undo(m,0) && alone(m,a) && alone(m,b) && sees(m,c,0),"beginning is one step")
+    pair(m,a,b,b)
+    set_share(m,a,650)
+    expect(m,run(m,Do.EndSplit,w,0) == Ran.Done && alone(m,a) && sees(m,b,0),"the end leaves the active one")
+    expect(m,undo(m,0) && are(m,a,b) && tab(m,a).share == 650 && sees(m,b,a),"and is one step as well")
+    // A third one takes a place: the divider stays, and Undo gives the old pair back.
+    expect(m,pair(m,a,c,c) != 0 && are(m,a,c) && alone(m,b) && tab(m,c).share == 650 && sees(m,c,a),"another partner")
+    expect(m,undo(m,0) && are(m,a,b) && alone(m,c) && sees(m,b,a),"undone")
+    // Two pairs that exchange.
+    let d = open_from(m,0,"d",true)
+    pair(m,c,d,c)
+    expect(m,are(m,a,b) && are(m,c,d),"two pairs in one space")
+    pair(m,b,d,b)
+    expect(m,are(m,b,d) && alone(m,a) && alone(m,c),"both old ones end")
+    expect(m,undo(m,0) && are(m,a,b) && are(m,c,d) && sees(m,c,d),"and both come back")
+    // In another order than it was done.
+    pair(m,a,b,a)
+    end_pair(m,a)
+    let ended = last_step(m).number
+    pair(m,a,c,a)
+    expect(m,undo(m,ended) && are(m,a,c) && alone(m,b),"an older step leaves the new pair alone")
+}
+fn closing(m: *Model) {
+    pair(m,a,b,a)
+    set_share(m,a,400)
+    expect(m,close_tab(m,a) != 0 && sees(m,b,0) && alone(m,b),"the other one stays")
+    expect(m,undo(m,0) && are(m,a,b) && tab(m,a).share == 400 && sees(m,a,b),"Undo brings the pair")
+    expect(m,close_tab(m,b) != 0 && sees(m,a,0) && undo(m,0) && sees(m,a,b),"also from the other side")
+    close_tab(m,a)
+    close_tab(m,b)
+    expect(m,undo(m,0) && undo(m,0) && are(m,a,b),"one after the other")
+    // Pinned: it goes to its address, the pair ends.
+    pin(m,a)
+    expect(m,are(m,a,b),"pinning leaves the pair")
+    choose(m,w,a)
+    expect(m,close_tab(m,a) != 0 && sees(m,b,0) && alone(m,a) && undo(m,0) && sees(m,a,b),"a pinned one")
+    choose(m,w,b)
+    expect(m,clear_space(m,s.node.id) != 0 && sees(m,a,0) && undo(m,0) && sees(m,b,a),"clearing leaves the pinned one")
+    unpin(m,a)
+    choose(m,w,a)
+    choice.toggle(m,s,c)
+    expect(m,choice.close_all(m,s) != 0 && sees(m,b,0) && undo(m,0) && sees(m,a,b),"several tabs with one of them")
+    set_crashed(m,tab(m,a).face.node.id)
+    expect(m,sees(m,a,b) && !tab(m,b).face.crashed,"a crash of one leaves the other")
+}
+fn moving(m: *Model) {
+    pair(m,a,b,a)
+    nudge(m,a,true)
+    expect(m,are(m,a,b),"moving in the list")
+    let other = new_space(m,0,"Other"[..],0,false)
+    expect(m,move(m,a,Place { into:other }) != 0 && alone(m,a) && alone(m,b) && sees(m,b,0),"to another space")
+    expect(m,undo(m,0) && are(m,a,b) && sees(m,a,b),"and back")
+    expect(m,move_to_new_window(m,b) != 0 && alone(m,a) && sees(m,a,0) && undo(m,0) && sees(m,a,b),"to another window")
+    // In a folder both go together, or one of them.
+    let f = new_folder(m,s.node.id,"Trips"[..])
+    move(m,a,Place { into:f })
+    expect(m,remove_folder(m,f,false) != 0 && sees(m,b,0) && undo(m,0) && sees(m,a,b),"a folder with one of them")
+    move(m,b,Place { into:f })
+    expect(m,move(m,f,Place { into:other }) != 0 && are(m,a,b) && undo(m,0) && are(m,a,b),"a folder with both moves the pair")
+    expect(m,remove_folder(m,f,false) != 0 && undo(m,0) && are(m,a,b),"and closes it")
+    expect(m,remove_space(m,s.node.id) != 0 && undo(m,0) && are(m,a,b) && sees(m,a,b),"a whole space")
+    // Moved, and paired there: the old place has no half of it.
+    move(m,a,Place { into:other })
+    let moved = last_step(m).number
+    let d = open_tab(m,Open { window:w,space:other,address:"d"[..] })
+    pair(m,a,d,a)
+    expect(m,undo(m,moved) && space_of(&tab(m,a).node) == s && alone(m,d) && are(m,a,b),"Undo of the move ends the later pair")
+}
+fn private(m: *Model) {
+    let p = new_window(m,true)
+    let x = open_tab(m,Open { window:p,address:"x"[..] })
+    let y = open_tab(m,Open { window:p,address:"y"[..] })
+    expect(m,pair(m,x,a,x) == 0,"not with a tab of others")
+    expect(m,pair(m,x,y,x) != 0 && window(m,p).panes[1].tab == y,"in a private window")
+    expect(m,close_window(m,p) && tab(m,x) == null,"nothing of it stays")
+}
+fn each(test: fn(*Model)) {
+    var m: Model
+    if !begin_model(&m) { failures += 1; return }
+    defer stop(&m)
+    w = first_window(&m)
+    s = space(&m,window(&m,w).space)
+    a = open_from(&m,0,"a",false)
+    b = open_from(&m,0,"b",false)
+    c = open_from(&m,0,"c",false)
+    test(&m)
+}
+fn main() -> i64 {
+    each(choosing)
+    each(undoing)
+    each(closing)
+    each(moving)
+    each(private)
+    return failures
+}

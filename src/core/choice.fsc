@@ -67,6 +67,8 @@ fn numbers(s: *const Space) -> []u64 {
 // a pinned tab.
 fn heir(m: *const Model, s: *const Space) -> u64 {
     let c = tab(m,s.chosen)
+    let beside = partner(m,c)
+    if beside != null && !beside.picked { return beside.node.id }
     for same in [true,false] {
         var before: u64
         var passed = false
@@ -91,7 +93,7 @@ fn close_all(m: *Model, s: *Space) -> u64 {
     defer heap_free(ids.ptr as *u8)
     var n: i64
     for id in ids { let t = tab(m,id); if !pinned(t) || !at_home(t) { n += 1 } }
-    if n == 0 || !prepare(m,ids.len+1,0) { return 0 }
+    if n == 0 || !prepare(m,ids.len*2+1,0) { return 0 }
     let step = begin(m,Act.Close,&s.node,n)
     hand_over(m,step,s)
     for id in ids {
@@ -99,7 +101,7 @@ fn close_all(m: *Model, s: *Space) -> u64 {
         if !pinned(t) { step.id = id; take_out(m,step,&t.node); continue }
         if at_home(t) { continue }
         let f = home_face(t)
-        if f != null { step.id = id; keep_face(m,step,t,f) }
+        if f != null { step.id = id; part(m,step,t); keep_face(m,step,t,f) }
     }
     let _ = end_picks(m,s)
     settle(m)
@@ -115,7 +117,7 @@ fn move_all(m: *Model, s: *Space, to: Place) -> u64 {
     let ids = numbers(s)
     if ids.len == 0 { return 0 }
     defer heap_free(ids.ptr as *u8)
-    if !prepare(m,ids.len*3+1,0) { return 0 }
+    if !prepare(m,ids.len*4+1,0) { return 0 }
     var at = find(m,to.before)
     if to.before == FIRST { at = l.first }
     if at != null && at.list != l { at = null }

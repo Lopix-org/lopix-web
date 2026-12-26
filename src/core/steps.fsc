@@ -63,11 +63,58 @@ fn tell_all(m: *Model, what: What, top: *const Node) {
     while n != null { tell_of(m,what,n,0); n = walk(n,top) }
 }
 fn take_out(m: *Model, s: *Step, n: *Node) {
+    part_from(m,s,n)
     note_place(record(m,s,Did.Removed,n.id),n)
     tell_all(m,What.Removed,n)
     unlink(n)
     s.held = true
 }
+
+// ---- Pairs ----
+fn couple(m: *Model, left: *Tab, right: *Tab, share: i64) {
+    left.partner = right.node.id
+    right.partner = left.node.id
+    left.right = false
+    right.right = true
+    left.share = share
+    right.share = share
+    tell_of(m,What.Changed,&left.node,PAIR)
+    tell_of(m,What.Changed,&right.node,PAIR)
+}
+fn uncouple(m: *Model, t: *Tab) {
+    let o = find(m,t.partner) as *Tab
+    for x in [t,o] {
+        if x == null { continue }
+        x.partner = 0
+        x.right = false
+        x.share = 0
+        tell_of(m,What.Changed,&x.node,PAIR)
+    }
+}
+// Ends the pair of this tab, so that Undo joins it again.
+fn part(m: *Model, s: *Step, t: *Tab) {
+    if t.partner == 0 { return }
+    let r = record(m,s,Did.Parted,t.node.id)
+    r.into = t.partner
+    r.before = t.right as u64
+    r.after = t.share as u64
+    uncouple(m,t)
+}
+// `top` leaves its place. Pairs that are wholly inside go along, the others end. Without a step
+// nobody can undo it.
+fn part_from(m: *Model, s: *Step, top: *Node) {
+    var t = first_tab(top)
+    while t != null {
+        if t.partner != 0 && !within(find(m,t.partner),top) { if s != null { part(m,s,t) } else { uncouple(m,t) } }
+        t = next_tab(t,top)
+    }
+}
+fn within(n: *const Node, top: *const Node) -> bool {
+    var at = n
+    while at != null && at != top { if at.list == null { return false }; at = at.list.owner }
+    return at != null
+}
+
 fn list_of(m: *Model, into: u64, place: Where) -> *List {
     match place {
         Where.Windows => { return &m.windows }
@@ -257,7 +304,7 @@ fn put_right(m: *Model, r: *Record, private: u64) {
             let was = n.list.place
             put_back(m,r,n,private)
             let now = space_of(n)
-            if now != old { leave_behind(old,n) }
+            if now != old { leave_behind(m,old,n); part_from(m,null,n) }
             if n.kind == Kind.Tab && (was == Where.Open) != (n.list.place == Where.Open) {
                 let t = n as *Tab
                 let home = t.home
@@ -279,7 +326,7 @@ fn put_right(m: *Model, r: *Record, private: u64) {
         Did.Chosen => {
             let s = space(m,r.id)
             let t = tab(m,r.space)
-            if s != null && t != null && space_of(&t.node) == s && s.chosen != r.space {
+            if s != null && (r.space == 0 || (t != null && space_of(&t.node) == s)) && s.chosen != r.space {
                 s.chosen = r.space
                 s.back = 0
                 tell_of(m,What.Changed,n,CHOSEN)
@@ -298,25 +345,47 @@ fn put_right(m: *Model, r: *Record, private: u64) {
             free_node(m,n)
         }
         Did.Rest => {}
+        Did.Paired => { let t = tab(m,r.id); if t != null && t.partner == r.into { uncouple(m,t) } }
+        Did.Parted => {
+            // Only if neither has found another one since.
+            var a = tab(m,r.id)
+            var b = tab(m,r.into)
+            if a == null || b == null || a.partner != 0 || b.partner != 0 || space_of(&a.node) != space_of(&b.node) { return }
+            if r.before != 0 { let x = a; a = b; b = x }
+            couple(m,a,b,r.after as i64)
+        }
     }
 }
 fn own_id(w: *const Window) -> u64 { if w.own.first == null { return 0 }; return w.own.first.id }
 // The chosen tab went to another space without a decision who follows.
-fn leave_behind(s: *Space, gone: *const Node) {
+fn leave_behind(m: *const Model, s: *Space, gone: *const Node) {
     if s == null { return }
     var t = first_tab(gone)
     while t != null {
-        if s.chosen == t.node.id { s.chosen = 0 }
+        if s.chosen == t.node.id {
+            // The other page of a pair stays.
+            let o = partner(m,t)
+            s.chosen = 0
+            if o != null && space_of(&o.node) == s { s.chosen = o.node.id }
+        }
         if s.back == t.node.id { s.back = 0 }
         t = next_tab(t,gone)
     }
 }
-// A tab that is not in front any more was used until now.
-fn left(m: *Model, old: u64, now: u64) { if old != now { let t = tab(m,old); if t != null { t.used = m.now } } }
-fn hide(m: *Model, w: *Window) {
-    left(m,w.panes[0].tab,0)
-    if w.panes[0].page != 0 { tell(m,Change { what:What.Shown,kind:Kind.Window,id:w.node.id,old:w.panes[0].page }) }
-    w.panes[0] = Pane { tab:0 }
+fn hide(m: *Model, w: *Window) { var none: [PANES]Pane; show_panes(m,w,none[..]) }
+fn show_panes(m: *Model, w: *Window, now: []const Pane) {
+    let old = w.panes
+    for i in 0..PANES { w.panes[i] = now[i] }
+    for p in old {
+        // A tab that is out of sight was used until now.
+        if p.tab != 0 && !in_sight(w,p.tab) { let t = tab(m,p.tab); if t != null { t.used = m.now } }
+        var stays = p.page == 0
+        for q in now { if q.page == p.page { stays = true } }
+        if !stays { tell(m,Change { what:What.Hidden,kind:Kind.Window,id:w.node.id,page:p.page }) }
+    }
+    if old[0].page != now[0].page || old[1].page != now[1].page {
+        tell(m,Change { what:What.Shown,kind:Kind.Window,id:w.node.id,space:w.space,page:now[0].page,old:old[0].page })
+    }
 }
 
 // ---- Time ----
@@ -348,17 +417,16 @@ fn settle(m: *Model) {
         var s = space(m,w.space)
         if s != null && (!may_show(w,s) || window_of(m,w.space) != w) { s = null }
         if s == null { s = other_space(m,w); w.space = s.node.id; tell_of(m,What.Changed,&w.node,SPACE) }
-        let t = tab(m,s.chosen)
-        var now: Pane
-        if t != null {
+        var t = tab(m,s.chosen)
+        var now: [PANES]Pane
+        for &p in now {
+            if t == null { break }
             page_new(m,t,s.engine)
             t.face.attention = false
-            now = Pane { tab:t.node.id,page:t.face.node.id }
+            *p = Pane { tab:t.node.id,page:t.face.node.id }
+            t = partner(m,t)
         }
-        let old = w.panes[0].page
-        left(m,w.panes[0].tab,now.tab)
-        w.panes[0] = now
-        if old != now.page { tell(m,Change { what:What.Shown,kind:Kind.Window,id:w.node.id,space:w.space,page:now.page,old:old }) }
+        show_panes(m,w,now[..])
     }
     // A space of one window only is not worth keeping when it is empty and out of sight,
     // unless Undo may bring something back to it.

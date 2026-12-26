@@ -24,6 +24,10 @@ fn sound(m: *Model) -> *const u8 {
         if w.panes[0].tab != s.chosen { return "a window shows another tab than its space" }
         let t = tab(m,s.chosen)
         if t != null && (t.face.node.id == 0 || t.face.node.id != w.panes[0].page) { return "a shown tab without its page" }
+        var beside: *Tab
+        if t != null { beside = partner(m,t) }
+        if beside == null { if w.panes[1].tab != 0 || w.panes[1].page != 0 { return "a page beside a tab without a partner" } }
+        else if w.panes[1].tab != beside.node.id || beside.face.node.id == 0 || w.panes[1].page != beside.face.node.id { return "a window does not show the partner" }
         n = n.next
     }
     if m.step_count < 0 || m.step_count > STEPS { return "too many steps" }
@@ -103,10 +107,25 @@ fn node_bad(m: *Model, n: *Node, c: *Count) -> *const u8 {
             if n.list != null && n.list.place == Where.Open && t.home.address.len+t.home.title.len > 0 { return "an open tab with a saved address" }
             let s = space_of(n)
             if s != null && t.face.node.id != 0 && t.face.engine != s.engine { return "a page of the wrong engine" }
+            if pair_bad(m,t) { return "half a pair" }
             return face_bad(m,t.face,c)
         }
         Kind.Page => { return "a page in a list" }
     }
+}
+// Also those in a closed folder, space or window.
+fn pair_bad(m: *Model, t: *Tab) -> bool {
+    if t.partner == 0 { return t.right || t.share != 0 }
+    let n = find(m,t.partner)
+    if n == null || n.kind != Kind.Tab || n == (&t.node) || top_of(n) != top_of(&t.node) || space_of(n) != space_of(&t.node) { return true }
+    let o = n as *Tab
+    return o.partner != t.node.id || o.right == t.right || o.share != t.share || t.share < SHARE_LEAST || t.share > SHARE_MOST
+}
+fn top_of(n: *Node) -> *Node {
+    var at = n
+    while at.list != null && at.list.owner != null { at = at.list.owner }
+    if at.list != null { return null }
+    return at
 }
 fn face_bad(m: *Model, f: *Face, c: *Count) -> *const u8 {
     if f.address.len > text.ADDRESS_LIMIT || f.title.len > text.TITLE_LIMIT { return "text without limit" }

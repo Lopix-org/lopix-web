@@ -8,14 +8,14 @@ import core.steps
 enum Do: u8 {
     NewTab, NewWindow, NewPrivate, CloseWindow, CloseTab, RemoveTab, Reopen, Undo, NextTab, PreviousTab,
     Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, TabLast,
-    Duplicate, Pin, Unpin, Up, Down, Mute, ToNewWindow, CloseOthers, CloseBelow, Clear,
+    Duplicate, Pin, Unpin, Up, Down, Mute, ToNewWindow, CloseOthers, CloseBelow, Clear, EndSplit, OtherPage,
     NextSpace, PreviousSpace, RemoveSpace, FolderToggle, FolderRemove, FolderDissolve, ZoomIn, ZoomOut, ZoomNormal,
     // From here on the window does it, often because it has to ask for something first.
     ToSpace, ToFolder, NewSpace, RenameSpace, SpaceIcon, NewFolder, RenameFolder,
-    Address, FindTab, Unload, CopyAddress, Back, Forward, Reload, ReloadAll, Find, Print, Source, Picture, PictureAll, Bookmark, Sidebar, BookmarksBar, FullScreen,
+    Split, Address, FindTab, Unload, CopyAddress, Back, Forward, Reload, ReloadAll, Find, Print, Source, Picture, PictureAll, Bookmark, Sidebar, BookmarksBar, FullScreen,
     History, Bookmarks, Downloads, Extensions, Settings, About, Customize,
 }
-const COMMAND_COUNT = 69
+const COMMAND_COUNT = 72
 // `name` never changes, because settings store it. `keys` is the default and may be empty.
 struct Command { act: Do, name: *const u8, title: *const u8, keys: *const u8 }
 // All of them: for i in 0..COMMAND_COUNT { let c = command(i as Do) ... }
@@ -50,6 +50,9 @@ fn command(act: Do) -> Command {
         Do.CloseOthers => { return Command { act:act,name:"tab.close_others",title:"Close other tabs",keys:"" } }
         Do.CloseBelow => { return Command { act:act,name:"tab.close_below",title:"Close tabs below",keys:"" } }
         Do.Clear => { return Command { act:act,name:"space.clear",title:"Clear open tabs",keys:"" } }
+        Do.EndSplit => { return Command { act:act,name:"split.end",title:"End split view",keys:"" } }
+        // F6 as well, while there are two, see window/shortcuts of the address.
+        Do.OtherPage => { return Command { act:act,name:"split.other",title:"Go to the other page",keys:"" } }
         Do.NextSpace => { return Command { act:act,name:"space.next",title:"Next space",keys:"Ctrl+Alt+Right" } }
         Do.PreviousSpace => { return Command { act:act,name:"space.previous",title:"Previous space",keys:"Ctrl+Alt+Left" } }
         Do.RemoveSpace => { return Command { act:act,name:"space.remove",title:"Remove space",keys:"" } }
@@ -66,6 +69,7 @@ fn command(act: Do) -> Command {
         Do.SpaceIcon => { return Command { act:act,name:"space.icon",title:"Change icon of space",keys:"" } }
         Do.NewFolder => { return Command { act:act,name:"folder.new",title:"New folder",keys:"" } }
         Do.RenameFolder => { return Command { act:act,name:"folder.rename",title:"Rename folder",keys:"" } }
+        Do.Split => { return Command { act:act,name:"split.begin",title:"Split view with another tab",keys:"Ctrl+Alt+S" } }
         Do.Address => { return Command { act:act,name:"address.edit",title:"Change address",keys:"Ctrl+L" } }
         Do.FindTab => { return Command { act:act,name:"tab.find",title:"Find an open tab",keys:"Ctrl+Shift+F" } }
         Do.Unload => { return Command { act:act,name:"tab.unload",title:"Unload",keys:"" } }
@@ -142,6 +146,9 @@ fn possible(m: *Model, act: Do, window_id: u64, target: u64) -> bool {
         }
         Do.CloseBelow => { return t != null && !pinned(t) && t.node.next != null }
         Do.Clear => { return a.space.open.count > 0 }
+        Do.EndSplit => { return t != null && t.partner != 0 }
+        Do.OtherPage => { return a.window.panes[1].tab != 0 }
+        Do.Split => { return t != null && first_tab(&a.space.node) != null && (first_tab(&a.space.node) != t || next_tab(t,&a.space.node) != null) }
         Do.NextSpace, Do.PreviousSpace => { return space_beside(m,a.window,true) != null }
         Do.RemoveSpace => { return may_remove(m,a.space) }
         Do.RenameSpace, Do.SpaceIcon => { return !a.space.private }
@@ -159,7 +166,7 @@ fn possible(m: *Model, act: Do, window_id: u64, target: u64) -> bool {
 }
 fn in_front(m: *const Model, t: *const Tab) -> bool {
     let w = window_of(m,space_id(&t.node))
-    return w != null && w.panes[0].tab == t.node.id
+    return w != null && in_sight(w,t.node.id)
 }
 fn place_of(act: Do) -> i64 {
     if act == Do.TabLast { return -1 }
@@ -208,6 +215,8 @@ fn run(m: *Model, act: Do, window_id: u64, target: u64) -> Ran {
         Do.CloseOthers => { done = close_others(m,id) != 0 }
         Do.CloseBelow => { done = close_below(m,id) != 0 }
         Do.Clear => { done = clear_space(m,a.space.node.id) != 0 }
+        Do.EndSplit => { done = end_pair(m,id) != 0 }
+        Do.OtherPage => { done = choose(m,window_id,a.window.panes[1].tab) }
         Do.NextSpace => { done = switch_space(m,window_id,space_beside(m,a.window,true).node.id) }
         Do.PreviousSpace => { done = switch_space(m,window_id,space_beside(m,a.window,false).node.id) }
         Do.RemoveSpace => { done = remove_space(m,a.space.node.id) != 0 }

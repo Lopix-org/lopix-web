@@ -192,9 +192,19 @@ fn duplicate(m: *Model, id: u64) -> u64 {
 // ---- Closing ----
 // These give back the number of the step for Undo.
 fn inside(n: *const Node, top: *const Node) -> bool { return n == top || (n.list != null && n.list.owner == top) }
-// Who follows when `gone` leaves: the opener if the tab was just opened from there, otherwise
+// The other page of the shown pair, when only one of them leaves.
+fn staying(m: *const Model, s: *const Space, gone: *const Node) -> u64 {
+    let t = tab(m,s.chosen)
+    if t == null { return 0 }
+    let o = partner(m,t)
+    if o == null || inside(&o.node,gone) { return 0 }
+    return o.node.id
+}
+// Who follows when `gone` leaves: the other one of a pair, the opener if the tab was just opened from there, otherwise
 // the neighbour. Among pinned tabs only those with a page: closing shall not load others.
 fn follower(m: *const Model, s: *const Space, gone: *const Node) -> u64 {
+    let beside = staying(m,s,gone)
+    if beside != 0 { return beside }
     let back = tab(m,s.back)
     if back != null && space_of(&back.node) == s && !inside(&back.node,gone) { return s.back }
     if gone.list.place == Where.Open {
@@ -230,11 +240,12 @@ fn close_tab(m: *Model, id: u64) -> u64 {
     let t = tab(m,id)
     if t == null { return 0 }
     if !pinned(t) { return remove_tab(m,id) }
-    if at_home(t) || !prepare(m,2,0) { return 0 }
+    if at_home(t) || !prepare(m,3,0) { return 0 }
     let f = home_face(t)
     if f == null { return 0 }
     let step = begin(m,Act.Close,&t.node,1)
     leave(m,step,space_of(&t.node),&t.node)
+    part(m,step,t)
     keep_face(m,step,t,f)
     settle(m)
     return step.number
@@ -258,7 +269,7 @@ fn keep_face(m: *Model, step: *Step, t: *Tab, f: *Face) {
 // Also takes away a pinned tab.
 fn remove_tab(m: *Model, id: u64) -> u64 {
     let t = tab(m,id)
-    if t == null || !prepare(m,2,0) { return 0 }
+    if t == null || !prepare(m,3,0) { return 0 }
     let step = begin(m,Act.Close,&t.node,1)
     leave(m,step,space_of(&t.node),&t.node)
     take_out(m,step,&t.node)
@@ -270,7 +281,7 @@ fn close_many(m: *Model, s: *Space, first: *Node, kept: *Node, act: Act) -> u64 
     var count: i64
     var n = first
     while n != null { if n != kept { count += 1 }; n = n.next }
-    if count == 0 || !prepare(m,count+1,0) { return 0 }
+    if count == 0 || !prepare(m,count*2+1,0) { return 0 }
     let step = begin(m,act,&s.node,count)
     let chosen = tab(m,s.chosen)
     if chosen != null && !pinned(chosen) && (&chosen.node) != kept {
@@ -279,6 +290,7 @@ fn close_many(m: *Model, s: *Space, first: *Node, kept: *Node, act: Act) -> u64 
         while n != null { if n.id == s.chosen { hit = true }; n = n.next }
         var heir: u64
         if kept != null { heir = kept.id }
+        else { let o = partner(m,chosen); if o != null && pinned(o) { heir = o.node.id } }
         if hit { hand_on(m,step,s,heir) }
     }
     n = first
@@ -362,7 +374,7 @@ fn move(m: *Model, id: u64, to: Place) -> u64 {
     var pages: i64
     var t = first_tab(n)
     while t != null { pages += 1; t = next_tab(t,n) }
-    if !prepare(m,pages+2,0) { return 0 }
+    if !prepare(m,pages*2+2,0) { return 0 }
     // Many small moves of one thing in its list are one step.
     let last = last_step(m)
     if n.list == l && last != null && last.act == Act.Move && last.id == id && last.first.next == null && last.first.place == l.place &&
@@ -381,7 +393,7 @@ fn move_in(m: *Model, step: *Step, n: *Node, l: *List, at: *Node) {
     let old = space_of(n)
     var new = old
     if n.kind != Kind.Space { new = space_of(l.owner) }
-    if new != old { leave(m,step,old,n); if old.back != 0 && find(m,old.back) != null && inside(find(m,old.back),n) { old.back = 0 } }
+    if new != old { leave(m,step,old,n); if old.back != 0 && find(m,old.back) != null && inside(find(m,old.back),n) { old.back = 0 }; part_from(m,step,n) }
     let r = record(m,step,Did.Moved,n.id)
     note_place(r,n)
     let was = n.list.place
@@ -455,7 +467,7 @@ fn move_to_new_window(m: *Model, id: u64) -> u64 {
 }
 // Tabs of the space `from`, in this order. `front` is the one that is shown there.
 fn to_new_window(m: *Model, from: *Space, ids: []const u64, front: u64) -> u64 {
-    if ids.len == 0 || from.private || m.windows.count >= WINDOWS || !prepare(m,ids.len*3+2,2) { return 0 }
+    if ids.len == 0 || from.private || m.windows.count >= WINDOWS || !prepare(m,ids.len*4+2,2) { return 0 }
     let w = make_window(m,fresh(m))
     if w == null { return 0 }
     link(&m.windows,&w.node,null)
@@ -469,6 +481,45 @@ fn to_new_window(m: *Model, from: *Space, ids: []const u64, front: u64) -> u64 {
     pick(m,s,front)
     settle(m)
     return step.number
+}
+
+// ---- Split view ----
+// Two tabs of one space beside each other, with `active` in front. Pairs that they had before end.
+fn may_pair(m: *const Model, a: *const Tab, b: *const Tab) -> bool { return a != null && b != null && a != b && space_of(&a.node) == space_of(&b.node) }
+fn pair(m: *Model, left: u64, right: u64, active: u64) -> u64 {
+    let a = tab(m,left)
+    let b = tab(m,right)
+    if !may_pair(m,a,b) || (a.partner == right && b.right) || !prepare(m,4,0) { return 0 }
+    let s = space_of(&a.node)
+    var share = 500
+    // Another partner, or the other side: the divider stays where it was.
+    for x in [a,b] { if x.partner != 0 && (x.node.id == s.chosen || x.partner == s.chosen) { share = x.share } }
+    let step = begin(m,Act.Pair,&a.node,2)
+    record(m,step,Did.Chosen,s.node.id).space = s.chosen
+    part(m,step,a)
+    part(m,step,b)
+    record(m,step,Did.Paired,left).into = right
+    couple(m,a,b,share)
+    pick(m,s,active)
+    settle(m)
+    return step.number
+}
+// The chosen one of them stays in front.
+fn end_pair(m: *Model, id: u64) -> u64 {
+    let t = tab(m,id)
+    if t == null || t.partner == 0 || !prepare(m,1,0) { return 0 }
+    let step = begin(m,Act.EndPair,&t.node,2)
+    part(m,step,t)
+    settle(m)
+    return step.number
+}
+fn set_share(m: *Model, id: u64, share: i64) -> bool {
+    let t = tab(m,id)
+    if t == null || t.partner == 0 || share < SHARE_LEAST || share > SHARE_MOST || t.share == share { return false }
+    t.share = share
+    partner(m,t).share = share
+    tell_of(m,What.Changed,&t.node,PAIR)
+    return true
 }
 
 // ---- Windows ----
@@ -616,7 +667,7 @@ fn set_folder_open(m: *Model, id: u64, open: bool) -> bool {
 // With its tabs, or they stay pinned in its place.
 fn remove_folder(m: *Model, id: u64, keep_tabs: bool) -> u64 {
     let f = folder(m,id)
-    if f == null || !prepare(m,f.tabs.count+2,0) { return 0 }
+    if f == null || !prepare(m,f.tabs.count*2+2,0) { return 0 }
     let step = begin(m,Act.RemoveFolder,&f.node,f.tabs.count)
     if keep_tabs {
         while f.tabs.first != null { move_in(m,step,f.tabs.first,f.node.list,&f.node) }

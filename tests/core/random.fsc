@@ -39,11 +39,25 @@ fn some_picked(m: *Model, r: *Rng64) -> *Space {
     for i in 0..4 { let t = tab(m,any(m,r)); if t != null && space_of(&t.node) == s { if yes(r) { toggle(m,s,t.node.id) } else { up_to(m,s,t.node.id) } } }
     return s
 }
+// A tab and another one of its space beside each other.
+fn some_pair(m: *Model, r: *Rng64) -> u64 {
+    var t: *Tab
+    for i in 0..8 { if t == null { t = tab(m,any(m,r)) } }
+    if t == null { return 0 }
+    let s = space_of(&t.node)
+    for i in 0..8 {
+        let o = tab(m,any(m,r))
+        if o == null || space_of(&o.node) != s || o == t { continue }
+        if yes(r) { return pair(m,t.node.id,o.node.id,o.node.id) }
+        return pair(m,o.node.id,t.node.id,o.node.id)
+    }
+    return 0
+}
 fn once(m: *Model, r: *Rng64, undoing: bool) {
     let a = any(m,r)
     let b = any(m,r)
     let w = some_window(m,r)
-    match rng_next(r)%25 {
+    match rng_next(r)%27 {
         0,1,2 => { open_tab(m,Open { window:w,opener:a,space:0,address:"address"[..],background:yes(r),beside:yes(r) }) }
         3 => { var to = Place { into:a,pinned:yes(r),before:any(m,r) }; if yes(r) { to.before = FIRST }; move(m,b,to) }
         4,5,6 => { if undoing { undo(m,0) } }
@@ -61,6 +75,7 @@ fn once(m: *Model, r: *Rng64, undoing: bool) {
         }
         13 => { if yes(r) { unload(m,a) } else if rng_next(r)%20 == 0 { engine_lost(m,b%8) } }
         24 => { let _ = some_picked(m,r) }
+        25,26 => { some_pair(m,r); if yes(r) { set_share(m,a,(rng_next(r)%1100) as i64) } }
         14 => { tick(m,m.now+(rng_next(r)%4000) as i64) }
         _ => {
             let act = (rng_next(r)%(COMMAND_COUNT as u64)) as i64 as Do
@@ -98,7 +113,7 @@ fn print_of(m: *const Model) -> u64 {
     var p: Part
     while next_part(m,&at,&p) {
         if p.kind == Kind.Space && child(at) == null && p.into != 0 { continue }
-        for x in [p.kind as u64,p.id,p.into,p.pinned as u64,p.chosen,p.space,p.address.len as u64,p.home_address.len as u64] {
+        for x in [p.kind as u64,p.id,p.into,p.pinned as u64,p.chosen,p.space,p.partner,p.right as u64,p.share as u64,p.address.len as u64,p.home_address.len as u64] {
             h = (h^x)*0x100000001B3u64
             h ^= h>>29
         }
@@ -109,9 +124,9 @@ fn print_of(m: *const Model) -> u64 {
 fn there_and_back(m: *Model, r: *Rng64) {
     let a = any(m,r)
     let b = any(m,r)
-    let kind = rng_next(r)%13
+    let kind = rng_next(r)%15
     var s_of: *Space
-    if kind > 9 { s_of = some_picked(m,r); if s_of == null { return } }
+    if kind > 9 && kind < 13 { s_of = some_picked(m,r); if s_of == null { return } }
     let before = print_of(m)
     let next = m.next
     match kind {
@@ -126,6 +141,8 @@ fn there_and_back(m: *Model, r: *Rng64) {
         10 => { close_all(m,s_of) }
         11 => { move_all(m,s_of,Place { into:b,pinned:yes(r),before:any(m,r) }) }
         12 => { all_to_new_window(m,s_of) }
+        13 => { some_pair(m,r) }
+        14 => { end_pair(m,a) }
         _ => { move(m,a,Place { into:b,pinned:yes(r),before:any(m,r) }) }
     }
     let s = last_step(m)

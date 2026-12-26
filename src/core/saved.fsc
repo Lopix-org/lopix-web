@@ -12,7 +12,7 @@ struct Part {
     // Tab
     pinned: bool, address: []const u8, title: []const u8,
     home_address: []const u8, home_title: []const u8, home_icon: u64,
-    muted: bool, zoom: i64, opener: u64, used: i64,
+    muted: bool, zoom: i64, opener: u64, used: i64, partner: u64, right: bool, share: i64,
     icon: i64, // of a tab or space
     // Folder and space
     name: []const u8, open: bool, engine: u64, chosen: u64, accent: i64, plain: bool,
@@ -59,6 +59,9 @@ fn describe(n: *const Node, out: *Part) {
             out.zoom = t.zoom
             out.opener = t.opener
             out.used = t.used
+            out.partner = t.partner
+            out.right = t.right
+            out.share = t.share
         }
         Kind.Folder => { let f = n as *const Folder; out.name = text.read(&f.name); out.open = f.open }
         Kind.Space => {
@@ -157,6 +160,10 @@ fn add_part(m: *Model, p: *const Part) -> bool {
             t.seen = true
             add_tab(m,t,number_for(m,p.id))
             if p.opener != t.node.id { t.opener = p.opener }
+            // `ready` looks at the other one.
+            t.partner = p.partner
+            t.right = p.right
+            t.share = p.share
             let group = folder(m,p.into)
             if group != null { link(&group.tabs,&t.node,null) }
             else {
@@ -205,11 +212,11 @@ fn ready(m: *Model, load: bool) -> bool {
         link(&m.windows,&w.node,null)
     }
     var n = m.spaces.first
-    while n != null { check_chosen(m,n as *Space); n = n.next }
+    while n != null { check_space(m,n as *Space); n = n.next }
     n = m.windows.first
     while n != null {
         let w = n as *Window
-        if w.own.first != null { check_chosen(m,w.own.first as *Space) }
+        if w.own.first != null { check_space(m,w.own.first as *Space) }
         // One after the other, because each may need a new space.
         let s = space(m,w.space)
         if s == null || !may_show(w,s) || window_of(m,w.space) != w {
@@ -227,7 +234,18 @@ fn ready(m: *Model, load: bool) -> bool {
     settle(m)
     return true
 }
-fn check_chosen(m: *Model, s: *Space) {
-    let t = tab(m,s.chosen)
-    if t == null || space_of(&t.node) != s { s.chosen = 0 }
+fn check_space(m: *Model, s: *Space) {
+    let c = tab(m,s.chosen)
+    if c == null || space_of(&c.node) != s { s.chosen = 0 }
+    // Two that do not agree are no pair.
+    var t = first_tab(&s.node)
+    while t != null {
+        let o = tab(m,t.partner)
+        if o == null || o == t || o.partner != t.node.id || space_of(&o.node) != s || o.right == t.right { t.partner = 0; t.right = false; t.share = 0 }
+        else if !t.right || o.share != t.share {
+            if t.share < SHARE_LEAST || t.share > SHARE_MOST { t.share = 500 }
+            o.share = t.share
+        }
+        t = next_tab(t,&s.node)
+    }
 }

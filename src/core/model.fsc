@@ -8,7 +8,7 @@ const TABS = 20000 // also counts closed ones that Undo can bring back
 const FOLDERS = 1000
 const SPACES = 100
 const WINDOWS = 64
-const PANES = 1
+const PANES = 2 // the active page and the one beside it
 const STEPS = 50
 const CHANGES = 1024
 // Numbers above are damage. JSON keeps whole numbers up to here.
@@ -34,6 +34,9 @@ struct Tab {
     node: Node, face: *Face, home: Home, muted: bool, zoom: i64,
     opener: u64, used: i64, seen: bool, // `seen` once it was chosen
     picked: bool, // one of several, see choice.fsc. Counts only while its space has an `anchor`
+    // Split view: the tab that is shown beside this one, 0 for none. Both name each other and have the
+    // same `share`, which is how much of the width the left one has, in thousandths.
+    partner: u64, right: bool, share: i64,
 }
 struct Folder { node: Node, name: Text, open: bool, tabs: List }
 struct Space {
@@ -44,13 +47,17 @@ struct Space {
     chosen: u64, back: u64, // `back`: the opener, while nothing else was chosen since
     anchor: u64, // where the choice of several tabs began, 0 for none
 }
+const SHARE_LEAST = 100
+const SHARE_MOST = 900
 struct Pane { tab: u64, page: u64 }
-// `own` holds the space that only this window has, if any.
+// `own` holds the space that only this window has, if any. The first of `panes` is the active page, which is
+// the chosen tab of the space. The second one is its partner, on whichever side.
 struct Window { node: Node, private: bool, space: u64, panes: [PANES]Pane, own: List }
 
 enum What: u8 {
     Added, Removed, Moved, Changed, // of a window, space, folder or tab
-    Shown,     // window `id` shows `page` in place of page `old`, 0 is none
+    Hidden,    // `page` went out of sight
+    Shown,     // window `id` shows other pages. `page` is the active one now, `old` was before, 0 is none
     PageNew,   // tab `id` needs `page`
     PageEnd,   // `page` is final: nobody can bring it back
     Forgotten, // `id` can never return. For a space `page` is its own engine
@@ -68,12 +75,13 @@ const CHOSEN = 64u32
 const OPEN = 128u32 // a folder opened or closed
 const SPACE = 256u32 // a window shows another space
 const LOOK = 512u32 // the colour of a space
+const PAIR = 1024u32 // the partner of a tab, its side or the share
 const ACCENTS = 7 // so many colours can be chosen
 struct Change { what: What, kind: Kind, parts: u32, id: u64, space: u64, page: u64, old: u64 }
 enum News { Nothing, Change, Late }
 
-enum Act: u8 { Close, Clear, Move, RemoveFolder, RemoveSpace, CloseWindow }
-enum Did: u8 { Moved, Removed, Faced, Chosen, Showed, Opened, Rest }
+enum Act: u8 { Close, Clear, Move, RemoveFolder, RemoveSpace, CloseWindow, Pair, EndPair }
+enum Did: u8 { Moved, Removed, Faced, Chosen, Showed, Opened, Rest, Paired, Parted }
 // One thing to put back. Numbers only, because others may have changed since.
 struct Record {
     next: *Record, did: Did, id: u64, space: u64, into: u64, place: Where, before: u64, after: u64,
@@ -202,6 +210,14 @@ fn may_show(w: *const Window, s: *const Space) -> bool {
     return !w.private
 }
 fn shown_tab(m: *const Model, w: *const Window) -> *Tab { return tab(m,w.panes[0].tab) }
+
+// The tab beside this one, or null.
+fn partner(m: *const Model, t: *const Tab) -> *Tab { return tab(m,t.partner) }
+// Any page that this window shows, not only the active one.
+fn in_sight(w: *const Window, id: u64) -> bool {
+    for p in w.panes { if p.tab == id && id != 0 { return true } }
+    return false
+}
 
 // ---- Walking in the order of the sidebar ----
 fn child(n: *const Node) -> *Node {

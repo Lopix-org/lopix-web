@@ -24,7 +24,7 @@ fn alike(a: *const Model, b: *const Model) -> bool {
     while next_part(a,&x,&p) {
         if !next_part(b,&y,&q) || p.kind != q.kind || p.id != q.id || p.into != q.into || p.pinned != q.pinned || p.chosen != q.chosen { return false }
         if p.space != q.space || p.open != q.open || p.engine != q.engine || p.zoom != q.zoom || p.muted != q.muted || p.icon != q.icon { return false }
-        if p.opener != q.opener || p.used != q.used || p.home_icon != q.home_icon || p.accent != q.accent || p.plain != q.plain { return false }
+        if p.opener != q.opener || p.used != q.used || p.home_icon != q.home_icon || p.accent != q.accent || p.plain != q.plain || p.partner != q.partner || p.right != q.right || p.share != q.share { return false }
         if !text.same(p.name,q.name) || !text.same(p.address,q.address) || !text.same(p.title,q.title) || !text.same(p.home_address,q.home_address) { return false }
     }
     return !next_part(b,&y,&q)
@@ -51,6 +51,8 @@ fn whole() {
     let secret = open_tab(&m,Open { window:p,address:"secret"[..] })
     close_tab(&m,b)
     undo(&m,0)
+    pair(&m,b,a,a)
+    set_share(&m,b,333)
     var n: Model
     let good = copy(&m,&n)
     defer stop(&n)
@@ -59,6 +61,28 @@ fn whole() {
     expect(&n,tab(&n,b).face.node.id == 0 && tab(&n,shown(&n,w)).face.node.id != 0,"only shown tabs load")
     expect(&n,open_from(&n,0,"e",false) >= m.next,"numbers are not used again")
 }
+// Half a pair in the file, and one that names a tab of another space.
+fn halves() {
+    var m: Model
+    if !start(&m,0) { failures += 1; return }
+    defer stop(&m)
+    for id in [1u64,2u64] { let p = part_of(Kind.Space,id,0); add_part(&m,&p) }
+    // 3 and 4 are a pair with a damaged share, 5 names one that has another partner, 6 one of the other space.
+    let with = [4u64,3u64,3u64,7u64,6u64,8u64]
+    let share = [250,9999,500,500,500,500]
+    for i in 0..6 {
+        var p = part_of(Kind.Tab,(i+3) as u64,1)
+        if i == 4 { p.into = 2 }
+        p.partner = with[i]
+        p.right = i%2 == 1
+        p.share = share[i]
+        add_part(&m,&p)
+    }
+    expect(&m,ready(&m,true),"halves make a sound model")
+    expect(&m,tab(&m,3).partner == 4 && tab(&m,4).share == 250,"a whole pair stays")
+    for id in 5..9 { expect(&m,tab(&m,id as u64).partner == 0,"half a pair goes") }
+}
+fn part_of(kind: Kind, id: u64, into: u64) -> Part { return Part { kind:kind,id:id,into:into,address:"x"[..],title:""[..],home_address:""[..],home_title:""[..],name:"n"[..] } }
 // Parts that contradict each other in every way.
 fn damaged() {
     var r: Rng64
@@ -80,6 +104,9 @@ fn damaged() {
             p.zoom = rng_next(&r) as i64
             p.used = rng_next(&r) as i64
             p.icon = rng_next(&r) as i64
+            p.partner = number(&r)
+            p.right = rng_next(&r)%2 == 0
+            p.share = (rng_next(&r)%1200) as i64
             p.pinned = rng_next(&r)%2 == 0
             add_part(&m,&p)
         }
@@ -94,6 +121,7 @@ fn number(r: *Rng64) -> u64 {
 }
 fn main() -> i64 {
     whole()
+    halves()
     damaged()
     return failures
 }
