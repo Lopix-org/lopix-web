@@ -1,6 +1,7 @@
 // The whole window without a display and without an engine: a Hub is played on the other end of
 // a socket pair. Each view gets a number at once, and view_load is written down with it.
 // With a folder, percent and light or dark it writes pictures there: make window-look
+import std.fs
 import std.io
 import std.math
 import std.mem
@@ -195,6 +196,9 @@ fn seat() {
     let on = join.events(s)
     engine.begin(s.e,&how,&on)
 }
+// The marker of data/card_trial, and whether it was there before the engine.
+const MARKER = "/tmp/home/.local/share/lopix-web/video-on-card"
+var marked: bool
 fn open() -> *kit.Window {
     b = heap_alloc_zeroed(sizeof(browser.Browser)) as *browser.Browser
     let f = browser.new_frame(b,0)
@@ -202,6 +206,8 @@ fn open() -> *kit.Window {
     p.style = &style
     app = kit.App {}
     let w = trial.open(&app,&p,f as *void,1660*scale/100,918*scale/100)
+    // The files are open, and no engine runs yet.
+    marked = !b.opened && fs_exists(MARKER)
     seat()
     browser.start(b)
     join.all(b)

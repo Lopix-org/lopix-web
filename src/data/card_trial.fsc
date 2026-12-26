@@ -1,0 +1,41 @@
+// Video on the graphics card is a trial that may freeze the computer. A marker on the disk says that a run with it has
+// not ended yet. Whoever finds one at the start turns the trial off, or restored tabs could freeze it again and again.
+// Only for the program that has the lock of the profile.
+import std.fs
+import data.room as room
+import data.settings as settings
+import data.store as store
+
+const NAME = "video-on-card"
+// Stopped: the last run with it did not end properly, and the setting is off now.
+enum Way { Off, On, Stopped }
+
+// Before the first engine starts. Only On lets the card decode.
+fn begin(s: *settings.Settings, folder: []const u8) -> Way {
+    var p: store.Path
+    if !store.join(&p,folder,NAME[..]) { return Way.Off }
+    let wanted = settings.flag(s,settings.Key.VideoOnCard)
+    if left(&p) {
+        // Off already. Settings that could not be read may say something else the next time, so then it stays.
+        if !wanted { if store.may_save(&s.file) { fs_unlink(&p.text[0]) }; return Way.Off }
+        // First the setting is safe on the disk, and only then the marker goes: cut off in between, the next start does it again.
+        settings.set_number(s,settings.Key.VideoOnCard,0)
+        if settings.save(s) && store.sync_folder(&s.file.path) { fs_unlink(&p.text[0]) }
+        return Way.Stopped
+    }
+    if !wanted { return Way.Off }
+    // A frozen computer loses what is not on the disk, so without that there is no trial.
+    if store.put(&p,"1\n"[..]) && store.sync_folder(&p) { return Way.On }
+    fs_unlink(&p.text[0])
+    return Way.Off
+}
+// After the last engine has ended.
+fn end(folder: []const u8) {
+    var p: store.Path
+    if store.join(&p,folder,NAME[..]) { fs_unlink(&p.text[0]) }
+}
+// Whatever has this name counts, also what cannot be read. Only a clear "no such file" is none.
+fn left(p: *const store.Path) -> bool {
+    var about: [256]u8
+    return @syscall(6,&p.text[0],&about[0]) != -2 // lstat
+}

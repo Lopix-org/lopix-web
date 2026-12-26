@@ -1,0 +1,77 @@
+// The marker of a run with video on the graphics card: when it is written, what a run that did not end leaves behind,
+// and that every doubt means off. No engine and no card.
+import std.fs
+import data.card_trial as card_trial
+import data.check as check
+import data.settings as settings
+import data.store as store
+import sandbox
+
+const DATA = "/tmp/home/data"
+const MARKER = "/tmp/home/data/video-on-card"
+const KEY = settings.Key.VideoOnCard
+var s: settings.Settings
+
+fn again() { settings.close(&s); let _ = settings.open(&s,check.HOME[..]) }
+fn choose(on: i64) { settings.set_number(&s,KEY,on); check.ok(settings.save(&s),"the setting is saved") }
+fn begin() -> card_trial.Way { again(); return card_trial.begin(&s,DATA[..]) }
+fn marked() -> bool { var p: store.Path; return !store.join(&p,DATA[..],card_trial.NAME[..]) || card_trial.left(&p) }
+fn rights(path: *const u8, mode: i64) { check.ok(@syscall(90,path,mode) == 0,"rights") }
+fn stopped(what: *const u8) {
+    check.ok(begin() == card_trial.Way.Stopped && !settings.flag(&s,KEY),what)
+    again()
+    check.ok(!settings.flag(&s,KEY) && s.file.state == store.State.Good,"and the file says off, too")
+}
+fn main() -> i64 {
+    sandbox.only()
+    check.ok(store.folder(check.HOME[..]) && store.folder(DATA[..]),"folders")
+    // Off: nothing is written.
+    check.ok(begin() == card_trial.Way.Off && !marked() && !fs_exists("/tmp/home/web/settings.json"),"off writes nothing")
+    // On, and an orderly end.
+    choose(1)
+    check.ok(begin() == card_trial.Way.On && marked(),"the marker is there before anything starts")
+    card_trial.end(DATA[..])
+    check.ok(!marked() && begin() == card_trial.Way.On,"after an orderly end it goes on")
+    // Killed: nobody called `end`.
+    stopped("a run that did not end turns it off")
+    check.ok(!marked() && begin() == card_trial.Way.Off,"it stays off")
+    choose(1)
+    check.ok(begin() == card_trial.Way.On,"until somebody turns it on again")
+    // Turned off during a run that did not end: nothing to tell, and nothing stays for later.
+    choose(0)
+    check.ok(begin() == card_trial.Way.Off && !marked(),"already off")
+    // Odd markers count, too.
+    choose(1)
+    check.ok(@syscall(88,"/nowhere",MARKER) == 0,"a link") // symlink
+    stopped("a link to nothing")
+    choose(1)
+    check.ok(store.folder(MARKER[..]),"a folder")
+    stopped("a folder with this name")
+    check.ok(fs_rmdir(MARKER) == 0,"which stays")
+    choose(1)
+    check.ok(begin() == card_trial.Way.On,"on")
+    rights(MARKER,0)
+    stopped("one that cannot be read")
+    choose(1)
+    rights(DATA,0)
+    stopped("a folder that cannot be searched")
+    // No marker, no trial. The setting is still the person's.
+    choose(1)
+    rights(DATA,0x140)
+    check.ok(begin() == card_trial.Way.Off && settings.flag(&s,KEY) && !marked(),"off for this run when the marker cannot be written")
+    rights(DATA,0x1C0)
+    // The marker may only go when the setting is safe.
+    check.ok(begin() == card_trial.Way.On,"on")
+    rights(check.HOME,0x140)
+    check.ok(begin() == card_trial.Way.Stopped && !settings.flag(&s,KEY) && marked(),"the setting cannot be saved, so the marker stays")
+    check.ok(begin() == card_trial.Way.Stopped && marked(),"and stops the next run as well")
+    rights(check.HOME,0x1C0)
+    stopped("until it can")
+    // Settings that cannot be used now may say something else later.
+    choose(1)
+    check.ok(begin() == card_trial.Way.On,"on")
+    check.write("settings.json"[..],"{\"format\":2,\"video_on_card\":true}"[..])
+    check.ok(begin() == card_trial.Way.Off && marked(),"the marker waits for them")
+    settings.close(&s)
+    return check.end()
+}

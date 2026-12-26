@@ -7,6 +7,7 @@ import core.edit as edit
 import core.model as model
 import core.saved as saved
 import data.bookmarks as bookmarks
+import data.card_trial as card_trial
 import data.choices as choices
 import data.history as history
 import data.room as room
@@ -43,6 +44,11 @@ struct Keep {
     off: bool,
     // There was never a session here, and no history either.
     first: bool,
+    // What the start made of the setting for video on the graphics card. An engine that starts later, for a space or after a crash,
+    // gets the same, so a change waits for the next start of the browser as the settings say.
+    card: card_trial.Way,
+    // The display went away under the browser. A graphics card that hangs can look like this, so the marker stays.
+    lost: bool,
 }
 
 // ---- Folders ----
@@ -82,7 +88,10 @@ fn open(b: *browser.Browser) -> bool {
         page_settings.forget_old(b)
         k.first = k.last.spaces.len == 0 && b.worker.opened == history.Opened.New
     }
-    return restore(b)
+    if !restore(b) { return false }
+    // Another copy has the files, and the marker is about its run.
+    if !k.off { k.card = card_trial.begin(&b.settings,data) }
+    return true
 }
 // The engine refuses a second program on one profile, but our own files come first.
 fn lock(k: *Keep, data: []const u8) -> bool {
@@ -93,7 +102,12 @@ fn lock(k: *Keep, data: []const u8) -> bool {
     for i in 0..LOCK_MS/50 { if @syscall(73,k.lock,6) == 0 { return true }; os_sleep_ms(50) }
     return false
 }
-fn unlock(b: *browser.Browser) { if b.keep.lock >= 0 { @syscall(3,b.keep.lock) }; b.keep.lock = -1 }
+// The last thing, when all engines have ended.
+fn unlock(b: *browser.Browser) {
+    if b.keep.card == card_trial.Way.On && !b.keep.lost { card_trial.end(browser.folder_of(b)) }
+    if b.keep.lock >= 0 { @syscall(3,b.keep.lock) }
+    b.keep.lock = -1
+}
 
 // ---- The session comes back ----
 

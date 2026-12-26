@@ -54,11 +54,22 @@ fn main() -> i64 {
     if !expect(&one,"#!/bin/sh\nexit 1\n",hub.End.Failed) { return 4 }
     if !expect(&one,"#!/bin/sh\nkill -9 $$\n",hub.End.Failed) { return 5 }
     // The arguments and the environment, as the engine wants them.
-    if !expect(&one,"#!/bin/sh\n[ $# = 4 ] && [ $2 = --ui-pid=$PPID ] && [ $3 = --profile-path=/p/a ] && [ $INHERITED_HANDLES = ipc:socket:0 ] && [ -S /dev/stdin ] && exit 86\n",hub.End.Stuck) { return 6 }
+    if !expect(&one,"#!/bin/sh\n[ $# = 4 ] && [ $2 = --ui-pid=$PPID ] && [ $3 = --profile-path=/p/a ] && [ $4 = --disable-features=vaapi_video,vulkan_video ] && [ $INHERITED_HANDLES = ipc:socket:0 ] && [ -S /dev/stdin ] && exit 86\n",hub.End.Stuck) { return 6 }
     // An extension of ours beside the others, and its ID set free only with it.
-    if !write("libexec/ladybird-hub","#!/bin/sh\n[ $# = 6 ] && [ $5 = --load-extension=/p/x ] && [ $6 = --forget-extension=x@y ] && exit 86\n",493) { return 14 }
+    if !write("libexec/ladybird-hub","#!/bin/sh\n[ $# = 6 ] && [ $4 = --disable-features=vaapi_video,vulkan_video ] && [ $5 = --load-extension=/p/x ] && [ $6 = --forget-extension=x@y ] && exit 86\n",493) { return 14 }
     let with = hub.Setup { engine:".",profile:"/p/a",extension:"/p/x",forget:"x@y" }
     if !hub.start(&one,&with) || !ended(&one) || hub.why(&one) != hub.End.Stuck { return 15 }
+    hub.stop(&one)
+    // The trial with the graphics card leaves out one argument. Everything else is the same, also the environment.
+    if !write("libexec/ladybird-hub","#!/bin/sh\nenv | sort >env.off\nexit 86\n",493) || !hub.start(&one,&with) || !ended(&one) || hub.why(&one) != hub.End.Stuck { return 16 }
+    hub.stop(&one)
+    if !write("libexec/ladybird-hub","#!/bin/sh\nenv | sort | cmp -s - env.off && [ $# = 5 ] && [ $2 = --ui-pid=$PPID ] && [ $3 = --profile-path=/p/a ] && [ $4 = --load-extension=/p/x ] && [ $5 = --forget-extension=x@y ] && exit 86\n",493) { return 17 }
+    let trial = hub.Setup { engine:".",profile:"/p/a",extension:"/p/x",forget:"x@y",video_on_card:true }
+    if !hub.start(&one,&trial) || !ended(&one) || hub.why(&one) != hub.End.Stuck { return 18 }
+    hub.stop(&one)
+    if !write("libexec/ladybird-hub","#!/bin/sh\n[ $# = 3 ] && [ $3 = --profile-path=/p/a ] && exit 86\n",493) { return 19 }
+    let alone = hub.Setup { engine:".",profile:"/p/a",video_on_card:true }
+    if !hub.start(&one,&alone) || !ended(&one) || hub.why(&one) != hub.End.Stuck { return 20 }
     hub.stop(&one)
     // Two at once: the end of one does not touch the other.
     if !write("libexec/ladybird-hub","#!/bin/sh\nread nothing\n",493) { return 7 }
