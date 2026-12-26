@@ -34,6 +34,15 @@ fn end_picks(m: *Model, s: *Space) -> bool {
     tell_of(m,What.Changed,&s.node,CHOSEN)
     return true
 }
+// Nobody sees what is picked in a closed folder, so it does not stay so.
+fn hide_picks(m: *Model, f: *const Folder) {
+    let s = space_of(&f.node)
+    if s.anchor == 0 { return }
+    var left = false
+    var t = first_tab(&s.node)
+    while t != null { if t.node.list == &f.tabs { t.picked = false }; left = left || t.picked; t = next_tab(t,&s.node) }
+    if !left { let _ = end_picks(m,s) }
+}
 // Shows a tab wherever it is: in the window that has its space, otherwise in `window`.
 fn choose(m: *Model, window_id: u64, id: u64) -> bool {
     let t = tab(m,id)
@@ -610,6 +619,7 @@ fn set_folder_open(m: *Model, id: u64, open: bool) -> bool {
     let f = folder(m,id)
     if f == null || f.open == open { return false }
     f.open = open
+    if !open { hide_picks(m,f) }
     tell_of(m,What.Changed,&f.node,OPEN)
     return true
 }
