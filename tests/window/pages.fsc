@@ -16,6 +16,7 @@ import data.history as history
 import data.room as room_of
 import data.settings as settings
 import data.sqlite as sqlite
+import engine.engine as engine
 import engine.events as ev
 import lopix.app.kit as kit
 import lopix.app.trial as trial
@@ -36,6 +37,7 @@ import window.page_history as page_history
 import window.page_import as page_import
 import window.page_new as page_new
 import window.page_settings as page_settings
+import window.part_network as part_network
 import window.window as play
 import window.worker as worker
 
@@ -533,6 +535,53 @@ fn downloads_page() {
 }
 fn part(p: page_settings.Part) { trial.click(front().w,page_settings.Id.Part+p as i64,1); play.pump() }
 fn change(id: page_settings.Id, value: i64) { play.act_with(kit.ActionKind.Change,id as i64,value); play.pump() }
+// Who knows the names of websites. Every change goes to the engine and to our own program at once.
+fn named(id: part_network.Id, text: *const u8) {
+    trial.write(front().w,id as i64,text[..str_len(text)])
+    play.update.len = 0
+    play.act_with(kit.ActionKind.Change,id as i64,0)
+    play.pump()
+}
+fn helper_hears(want: *const u8) { let h = &play.b.addons.fetch; play.same((&h.dns[0] as *const u8)[..h.dns_size],want,"our own program does the same") }
+fn network(w: *kit.Window) {
+    let b = play.b
+    let s = &front().set.network
+    part(page_settings.Part.Network)
+    test_expect(settings.text(&b.settings,settings.Key.DnsServer).len == 0,"the system at first")
+    helper_hears("")
+    play.picture("web-settings-network")
+    play.update.len = 0
+    play.act_with(kit.ActionKind.Change,part_network.Id.Server as i64,2)
+    play.pump()
+    play.same(room_of.all(&play.update),"{\"dnsSettings\":{\"mode\":\"custom\",\"type\":\"https\",\"server\":\"dns.quad9.net\",\"port\":443,\"path\":\"/dns-query\",\"dnssec\":false,\"exceptions\":[]}}","a company")
+    helper_hears("https://dns.quad9.net:443/dns-query\n")
+    named(part_network.Id.Apart,"home.example, lan")
+    helper_hears("https://dns.quad9.net:443/dns-query\nhome.example lan")
+    play.picture("web-settings-network-quad9")
+    named(part_network.Id.Apart,"home.example, a/b")
+    test_expect(s.bad_apart && play.update.len == 0,"no domain, no change")
+    named(part_network.Id.Apart,"home.example, lan")
+    test_expect(!s.bad_apart && play.update.len == 0,"what counts already is not told again")
+    // Another one, but nothing usable yet.
+    play.update.len = 0
+    play.act_with(kit.ActionKind.Change,part_network.Id.Server as i64,5)
+    play.pump()
+    test_expect(s.other && play.update.len == 0 && kit.focused(w) == part_network.Id.Address,"the field waits, and the old choice counts")
+    named(part_network.Id.Address,"http://dns.example")
+    test_expect(s.bad && play.update.len == 0,"a wrong address changes nothing")
+    play.same(settings.text(&b.settings,settings.Key.DnsServer),"preset:quad9","still the company")
+    play.picture("web-settings-network-wrong")
+    named(part_network.Id.Address,"udp://192.168.1.1")
+    test_expect(!s.bad && !s.other,"a good one")
+    play.same(room_of.all(&play.update),"{\"dnsSettings\":{\"mode\":\"custom\",\"type\":\"udp\",\"server\":\"192.168.1.1\",\"port\":53,\"dnssec\":false,\"exceptions\":[\"home.example\",\"lan\"]}}","counts at once")
+    helper_hears("-\nhome.example lan")
+    test_expect(part_network.stops_helper(b),"which libcurl cannot ask")
+    b.seats[0].e.proxy = engine.Proxy.All
+    play.picture("web-settings-network-own")
+    b.seats[0].e.proxy = engine.Proxy.None
+    play.act_with(kit.ActionKind.Toggle,part_network.Id.Signed as i64,1)
+    test_expect(settings.flag(&b.settings,settings.Key.DnsSigned),"signatures")
+}
 fn settings_page() {
     var w = play.open()
     var b = play.b
@@ -551,7 +600,7 @@ fn settings_page() {
     play.update.len = 0
     change(page_settings.Id.Zoom,9)
     play.pump()
-    play.same(room_of.all(&play.update),"{\"content\":{\"defaultZoomLevelFactor\":1.50}}{\"tabs\":{\"discardHiddenTabsAfterMinutes\":240}}{\"globalPrivacyControl\":true}","the engine hears another size at once")
+    play.same(room_of.all(&play.update),"{\"content\":{\"defaultZoomLevelFactor\":1.50}}{\"tabs\":{\"discardHiddenTabsAfterMinutes\":240}}{\"globalPrivacyControl\":true}{\"dnsSettings\":{\"mode\":\"system\",\"exceptions\":[]}}","the engine hears another size at once")
     trial.write(w,page_settings.Id.NewTab as i64,"two words"[..])
     play.act_with(kit.ActionKind.Change,page_settings.Id.NewTab as i64,0)
     test_expect(front().set.bad == page_settings.Id.NewTab && settings.text(&b.settings,settings.Key.NewTabAddress).len == 0,"words are no address")
@@ -580,6 +629,7 @@ fn settings_page() {
     test_expect(trial.question(w) != null && settings.number(&b.settings,settings.Key.HistoryDays) == 0,"a question before old history goes")
     play.picture("web-settings-sure")
     test_expect(trial.answer(w,1) && settings.number(&b.settings,settings.Key.HistoryDays) == 91,"3 months")
+    network(w)
     part(page_settings.Part.Shortcuts)
     play.picture("web-settings-shortcuts")
     part(page_settings.Part.About)
@@ -603,6 +653,9 @@ fn settings_page() {
     play.close()
     w = play.open()
     b = play.b
+    play.pump()
+    let first = room_of.find(room_of.all(&play.update),"\"type\":\"udp\""[..])
+    test_expect(first > 0 && first < room_of.find(room_of.all(&play.update),"defaultZoom"[..]),"an engine that starts hears of the DNS server before all else")
     test_expect(settings.number(&b.settings,settings.Key.Zoom) == 150 && settings.number(&b.settings,settings.Key.HistoryDays) == 91,"they stay")
     for i in 0..settings.COUNT { settings.reset(&b.settings,i as settings.Key) }
     play.close()

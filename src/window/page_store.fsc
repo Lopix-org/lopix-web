@@ -30,6 +30,7 @@ import store.tested as tested
 import window.addons as addons
 import window.browser as browser
 import window.page_installed as page_installed
+import window.part_network as part_network
 import window.frame as frame
 import window.own_pages as own_pages
 
@@ -511,7 +512,9 @@ fn card(f: *browser.Frame, i: i64, b: Box) {
 }
 fn offline(f: *browser.Frame, box: Box) {
     let buttons = [layouts.Button { id:addons.Id.FileButton as i64,name:"Install from file…" },layouts.Button { id:addons.Id.Retry as i64,name:"Try again",primary:true }]
-    let x = layouts.Screen { id:addons.Id.Empty as i64,icon:icons.Icon.Cloud as i64,title:"The store cannot be reached",text:"Your installed extensions keep working. You can also install one from a file.",buttons:buttons[..] }
+    var why = "Your installed extensions keep working. You can also install one from a file."
+    if part_network.stops_helper(f.of) { why = "It cannot be used with the DNS server of your settings: see Settings, Network. Your installed extensions keep working. You can also install one from a file." }
+    let x = layouts.Screen { id:addons.Id.Empty as i64,icon:icons.Icon.Cloud as i64,title:"The store cannot be reached",text:why,buttons:buttons[..] }
     layouts.screen(f.w,box,&x)
 }
 
