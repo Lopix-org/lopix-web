@@ -280,7 +280,7 @@ window-secure: $(BUILD)/tests/window/ask $(BUILD)/lopix-web $(BUILD)/window-secu
 window-blocking: $(BUILD)/tests/window/blocks $(BUILD)/lopix-web $(BUILD)/window-blocking.pem
 	mkdir -p build/blocking
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) $(OWN_ROOTS) --setenv https_proxy http://127.0.0.1:8441 --bind $(abspath build/blocking) /output /usr/bin/timeout -k 3 60 /suite/tests/window/blocks
-# The real lists by hand, with network and only to look: make blocking-try [LISTS=off]
+# The real lists by hand, with network and only to look (build/blocking/real-on.png, real-off.png): make blocking-try [LISTS=off]
 blocking-try: $(BUILD)/tests/window/blocks $(BUILD)/lopix-web
 	mkdir -p build/blocking
 	$(ISOLATE) --share-net --ro-bind-try /run/systemd/resolve /run/systemd/resolve $(WITH_ENGINE) $(DESK) --bind $(abspath build/blocking) /output \
