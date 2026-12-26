@@ -52,6 +52,9 @@ fn holders() {
     var t: shortcuts.Table
     let find = shortcuts.read("Ctrl+F"[..])
     let f5 = shortcuts.read("F5"[..])
+    var builds: i64
+    for i in 0..50 { if shortcuts.prepare(&t) { builds += 1 } }
+    check.ok(builds == 1,"unchanged layouts parse once")
     check.ok(shortcuts.holder(&t,find) == commands.Do.Find as i64 && shortcuts.holder(&t,f5) == commands.Do.Reload as i64,"who has them")
     check.ok(shortcuts.holder(&t,shortcuts.read("Ctrl+F9"[..])) == -1,"nobody")
     shortcuts.give(&t,commands.Do.Duplicate,find)
@@ -63,9 +66,11 @@ fn holders() {
     check.ok(!shortcuts.any(&t),"nothing differs again")
     // The second keys go with the first ones, or to whoever chooses them.
     shortcuts.give(&t,commands.Do.Pin,f5)
+    check.ok(shortcuts.prepare(&t) && shortcuts.more(&t,1).sym == 0,"custom keys suppress the cached secondary")
     is(&t,commands.Do.Reload,"Ctrl+R","only the second key is gone")
     check.ok(shortcuts.holder(&t,f5) == commands.Do.Pin as i64,"F5 is another one now")
     shortcuts.restore(&t,commands.Do.Pin)
+    check.ok(shortcuts.prepare(&t) && shortcuts.same(shortcuts.more(&t,1),f5),"reset restores the secondary")
     check.ok(shortcuts.holder(&t,f5) == commands.Do.Reload as i64,"it is back")
     shortcuts.give(&t,commands.Do.Reload,shortcuts.read("Ctrl+E"[..]))
     check.ok(shortcuts.holder(&t,f5) == -1,"without the default keys no second ones")
@@ -76,7 +81,9 @@ fn holders() {
     shortcuts.again(&t,&before)
     is(&t,commands.Do.Reload,"Ctrl+R","what is newer keeps its keys")
     shortcuts.restore(&t,commands.Do.Pin)
+    let _ = shortcuts.prepare(&t)
     shortcuts.again(&t,&before)
+    check.ok(shortcuts.prepare(&t) && shortcuts.holder(&t,f5) == -1,"undo refreshes conflicts")
     is(&t,commands.Do.Reload,"Ctrl+E","all is as before")
 }
 fn file() {
@@ -88,6 +95,7 @@ fn file() {
     let _ = store.folder(check.HOME[..])
     check.write("settings.json"[..],"{\"format\":1,\"shortcuts\":{\"tab.duplicate\":\"Ctrl+T\",\"tab.pin\":\"Shift+Ctrl+k\",\"tab.mute\":\"Ctrl+Shift+K\",\"page.find\":\"\",\"page.reload\":\"Ctrl+C\",\"folder.toggle\":\"Ctrl+E\",\"page.print\":7,\"later.one\":\"Ctrl+9\"}}"[..])
     check.ok(settings.open(&s,check.HOME[..]) == store.State.Good,"settings")
+    check.ok(shortcuts.prepare(t) && shortcuts.keys_of(t,commands.Do.NewTab).sym == 0,"loaded bindings have precedence")
     is(t,commands.Do.Duplicate,"Ctrl+T","chosen")
     is(t,commands.Do.NewTab,"","a default that somebody chose is free")
     is(t,commands.Do.Pin,"Ctrl+Shift+K","in our form")

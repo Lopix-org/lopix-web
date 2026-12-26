@@ -23,7 +23,10 @@ const COUNT = commands.COMMAND_COUNT
 // `sym` 0 is no key. A letter is always the small one.
 struct Keys { sym: u32, mods: u32 }
 // Only `chosen` ones differ from the default. A chosen empty text is no keys at all.
-struct Table { chosen: [COUNT]bool, text: [COUNT][TEXT]u8 }
+struct Table {
+    chosen: [COUNT]bool, text: [COUNT][TEXT]u8,
+    ready: bool, primary: [COUNT]Keys, secondary: [SECOND]Keys,
+}
 // More keys for the same command, as other browsers have them. They count while it has its default keys.
 struct Second { act: commands.Do, keys: *const u8 }
 const SECOND = 3
@@ -162,10 +165,26 @@ fn of(t: *const Table, act: commands.Do) -> *const u8 {
     for k in 0..COUNT { if t.chosen[k] && str_equal(&t.text[k][0],first) { return "" } }
     return first
 }
-fn keys_of(t: *const Table, act: commands.Do) -> Keys { return read(all(of(t,act))) }
+// Rebuild once after a change, even when a reset changes every row.
+fn prepare(t: *Table) -> bool {
+    if t.ready { return false }
+    for i in 0..COUNT { t.primary[i] = read(all(of(t,i as commands.Do))) }
+    // Collision checks for secondary keys can already use the primaries.
+    t.ready = true
+    for i in 0..SECOND { t.secondary[i] = effective(t,i) }
+    return true
+}
+fn keys_of(t: *const Table, act: commands.Do) -> Keys {
+    if t.ready { return t.primary[act as i64] }
+    return read(all(of(t,act)))
+}
 fn differs(t: *const Table, act: commands.Do) -> bool { return !str_equal(of(t,act),commands.command(act).keys) }
 // The second keys at `i`, while they count.
 fn more(t: *const Table, i: i64) -> Keys {
+    if t.ready { return t.secondary[i] }
+    return effective(t,i)
+}
+fn effective(t: *const Table, i: i64) -> Keys {
     let s = second(i)
     let k = read(all(s.keys))
     if differs(t,s.act) || first_with(t,k) >= 0 { return Keys {} }
@@ -186,7 +205,7 @@ fn holder(t: *const Table, k: Keys) -> i64 {
 // ---- Changing ----
 
 fn remove(t: *Table, act: commands.Do) { choose(t,act,"") }
-fn restore(t: *Table, act: commands.Do) { t.chosen[act as i64] = false }
+fn restore(t: *Table, act: commands.Do) { t.chosen[act as i64] = false; t.ready = false }
 // Takes the keys from whoever has them. Ask `refused` before.
 fn give(t: *Table, act: commands.Do, k: Keys) {
     var text: [TEXT]u8
@@ -196,12 +215,14 @@ fn give(t: *Table, act: commands.Do, k: Keys) {
     choose(t,act,&text[0])
 }
 fn choose(t: *Table, act: commands.Do, text: *const u8) {
+    t.ready = false
     let i = act as i64
     t.chosen[i] = !str_equal(text,commands.command(act).keys)
     mem_copy_bytes(&t.text[i][0],text,str_len(text)+1)
 }
 // Undo of "Restore all": what was chosen comes back, unless something newer has these keys.
 fn again(t: *Table, before: *const Table) {
+    t.ready = false
     for i in 0..COUNT {
         if !before.chosen[i] || t.chosen[i] { continue }
         var taken = false
