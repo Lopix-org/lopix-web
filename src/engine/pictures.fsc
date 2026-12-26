@@ -13,9 +13,12 @@ import wire.wire as wire
 
 const MOST = 32
 const SIDE = 16384
+// Of drm_fourcc.h: four bytes for each dot, the last without a meaning, or alpha.
+const XRGB8888 = 0x34325258u32
+const ARGB8888 = 0x34325241u32
 struct Buffer { number: u64, id: i32, page: u64, width: i32, height: i32, front: bool, given: bool }
-// refused: the last set was unusable, so its other messages mean nothing.
-struct Set { list: [MOST]Buffer, count: i64, refused: bool, page: u64, waits: bool, next: ev.Picture }
+// refused: the last set was unusable, so its other messages mean nothing. card: the window wants memory of the card.
+struct Set { list: [MOST]Buffer, count: i64, refused: bool, card: bool, page: u64, waits: bool, next: ev.Picture }
 
 // The window does not read this buffer any more.
 fn free(e: *engine.Engine, view: u64, number: u64) {
@@ -91,7 +94,11 @@ fn add(e: *engine.Engine, v: *engine.View, rd: *wire.Reader, ids: []const i32, i
     for i, &m in images {
         for b in s.list[..s.count] { if b.id == ids[i] { return false } }
         for k in 0..i { if ids[k] == ids[i] { return false } }
-        if !look(e,m,&list[i]) { return false }
+        if !look(e,s.card,m,&list[i]) {
+            // Memory of the card that comes after the window went back to main memory was on its way, and the next set follows.
+            if m.which == 1 && s.card && !v.gone && !e.ending && e.on.card_refused != null { e.on.card_refused(e.on.to,v.number) }
+            return false
+        }
     }
     let from = s.count
     for i in 0..ids.len {
@@ -103,7 +110,7 @@ fn add(e: *engine.Engine, v: *engine.View, rd: *wire.Reader, ids: []const i32, i
     for i in 0..ids.len { if !v.gone && !e.ending && e.on.buffer != null { e.on.buffer(e.on.to,v.number,&list[i]) } }
     return true
 }
-fn look(e: *engine.Engine, m: *const t.SharedImage, b: *ev.Buffer) -> bool {
+fn look(e: *engine.Engine, card: bool, m: *const t.SharedImage, b: *ev.Buffer) -> bool {
     if m.which == 0 && m.bitmap.has {
         let p = &m.bitmap.value
         *b = ev.Buffer { width:p.size.width,height:p.size.height,stride:p.size.width*4,file:p.file,see_through:p.format == t.BitmapFormat.BGRA8888 }
@@ -111,15 +118,24 @@ fn look(e: *engine.Engine, m: *const t.SharedImage, b: *ev.Buffer) -> bool {
         // Too short, or able to shrink: reading it would end us.
         return file_size(p.file) >= b.stride as i64*b.height as i64 && (@syscall(72,p.file,1034)&2) != 0 // F_GET_SEALS, SHRINK
     }
-    if m.which != 1 || !e.card { return false }
+    if m.which != 1 || !card { return false }
     let d = &m.dma_buf
     *b = ev.Buffer { width:d.size.width,height:d.size.height,file:-1,card:true,format:d.drm_format,layout:d.modifier,plane_count:d.planes.len }
-    if !right_size(b) || d.planes.len < 1 || d.planes.len > 4 { return false }
+    if !right_size(b) || d.planes.len < 1 || d.planes.len > 4 || (d.drm_format != XRGB8888 && d.drm_format != ARGB8888) || !offered(e,d.modifier) { return false }
     for i, p in d.planes {
         if p.object_index as i64 >= d.objects.len { return false }
-        b.planes[i] = ev.Plane { file:d.objects[p.object_index as i64],offset:p.offset,stride:p.pitch }
+        let file = d.objects[p.object_index as i64]
+        let bytes = file_size(file)
+        // The first plane has the dots, and the others say how they are packed. Only the card knows the size of those.
+        if p.pitch < 1 || p.offset as i64 >= bytes { return false }
+        if i == 0 && (p.pitch as i64 < b.width as i64*4 || (p.pitch&3) != 0 || p.offset as i64+p.pitch as i64*b.height as i64 > bytes) { return false }
+        b.planes[i] = ev.Plane { file:file,offset:p.offset,stride:p.pitch }
     }
     return true
+}
+fn offered(e: *const engine.Engine, layout: u64) -> bool {
+    for m in e.layouts[..e.layout_count] { if m == layout { return true } }
+    return false
 }
 fn file_size(file: i64) -> i64 { return @syscall(8,file,0,2) } // lseek to the end
 fn right_size(b: *const ev.Buffer) -> bool { return b.width > 0 && b.height > 0 && b.width <= SIDE && b.height <= SIDE }

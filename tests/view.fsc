@@ -344,6 +344,88 @@ fn ownership() {
     stop()
     test_expect(files() == before,"no file stays open")
 }
+var refused: i64
+fn on_refused(to: *void, v: u64) { refused += 1 }
+var planes: [5]t.LinuxDmaBufPlane
+var objects: [1]i64
+// Two of the same. `count` planes, all in one file. 20 dots wide and 10 high.
+fn on_card(layout: u64, format: u32, count: i64) {
+    let w = say("view_install_backing_stores",7)
+    wire.put(w,3u64); wire.put(w,2u32); wire.put(w,1i32); wire.put(w,2i32); wire.put(w,2u32)
+    let s = t.SharedImage { which:1,dma_buf:t.LinuxDmaBufHandle { size:t.IntSize { width:20,height:10 },drm_format:format,modifier:layout,planes:planes[..count],objects:objects[..] } }
+    for i in 0..2 { t.write_SharedImage(w,&s) }
+    end()
+    pump()
+}
+fn usual() { planes = [t.LinuxDmaBufPlane { offset:64,pitch:128 },t.LinuxDmaBufPlane { offset:1344,pitch:4 },t.LinuxDmaBufPlane { pitch:4 },t.LinuxDmaBufPlane { pitch:4 },t.LinuxDmaBufPlane { pitch:4 }] }
+fn no(what: *const u8) {
+    test_expect(refused == 1 && !holds(&told,"buffer"),what)
+    is(&sent,"release_backing_store 3 1; ","and the engine does not wait for it")
+    refused = 0; told.len = 0
+    usual()
+}
+// Memory of the graphics card, with plain memory in its place: every number is looked at before it is used.
+fn card() {
+    let before = files()
+    let tiled = 0x0200000000000003u64
+    let layouts = [tiled]
+    var name: [32]u8
+    let how = hub.Setup { card:true,card_major:226,card_minor:128,card_name:name[..],layouts:layouts[..] }
+    let info = hub.info_of(&how)
+    test_expect(info.presentation_gpu_device.has && info.presentation_gpu_device.value.bytes.len == 32 && info.presentation_render_node.value.minor == 128 && info.presentation_drm_format_modifiers.len == 1,"the engine hears which card, and in which layouts")
+    let nothing = hub.Setup {}
+    let none = hub.info_of(&nothing)
+    test_expect(!none.presentation_gpu_device.has && !none.presentation_render_node.has && none.presentation_drm_format_modifiers.len == 0,"or nothing of it")
+    let v = one()
+    objects[0] = @syscall(319,"no card",1)
+    test_expect(@syscall(77,objects[0],64+128*10+40) == 0,"its length")
+    usual()
+    e.on.card_refused = on_refused
+    test_expect(!view.on_card(&e,v,true),"without a word at the start there is none")
+    on_card(tiled,pictures.XRGB8888,2)
+    test_expect(refused == 0,"and nobody has asked for this")
+    is(&sent,"release_backing_store 3 1; ","so it goes back")
+    e.card = true; e.layouts[0] = tiled; e.layout_count = 1
+    test_expect(view.on_card(&e,v,true) && view.on_card(&e,v,true),"asked for")
+    pump()
+    is(&sent,"view_set_presents_from_cpu_memory 7; ","once")
+    let open = files()
+    on_card(tiled,pictures.XRGB8888,2)
+    is(&told,"buffer 1 20 0; buffer 2 20 0; ","good ones, exactly as long as the file")
+    present(2,20)
+    pump()
+    is(&told,"picture 2 20 20; ","and a picture of them")
+    is(&sent,"release_backing_store 3 1; ","with the same way back")
+    pictures.free(&e,v,buffers[1])
+    present(1,20)
+    pump()
+    is(&sent,"release_backing_store 3 2; ","when nobody needs it any more")
+    told.len = 0
+    on_card(tiled,0x34325259u32,2); no("an unknown format")
+    on_card(0,pictures.XRGB8888,1); no("plain rows, which were not offered")
+    on_card(tiled+1,pictures.ARGB8888,2); no("another layout")
+    on_card(tiled,pictures.ARGB8888,0); no("no plane")
+    on_card(tiled,pictures.ARGB8888,5); no("five planes")
+    planes[0].pitch = 76; on_card(tiled,pictures.ARGB8888,2); no("rows that overlap")
+    planes[0].pitch = 126; on_card(tiled,pictures.ARGB8888,2); no("rows that begin inside of a dot")
+    planes[0].pitch = 0xfffffffc; on_card(tiled,pictures.ARGB8888,2); no("rows longer than everything")
+    planes[0].offset = 128; on_card(tiled,pictures.ARGB8888,1); no("a picture that goes beyond the file")
+    planes[1].offset = 1384; on_card(tiled,pictures.ARGB8888,2); no("a plane that begins behind it")
+    planes[1].pitch = 0; on_card(tiled,pictures.ARGB8888,2); no("a plane without rows")
+    planes[1].object_index = 1; on_card(tiled,pictures.ARGB8888,2); no("a file that is not there")
+    test_expect(files() == open,"no file of any of them stays open")
+    // Back to main memory, with a set still on its way.
+    view.on_card(&e,v,false)
+    on_card(tiled,pictures.XRGB8888,2)
+    test_expect(refused == 0 && !holds(&told,"buffer"),"too late, and no fault")
+    let good = memory(20*10*4,wire.BUFFER_SEALS)
+    set([1i32,2][..],good,20)
+    pump()
+    test_expect(holds(&told,"buffer"),"main memory again")
+    os_close(good); os_close(objects[0])
+    stop()
+    test_expect(files() == before,"no file stays open")
+}
 // Memory that lies about its size is refused.
 fn lies() {
     one()
@@ -688,6 +770,7 @@ fn main() -> i64 {
     closed()
     states()
     ownership()
+    card()
     lies()
     asking()
     choices()

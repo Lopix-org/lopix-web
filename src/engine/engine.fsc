@@ -26,6 +26,7 @@ import wire.wire as wire
 const VIEWS = 1024
 const ANSWERS = 1024
 const DOUBTS = 256
+const LAYOUTS = 64
 
 // The engine creates a view in up to 200 ms. Until then `id` is 0 and calls wait in `early`.
 enum Kind { Tab, Popup }
@@ -50,7 +51,8 @@ struct Engine {
     h: hub.Hub, on: ev.Events, stage: ev.Stage, inside: bool, ending: bool, gone: i64,
     views: [VIEWS]*View, next: u64, used: i64,
     waiting: [ANSWERS]Waiting, first: i64, count: i64,
-    card: bool, dark: bool,
+    // What Setup said of the graphics card.
+    card: bool, layouts: [LAYOUTS]u64, layout_count: i64, dark: bool,
     // Websites whose certificate the engine did not accept by itself, the oldest go first.
     doubts: [DOUBTS]u64, doubted: i64,
     // Seen in the engine's own settings: it does not look for new versions of itself.
@@ -77,7 +79,9 @@ fn start(e: *Engine, s: *const hub.Setup, colours: *const u32, on: *const ev.Eve
 // The first messages, when the connection is there.
 fn begin(e: *Engine, s: *const hub.Setup, on: *const ev.Events) {
     e.on = *on
-    e.card = s.card
+    e.card = s.card && s.layouts.len <= LAYOUTS
+    e.layout_count = 0
+    if e.card { for m in s.layouts { e.layouts[e.layout_count] = m; e.layout_count += 1 } }
     e.dark = s.dark
     if e.next == 0 { e.next = 1 }
     e.h.link.to = e as *void
