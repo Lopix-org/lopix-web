@@ -1,0 +1,135 @@
+// Adverts and trackers with the real engine: its lists arrive without a restart, the switch behind the lock, a
+// private window, and the switch for everything. make window-blocking
+//   blocks real [off]     the real lists with network, only to look: make blocking-try
+import std.fs
+import std.io
+import std.mem
+import std.os
+import std.process
+import std.testing
+import sandbox
+import store.secure as secure
+import window.desk as desk
+
+const PAGE = "https://www.northridge.example/blocked.html"
+const NOTHING = "advert blocked, tracker blocked, own came"
+const ALL = "advert came, tracker came, own came"
+const PROFILE = "/tmp/home/.local/share/lopix-web/engine"
+var id: u32
+var left: i64
+var top: i64
+
+fn check(ok: bool, what: *const u8) {
+    test_expect(ok,what)
+    if ok { io_print("ok    "); io_println(what); return }
+    desk.shot("fault")
+    desk.close()
+    os_exit(test_finish())
+}
+fn title(want: *const u8, what: *const u8) { check(desk.titled(id,want),what) }
+fn go(address: *const u8) { desk.with(desk.CTRL,'l'); os_sleep_ms(150); desk.line(address) }
+fn size(path: *const u8) -> i64 { var st: FsStat; if fs_lstat(path,&st) != 0 { return 0 }; return st.size }
+fn start(address: *const u8) -> *Process {
+    let args = ["/suite/lopix-web",address]
+    let p = proc_spawn(args[..],null)
+    if p != null { id = desk.window(1) }
+    check(p != null && id != 0 && desk.active(id),"a window with the keyboard")
+    check(desk.place(id,130,74,1660,918),"its place")
+    os_sleep_ms(200)
+    desk.origin(id,&left,&top)
+    return p
+}
+fn lists_there(ms: i64) -> bool {
+    for i in 0..ms/10 {
+        if size("/tmp/home/.local/share/lopix-web/engine/data/ContentBlocking/Lists/easyList.txt") > 0 && size("/tmp/home/.local/share/lopix-web/engine/data/ContentBlocking/Lists/easyPrivacy.txt") > 0 { return true }
+        os_sleep_ms(10)
+    }
+    return false
+}
+// The lists apply a moment after the last file is there.
+fn blocks_soon(what: *const u8) {
+    for i in 0..20 {
+        desk.with(desk.CTRL,'r')
+        for k in 0..30 { os_sleep_ms(20); if desk.is_titled(id,NOTHING) { check(true,what); return } }
+    }
+    title(NOTHING,what)
+}
+// The row in the panel behind the lock. The panel stays open after a press.
+fn behind(name: *const u8, open: bool) {
+    if !open { desk.click(left+179,top+22,1); os_sleep_ms(400) }
+    desk.shot(name)
+    desk.click(left+330,top+172,1)
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    sandbox.only()
+    if argc > 1 { return real(argc > 2) }
+    if !secure.make() || !secure.serve(8441,"store") || !desk.open() { io_eprintln("no website or no desktop"); return 1 }
+    let p = start(PAGE)
+    check(lists_there(8000),"the engine fetches the lists by itself")
+    blocks_soon("adverts and trackers are blocked without a restart")
+    desk.shot("blocked")
+    check(size(secure.LISTS) == 2,"each list was fetched once")
+    behind("lock-on",false)
+    title(ALL,"allowed after the switch for this website")
+    behind("lock-off",true)
+    title(NOTHING,"and blocked again")
+    desk.key(desk.ESCAPE)
+    let first = id
+    let x = left
+    let y = top
+    desk.both('p' as u64)
+    id = desk.window(2)
+    check(id != 0 && id != first && desk.active(id),"a private window")
+    check(desk.place(id,130,74,1660,918),"its place")
+    desk.origin(id,&left,&top)
+    os_sleep_ms(300)
+    go(PAGE)
+    var c: i64
+    for i in 0..500 { c = desk.dot(left+900,top+600); if c == 0x00c040 || c == 0xe02020 || c == 0xffff00 { break }; os_sleep_ms(10) }
+    check(c == 0x00c040,"a private window blocks from its first page")
+    behind("lock-private",false)
+    os_sleep_ms(700)
+    check(desk.dot(left+900,top+600) == 0x00c040,"and its row changes nothing")
+    check(size(secure.LISTS) == 2,"nothing was fetched for it")
+    desk.ask_to_close(id)
+    id = first; left = x; top = y
+    check(desk.window(1) == id && desk.active(id),"closed")
+    desk.with(desk.CTRL,'t'); os_sleep_ms(200)
+    go("about:settings")
+    title("Settings","the settings")
+    os_sleep_ms(300)
+    desk.click(left+380,top+228,1)
+    os_sleep_ms(400)
+    desk.shot("settings")
+    desk.click(left+1237,top+181,1)
+    os_sleep_ms(500)
+    go(PAGE)
+    title(ALL,"allowed when blocking is off")
+    check(size(secure.LISTS) == 2,"and nothing more was fetched")
+    desk.ask_to_close(id)
+    check(desk.ended(p),"it ends")
+    proc_close(p)
+    desk.close()
+    return test_finish()
+}
+// Which files come, how long it takes, and what the processes need.
+fn real(off: bool) -> i64 {
+    if !desk.open() { return 1 }
+    if off { let make = ["/usr/bin/bash","-c","mkdir -p /tmp/home/lopix-web; echo '{\"format\":1,\"blocking\":false}' > /tmp/home/lopix-web/settings.json"]; let m = proc_spawn(make[..],null); let _ = proc_wait(m,null) }
+    for round in 0..2 {
+        let from = os_clock_ns()
+        let p = start("file:///pages/a.html")
+        title("Local page","a page")
+        io_print("until the page is there, ms: "); io_print_i64((os_clock_ns()-from)/1000000); io_println("")
+        if round == 0 && !off { if lists_there(60000) { io_print("both lists are there, ms: ") } else { io_print("the lists did not come, ms: ") }; io_print_i64((os_clock_ns()-from)/1000000); io_println("") }
+        os_sleep_ms(6000)
+        let look = ["/usr/bin/bash","-c","ls -l /tmp/home/.local/share/lopix-web/engine/data/ContentBlocking/Lists 2>&1; for p in /proc/[0-9]*; do n=$(tr '\\0' ' ' <$p/cmdline 2>/dev/null | cut -c1-60); m=$(awk '/^Pss:/{print $2}' $p/smaps_rollup 2>/dev/null); case \"$n\" in *lopix-web*|*ladybird*) echo \"$m KiB $n\";; esac; done"]
+        let l = proc_spawn(look[..],null)
+        let _ = proc_wait(l,null)
+        desk.ask_to_close(id)
+        let _ = desk.ended(p)
+        proc_close(p)
+    }
+    desk.close()
+    return 0
+}

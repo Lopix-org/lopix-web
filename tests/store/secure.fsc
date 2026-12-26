@@ -21,6 +21,8 @@ extern "libssl.so" fn SSL_write(s: *void, from: *const u8, count: i32) -> i32
 const FOLDER = "/tmp/home/tls"
 const ROOTS = "/etc/ssl/certs/ca-certificates.crt"
 const HEARD = "/tmp/home/tls/heard"
+// One byte for each list that a blocker has fetched.
+const LISTS = "/tmp/home/tls/lists"
 
 const MAKE = "set -e; umask 077; mkdir -p /tmp/home/tls; cd /tmp/home/tls
 cat >c.cnf <<END
@@ -40,7 +42,7 @@ by='-CA middle.pem -CAkey middle.key'
 one root ca '/O=Fernwood Trust/CN=Fernwood Root X1' $ec -days 3650
 one middle ca '/O=Fernwood Trust/CN=Fernwood R12' $ec -days 1000 -CA root.pem -CAkey root.key
 one good site '/CN=localhost' $ec -days 62 $by -addext subjectAltName=DNS:localhost,DNS:www.northridge.example,IP:127.0.0.1,IP:::1 &
-one store site '/CN=addons.mozilla.org' $ec -days 30 $by -addext subjectAltName=DNS:addons.mozilla.org,DNS:www.northridge.example &
+one store site '/CN=addons.mozilla.org' $ec -days 30 $by -addext subjectAltName=DNS:addons.mozilla.org,DNS:www.northridge.example,DNS:easylist.to,DNS:ads.example,DNS:count.example &
 one expired site '/CN=localhost' $ec -not_before 20260101000000Z -not_after 20260301000000Z $by -addext subjectAltName=DNS:localhost &
 one other site '/CN=elsewhere.example' $ec -days 30 $by -addext subjectAltName=DNS:elsewhere.example &
 one self site '/O=Nobody/CN=localhost' -newkey rsa:2048 -days 30 -addext subjectAltName=DNS:localhost &
@@ -106,8 +108,15 @@ fn asked_for(to: i64) -> bool {
 fn page(s: *void, q: []const u8) {
     var path: [64]u8
     mem_copy_bytes(&path[0],"/pages/",7)
+    var from = 5
+    if q.len > 14 && mem_cmp_bytes(&q[0],"GET /easylist/",14) == 0 {
+        from = 14
+        let f = os_open(LISTS,OS_O_WRONLY|OS_O_CREAT|OS_O_APPEND,0x180)
+        let _ = io_write_all(f,".",1)
+        os_close(f)
+    }
     var at: i64
-    while at < 40 && 5+at < q.len && ((q[5+at] >= 'a' && q[5+at] <= 'z') || q[5+at] == '.') { path[7+at] = q[5+at]; at += 1 }
+    while at < 40 && from+at < q.len && ((q[from+at] >= 'a' && q[from+at] <= 'z') || q[from+at] == '.') { path[7+at] = q[from+at]; at += 1 }
     var file = &path[0] as *const u8
     for i in 0..q.len-7 { if q[i] == '\r' { break }; if mem_cmp_bytes(&q[i],"/addon/",7) == 0 { file = "/pages/store.html" } }
     let f = os_open(file,OS_O_RDONLY,0)

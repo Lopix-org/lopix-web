@@ -30,7 +30,7 @@ SUITE = --ro-bind $(abspath $(BUILD)) /suite
 OWN_ROOTS = --bind $(abspath $(BUILD)/$(@F).pem) $(realpath /etc/ssl/certs/ca-certificates.crt)
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --setenv LOPIX_WEB_ENGINE /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-sound window-tabs window-notices window-extensions window-popup window-helper helper-try window-drag window-look look-pages look-shortcuts look-import look-blocking look-marks look-custom look-tabs look-split window-split window-keys window-import window-custom window-pages site-window install install-web install-engine window-installed
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-blocking blocking-try window-sound window-tabs window-notices window-extensions window-popup window-helper helper-try window-drag window-look look-pages look-shortcuts look-import look-blocking look-marks look-custom look-tabs look-split window-split window-keys window-import window-custom window-pages site-window install install-web install-engine window-installed
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 $(BUILD)/%.pem:
 	mkdir -p $(@D)
@@ -275,6 +275,16 @@ window-ask: $(BUILD)/tests/window/ask $(BUILD)/lopix-web
 window-secure: $(BUILD)/tests/window/ask $(BUILD)/lopix-web $(BUILD)/window-secure.pem
 	mkdir -p build/secure
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) $(OWN_ROOTS) --bind $(abspath build/secure) /output /usr/bin/timeout -k 3 60 /suite/tests/window/ask --secure
+# Adverts and trackers with the real engine. Its lists come from the test, which is every website as a proxy, without
+# network. Pictures are in build/blocking.
+window-blocking: $(BUILD)/tests/window/blocks $(BUILD)/lopix-web $(BUILD)/window-blocking.pem
+	mkdir -p build/blocking
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) $(OWN_ROOTS) --setenv https_proxy http://127.0.0.1:8441 --bind $(abspath build/blocking) /output /usr/bin/timeout -k 3 60 /suite/tests/window/blocks
+# The real lists by hand, with network and only to look: make blocking-try [LISTS=off]
+blocking-try: $(BUILD)/tests/window/blocks $(BUILD)/lopix-web
+	mkdir -p build/blocking
+	$(ISOLATE) --share-net --ro-bind-try /run/systemd/resolve /run/systemd/resolve $(WITH_ENGINE) $(DESK) --bind $(abspath build/blocking) /output \
+		/usr/bin/timeout -k 3 90 /suite/tests/window/blocks real $(LISTS)
 # Full screen, source, picture of the page, reload and what was closed. Pictures are in build/essentials.
 # Three parts that need nothing of each other: make -j3 window-essentials
 window-essentials: essentials/full essentials/source essentials/tools
