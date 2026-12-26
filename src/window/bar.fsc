@@ -67,6 +67,12 @@ fn look(f: *browser.Frame, t: *const model.Tab, o: order.Own) -> Look {
         order.Own.Picture => { return of_command(f,commands.Do.Picture,"Take a picture of the page",icons.Icon.Camera) }
         order.Own.Private => { return of_command(f,commands.Do.NewPrivate,"Private window",icons.Icon.Mask) }
         order.Own.Settings => { return of_command(f,commands.Do.Settings,"Settings",icons.Icon.Settings) }
+        order.Own.Split => {
+            // Starts the search for a partner, or ends the pair.
+            var l = Look { id:frame.Id.SplitButton as i64,name:"Split view",icon:icons.Icon.SplitView }
+            if t == null || t.partner == 0 { l.reason = own_commands.why(f,commands.Do.Split,0) }
+            return l
+        }
         order.Own.Gap => { return Look { name:"Empty gap",icon:icons.Icon.Minus } }
     }
 }
@@ -195,6 +201,7 @@ fn one(f: *browser.Frame, t: *const model.Tab, i: i64, b: Box) {
         var on = false
         if order.is(x,order.Own.Extensions) { on = kit.panel_open(w,addons.Id.ListPanel as i64) || own_pages.shown(f) == own_pages.Kind.Store }
         if order.is(x,order.Own.Downloads) { on = kit.panel_open(w,frame.Id.LoadsPanel as i64) }
+        if order.is(x,order.Own.Split) { on = t != null && t.partner != 0 }
         top.symbol(w,kit.key(l.id,1),Box { x:b.x,y:b.y-1,w:b.w,h:b.h },l.name,l.icon,l.reason,on)
         if order.is(x,order.Own.Extensions) { buttons.dot(f,b) }
         if order.is(x,order.Own.Downloads) { downloads.ring(f,b) }

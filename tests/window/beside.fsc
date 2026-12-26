@@ -22,6 +22,13 @@ const RIGHT_X = 1200
 const PAGE_Y = 500
 const STRIP_Y = 95
 const DIVIDER_X = 960
+// In the quarters that take a tab, and lines of the menu of the divider.
+const QUARTER_LEFT = 400
+const QUARTER_RIGHT = 1500
+// The edge of the mark at the right. Without a compositor it is only a frame.
+const MARK_X = 966
+const DIVIDER_END = 22
+const DIVIDER_SWAP = 54
 var id: u32
 var left: i64
 var top: i64
@@ -55,6 +62,45 @@ fn has(x: i64, y: i64, colour: i64) -> bool {
     return false
 }
 fn menu(n: i64, y: i64) { desk.click(left+ROW_X,top+row(n),3); os_sleep_ms(300); click(ROW_X+40,row(n)+y) }
+// Takes a tab out of the list and holds it there.
+fn carry(n: i64, x: i64) {
+    desk.go(left+ROW_X,top+row(n))
+    desk.XTestFakeButtonEvent(desk.keys,1,1,0)
+    for i in 1..11 { desk.go(left+ROW_X+(x-ROW_X)*i/10,top+row(n)+(PAGE_Y-row(n))*i/10); os_sleep_ms(15) }
+    os_sleep_ms(150)
+}
+fn let_go() { desk.XTestFakeButtonEvent(desk.keys,1,0,0); desk.XSync(desk.keys,0); os_sleep_ms(200) }
+fn ground(x: i64) -> i64 { return desk.dot(left+x,top+PAGE_Y+150) }
+fn by_divider(y: i64) { desk.click(left+DIVIDER_X,top+PAGE_Y,3); os_sleep_ms(300); desk.shot("divider-menu"); click(DIVIDER_X+40,PAGE_Y+y); os_sleep_ms(200) }
+// The newest tab is the first of the list.
+fn dragged() {
+    drawn(RIGHT_X,"the page is there")
+    let page = ground(QUARTER_RIGHT)
+    carry(0,DIVIDER_X); check(ground(MARK_X) == page,"the middle shows no mark"); let_go()
+    title("left - c0 s0 p100","and does nothing. The page heard nothing of the pointer")
+    carry(0,QUARTER_RIGHT); desk.shot("drag-right")
+    check(ground(MARK_X) != page,"the mark lies above the page, on its half")
+    desk.key(desk.ESCAPE); check(has(MARK_X,PAGE_Y+150,page),"Escape takes it away"); let_go()
+    title("left - c0 s0 p100","and nothing happened")
+    carry(0,QUARTER_RIGHT); let_go()
+    title("left - c0 s1 p100","dropped at the right"); both("two pages")
+    by_divider(DIVIDER_SWAP); both("Swap sides")
+    click(LEFT_X,PAGE_Y); title("right - c1 s2 p100","the other one is at the left now. The halves differ by one dot, so it has one new size")
+    desk.key(F6); title("left - c0 s2 p100","and this one at the right")
+    by_divider(DIVIDER_END); title("left - c0 s3 p100","End split view")
+    desk.key('k'); title("left k c0 s3 p100","the page has the keyboard")
+    carry(0,QUARTER_LEFT); desk.shot("drag-left"); let_go()
+    title("left k c0 s4 p100","dropped at the left"); both("two again")
+    click(LEFT_X,PAGE_Y); title("right - c2 s2 p100","it is there")
+    // A third one in the place of one of the pair
+    desk.with(desk.CTRL,'t'); os_sleep_ms(200); desk.line("localhost:8080/beside.html?third"); title("third - c0 s0 p100","a third one")
+    click(ROW_X,row(2)); title("left k c0 s4 p100","the pair")
+    carry(0,QUARTER_LEFT); desk.shot("drag-pair"); let_go(); both("the third one beside it")
+    click(LEFT_X,PAGE_Y); title("third - c1 s1 p100","in the place of the second one")
+    desk.with(desk.CTRL,'w'); title("left k c0 s5 p100","alone again")
+    click(ROW_X,row(0)); os_sleep_ms(300); desk.key('z'); title("right - c0 s0 p100","from the beginning")
+    click(ROW_X,row(1)); os_sleep_ms(300); desk.key('z'); title("left - c0 s0 p100","both")
+}
 // Ends the process with the most memory of all with this name.
 fn crash_largest(name: *const u8) -> bool {
     var best: i64
@@ -102,6 +148,9 @@ fn main() -> i64 {
     click(RIGHT_X,PAGE_Y); desk.key('z')
     title("right - c0 s0 p100","another one")
     click(ROW_X,row(1)); title("left - c0 s0 p100","the first one again")
+
+    // By dragging
+    dragged()
 
     // By menu
     desk.click(left+ROW_X,top+row(1),3); os_sleep_ms(300)

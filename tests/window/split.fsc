@@ -4,16 +4,20 @@ import std.math
 import std.io
 import std.mem
 import std.testing
+import core.choice as choice
 import core.commands as commands
 import core.edit as edit
 import core.model as model
 import core.pages as pages
 import core.steps as steps
 import data.choices as choices
+import data.layout as order
 import data.settings as settings
 import engine.events as ev
 import lopix.app.input as keyboard
 import lopix.app.kit as kit
+import lopix.app.panels as panels
+import lopix.app.tab_list as tab_list
 import lopix.app.trial as trial
 import lopix.draw.canvas
 import lopix.ui.control
@@ -206,6 +210,120 @@ fn dividing() {
     frame.to_page(f())
     play.pump()
 }
+// The tab is dragged out of the list to this part of the page, in thousandths of its width.
+fn carry(tab: u64, part: i64) {
+    let k = w().view.percent
+    let b = tab_list.row_box(w(),frame.Id.Tabs as i64,tab as i64)
+    let s = f().split.room
+    mouse(InputKind.Move,b.x+60*k/100,b.y+b.h/2)
+    mouse(InputKind.Down,b.x+60*k/100,b.y+b.h/2)
+    mouse(InputKind.Move,(s.x+s.w*part/1000)*k/100,(s.y+s.h/2)*k/100)
+}
+fn let_go(part: i64) { let s = f().split.room; let k = w().view.percent; mouse(InputKind.Up,(s.x+s.w*part/1000)*k/100,(s.y+s.h/2)*k/100); settle() }
+fn mark() -> Box { let p = &w().panels.places[panels.Sheet.Mark as i64]; if !p.on { return Box {} }; return p.box.logical }
+fn around(b: Box) -> Box { return Box { x:b.x-1,y:b.y-1,w:b.w+2,h:b.h+2 } }
+fn is_box(a: Box, b: Box, what: *const u8) { test_expect(a.w > 0 && a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h,what) }
+fn dragging() {
+    let _ = edit.end_pair(m(),ridge)
+    settle()
+    let _ = edit.choose(m(),f().window,ridge)
+    settle()
+    carry(huts,500)
+    test_expect(mark().w == 0,"the middle takes nothing")
+    let_go(500)
+    one(ridge,"and nothing happens")
+    carry(ridge,900)
+    test_expect(mark().w == 0,"nor for the active tab")
+    let_go(900)
+    let before = tab_list.row_box(w(),frame.Id.Tabs as i64,huts as i64)
+    carry(huts,900)
+    let right = mark()
+    play.picture("split-drag")
+    trial.key(w(),ESCAPE,0)
+    test_expect(mark().w == 0,"Escape")
+    let_go(900)
+    one(ridge,"leaves everything")
+    carry(huts,900)
+    let_go(900)
+    two(ridge,huts,ridge,"to the right")
+    is_box(right,around(f().split.view),"exactly where the mark was")
+    test_expect(tab_list.row_box(w(),frame.Id.Tabs as i64,huts as i64).y == before.y,"the tab stays in its place in the list")
+    test_expect(steps.undo(m(),0),"one step")
+    settle()
+    one(ridge,"back")
+    carry(huts,100)
+    let left = mark()
+    let_go(100)
+    two(huts,ridge,ridge,"to the left")
+    is_box(left,around(f().split.view),"the mark, too")
+    // With a pair: the other half stays.
+    let _ = edit.set_share(m(),ridge,600)
+    settle()
+    carry(huts,100)
+    test_expect(mark().w == 0,"it is there already")
+    let_go(100)
+    carry(boots,100)
+    is_box(mark(),around(f().split.view),"in the place of the other page")
+    let_go(100)
+    two(boots,ridge,ridge,"which goes")
+    carry(huts,900)
+    let_go(900)
+    two(boots,huts,huts,"in the place of the active one it is active")
+    carry(boots,900)
+    let_go(900)
+    two(huts,boots,huts,"the other one of the pair changes the sides")
+    // Several, and what is refused.
+    let _ = edit.choose(m(),f().window,ridge)
+    let _ = choice.toggle(m(),browser.space_of(f()),huts)
+    settle()
+    carry(huts,900)
+    test_expect(mark().w == 0,"not several")
+    trial.key(w(),ESCAPE,0)
+    let_go(900)
+    let _ = edit.end_picks(m(),browser.space_of(f()))
+    let empty = edit.open_tab(m(),edit.Open { window:f().window,address:""[..],background:true })
+    settle()
+    carry(empty,900)
+    test_expect(mark().w == 0,"nor an empty tab")
+    trial.key(w(),ESCAPE,0)
+    let_go(900)
+    let _ = edit.close_tab(m(),empty)
+    let _ = edit.pair(m(),ridge,huts,ridge)
+    settle()
+    two(ridge,huts,ridge,"as before")
+}
+fn dividers_menu() {
+    kit.focus(w(),frame.Id.Divider as i64)
+    trial.settle(w())
+    trial.key(w(),0xff67,0)
+    play.picture("split-divider-menu")
+    test_expect(trial.choose(w(),frame.Id.SplitSwap as i64,1),"the menu of the divider")
+    two(huts,ridge,ridge,"Swap sides")
+    test_expect(steps.undo(m(),0),"in one step")
+    two(ridge,huts,ridge,"back")
+    play.act(kit.ActionKind.Context,frame.Id.Divider,1)
+    trial.settle(w())
+    test_expect(trial.choose(w(),frame.id_of(commands.Do.EndSplit),1),"End split view")
+    one(ridge,"by the divider")
+    test_expect(split.is_page(kit.focused(w())) && !f().editing,"which leaves the keyboard to the page")
+    // The button of Customize.
+    let l = custom.buttons_of(play.b)
+    let i = order.of_own(l,order.Own.Split)
+    test_expect(l.items[i].place == order.Place.Unused && !kit.has(w(),frame.Id.SplitButton),"it is in the box at first")
+    let _ = custom.put(f(),i,order.Place.Right,-1)
+    settle()
+    test_expect(trial.click(w(),frame.Id.SplitButton,1),"the button")
+    test_expect(f().split.seeks == ridge,"searches for a partner")
+    frame.leave_address(f())
+    let _ = edit.pair(m(),ridge,huts,ridge)
+    settle()
+    play.picture("split-button")
+    test_expect(trial.click(w(),frame.Id.SplitButton,1),"with a pair")
+    one(ridge,"it ends that")
+    let _ = custom.put(f(),order.of_own(l,order.Own.Split),order.Place.Unused,-1)
+    let _ = edit.pair(m(),ridge,huts,ridge)
+    settle()
+}
 fn searching() {
     in_page(ridge,'s',CTRL|ALT)
     test_expect(f().only_tabs && f().split.seeks == ridge,"the command searches the open tabs")
@@ -302,6 +420,10 @@ fn narrow() {
     let k = w().view.percent
     trial.resize(w(),880*k/100,918*k/100)
     one(ridge,"no room for both")
+    carry(boots,900)
+    test_expect(mark().w == 0,"so the page takes no tab")
+    trial.key(w(),ESCAPE,0)
+    let_go(900)
     play.picture("split-narrow")
     trial.resize(w(),1660*k/100,918*k/100)
     two(ridge,huts,ridge,"they come back with the room")
@@ -320,6 +442,11 @@ fn sides() {
     settle()
     two(ridge,huts,ridge,"with the tabs at the right")
     play.picture("split-right")
+    carry(boots,900)
+    is_box(mark(),around(f().split.view),"the mark with the tabs at the right")
+    play.picture("split-drag-right")
+    trial.key(w(),ESCAPE,0)
+    let_go(900)
     custom.set(f(),settings.Key.TabsSide,0)
     custom.set(f(),settings.Key.RoundedPage,0)
     settle()
@@ -356,6 +483,8 @@ fn main(argc: i64, argv: **u8) -> i64 {
     beginning()
     active()
     dividing()
+    dragging()
+    dividers_menu()
     searching()
     above()
     asking()

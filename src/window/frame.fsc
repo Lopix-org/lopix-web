@@ -88,7 +88,7 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Bar, Mark, Find
     SiteCertificate, CertificateBack, CertificateRow, CertificateScroll, CertificateCopy, CertificateSave, Size, SizePanel,
     FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Drag, Outside,
     TopEdge, TopPeek, MoreMenu, ClosedMenu, Closed, Captured,
-    Arrange, Home, Zoom, ColourMenu, Colour, Tint, Fade, MoreSpaces, Several, SeveralSpaces, SeveralSpace, SeveralFolders, SeveralFolder, Engine }
+    Arrange, Home, Zoom, ColourMenu, Colour, Tint, Fade, MoreSpaces, Several, SeveralSpaces, SeveralSpace, SeveralFolders, SeveralFolder, SplitButton, SplitSwap, Engine }
 const COMMANDS = 1000
 const WIDTH = 1280
 const HEIGHT = 800
@@ -377,8 +377,8 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
             else if model.folder(m,a.row as u64) != null { let _ = commands.run(m,commands.Do.FolderToggle,f.window,a.row as u64) }
             else { let _ = edit.set_muted(m,a.row as u64,a.value == 1) }
         }
-        kit.ActionKind.Context => { if a.id == Id.Tabs { side.context(f,a.row) } else { let _ = custom.context(f,a) } }
-        kit.ActionKind.Move => { side.move(f,&a.move) }
+        kit.ActionKind.Context => { if a.id == Id.Tabs { side.context(f,a.row) } else if a.id == Id.Divider { split.menu(f) } else { let _ = custom.context(f,a) } }
+        kit.ActionKind.Move => { if a.move.out { split.dropped(f,a) } else { side.move(f,&a.move) } }
         kit.ActionKind.Drop => { drag.dropped(f,a) }
         kit.ActionKind.Open => { top.open_word(f,a.text) }
         kit.ActionKind.Paste => { if a.id == Id.Clipboard { pasted(b,a.text) }; if a.id == Id.AskSecret { secret.pasted(w,a.id,a.text) } }
@@ -507,6 +507,8 @@ fn press(f: *browser.Frame, a: *const kit.Action) {
         Id.AskQuiet => { asks.silence(f) }
         Id.AskList => { asks.listed(f,a) }
         Id.SplitWith => { split.pair(f,f.about,a.row as u64) }
+        Id.SplitSwap => { split.swap(f) }
+        Id.SplitButton => { split.press(f) }
         Id.AgainBeside,Id.ShutBeside => { split.crashed(f,a.id == Id.AgainBeside) }
         Id.Shut => { own_commands.run(f,commands.Do.CloseTab,0) }
         Id.Again => { if trouble.down(f) { trouble.start(f) } else { own_commands.run(f,commands.Do.Reload,0) } }
