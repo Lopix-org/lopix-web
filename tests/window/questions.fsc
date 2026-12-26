@@ -1,0 +1,70 @@
+// Run the disk queue by hand so a window can close or type on at any point.
+import std.testing
+import data.bookmarks as bookmarks
+import data.history as history
+import data.room as room
+import data.settings as settings
+import data.store as store
+import data.suggest as suggest
+import lopix.app.kit as kit
+import sandbox
+import window.browser as browser
+import window.suggestions as suggestions
+import window.worker as worker
+
+var b: browser.Browser
+var app: kit.App
+var window: kit.Window
+var front: browser.Frame
+
+fn address() {
+    let w = &b.worker
+    let f = &front
+    let v = history.Visit { address:"https://example.org/"[..],title:"From history"[..],time:browser.now(),how:history.How.Typed }
+    test_expect(history.add(&w.history,&v),"visit")
+    for i in 0..512 {
+        let _ = bookmarks.add(&b.bookmarks,bookmarks.BAR,0,"Example"[..],"https://example.net/"[..],i)
+    }
+    suggestions.ask(f,"exam"[..],true)
+    let s = f.ask.search
+    test_expect(s != null && s.page_count == suggest.MOST && s.room.total < 4096,"only the best 32 of 512 matching links are copied")
+    test_expect(w.count == 1 && w.first.room.total == 48,"only the text, words and key go to the worker")
+    bookmarks.close(&b.bookmarks)
+    test_expect(room.same(s.pages[0].title,"Example"[..]) && f.ask.answer.count > 1,"the first answer owns the bookmark")
+    f.list.chosen = 3
+    test_expect(worker.one(w,false),"answer")
+    let j = worker.take(w)
+    if j == null { test_expect(false,"history returned"); return }
+    suggestions.came(&b,j)
+    worker.free_job(j)
+    test_expect(f.ask.search == s && f.list.chosen == 3,"the first search and keyboard choice survive")
+    test_expect(room.same(f.ask.answer.completion,"ple.org"[..]) && room.same(f.ask.answer.rows[0].title,"From history"[..]),"completion and title outlive the job")
+    suggestions.ask(f,"old"[..],true)
+    test_expect(worker.one(w,false),"answer before the next edit")
+    let late = worker.take(w)
+    suggestions.ask(f,"new"[..],true)
+    if late != null { suggestions.came(&b,late); worker.free_job(late) }
+    test_expect(late != null && room.same(f.ask.search.ask.text,"new"[..]) && f.ask.search.history_room.total == 0,"late hits discarded")
+    suggestions.stop(f)
+    test_expect(worker.one(w,false) && worker.take(w) == null,"closure while the question waits")
+    w.count = worker.WAITING
+    suggestions.ask(f,"again"[..],false)
+    test_expect(f.ask.search != null && f.ask.answer.chosen && w.first == null,"a full queue leaves the immediate answer alive")
+    w.count = 0
+    suggestions.stop(f)
+}
+fn main() -> i64 {
+    sandbox.only()
+    let folder = "/tmp/home/questions"[..]
+    test_expect(store.folder(folder) && history.open(&b.worker.history,folder) == history.Opened.New,"history")
+    test_expect(bookmarks.open(&b.bookmarks,folder) == store.State.Missing,"bookmarks")
+    let _ = settings.open(&b.settings,folder)
+    b.worker.app = &app
+    b.worker.runs = true
+    front.of = &b; front.w = &window
+    b.frames[0] = &front; b.frame_count = 1
+    address()
+    settings.close(&b.settings)
+    history.close(&b.worker.history)
+    return test_finish()
+}

@@ -40,10 +40,12 @@ struct Search {
     // `other` is the search for a text that is an address.
     room: room.Room, ask: Ask, typed: address.Typed, other: []const u8, key: []const u8, words: []const u8,
     tabs: [MOST]Result, tab_count: i64, pages: [MOST]Result, page_count: i64,
-    hits: [MOST]history.Hit, hit_count: i64, ends: [4]history.Hit, end_count: i64,
+    matches: Query, history_room: room.Room,
 }
+// Only the history needs these. All texts and rows belong to the room of the question.
+struct Query { number: i64, text: []const u8, words: []const u8, key: []const u8, hits: []history.Hit, ends: []history.Hit }
 
-fn clear(s: *Search) { room.empty(&s.room); *s = Search { tab_count:0 } }
+fn clear(s: *Search) { room.empty(&s.history_room); room.empty(&s.room); *s = Search { tab_count:0 } }
 
 fn start(s: *Search, ask: *const Ask, open: []const Tab, b: *const bookmarks.Bookmarks) {
     clear(s)
@@ -87,7 +89,11 @@ fn start(s: *Search, ask: *const Ask, open: []const Tab, b: *const bookmarks.Boo
         room.drop(&small)
     }
     own_texts(s)
-    if !ask.only_tabs { look_in(s,b.root,&w) }
+    if !ask.only_tabs {
+        look_in(s,b.root,&w)
+        // The tree can change as soon as start returns. Copy just the winners.
+        for &x in s.pages[..s.page_count] { x.address = room.copy(r,x.address); x.title = room.copy(r,x.title) }
+    }
 }
 fn found(o: Tab, score: f64) -> Result { return Result { kind:Kind.Tab,tab:o.id,address:o.address,title:o.title,place:o.place,score:score } }
 // Only what is kept is copied, not every tab that fits.
@@ -101,24 +107,33 @@ fn look_in(s: *Search, folder: *const bookmarks.Node, w: *const history.Words) {
     while n != null {
         if n.folder { look_in(s,n,w) }
         else if history.has_words(n.text.words,s.words,w) {
-            let r = &s.room
-            keep(s.pages[..],&s.page_count,Result { kind:Kind.Page,bookmark:n.id,address:room.copy(r,n.text.address),title:room.copy(r,n.text.title),
+            keep(s.pages[..],&s.page_count,Result { kind:Kind.Page,bookmark:n.id,address:n.text.address,title:n.text.title,
                 score:2.0+fit(n.text.words,s.words,w,s.key) })
         }
         n = n.after
     }
 }
-// Slow, for the history's thread. False when `newest` moved on: nobody wants this any more.
+fn query(s: *const Search, r: *room.Room) -> Query {
+    return Query { number:s.ask.number,text:room.copy(r,s.ask.text),words:room.copy(r,s.words),key:room.copy(r,s.key) }
+}
+// When the caller owns both the search and the history.
 fn look(s: *Search, h: *history.History, newest: *const i64) -> bool {
-    let r = &s.room
-    let number = s.ask.number
-    s.hit_count = history.by_words(h,s.words,r,s.hits[..],newest,number)
-    if @atomic_load(newest,acquire) != number { return false }
-    if s.key.len > 0 && !address.spaced(s.ask.text) {
-        let home = room.find_byte(s.key,'/') < 0
-        s.end_count = history.by_key(h,s.key,home,r,s.ends[..])
+    room.empty(&s.history_room)
+    s.matches = query(s,&s.history_room)
+    return lookup(&s.matches,&s.history_room,h,newest)
+}
+// Slow, for the history's thread. False when nobody wants this answer any more.
+fn lookup(q: *Query, r: *room.Room, h: *history.History, newest: *const i64) -> bool {
+    if r.bad || @atomic_load(newest,acquire) != q.number { return false }
+    let hits = room.many[history.Hit](r,MOST)
+    q.hits = hits[..history.by_words(h,q.words,r,hits,newest,q.number)]
+    if @atomic_load(newest,acquire) != q.number { return false }
+    if q.key.len > 0 && !address.spaced(q.text) {
+        let home = room.find_byte(q.key,'/') < 0
+        let ends = room.many[history.Hit](r,4)
+        q.ends = ends[..history.by_key(h,q.key,home,r,ends)]
     }
-    return @atomic_load(newest,acquire) == number
+    return !r.bad && @atomic_load(newest,acquire) == q.number
 }
 
 // ---- Order ----
@@ -154,7 +169,7 @@ fn finish(s: *Search, out: *Answer) {
     var t: room.Bytes
     defer room.drop(&t)
     history.split_words(&t,s.words,&w)
-    for h in s.hits[..s.hit_count] {
+    for h in s.matches.hits {
         t.len = 0
         history.add_words(&t,h.key,h.title)
         var x = page(h)
@@ -167,7 +182,7 @@ fn finish(s: *Search, out: *Answer) {
     }
     for b in s.pages[..s.page_count] {
         var known = false
-        for h in s.hits[..s.hit_count] { if room.same(b.address,h.address) { known = true; break } }
+        for h in s.matches.hits { if room.same(b.address,h.address) { known = true; break } }
         if !known { keep(pages[..],&count,b) }
     }
     // Whoever asked for a tab gets the best one with Enter. Nobody else goes to a tab without choosing it.
@@ -200,7 +215,7 @@ fn choose(s: *Search, out: *Answer, pages: []const Result) {
     }
     let end = complete(s)
     if end >= 0 {
-        let h = s.ends[end]
+        let h = s.matches.ends[end]
         let rest = suffix(s,h.key)
         // Equal without completing counts only for what is an address already.
         if rest.len > 0 || first.kind == Kind.Open {
@@ -230,8 +245,7 @@ fn complete(s: *const Search) -> i64 {
     let typed = address.trim(s.ask.text)
     if s.key.len == 0 || typed.len != s.ask.text.len || address.spaced(typed) || typed[0] == '?' { return -1 }
     let sign = room.find(typed,"://"[..])
-    for i in 0..s.end_count {
-        let h = s.ends[i]
+    for i, h in s.matches.ends {
         let p = address.split(h.address)
         if sign > 0 && !address.like(p.scheme,typed[..sign]) { continue }
         if !p.web || address.spaced(h.key) || !room.starts(h.key,s.key) { continue }

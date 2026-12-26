@@ -27,7 +27,7 @@ enum Gone { Row, Page, Site, Time }
 // A receipt lives until after stop, even if the window that made the change goes away.
 struct Receipt { sent: i64, done: i64, enabled: bool }
 struct Job {
-    next: *Job, what: What, text: room.Bytes, more: room.Bytes, time: i64, search: *suggest.Search,
+    next: *Job, what: What, text: room.Bytes, more: room.Bytes, time: i64, search: suggest.Query,
     // Of List: the question with its words in `text`, and the answer in `room`. `again`: from the newest on.
     number: i64, again: bool, ask: history.Ask, rows: []history.Row, room: room.Room,
     // Of Often: as many as `number`.
@@ -99,7 +99,6 @@ fn free_job(@consume j: *Job) {
     room.drop(&j.more)
     for blob in j.held { session.release_blob(blob) }
     room.empty(&j.room)
-    if j.search != null { suggest.clear(j.search); heap_free(j.search as *u8) }
     if j.about != null { heap_free(j.about as *u8) }
     heap_free(j as *u8)
 }
@@ -157,15 +156,15 @@ fn visit(w: *Worker, address: []const u8, title: []const u8, time: i64, only_tit
 fn icon(w: *Worker, address: []const u8, picture: []const u8) { if picture.len > 0 { let _ = give(w,job(What.Icon,address,picture)) } }
 // Answer: a message Id.Found, then the job from take, for free_job.
 fn want_icon(w: *Worker, address: []const u8) { if w.runs { let _ = give(w,job(What.WantIcon,address,""[..])) } }
-// Answer: the same. The search belongs to this thread until then.
-fn look(w: *Worker, s: *suggest.Search, newest: i64) -> bool {
-    @atomic_store(&w.newest,newest,release)
+// The live search and the first answer stay with the window, even on rejection.
+fn look(w: *Worker, s: *const suggest.Search) -> bool {
+    @atomic_store(&w.newest,s.ask.number,release)
     if !w.runs { return false }
     let j = job(What.Look,""[..],""[..])
     if j == null { return false }
-    j.search = s
-    let _ = give(w,j)
-    return true
+    j.search = suggest.query(s,&j.room)
+    if j.room.bad { free_job(j); return false }
+    return give(w,j)
 }
 // Part of the history. Answer: the same, with `rows`. Gone when a newer question is there.
 fn list(w: *Worker, ask: *const history.Ask, number: i64, again: bool) -> bool {
@@ -311,7 +310,7 @@ fn run(w: *Worker, j: *Job) -> bool {
             return true
         }
         What.Look => {
-            if !suggest.look(j.search,h,&w.newest) { return false }
+            if !suggest.lookup(&j.search,&j.room,h,&w.newest) { return false }
             tell(w,j)
             return true
         }

@@ -57,11 +57,7 @@ fn ask(f: *browser.Frame, text: []const u8, longer: bool) {
     suggest.finish(s,&a.answer)
     if f.only_tabs { return }
     if may_offer(f) { let _ = kit.after(f.w,frame.Id.Offers as i64,PAUSE) }
-    // The thread gets one of its own, because this one shows the first answer meanwhile.
-    let t = heap_alloc_zeroed(sizeof(suggest.Search)) as *suggest.Search
-    if t == null { return }
-    suggest.start(t,&how,open,&b.bookmarks)
-    if !worker.look(&b.worker,t,a.number) { suggest.clear(t); heap_free(t as *u8) }
+    let _ = worker.look(&b.worker,s)
 }
 // ---- What the search engine proposes ----
 
@@ -149,15 +145,16 @@ fn tabs_in(s: *model.Node, w: *const model.Window, out: []suggest.Tab, n: *i64) 
 }
 // An answer of the thread, for whichever window asked.
 fn came(b: *browser.Browser, j: *worker.Job) {
-    let s = j.search
     for f in b.frames[..b.frame_count] {
         let a = &f.ask
-        if a.search == null || s.ask.number != a.number { continue }
+        if a.search == null || j.search.number != a.number { continue }
         let chosen = f.list.chosen
-        suggest.clear(a.search)
-        heap_free(a.search as *u8)
-        a.search = s
-        j.search = null
+        let s = a.search
+        // The rows and completion borrow hit text until this search is retired.
+        room.empty(&s.history_room)
+        s.history_room = j.room
+        j.room = room.Room {}
+        s.matches = j.search
         suggest.finish(s,&a.answer)
         // Nobody moves the choice away below a person's hand.
         if chosen <= a.lead+1 { choose(f) }
@@ -186,6 +183,8 @@ fn choose(f: *browser.Frame) {
 }
 fn stop(f: *browser.Frame) {
     let a = &f.ask
+    let newest = &f.of.worker.newest
+    if @atomic_load(newest,acquire) == a.number { @atomic_store(newest,0,release) }
     end_offers(f)
     suggest.drop_offers(&a.offers)
     // One counter for all windows, so that every text has a number of its own.
