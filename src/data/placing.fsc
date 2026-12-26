@@ -68,17 +68,17 @@ fn move(from: []const u8, folder: []const u8, name: []const u8, over: bool, way:
     // Never what a link leads to, and no folder.
     if fs_lstat(&a.text[0],&st) != 0 { return End.Gone }
     if st.kind != FS_KIND_FILE { return End.Failed }
-    let e = named(&a,folder,name,over,to)
+    let e = put_at(&a,folder,name,over,to)
     if e == 0 { return End.Done }
     if e != -18 { return End.Failed } // EXDEV: another disk
     var half: store.Path
     if !copy(&a,&st,folder,way,&half) { return End.Failed }
-    if named(&half,folder,name,over,to) != 0 { let _ = fs_unlink(&half.text[0]); return End.Failed }
+    if put_at(&half,folder,name,over,to) != 0 { let _ = fs_unlink(&half.text[0]); return End.Failed }
     // It is there now. That the first one stays too is no loss.
     let _ = fs_unlink(&a.text[0])
     return End.Done
 }
-fn named(a: *const store.Path, folder: []const u8, name: []const u8, over: bool, to: *store.Path) -> i64 {
+fn put_at(a: *const store.Path, folder: []const u8, name: []const u8, over: bool, to: *store.Path) -> i64 {
     for i in 0..1000 {
         var line: room.Bytes
         defer room.drop(&line)

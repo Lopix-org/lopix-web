@@ -30,7 +30,7 @@ SUITE = --ro-bind $(abspath $(BUILD)) /suite
 OWN_ROOTS = --bind $(abspath $(BUILD)/$(@F).pem) $(realpath /etc/ssl/certs/ca-certificates.crt)
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --setenv LOPIX_WEB_ENGINE /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-sound window-tabs window-notices window-extensions window-popup window-helper helper-try window-drag window-look look-pages look-shortcuts look-import look-marks look-custom look-tabs look-split window-split window-keys window-import window-custom window-pages site-window install install-web install-engine window-installed
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-blocking blocking-try window-sound window-tabs window-notices window-rights window-kept window-extensions window-popup window-helper helper-try window-drag window-look look-pages look-shortcuts look-import look-blocking look-marks look-custom look-tabs look-split window-split window-keys window-import window-custom window-pages window-dns site-window install install-web install-engine window-installed
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 $(BUILD)/%.pem:
 	mkdir -p $(@D)
@@ -200,6 +200,11 @@ look-import: $(LOOKS:%=look-import/%)
 look-import/%: $(BUILD)/tests/window/imported
 	mkdir -p build/look-import/$*
 	$(ISOLATE) --bind $(abspath build/look-import) /look /suite/tests/window/imported /look/$* $(subst -, ,$*)
+# Blocking of adverts: the part of the settings, its languages, and the row behind the lock. In build/look-blocking.
+look-blocking: $(LOOKS:%=look-blocking/%)
+look-blocking/%: $(BUILD)/tests/window/blocking
+	mkdir -p build/look-blocking/$*
+	$(ISOLATE) --bind $(abspath build/look-blocking) /look /suite/tests/window/blocking /look/$* $(subst -, ,$*)
 # The menus and the panel of the bookmarks bar, and importing a file. In build/look-marks.
 look-marks: $(LOOKS:%=look-marks/%)
 look-marks/%: $(BUILD)/tests/window/marks
@@ -270,6 +275,16 @@ window-ask: $(BUILD)/tests/window/ask $(BUILD)/lopix-web
 window-secure: $(BUILD)/tests/window/ask $(BUILD)/lopix-web $(BUILD)/window-secure.pem
 	mkdir -p build/secure
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) $(OWN_ROOTS) --bind $(abspath build/secure) /output /usr/bin/timeout -k 3 60 /suite/tests/window/ask --secure
+# Adverts and trackers with the real engine. Its lists come from the test, which is every website as a proxy, without
+# network. Pictures are in build/blocking.
+window-blocking: $(BUILD)/tests/window/blocks $(BUILD)/lopix-web $(BUILD)/window-blocking.pem
+	mkdir -p build/blocking
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) $(OWN_ROOTS) --setenv https_proxy http://127.0.0.1:8441 --bind $(abspath build/blocking) /output /usr/bin/timeout -k 3 60 /suite/tests/window/blocks
+# The real lists by hand, with network and only to look: make blocking-try [LISTS=off]
+blocking-try: $(BUILD)/tests/window/blocks $(BUILD)/lopix-web
+	mkdir -p build/blocking
+	$(ISOLATE) --share-net --ro-bind-try /run/systemd/resolve /run/systemd/resolve $(WITH_ENGINE) $(DESK) --bind $(abspath build/blocking) /output \
+		/usr/bin/timeout -k 3 90 /suite/tests/window/blocks real $(LISTS)
 # Full screen, source, picture of the page, reload and what was closed. Pictures are in build/essentials.
 # Three parts that need nothing of each other: make -j3 window-essentials
 window-essentials: essentials/full essentials/source essentials/tools
@@ -293,6 +308,18 @@ window-split: $(BUILD)/tests/window/beside $(BUILD)/lopix-web
 window-notices: $(BUILD)/tests/window/noticed $(BUILD)/lopix-web
 	mkdir -p build/notices
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/notices) /output /usr/bin/timeout -k 3 60 /suite/tests/window/noticed
+# Who is asked for the names of websites: the engine, our own program and the whole browser, with DNS servers of the
+# test. Port 53 is that of the system there, so that nothing can be asked unseen.
+# Four parts that need nothing of each other: make -j4 window-dns
+window-dns: named/answers named/dead named/refused named/browser
+named/%: $(BUILD)/tests/window/named $(BUILD)/lopix-web $(BUILD)/answers.pem $(BUILD)/dead.pem $(BUILD)/refused.pem $(BUILD)/browser.pem
+	mkdir -p build/$@
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) $(OWN_ROOTS) --uid 0 --gid 0 --cap-add CAP_NET_BIND_SERVICE --ro-bind $(abspath tests/window/resolv.conf) $(realpath /etc/resolv.conf) \
+		--bind $(abspath build/$@) /output /usr/bin/timeout -k 3 60 /suite/tests/window/named --$*
+# The settings with the real engine: permissions, and where downloads go and what websites keep. Pictures are in build/rights and build/kept.
+window-rights window-kept: window-%: $(BUILD)/tests/window/rights $(BUILD)/lopix-web
+	mkdir -p build/$*
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/$*) /output /usr/bin/timeout -k 3 60 /suite/tests/window/rights $*
 # Only our own pages and a website that wants to open them: make window-pages
 window-pages: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 	mkdir -p build/window

@@ -42,6 +42,9 @@ struct View {
 }
 // An answer that has to come, in the order of the questions.
 struct Waiting { number: i32, view: u64, extra: i64 }
+// What the engine has found in its environment: a proxy that turns names into addresses itself. Then the DNS
+// settings count for nothing, or only for what does not go through it.
+enum Proxy { None, Some, All }
 struct Engine {
     h: hub.Hub, on: ev.Events, stage: ev.Stage, inside: bool, ending: bool, gone: i64,
     views: [VIEWS]*View, next: u64, used: i64,
@@ -50,7 +53,7 @@ struct Engine {
     // Websites whose certificate the engine did not accept by itself, the oldest go first.
     doubts: [DOUBTS]u64, doubted: i64,
     // Seen in the engine's own settings: it does not look for new versions of itself.
-    updates_off: bool, changes: u64,
+    updates_off: bool, changes: u64, proxy: Proxy,
     // The way to a new page that an event is just offering.
     start: []const u8, followed: bool,
     asked: [questions.MOST]questions.Asked, programs: i64,
@@ -95,6 +98,8 @@ fn begin(e: *Engine, s: *const hub.Setup, on: *const ev.Events) {
     wait_for(e,to_hub.INITIALIZE_ANSWER,0,0)
     // Before anything else: it would look for new versions of Ladybird at its second start.
     change(e,"{\"backgroundNetworking\":{\"features\":{\"updateChecks\":false}}}"[..])
+    // Here and not only at Ready: extensions and the engine itself may go to the network before any page does.
+    if s.settings.len > 0 { change(e,s.settings) }
     to_hub.ui_did_start(&e.h.link.out)
 }
 // The desktop looks different now: the same words as at the start. Open pages follow and lose
@@ -263,7 +268,7 @@ fn started(e: *Engine, rd: *wire.Reader) -> bool {
     var a: to_hub.InitializeAnswer
     if !to_hub.read_initialize_answer(rd,&a) { return false }
     e.stage = ev.Stage.Ready
-    learn(e,a.state.settings_json)
+    read_settings(e,a.state.settings_json)
     if e.on.stage != null { e.on.stage(e.on.to,ev.Stage.Ready) }
     for &d in a.state.downloads { downloads.tell(e,rd,d) }
     return true
@@ -368,13 +373,22 @@ fn change(e: *Engine, json: []const u8) {
     e.changes += 1
     to_hub.update_settings(&e.h.link.out,e.changes,json)
 }
-fn on_settings(to: *void, rd: *wire.Reader, m: *const from_hub.SettingsChanged) {
-    let e = to as *Engine
-    learn(e,m.settings_json)
-}
-fn learn(e: *Engine, json: []const u8) {
+fn read_settings(e: *Engine, json: []const u8) {
     look_for_updates(e,json)
     if e.on.settings != null { e.on.settings(e.on.to,json) }
+    e.proxy = Proxy.None
+    // Quotes inside of a value are written in another way, so this is always the engine's own word.
+    let want = "\"resolvesAllHostnames\":"[..]
+    for i in 0..json.len-want.len+1 {
+        if !text.starts(json[i..],want) { continue }
+        e.proxy = Proxy.Some
+        if text.starts(json[i+want.len..],"true"[..]) { e.proxy = Proxy.All }
+        break
+    }
+}
+fn on_settings(to: *void, rd: *wire.Reader, m: *const from_hub.SettingsChanged) {
+    let e = to as *Engine
+    read_settings(e,m.settings_json)
 }
 fn look_for_updates(e: *Engine, json: []const u8) {
     let want = "\"updateChecks\":false"[..]

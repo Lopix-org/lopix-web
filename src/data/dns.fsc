@@ -1,0 +1,209 @@
+// Who turns the names of websites into addresses: what a person types, the known companies, and the words
+// for the engine and for our own program lopix-web-fetch. Knows only text and asks nobody.
+import std.mem
+import data.address as address
+import data.json as json
+import data.names as names
+import data.room as room
+
+const LONGEST = 1024
+enum Way { Unusable, Https, Tls, Udp }
+// `host` without brackets. `path` only for Https.
+struct Server { way: Way, host: []const u8, port: i64, path: []const u8 }
+
+// ---- The choice ----
+// As text in the settings: empty is the system, one of the words below, or an address that `parse` takes.
+// No address can be one of the words, because a port is a number.
+const PRESETS = 3
+const OWN = PRESETS+1
+struct Preset { name: *const u8, word: *const u8, address: *const u8 }
+// Seen on 2026-12-26 in quad9.net/service/service-addresses-and-features, developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/make-api-requests
+// and mullvad.net/en/help/dns-over-https-and-dns-over-tls.
+fn preset(i: i64) -> Preset {
+    match i {
+        1 => { return Preset { name:"Quad9",word:"preset:quad9",address:"https://dns.quad9.net/dns-query" } }
+        2 => { return Preset { name:"Cloudflare",word:"preset:cloudflare",address:"https://cloudflare-dns.com/dns-query" } }
+        _ => { return Preset { name:"Mullvad",word:"preset:mullvad",address:"https://dns.mullvad.net/dns-query" } }
+    }
+}
+// 0 is the system, then the companies, then OWN.
+fn chosen(choice: []const u8) -> i64 {
+    if choice.len == 0 { return 0 }
+    for i in 1..OWN { let w = preset(i).word; if room.same(choice,w[..str_len(w)]) { return i } }
+    return OWN
+}
+// Unusable for the system, too.
+fn server(r: *room.Room, choice: []const u8) -> Server {
+    let i = chosen(choice)
+    if i == 0 { return Server { host:""[..],path:""[..] } }
+    if i == OWN { return parse(r,choice) }
+    let a = preset(i).address
+    return parse(r,a[..str_len(a)])
+}
+fn usable(choice: []const u8) -> bool {
+    if choice.len == 0 { return true }
+    var r: room.Room
+    defer room.empty(&r)
+    return server(&r,choice).way != Way.Unusable
+}
+
+// ---- Typed text ----
+// "https://dns.example/dns-query", "tls://dns.example", "udp://192.168.1.1", or a host alone for https.
+fn parse(r: *room.Room, typed: []const u8) -> Server {
+    let none = Server { host:""[..],path:""[..] }
+    var t = address.trim(typed)
+    if t.len < 1 || t.len > LONGEST { return none }
+    var s = Server { way:Way.Https,port:443,host:""[..],path:""[..] }
+    let sign = room.find(t,"://"[..])
+    if sign >= 0 {
+        let scheme = t[..sign]
+        if address.like(scheme,"tls"[..]) { s.way = Way.Tls; s.port = 853 }
+        else if address.like(scheme,"udp"[..]) { s.way = Way.Udp; s.port = 53 }
+        else if !address.like(scheme,"https"[..]) { return none }
+        t = t[sign+3..]
+    }
+    var end: i64
+    while end < t.len && t[end] != '/' { end += 1 }
+    var rest = t[end..]
+    let place = t[..end]
+    // Some write down that the question goes behind the path. That is a hint for programs.
+    if room.ends(rest,"{?dns}"[..]) { rest = rest[..rest.len-6] }
+    if place.len < 1 || place[place.len-1] == ':' { return none }
+    var colons: i64
+    for c in place { if c == ':' { colons += 1 } }
+    var host = place
+    var port = ""[..]
+    // Without brackets a long number has no port: nobody could tell it apart.
+    if place[0] == '[' || colons < 2 { let p = address.split_host(place); host = p.host; port = p.port }
+    else if !address.six_text(place) { return none }
+    if port.len > 0 {
+        s.port = room.number(port)
+        if port.len > 5 || s.port < 1 || s.port > 65535 { return none }
+    }
+    if host.len < 1 { return none }
+    var b: room.Bytes
+    defer room.drop(&b)
+    if host[0] == '[' { if !address.six(host) { return none }; host = host[1..host.len-1] }
+    if room.find_byte(host,':') >= 0 { for c in host { if c >= 'A' && c <= 'F' { room.add_byte(&b,c+32) } else { room.add_byte(&b,c) } } }
+    // This also refuses numbers that are no address, such as 1.2.3.999.
+    else if !names.to_wire(&b,host) || address.host_kind(room.all(&b),true) == 0 { return none }
+    if s.way == Way.Https {
+        if rest.len == 0 { rest = "/dns-query"[..] }
+        for c in rest { if c <= 32 || c > 126 || c == '#' || c == '"' || c == '\\' || c == '<' || c == '>' || c == '{' || c == '}' { return none } }
+        s.path = room.copy(r,rest)
+    }
+    else if rest.len > 1 { return none }
+    s.host = room.copy(r,room.all(&b))
+    if b.bad || r.bad { return none }
+    return s
+}
+// Domains between spaces and commas, as the network writes them and with a space between them.
+// "*.home.example" and ".home.example" are home.example, as the engine reads it. False when one is no domain.
+fn domains(out: *room.Bytes, typed: []const u8) -> bool {
+    var from: i64
+    for i in 0..typed.len+1 {
+        if i < typed.len && typed[i] > 32 && typed[i] != ',' { continue }
+        var d = typed[from..i]
+        from = i+1
+        if d.len == 0 { continue }
+        if room.starts(d,"*."[..]) { d = d[2..] }
+        if d.len > 0 && d[0] == '.' { d = d[1..] }
+        if d.len > 0 && d[d.len-1] == '.' { d = d[..d.len-1] }
+        if out.len > 0 { room.add_byte(out,' ') }
+        if d.len == 0 || !names.to_wire(out,d) { return false }
+    }
+    return !out.bad
+}
+fn all_domains(typed: []const u8) -> bool {
+    var b: room.Bytes
+    defer room.drop(&b)
+    return domains(&b,typed)
+}
+// `list` is from `domains`. Also names inside of a domain.
+fn covers(list: []const u8, host: []const u8) -> bool {
+    var name = host
+    if name.len > 0 && name[name.len-1] == '.' { name = name[..name.len-1] }
+    var from: i64
+    for i in 0..list.len+1 {
+        if i < list.len && list[i] != ' ' { continue }
+        let d = list[from..i]
+        from = i+1
+        if d.len == 0 || name.len < d.len || !address.like(name[name.len-d.len..],d) { continue }
+        if name.len == d.len || name[name.len-d.len-1] == '.' { return true }
+    }
+    return false
+}
+// False for this computer and for numbers: nobody is asked about them.
+fn is_asked(host: []const u8) -> bool {
+    if host.len == 0 || host[0] == '[' || address.like(host,"localhost"[..]) { return false }
+    if host.len > 10 && address.like(host[host.len-10..],".localhost"[..]) { return false }
+    for c in host { if c != '.' && (c < '0' || c > '9') { return true } }
+    return false
+}
+
+// ---- For the engine ----
+// The whole member, so that nothing of an earlier choice stays. False without memory.
+fn write(out: *room.Bytes, choice: []const u8, signed: bool, apart: []const u8) -> bool {
+    var r: room.Room
+    defer room.empty(&r)
+    var list: room.Bytes
+    defer room.drop(&list)
+    let s = server(&r,choice)
+    // An address that nobody can use would be the system for the engine. So nothing is said and the last one counts.
+    if choice.len > 0 && s.way == Way.Unusable { return false }
+    json.open(out,""[..],'{')
+    json.open(out,"dnsSettings"[..],'{')
+    if s.way == Way.Unusable { json.put_text(out,"mode"[..],"system"[..]) }
+    else {
+        json.put_text(out,"mode"[..],"custom"[..])
+        var way = "https"[..]
+        if s.way == Way.Tls { way = "tls"[..] }
+        if s.way == Way.Udp { way = "udp"[..] }
+        json.put_text(out,"type"[..],way)
+        json.put_text(out,"server"[..],s.host)
+        json.put_number(out,"port"[..],s.port)
+        if s.way == Way.Https { json.put_text(out,"path"[..],s.path) }
+        json.put_flag(out,"dnssec"[..],signed)
+        if !domains(&list,apart) { return false }
+    }
+    json.open(out,"exceptions"[..],'[')
+    let all = room.all(&list)
+    var from: i64
+    for i in 0..all.len+1 {
+        if i < all.len && all[i] != ' ' { continue }
+        if i > from { json.put_text(out,""[..],all[from..i]) }
+        from = i+1
+    }
+    json.close(out,']')
+    json.close(out,'}')
+    json.close(out,'}')
+    return !out.bad && !list.bad
+}
+
+// ---- For lopix-web-fetch ----
+// The first line is empty for the system, an address for libcurl, or NOBODY: libcurl can only do https, and
+// going to the system instead would show what the person wanted to hide. The second has the exceptions.
+const NOBODY = "-"
+fn write_helper(out: *room.Bytes, choice: []const u8, apart: []const u8) -> bool {
+    if choice.len == 0 { return true }
+    var r: room.Room
+    defer room.empty(&r)
+    let s = server(&r,choice)
+    if s.way != Way.Https { room.add(out,NOBODY[..]) }
+    else {
+        room.add(out,"https://"[..])
+        let six = room.find_byte(s.host,':') >= 0
+        if six { room.add_byte(out,'[') }
+        room.add(out,s.host)
+        if six { room.add_byte(out,']') }
+        room.add_byte(out,':')
+        room.add_number(out,s.port)
+        room.add(out,s.path)
+    }
+    room.add_byte(out,'\n')
+    var list: room.Bytes
+    defer room.drop(&list)
+    if !domains(&list,apart) { return false }
+    room.add(out,room.all(&list))
+    return !out.bad
+}

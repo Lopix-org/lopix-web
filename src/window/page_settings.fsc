@@ -660,14 +660,15 @@ fn act(f: *browser.Frame, a: *const kit.Action) {
         return
     }
     if a.kind != kit.ActionKind.Change && a.kind != kit.ActionKind.Toggle { return }
+    // A dropdown counts from zero.
     match a.id {
         Id.Restore => { put(b,settings.Key.RestoreSession,a.value) }
         Id.Pictures => { put(b,settings.Key.TabPictures,a.value); if a.value == 0 { cards.empty(&b.shots) } }
         Id.Signal => { put(b,settings.Key.PrivacySignal,a.value) }
         Id.Zoom => { let v = chosen_zoom(a.value); if v > 0 { put(b,settings.Key.Zoom,v) } }
-        Id.Unload => { if a.value >= 1 && a.value <= 3 { put(b,settings.Key.UnloadTabs,a.value-1) } }
-        Id.Days => { if a.value >= 1 && a.value <= CHOICES { days(f,span(a.value-1).days) } }
-        Id.Engine => { engine_chosen(f,a.value-1) }
+        Id.Unload => { if a.value >= 0 && a.value < 3 { put(b,settings.Key.UnloadTabs,a.value) } }
+        Id.Days => { if a.value >= 0 && a.value < CHOICES { days(f,span(a.value).days) } }
+        Id.Engine => { engine_chosen(f,a.value) }
         Id.NewTab => { new_tab(f) }
         Id.Address => {
             s.bad = 0
@@ -678,8 +679,8 @@ fn act(f: *browser.Frame, a: *const kit.Action) {
     }
 }
 fn chosen_zoom(i: i64) -> i64 {
-    if i < 1 || i > ZOOM_COUNT { return 0 }
-    return ZOOMS[i-1]
+    if i < 0 || i >= ZOOM_COUNT { return 0 }
+    return ZOOMS[i]
 }
 fn engine_chosen(f: *browser.Frame, i: i64) {
     let s = &f.set

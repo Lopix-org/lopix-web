@@ -1,0 +1,178 @@
+// The settings with the real engine and a played desktop. `rights`: a website is refused without a
+// question, asks again, and is forgotten. `kept`: downloads go to another folder at once, the question
+// where to save, and what websites stored is gone. make window-rights window-kept
+import std.env
+import std.fs
+import std.io
+import std.mem
+import std.os
+import std.process
+import std.testing
+import data.store as store
+import engine.client as client
+import lopix.board as board
+import lopix.listen as listen
+import sandbox
+import window.desk as desk
+
+const NOTICES = "http://127.0.0.1:8080/notices.html"
+const STORED = "127.0.0.1:8080/stored.html"
+const ALL = "cookie local database cache worker file"
+const DATA = "/tmp/home/.local/share/lopix-web/engine/data/Ladybird.db"
+const FIRST = 0xff50u64
+const DOWN = 0xff54u64
+const LAST = 0xff57u64
+// A yes counts only after half a second.
+const GUARD = 700
+// The parts of the settings, from the top of the window.
+const SEARCH = 156
+const PRIVACY = 192
+const PERMISSIONS = 264
+const DOWNLOADS = 336
+var b: board.Board
+var id: u32
+var left: i64
+var top: i64
+var bytes: [4194304]u8
+
+fn check(ok: bool, what: *const u8) {
+    test_expect(ok,what)
+    // Everything after a fault would only wait.
+    if !ok { listen.show(&b.l); desk.shot("fault"); desk.close(); os_exit(test_finish()) }
+}
+// The desktop has to answer while we wait.
+fn rest(ms: i64) { for i in 0..ms/10 { board.serve(&b); os_sleep_ms(10) } }
+fn title(want: *const u8, what: *const u8) {
+    for i in 0..800 { board.serve(&b); if desk.is_titled(id,want) { test_expect(true,what); return }; os_sleep_ms(10) }
+    check(desk.titled(id,want),what)
+}
+fn there(path: *const u8, what: *const u8) {
+    for i in 0..800 { board.serve(&b); if fs_exists(path) { break }; os_sleep_ms(10) }
+    check(fs_exists(path),what)
+}
+fn holds(path: *const u8, word: *const u8) -> bool {
+    let fd = os_open(path,0x80000,0)
+    if fd < 0 { return false }
+    let n = store.all_of(fd,&bytes[0],4194304)
+    os_close(fd)
+    let k = str_len(word)
+    for i in 0..n-k+1 { if mem_cmp_bytes(&bytes[i],word,k) == 0 { return true } }
+    return false
+}
+fn click(x: i64, y: i64) { desk.click(left+x,top+y,1) }
+fn address(s: *const u8) { desk.with(desk.CTRL,'l'); rest(200); desk.line(s) }
+fn start(to: *const u8) -> *Process {
+    let args = ["/suite/lopix-web",to]
+    let p = proc_spawn(args[..],null)
+    if p != null { id = desk.window(1) }
+    check(p != null && id != 0 && desk.active(id) && desk.place(id,130,74,1660,918),"a window")
+    rest(100)
+    desk.origin(id,&left,&top)
+    return p
+}
+fn end(p: *Process) { desk.ask_to_close(id); check(desk.ended(p),"it ends"); proc_close(p) }
+// In a tab of its own.
+fn part(y: i64) {
+    desk.with(desk.CTRL,'t'); rest(200); desk.line("about:settings")
+    title("Settings","the settings")
+    rest(200); click(343,y); rest(200)
+}
+fn back(to: *const u8) { desk.with(desk.CTRL,'w'); title(to,"back to the website") }
+// Things of tests/pages/notices.html, from 0.
+fn thing(n: i64) { click(269+60+n*110,103) }
+fn notifications(last: bool, name: *const u8) {
+    part(PERMISSIONS)
+    click(1134,288); rest(200)
+    if last { desk.key(LAST) } else { desk.key(FIRST) }
+    desk.key(desk.ENTER); rest(200); desk.shot(name)
+}
+fn rights() {
+    let p = start(NOTICES)
+    title("Notices","the page")
+    notifications(true,"block")
+    back("Notices")
+    thing(0); title("ask denied","Block refuses without a question")
+    notifications(false,"ask-again")
+    back("ask denied")
+    thing(0); rest(GUARD); desk.shot("question"); click(414,130)
+    title("ask granted","Ask asks again")
+
+    // The engine writes what was allowed into its file.
+    for i in 0..300 { if holds("/tmp/home/.local/share/lopix-web/engine/config/Permissions.json","allow") { break }; rest(10) }
+    part(PERMISSIONS)
+    desk.shot("exceptions"); click(1220,562); rest(300); desk.shot("forgotten")
+    back("ask granted")
+    thing(0); rest(GUARD); click(260,130)
+    title("ask default","a website that was forgotten asks again")
+
+    // What it may play: the engine keeps it, as its own file says.
+    part(PERMISSIONS)
+    click(1000,508); rest(100); desk.line("127.0.0.1:8080"); rest(500); desk.shot("exception-play")
+    let kept = "/tmp/home/.local/share/lopix-web/engine/config/Settings.json"
+    for i in 0..300 { if holds(kept,"127.0.0.1:8080") { break }; rest(10) }
+    check(holds(kept,"127.0.0.1:8080") && holds(kept,"allow-audio-and-video"),"a website that may play")
+    click(1220,562)
+    for i in 0..300 { if !holds(kept,"127.0.0.1:8080") { break }; rest(10) }
+    check(!holds(kept,"127.0.0.1:8080"),"and not any more")
+
+    // The third of the search engines. The played window cannot show which number the kit gives.
+    part(SEARCH)
+    click(1134,181); rest(200); desk.key(FIRST); desk.key(DOWN); desk.key(DOWN); desk.key(desk.ENTER); rest(200); desk.shot("search")
+    end(p)
+    check(holds("/tmp/home/lopix-web/settings.json","www.ecosia.org"),"a dropdown takes what was chosen")
+}
+fn kept() {
+    let first = start("http://127.0.0.1:8080/stored.html#put")
+    title(ALL,"a website stores something")
+    // The next start opens this tab again, which must not store it once more.
+    address(STORED); rest(500)
+    end(first)
+    check(holds(DATA,"anna"),"which stays when the browser ends")
+
+    check(store.folder("/tmp/home/Maps"[..]),"a folder")
+    let p = start("http://127.0.0.1:8080/stored.html")
+    title(ALL,"and is there after a start")
+    part(DOWNLOADS)
+    click(1000,189); rest(100); desk.write("/tmp/home/Maps"); rest(300); desk.shot("folder")
+    address("127.0.0.1:8080/slow")
+    there("/tmp/home/Maps/ridge map.pdf","a download in the new folder, without a restart")
+    check(!fs_exists("/tmp/home/Downloads/ridge map.pdf"),"and not in the old one")
+
+    desk.with(desk.CTRL,'w'); rest(200)
+    part(DOWNLOADS)
+    click(1238,363); rest(200); desk.shot("ask-where")
+    b.file = "file:///tmp/home/chosen.pdf"
+    listen.clear(&b.l)
+    address("127.0.0.1:8080/slow")
+    there("/tmp/home/chosen.pdf","the chosen place")
+    check(listen.has(&b.l,"SaveFile: ") && listen.has(&b.l,"ridge map"),"after a question with the name")
+    check(!fs_exists("/tmp/home/Maps/ridge map (1).pdf"),"and nowhere else")
+
+    desk.with(desk.CTRL,'w'); rest(200)
+    part(PRIVACY)
+    click(1197,400); rest(GUARD); click(848,335); rest(200); desk.shot("delete")
+    click(996,617); rest(300)
+    desk.shot("deleting")
+    back("nothing")
+    check(fs_exists("/tmp/home/Maps/ridge map.pdf"),"files that were downloaded stay")
+    address("127.0.0.1:8080/stored.html?put"); title(ALL,"websites can store again")
+
+    address(STORED); rest(500)
+    part(PRIVACY)
+    click(1238,455); rest(300); desk.shot("at-end")
+    end(p)
+    check(fs_exists(DATA) && !holds(DATA,"anna"),"nothing stays in the file at the end")
+    let last = start("http://127.0.0.1:8080/stored.html?new")
+    title("nothing","and nothing is there after a start")
+    end(last)
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    sandbox.only()
+    let _ = env_set("DBUS_SESSION_BUS_ADDRESS",listen.ADDRESS)
+    let daemon = listen.start_bus()
+    if daemon == null || !board.open(&b) || !client.serve() || !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
+    if argc > 1 && str_equal(argv[1],"rights") { rights() } else { kept() }
+    desk.close()
+    proc_kill(daemon); proc_close(daemon)
+    return test_finish()
+}

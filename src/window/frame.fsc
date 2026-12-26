@@ -60,6 +60,7 @@ import window.notices as notices
 import window.outside as outside
 import window.own as own
 import window.own_pages as own_pages
+import window.part_blocking as part_blocking
 import window.page as page
 import window.saving as saving
 import window.secret as secret
@@ -86,12 +87,12 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Bar, Mark, Find
     // `Page` is also the only one. What ends with Beside is about the page that is not the active one.
     Page, PageRight, Divider, DividerLine, SplitMenu, SplitWith, Again, Shut, AgainBeside, ShutBeside, Text,
     AskPanel, AskNo, AskYes, AskAlways, AskQuiet, AskName, AskSecret, AskHex, AskColour, AskText, AskScroll, AskSpot, AskList, AskFile, AskTurn, AskClose,
-    Site, SitePanel, SiteCamera, SitePlace, SiteMicrophone, SiteNotices, SiteChoice,
+    Site, SitePanel, SiteCamera, SitePlace, SiteMicrophone, SiteNotices, SiteChoice, SiteBlock,
     LoadsPanel, LoadsFolder, Load, LoadShow, LoadStop, LoadGo, LoadForget, LoadPlace,
     SiteCertificate, CertificateBack, CertificateRow, CertificateScroll, CertificateCopy, CertificateSave, Size, SizePanel,
     FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Drag, Outside,
     TopEdge, TopPeek, MoreMenu, ClosedMenu, Closed, Captured,
-    Arrange, Home, Zoom, ColourMenu, Colour, Tint, Fade, MoreSpaces, Several, SeveralSpaces, SeveralSpace, SeveralFolders, SeveralFolder, SplitButton, SplitSwap, Engine }
+    Arrange, Home, Zoom, ColourMenu, Colour, Tint, Fade, MoreSpaces, Several, SeveralSpaces, SeveralSpace, SeveralFolders, SeveralFolder, SplitButton, SplitSwap, Lists, Engine }
 const COMMANDS = 1000
 const WIDTH = 1280
 const HEIGHT = 800
@@ -349,6 +350,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         kit.ActionKind.Change => {
             if a.id == Id.Address { typed(f) }
             if a.id == Id.Find { own_commands.look_for(f) }
+            if a.id == Id.Separate { f.separate = a.value == 1; kit.refresh(w) }
             if a.id == Id.AskHex { asks.typed_colour(f) }
             if a.id == Id.AskColour && a.value >= 0 && a.value < asks.COLOUR_COUNT { f.asks.colour = asks.COLOURS[a.value] }
             if a.id == Id.AskList { asks.listed(f,a) }
@@ -379,8 +381,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         }
         kit.ActionKind.Close => { if asks.may_close(f,a.row as u64) { let _ = edit.close_tab(m,a.row as u64) } }
         kit.ActionKind.Toggle => {
-            if a.id == Id.Separate { f.separate = a.value == 1 }
-            else if model.folder(m,a.row as u64) != null { let _ = commands.run(m,commands.Do.FolderToggle,f.window,a.row as u64) }
+            if model.folder(m,a.row as u64) != null { let _ = commands.run(m,commands.Do.FolderToggle,f.window,a.row as u64) }
             else { let _ = edit.set_muted(m,a.row as u64,a.value == 1) }
         }
         kit.ActionKind.Context => { if a.id == Id.Tabs { side.context(f,a.row) } else if a.id == Id.Divider { split.menu(f) } else if !marks_bar.context(f,a) { let _ = custom.context(f,a) } }
@@ -439,6 +440,7 @@ fn timer(f: *browser.Frame, id: i64) {
         Id.AskTurn => { asks.turned_away(f); browser.settle(b) }
         Id.AskClose => { asks.close_late(b); browser.settle(b) }
         Id.Drag => { drag.look(f) }
+        Id.Lists => { part_blocking.tick(b) }
         Id.Steady => { worker.steady(&b.worker); keep.again(b) }
         _ => {}
     }

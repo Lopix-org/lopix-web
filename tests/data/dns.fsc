@@ -1,0 +1,62 @@
+// Addresses of DNS servers as people type them, domains apart, and the exact words for engine and helper.
+import std.mem
+import data.check as check
+import data.dns as dns
+import data.room as room
+import data.settings as settings
+
+fn all(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+fn json(choice: *const u8, signed: bool, apart: *const u8, want: *const u8, what: *const u8) {
+    var b: room.Bytes
+    check.ok(dns.write(&b,all(choice),signed,all(apart)),what)
+    check.same(room.all(&b),want,what)
+    room.drop(&b)
+}
+fn helper(choice: *const u8, apart: *const u8, want: *const u8) {
+    var b: room.Bytes
+    check.ok(dns.write_helper(&b,all(choice),all(apart)),want)
+    check.same(room.all(&b),want,want)
+    room.drop(&b)
+}
+fn main() -> i64 {
+    json("",true,"home.example","{\"dnsSettings\":{\"mode\":\"system\",\"exceptions\":[]}}","the system")
+    json("preset:quad9",false,"","{\"dnsSettings\":{\"mode\":\"custom\",\"type\":\"https\",\"server\":\"dns.quad9.net\",\"port\":443,\"path\":\"/dns-query\",\"dnssec\":false,\"exceptions\":[]}}","a company")
+    json(" TLS://DNS.Example:8853 ",true," *.Home.example,work  .lan., b\xC3\xBCcher.example ","{\"dnsSettings\":{\"mode\":\"custom\",\"type\":\"tls\",\"server\":\"dns.example\",\"port\":8853,\"dnssec\":true,\"exceptions\":[\"home.example\",\"work\",\"lan\",\"xn--bcher-kva.example\"]}}","tls and domains")
+    json("https://[2001:DB8::1]:8443/q?a=b&c='\x27",false,"","{\"dnsSettings\":{\"mode\":\"custom\",\"type\":\"https\",\"server\":\"2001:db8::1\",\"port\":8443,\"path\":\"/q?a=b&c=''\",\"dnssec\":false,\"exceptions\":[]}}","a long number with everything")
+    helper("","home.example","")
+    helper("dns.example","","https://dns.example:443/dns-query\n")
+    helper("[2001:db8::1]:44/x","a.example b.example","https://[2001:db8::1]:44/x\na.example b.example")
+    helper("tls://dns.example","a.example","-\na.example")
+    helper("udp://192.168.1.1","","-\n")
+
+    var r: room.Room
+    let a = dns.parse(&r,"udp://192.168.1.1"[..])
+    check.ok(a.way == dns.Way.Udp && a.port == 53 && room.same(a.host,"192.168.1.1"[..]),"a number")
+    let b = dns.parse(&r,"tls://dns.example/"[..])
+    check.ok(b.way == dns.Way.Tls && b.port == 853,"tls has its own port")
+    let c = dns.parse(&r,"https://dns.example/a{?dns}"[..])
+    check.ok(c.way == dns.Way.Https && c.port == 443 && room.same(c.path,"/a"[..]),"a hint for programs")
+    let d = dns.parse(&r,"2001:db8:1:2:3:4:5:6"[..])
+    check.ok(d.port == 443 && room.same(d.host,"2001:db8:1:2:3:4:5:6"[..]),"a long number without brackets")
+    let e = dns.parse(&r,"dns.example:5443"[..])
+    check.ok(e.way == dns.Way.Https && e.port == 5443 && room.same(e.path,"/dns-query"[..]),"a name with a port")
+    for bad in ["","  ","http://dns.example","ftp://dns.example","https://","https:///dns-query","tls://dns.example/x","udp://1.2.3.999","1.2.3","dns.example:","dns.example:0","dns.example:65536","dns.example:x","dns..example",
+        "a b","dns.example/a b","user@dns.example","https://dns.example/\"","https://dns.example/\\","https://dns.example/#x","https://dns.example?x","[::1","[zz]","[::1]x","preset:nobody","-dns.example","dns.example/\xC3\xBC","1:2:3"] {
+        check.ok(dns.parse(&r,all(bad)).way == dns.Way.Unusable && !(dns.usable(all(bad)) && bad[0] != 0),bad)
+    }
+    room.empty(&r)
+    for i in 1..dns.OWN { let p = dns.preset(i); check.ok(dns.usable(all(p.word)) && dns.chosen(all(p.word)) == i,p.name) }
+    check.ok(dns.chosen(""[..]) == 0 && dns.chosen("quad9"[..]) == dns.OWN,"the system, and a computer with the name of a company")
+
+    for bad in ["a/b","a..b","\"x\"","a.example;b",".","*"] { check.ok(!dns.all_domains(all(bad)),bad) }
+    let list = "home.example lan"[..]
+    check.ok(dns.covers(list,"home.example"[..]) && dns.covers(list,"NAS.home.example."[..]) && dns.covers(list,"printer.lan"[..]),"inside of a domain")
+    check.ok(!dns.covers(list,"myhome.example"[..]) && !dns.covers(list,"example"[..]) && !dns.covers(""[..],"a"[..]),"and not beside it")
+    check.ok(!dns.is_asked("localhost"[..]) && !dns.is_asked("127.0.0.1"[..]) && !dns.is_asked("[::1]"[..]) && !dns.is_asked("a.localhost"[..]) && dns.is_asked("a.example"[..]) && dns.is_asked("notlocalhost"[..]),"who is asked about")
+    // The settings take only what counts, and keep the last good one.
+    var s: settings.Settings
+    check.ok(settings.set_text(&s,settings.Key.DnsServer,"tls://dns.example"[..]) && !settings.set_text(&s,settings.Key.DnsServer,"tls://"[..]) && !settings.set_text(&s,settings.Key.DnsApart,"a/b"[..]),"refused")
+    check.same(settings.text(&s,settings.Key.DnsServer),"tls://dns.example","the last good one")
+    settings.close(&s)
+    return check.end()
+}
