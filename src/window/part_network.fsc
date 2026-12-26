@@ -4,8 +4,10 @@ import std.math
 import std.mem
 import data.address as address
 import data.dns as dns
+import data.json as json
 import data.room as room
 import data.settings as settings
+import data.store as store
 import engine.engine as engine
 import lopix.access.bridge as at
 import lopix.app.kit as kit
@@ -23,6 +25,7 @@ import window.keep as keep
 import window.page_settings as page_settings
 
 const READY = true
+const ENGINE_FILE = 16<<20 // Bytes that we read of its settings.
 // Up to 2949.
 enum Id { First = 2900, Server, Address, Signed, Apart, Said }
 // `other`: the person wants an address of their own, and none counts yet. `bad`: what stands in the field
@@ -161,6 +164,28 @@ fn told(b: *browser.Browser) -> []const u8 {
     b.names.len = 0
     if !dns.write(&b.names,choice(b),settings.flag(&b.settings,settings.Key.DnsSigned),settings.text(&b.settings,settings.Key.DnsApart)) { return ""[..] }
     return room.all(&b.names)
+}
+// An engine looks for new versions and lists as soon as it starts, before it hears a word of ours. So the choice is
+// also in its own file by then. On a full disk it starts all the same: no page is faster than our first words.
+fn before(b: *browser.Browser, profile: []const u8) {
+    var folder: store.Path
+    var f: store.File
+    if !store.join(&folder,profile,"config"[..]) || !store.folder(folder.text[..folder.len]) || !store.file(&f,folder.text[..folder.len],"Settings.json"[..],0,ENGINE_FILE) { return }
+    var r: room.Room
+    defer room.empty(&r)
+    let ours = json.read(&r,told(b))
+    if ours == null { return }
+    let old = store.plain(&f,&r)
+    if old == null && f.state == store.State.Failed { return }
+    var out: room.Bytes
+    defer room.drop(&out)
+    room.add_byte(&out,'{')
+    if old == null || old.kind != json.Kind.Object { room.add(&out,"\"backgroundNetworking\":{\"features\":{\"updateChecks\":false}}"[..]) }
+    else { var n = old.first; while n != null { if json.get(ours,n.name) == null { json.put_node(&out,n.name,n) }; n = n.next } }
+    var n = ours.first
+    while n != null { json.put_node(&out,n.name,n); n = n.next }
+    room.add_byte(&out,'}')
+    if !out.bad { let _ = store.put(&f.path,room.all(&out)) }
 }
 // An engine is ready, or something changed. Private windows have engines of their own.
 fn tell(b: *browser.Browser, s: *browser.Seat) {

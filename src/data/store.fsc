@@ -57,8 +57,21 @@ fn file(f: *File, folder: []const u8, name: []const u8, format: i64, limit: i64)
 
 // The object in the file, or null. `state` tells why. May be slow.
 fn read(f: *File, r: *room.Room) -> *json.Node {
-    f.state = State.Failed
     f.found = 0
+    let root = plain(f,r)
+    if f.state == State.Good { f.found = json.number(root,"format"[..],0,1,1<<40) }
+    if f.state == State.Damaged || (f.state == State.Good && f.found == 0) {
+        f.state = State.Failed
+        if put_aside(&f.path,&f.aside) { f.state = State.Damaged }
+        return null
+    }
+    if f.state != State.Good { return null }
+    if f.found > f.format { f.state = State.Newer; return null }
+    return root
+}
+// A file of somebody else: without our format, and a damaged one stays where it is.
+fn plain(f: *File, r: *room.Room) -> *json.Node {
+    f.state = State.Failed
     if f.path.len == 0 { return null }
     let fd = os_open(&f.path.text[0],0xA0800,0) // NOFOLLOW, NONBLOCK, CLOEXEC
     if fd < 0 {
@@ -67,31 +80,18 @@ fn read(f: *File, r: *room.Room) -> *json.Node {
     }
     var st: FsStat
     if fs_fstat(fd,&st) != 0 || st.kind != FS_KIND_FILE { let _ = os_close(fd); return null }
-    var data: *u8
-    var size: i64
-    var broken = st.size > f.limit || st.size < 1
-    if !broken {
-        data = room.grab(st.size)
-        if data == null { let _ = os_close(fd); return null }
-        size = all_of(fd,data,st.size)
-    }
+    if st.size > f.limit || st.size < 1 { let _ = os_close(fd); f.state = State.Damaged; return null }
+    let data = room.grab(st.size)
+    if data == null { let _ = os_close(fd); return null }
+    let size = all_of(fd,data,st.size)
     let _ = os_close(fd)
     if size < 0 { room.give(data); return null }
-    var root: *json.Node
-    if !broken {
-        root = json.read(r,data[0..size])
-        // Missing memory is no fault of the file.
-        if r.bad { room.give(data); return null }
-        f.found = json.number(root,"format"[..],0,1,1<<40)
-        broken = f.found == 0
-    }
+    let root = json.read(r,data[0..size])
     room.give(data)
-    if broken {
-        if put_aside(&f.path,&f.aside) { f.state = State.Damaged }
-        return null
-    }
-    if f.found > f.format { f.state = State.Newer; return null }
+    // Missing memory is no fault of the file.
+    if r.bad { return null }
     f.state = State.Good
+    if root == null { f.state = State.Damaged }
     return root
 }
 fn all_of(fd: i64, data: *u8, size: i64) -> i64 {
