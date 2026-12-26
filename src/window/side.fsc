@@ -14,6 +14,7 @@ import lopix.draw.icons as icons
 import lopix.ui.push_button
 import lopix.ui.layout
 import lopix.ui.tab_rows
+import window.bar as bar
 import window.browser as browser
 import window.commands as own_commands
 import window.drag as drag
@@ -43,7 +44,12 @@ fn place(f: *browser.Frame, box: Box) {
     // Nothing in this menu is for a private window.
     if !s.private { kit.button(w,frame.Id.TitleMenu as i64,more,PushButton { name:"More for these tabs",icon:icons.Icon.Dots as i64,plain:true,symbol:true,quiet:true },null) }
     if s.private { kit.cut_bottom(w,&room,8) } else { spaces(f,s,kit_side.foot(w,&room)) }
-    let spec = TabSpec { name:"Tabs",rows:rows_of(f,s),chosen:s.chosen as i64 }
+    if f.side_set != s.node.id {
+        f.side_way = 1
+        if after(s,f.side_set) { f.side_way = -1 }
+        f.side_set = s.node.id
+    }
+    let spec = TabSpec { name:"Tabs",rows:rows_of(f,s),chosen:s.chosen as i64,set:s.node.id as i64,way:f.side_way }
     kit.tab_list(w,frame.Id.Tabs as i64,room,&spec,&f.tabs)
     drag.on_links(w,frame.Id.Tabs)
 }
@@ -52,6 +58,11 @@ fn spaces(f: *browser.Frame, now: *const model.Space, box: Box) {
     var foot = box
     let last = kit.cut_end(w,&foot,34)
     kit.button(w,frame.Id.NewSpace as i64,last,PushButton { name:"New space",icon:icons.Icon.Plus as i64,plain:true,symbol:true,quiet:true },null)
+    let framed = bar.customizing(f)
+    if framed { bar.dashes(w,last) }
+    kit.cut_end(w,&foot,2)
+    f.custom.foot = box
+    bar.foot(f,&foot,min_i64(3,f.of.m.spaces.count)*36)
     var n = f.of.m.spaces.first
     // The rest is in the menu of a tab and on the shortcuts for spaces.
     while n != null && foot.w >= 36 {
@@ -59,8 +70,15 @@ fn spaces(f: *browser.Frame, now: *const model.Space, box: Box) {
         let b = kit.cut_start(w,&foot,34)
         kit.cut_start(w,&foot,2)
         kit.place_button(w,kit.key(frame.Id.Space as i64,n.id as i64),b,PushButton { name:kit.text(w,words.read(&s.name)),icon:s.icon,plain:true,symbol:true,quiet:true,on:s == now },null)
+        if framed { bar.dashes(w,b) }
         n = n.next
     }
+}
+// Does the other space stand behind this one?
+fn after(s: *const model.Space, other: u64) -> bool {
+    var n = s.node.next
+    while n != null { if n.id == other { return true }; n = n.next }
+    return false
 }
 fn rows_of(f: *browser.Frame, s: *model.Space) -> []const SideRow {
     let m = &f.of.m

@@ -1,0 +1,310 @@
+// The buttons in the order of data/layout: beside the address and at the foot of the tabs. While the
+// page Customize is in front each has a dashed frame and can be dragged.
+import std.math
+import core.commands as commands
+import core.model as model
+import data.layout as order
+import data.room as room
+import extensions.shelf as shelf
+import lopix.access.bridge as at
+import lopix.app.kit as kit
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.draw.text as drawn
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.theme.roles
+import lopix.ui.layout
+import lopix.ui.menu as items
+import lopix.ui.paint
+import lopix.ui.push_button
+import lopix.ui.state
+import window.addons as addons
+import window.browser as browser
+import window.buttons as buttons
+import window.commands as own_commands
+import window.custom as custom
+import window.downloads as downloads
+import window.frame as frame
+import window.menus as menus
+import window.own_pages as own_pages
+import window.top as top
+
+const SIDE = 34
+const BETWEEN = 8
+// Extensions leave the address this much, the others less.
+const ADDRESS = 320
+const LEAST = 180
+// Dragging takes an area above each button: from here on, by its place in the order.
+const HANDLE = 6000
+
+// What a button of ours is: a control of the window, and why it is grey.
+struct Look { id: i64, name: *const u8, icon: icons.Icon, reason: *const u8 }
+fn look(f: *browser.Frame, t: *const model.Tab, o: order.Own) -> Look {
+    match o {
+        order.Own.Tabs => { return Look { id:frame.id_of(commands.Do.Sidebar),name:"Tabs at the side",icon:icons.Icon.EdgeLeft } }
+        order.Own.Back => { var l = Look { id:frame.id_of(commands.Do.Back),name:"Back",icon:icons.Icon.Back }; if t == null || !t.face.back { l.reason = "Nothing to go back to" }; return l }
+        order.Own.Forward => { var l = Look { id:frame.id_of(commands.Do.Forward),name:"Forward",icon:icons.Icon.Forward }; if t == null || !t.face.forward { l.reason = "Nothing to go forward to" }; return l }
+        order.Own.Reload => {
+            var l = Look { id:frame.id_of(commands.Do.Reload),name:"Reload",icon:icons.Icon.Restart }
+            if t == null || t.face.address.len == 0 { l.reason = "There is no page yet" }
+            if t != null && t.face.loading { l = Look { id:l.id,name:"Stop",icon:icons.Icon.Close } }
+            return l
+        }
+        order.Own.Extensions => { return Look { id:addons.Id.Puzzle as i64,name:"Extensions",icon:addons.PUZZLE } }
+        order.Own.Downloads => { return Look { id:frame.Id.Downloads as i64,name:"Downloads",icon:icons.Icon.Download } }
+        order.Own.Menu => { return Look { id:frame.Id.More as i64,name:"More",icon:icons.Icon.Dots } }
+        order.Own.Home => { return Look { id:frame.Id.Home as i64,name:"Home page",icon:icons.Icon.Home } }
+        order.Own.History => { return of_command(f,commands.Do.History,"History",icons.Icon.Clock) }
+        order.Own.Bookmarks => { return of_command(f,commands.Do.Bookmarks,"Bookmarks",icons.Icon.Star) }
+        order.Own.Find => { return of_command(f,commands.Do.Find,"Find in page",icons.Icon.Search) }
+        order.Own.Zoom => { return Look { id:frame.Id.Zoom as i64,name:"Zoom",icon:icons.Icon.Maximize } }
+        order.Own.Picture => { return of_command(f,commands.Do.Picture,"Take a picture of the page",icons.Icon.Camera) }
+        order.Own.Private => { return of_command(f,commands.Do.NewPrivate,"Private window",icons.Icon.Mask) }
+        order.Own.Settings => { return of_command(f,commands.Do.Settings,"Settings",icons.Icon.Settings) }
+        order.Own.Gap => { return Look { name:"Empty gap",icon:icons.Icon.Minus } }
+    }
+}
+fn of_command(f: *browser.Frame, act: commands.Do, name: *const u8, icon: icons.Icon) -> Look {
+    return Look { id:frame.id_of(act),name:name,icon:icon,reason:own_commands.why(f,act,0) }
+}
+fn customizing(f: *browser.Frame) -> bool { return own_pages.shown(f) == own_pages.Kind.Customize }
+// The extension in the list of the engine that runs this window, 0 for none.
+fn row_of(f: *browser.Frame, i: *const order.Item) -> i64 {
+    let id = order.extension(i)
+    if id.len == 0 { return 0 }
+    for k, &b in buttons.shelf_of(f).list { if room.same(b.extension,id) { return k+1 } }
+    return 0
+}
+// Extensions that this window does not have, and names of a newer version.
+fn absent(f: *browser.Frame, out: []bool) {
+    let l = custom.buttons_of(f.of)
+    for i in 0..l.count { out[i] = l.items[i].own < 0 && row_of(f,&l.items[i]) == 0 }
+}
+fn item_of(f: *browser.Frame, id: i64, row: i64) -> i64 {
+    let l = custom.buttons_of(f.of)
+    if id >= HANDLE && id < HANDLE+l.count { return id-HANDLE }
+    if id == 0 { return -1 }
+    for i, &x in l.items[..l.count] {
+        if id == addons.Id.Button as i64 { if row_of(f,x) == row && row > 0 { return i } }
+        else if x.own >= 0 && look(f,null,x.own as order.Own).id == id { return i }
+    }
+    return -1
+}
+fn focus(f: *browser.Frame, i: i64) {
+    let x = &custom.buttons_of(f.of).items[i]
+    if x.place == order.Place.Unused || order.is(x,order.Own.Gap) { kit.focus(f.w,HANDLE+i); return }
+    if x.own < 0 { kit.focus_key(f.w,kit.key(addons.Id.Button as i64,row_of(f,x))); return }
+    kit.focus(f.w,look(f,null,x.own as order.Own).id)
+}
+// Panels hang from their button, or from the menu when that is not to be seen.
+fn anchor(f: *browser.Frame, o: order.Own) -> i64 {
+    let i = order.of_own(custom.buttons_of(f.of),o)
+    if i >= 0 && f.custom.spots[i].w > 0 { return look(f,null,o).id }
+    return frame.Id.More as i64
+}
+
+// ---- What lies where ----
+
+// Before the rest of a picture: nothing stands anywhere yet.
+fn begin(f: *browser.Frame) {
+    let s = &f.custom
+    for &b in s.spots { *b = Box {} }
+    s.bar = Box {}
+    s.foot = Box {}
+    s.box = Box {}
+    f.buttons = 0
+    // Escape and another window end a drag without a word.
+    if s.held > 0 && !valid_key(f.w.state.capture) { s.held = 0; s.moving = false }
+}
+// Leaves the room of the address in `box`.
+fn place(f: *browser.Frame, t: *const model.Tab, box: *Box) {
+    let w = f.w
+    let l = custom.buttons_of(f.of)
+    f.custom.bar = *box
+    var hidden: [order.MOST]bool
+    absent(f,hidden[..])
+    let room = box.w-2*BETWEEN
+    order.fit(l,false,max_i64(0,room-ADDRESS),1,hidden[..])
+    order.fit(l,false,max_i64(0,room-LEAST),3,hidden[..])
+    for i in 0..l.count {
+        if hidden[i] || l.items[i].place != order.Place.Left { continue }
+        let wide = order.wide(&l.items[i])
+        let b = kit.cut_start(w,box,wide-2)
+        kit.cut_start(w,box,2)
+        one(f,t,i,Box { x:b.x,y:b.y+1,w:wide-2,h:SIDE })
+    }
+    kit.cut_start(w,box,BETWEEN)
+    from_end(f,t,box,order.Place.Right,hidden[..],1)
+    kit.cut_end(w,box,BETWEEN)
+    f.custom.address = *box
+}
+// From the end to the start, so the first one stands first.
+fn from_end(f: *browser.Frame, t: *const model.Tab, box: *Box, p: order.Place, hidden: []const bool, down: i64) {
+    let l = custom.buttons_of(f.of)
+    for i in 0..l.count rev {
+        if hidden[i] || l.items[i].place != p { continue }
+        let wide = order.wide(&l.items[i])
+        let b = kit.cut_end(f.w,box,wide-2)
+        kit.cut_end(f.w,box,2)
+        one(f,t,i,Box { x:b.x,y:b.y+down,w:wide-2,h:SIDE })
+    }
+}
+// `spaces` is how much the buttons of the spaces keep.
+fn foot(f: *browser.Frame, box: *Box, spaces: i64) {
+    let l = custom.buttons_of(f.of)
+    var hidden: [order.MOST]bool
+    absent(f,hidden[..])
+    order.fit(l,true,max_i64(0,box.w-spaces),3,hidden[..])
+    from_end(f,browser.tab_of(f),box,order.Place.Foot,hidden[..],0)
+}
+fn one(f: *browser.Frame, t: *const model.Tab, i: i64, b: Box) {
+    let w = f.w
+    let x = &custom.buttons_of(f.of).items[i]
+    f.custom.spots[i] = b
+    if x.own < 0 {
+        let row = row_of(f,x)
+        f.buttons += 1
+        buttons.one(f,&buttons.shelf_of(f).list[row-1],row,b)
+    } else if !order.is(x,order.Own.Gap) {
+        let l = look(f,t,x.own as order.Own)
+        var on = false
+        if order.is(x,order.Own.Extensions) { on = kit.panel_open(w,addons.Id.ListPanel as i64) || own_pages.shown(f) == own_pages.Kind.Store }
+        if order.is(x,order.Own.Downloads) { on = kit.panel_open(w,frame.Id.LoadsPanel as i64) }
+        top.symbol(w,kit.key(l.id,1),Box { x:b.x,y:b.y-1,w:b.w,h:b.h },l.name,l.icon,l.reason,on)
+        if order.is(x,order.Own.Extensions) { buttons.dot(f,b) }
+        if order.is(x,order.Own.Downloads) { downloads.ring(f,b) }
+    }
+    if customizing(f) { handle(f,i,b,false) }
+}
+// Those without room, on top of the main menu. What the menu has anyway does not come twice.
+fn into_menu(f: *browser.Frame, out: *menus.List) {
+    let l = custom.buttons_of(f.of)
+    let before = out.count
+    for i, &x in l.items[..l.count] {
+        if x.place == order.Place.Unused || f.custom.spots[i].w > 0 || x.own < 0 || x.own > order.Own.Home as i64 { continue }
+        if order.is(x,order.Own.Extensions) || order.is(x,order.Own.Downloads) { continue }
+        let k = look(f,browser.tab_of(f),x.own as order.Own)
+        menus.add(out,items.MenuItem { target:kit.key(k.id,1),name:k.name,icon:k.icon as i64,reason:k.reason })
+    }
+    if out.count > before { menus.line(out) }
+}
+
+// ---- While the page Customize is in front ----
+
+struct Handle { f: *browser.Frame, item: i64, box: Box, tile: bool, name: *const u8, icon: i64 }
+fn take_handle(f: *browser.Frame, i: i64, b: Box, tile: bool) -> *Handle {
+    let x = &custom.buttons_of(f.of).items[i]
+    let h = kit.take[Handle](f.w)
+    if h == null { return h }
+    *h = Handle { f:f,item:i,box:b,tile:tile,name:"Extension",icon:addons.PUZZLE as i64 }
+    if x.own >= 0 { let l = look(f,null,x.own as order.Own); h.name = l.name; h.icon = l.icon as i64 }
+    else { let r = row_of(f,x); if r > 0 { h.name = kit.text(f.w,shelf.name_of(&buttons.shelf_of(f).list[r-1])) } }
+    return h
+}
+// Above the button, which keeps the keyboard and its menu. A gap has only this.
+fn handle(f: *browser.Frame, i: i64, b: Box, tile: bool) {
+    let w = f.w
+    let h = take_handle(f,i,b,tile)
+    if h == null { return }
+    let gap = order.is(&custom.buttons_of(f.of).items[i],order.Own.Gap)
+    if !tile { dashes(w,b) }
+    var a = kit.Area { name:h.name,input:use,keys:kit.Keys.None,data:h as *void }
+    if tile { a.draw = draw_tile }
+    if tile || gap { a.keys = kit.Keys.Some; a.role = at.NativeRole.Command }
+    kit.area(w,HANDLE+i,b,&a)
+}
+fn dashes(w: *kit.Window, b: Box) { kit.drawing(w,b,draw_dashes,null) }
+fn draw_dashes(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let t = v.theme
+    dash_box(c,snapped(v.box,v.percent),v.percent,indicator_ink(t.base,wash(t,t.base,Wash.Frame)))
+}
+fn dash_box(c: *const Canvas, d: Box, percent: i64, ink: u32) {
+    let pen = max_i64(1,snap_edge(1,percent))
+    let dash = max_i64(2,snap_edge(3,percent))
+    var x: i64
+    while x < d.w {
+        let n = min_i64(dash,d.w-x)
+        device_fill(c,Box { x:d.x+x,y:d.y,w:n,h:pen },percent,ink)
+        device_fill(c,Box { x:d.x+x,y:d.y+d.h-pen,w:n,h:pen },percent,ink)
+        x += 2*dash
+    }
+    var y: i64
+    while y < d.h {
+        let n = min_i64(dash,d.h-y)
+        device_fill(c,Box { x:d.x,y:d.y+y,w:pen,h:n },percent,ink)
+        device_fill(c,Box { x:d.x+d.w-pen,y:d.y+y,w:pen,h:n },percent,ink)
+        y += 2*dash
+    }
+}
+fn draw_tile(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let h = v.data as *const Handle
+    let t = v.theme
+    let b = v.box
+    var bg = t.deep
+    if same_key(w.state.hover,kit.key(HANDLE+h.item,1)) { bg = wash(t,t.deep,Wash.Hover); edge_fill(c,b,v.percent,t.radius,0,bg,bg) }
+    let icon = Box { x:b.x+(b.w-SIDE)/2,y:b.y+12,w:SIDE,h:SIDE }
+    let style = text_style(t,TypeRole.Auxiliary)
+    let n = min_i64(b.w-8,drawn.measure_text(c,h.name,style,drawn.TextOptions { width:b.w-8 }).logical.w+1)
+    let words = Box { x:b.x+(b.w-n)/2,y:b.y+54,w:n,h:20 }
+    drawn.paint_text_centered(c,words,words.x,h.name,style,drawn.TextOptions { width:n },readable_ink(bg,t.sub))
+    face(w,c,v,h,icon)
+    if v.focused { focus_outline(c,t,inset(b,2),t.radius,bg) }
+}
+fn face(w: *kit.Window, c: *const Canvas, v: *const kit.AreaView, h: *const Handle, b: Box) {
+    let t = v.theme
+    edge_fill(c,b,v.percent,t.radius,0,t.control,t.control)
+    let inner = Box { x:b.x+8,y:b.y+8,w:18,h:18 }
+    let x = &custom.buttons_of(h.f.of).items[h.item]
+    let row = row_of(h.f,x)
+    if row > 0 { let e = &buttons.shelf_of(h.f).list[row-1]; buttons.draw_picture(c,v,&e.face.icon,buttons.letter(w,e),inner,1.0); return }
+    icons.paint_icon(c,h.icon,icons.measure_icon(inner.x,inner.y,18,v.percent),readable_ink(t.control,t.ink),w.view.rtl)
+}
+// Last of all: the button on its way, and the line where it would land.
+fn carried(f: *browser.Frame) {
+    let s = &f.custom
+    if s.held == 0 || !s.moving || s.held > custom.buttons_of(f.of).count { return }
+    let to = custom.landing(f)
+    if to.ok && to.mark.w > 0 { kit.drawing(f.w,to.mark,draw_mark,null) }
+    let h = take_handle(f,s.held-1,Box {},false)
+    if h != null { kit.drawing(f.w,Box { x:s.x-SIDE/2,y:s.y-SIDE/2,w:SIDE,h:SIDE },draw_carried,h as *void) }
+}
+fn draw_mark(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) { device_fill(c,snapped(v.box,v.percent),v.percent,v.theme.action) }
+fn draw_carried(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) { face(w,c,v,v.data as *const Handle,v.box) }
+
+fn use(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
+    let h = e.data as *const Handle
+    let f = h.f
+    let at_x = h.box.x+e.x
+    let at_y = h.box.y+e.y
+    match e.kind {
+        kit.AreaKind.Down => { if e.button == 1 { custom.hold(f,h.item,at_x,at_y) }; return true }
+        kit.AreaKind.Move => { if f.custom.held == 0 { kit.still(w); return true }; custom.drag(f,at_x,at_y); return true }
+        kit.AreaKind.Up => {
+            if e.button == 3 { custom.menu(f,h.item); return true }
+            if e.button != 1 || f.custom.held == 0 { return true }
+            if !custom.let_go(f) { press(f,h) }
+            return true
+        }
+        kit.AreaKind.Key => {
+            if e.sym == 0xff0d || e.sym == ' ' || e.sym == 0xff67 { custom.menu(f,h.item); return true }
+            var step: i64
+            if e.sym == 0xff51 || e.sym == 0xff52 { step = -1 }
+            if e.sym == 0xff53 || e.sym == 0xff54 { step = 1 }
+            // To the next one in the box, over those that stand elsewhere.
+            var i = h.item+step
+            while step != 0 && i >= 0 && i < custom.buttons_of(f.of).count { if kit.has(w,HANDLE+i) && custom.buttons_of(f.of).items[i].place == custom.buttons_of(f.of).items[h.item].place { kit.focus(w,HANDLE+i); break }; i += step }
+            return step != 0
+        }
+        kit.AreaKind.Focus,kit.AreaKind.Blur => { return true }
+        _ => { return false }
+    }
+}
+// A click does what the button does. In the box it asks where to.
+fn press(f: *browser.Frame, h: *const Handle) {
+    let x = &custom.buttons_of(f.of).items[h.item]
+    if h.tile || order.is(x,order.Own.Gap) { custom.menu(f,h.item); return }
+    var a = kit.Action { kind:kit.ActionKind.Press,id:addons.Id.Button as i64,row:row_of(f,x) }
+    if x.own >= 0 { let l = look(f,browser.tab_of(f),x.own as order.Own); a.id = l.id; a.row = 1; if l.reason != null { return } }
+    frame.act(f as *void,f.w,&a)
+}

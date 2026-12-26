@@ -2,6 +2,7 @@
 import std.math
 import std.mem
 import core.commands as commands
+import data.layout as order
 import data.room as room
 import data.shortcuts as key_names
 import engine.engine as engine
@@ -28,18 +29,18 @@ import lopix.ui.state
 import store.ledger as ledger
 import store.line as line
 import window.addons as addons
+import window.bar as bar
 import window.browser as browser
 import window.commands as own
+import window.custom as custom
 import window.frame as frame
 import window.join as join
+import window.keep as keep
 import window.menus as menus
 import window.own_pages as own_pages
 
 const SIDE = 34
-const STEP = 36
 const PICTURE = 20
-// The address keeps this much.
-const ADDRESS = 320
 const LIST_WIDE = 346
 const ROWS = 40
 
@@ -63,6 +64,10 @@ fn at(f: *browser.Frame, row: i64) -> *ev.Button {
 fn on_buttons(to: *void, list: []const ev.Button) {
     let s = to as *browser.Seat
     let _ = shelf.learn(&s.of.addons.shelves[addons.place_of(s)],list)
+    // Only for one that has no place yet: from then on the order of the buttons counts.
+    var fresh = false
+    for &b in list { if order.learn(&s.of.settings.buttons,b.extension,b.pinned) { fresh = true } }
+    if fresh { s.of.settings.changed = true; keep.changed(s.of) }
     browser.refresh(s.of)
 }
 fn on_shortcuts(to: *void, keys: []const []const u8) {
@@ -98,13 +103,20 @@ fn shortcut(f: *browser.Frame, i: i64) {
 
 // Its row when this window shows it there, else 0.
 fn place_of(f: *const browser.Frame, extension: []const u8) -> i64 {
-    var shown: i64
     for i, &b in shelf_of(f).list {
-        if !b.pinned { continue }
-        shown += 1
-        if room.same(b.extension,extension) { if shown <= f.buttons { return i+1 }; return 0 }
+        if room.same(b.extension,extension) && shows(f,b.extension) { return i+1 }
     }
     return 0
+}
+fn shows(f: *const browser.Frame, extension: []const u8) -> bool {
+    let i = order.of_extension(&f.of.settings.buttons,extension)
+    return i >= 0 && f.custom.spots[i].w > 0
+}
+// Has it a place in the bar or at the foot, also when there is no room now?
+fn placed(f: *const browser.Frame, extension: []const u8) -> bool {
+    let l = &f.of.settings.buttons
+    let i = order.of_extension(l,extension)
+    return i >= 0 && l.items[i].place != order.Place.Unused
 }
 // Why a button is grey, or null.
 fn reason(f: *browser.Frame, b: *const ev.Button) -> *const u8 {
@@ -112,29 +124,9 @@ fn reason(f: *browser.Frame, b: *const ev.Button) -> *const u8 {
     if browser.page_of(f) == null || !shelf.face_in(b,view_of(f)).enabled { return "Does nothing on this page" }
     return null
 }
-fn place(f: *browser.Frame, bar: *Box) {
-    let w = f.w
-    let puzzle = cut(f,bar)
-    kit.place_button(w,kit.key(addons.Id.Puzzle as i64,1),puzzle,PushButton { name:"Extensions",icon:addons.PUZZLE as i64,plain:true,symbol:true,
-        on:kit.panel_open(w,addons.Id.ListPanel as i64) || own_pages.shown(f) == own_pages.Kind.Store },null)
-    if addons.waiting(f.of) { kit.drawing(w,leading_part(w.view,puzzle,SIDE-12,puzzle.y+4,8,8).logical,draw_dot,null) }
-    let list = shelf_of(f).list
-    var many: i64
-    for &b in list { if b.pinned { many += 1 } }
-    f.buttons = min_i64(many,max_i64(0,(bar.w-ADDRESS)/STEP))
-    // From the end to the start, so the first one stands first.
-    var skip = many-f.buttons
-    for i in 0..list.len rev {
-        let b = &list[i]
-        if !b.pinned { continue }
-        if skip > 0 { skip -= 1; continue }
-        one(f,b,i+1,cut(f,bar))
-    }
-}
-fn cut(f: *browser.Frame, bar: *Box) -> Box {
-    let b = kit.cut_end(f.w,bar,SIDE)
-    kit.cut_end(f.w,bar,STEP-SIDE)
-    return Box { x:b.x,y:b.y+1,w:SIDE,h:SIDE }
+// An extension waits for an answer.
+fn dot(f: *browser.Frame, b: Box) {
+    if addons.waiting(f.of) { kit.drawing(f.w,leading_part(f.w.view,b,SIDE-12,b.y+4,8,8).logical,draw_dot,null) }
 }
 fn title(w: *kit.Window, b: *const ev.Button, face: *const ev.Face) -> *const u8 {
     let name = kit.text(w,shelf.name_of(b))
@@ -205,7 +197,7 @@ fn picture(w: *kit.Window, b: *const ev.Button, box: Box) {
 
 // ---- The list ----
 
-fn open_list(f: *browser.Frame) { kit.open_panel(f.w,addons.Id.ListPanel as i64,addons.Id.Puzzle as i64,addons.Id.ToStore as i64) }
+fn open_list(f: *browser.Frame) { kit.open_panel(f.w,addons.Id.ListPanel as i64,bar.anchor(f,order.Own.Extensions),addons.Id.ToStore as i64) }
 fn list_panel(f: *browser.Frame) {
     let w = f.w
     if !kit.panel_open(w,addons.Id.ListPanel as i64) { return }
@@ -239,7 +231,7 @@ fn list_panel(f: *browser.Frame) {
     all[n] = rows.PanelRow { id:addons.Id.Manage as i64,row:1,icon:icons.Icon.Settings as i64,name:"Manage" }
     n += 1
     let used = all[..n]
-    let place_of = panels.PanelAt { id:addons.Id.ListPanel as i64,name:"Extensions",at:addons.Id.Puzzle as i64,width:LIST_WIDE,height:rows.height(w,LIST_WIDE,used),end:true }
+    let place_of = panels.PanelAt { id:addons.Id.ListPanel as i64,name:"Extensions",at:bar.anchor(f,order.Own.Extensions),width:LIST_WIDE,height:rows.height(w,LIST_WIDE,used),end:true }
     var inside: Box
     if !kit.hanging_panel(w,&place_of,&inside) { return }
     let high = place_of.height
@@ -252,8 +244,9 @@ fn list_panel(f: *browser.Frame) {
         t = Box { x:t.x,y:t.y+(t.h-SIDE)/2,w:t.w,h:SIDE }
         let b = &list[i-1]
         var name = "Show beside the address"
-        if b.pinned { name = "Hide from beside the address" }
-        kit.place_button(w,kit.key(addons.Id.Pin as i64,i),kit.cut_start(w,&t,SIDE),PushButton { name:name,icon:addons.PIN as i64,plain:true,symbol:true,on:b.pinned },null)
+        let on = placed(f,b.extension)
+        if on { name = "Hide from beside the address" }
+        kit.place_button(w,kit.key(addons.Id.Pin as i64,i),kit.cut_start(w,&t,SIDE),PushButton { name:name,icon:addons.PIN as i64,plain:true,symbol:true,on:on },null)
         kit.cut_start(w,&t,2)
         kit.place_button(w,kit.key(addons.Id.RowMenu as i64,i),kit.cut_start(w,&t,SIDE),PushButton { name:"More",icon:icons.Icon.Dots as i64,plain:true,symbol:true },null)
     }
@@ -279,11 +272,7 @@ fn click(f: *browser.Frame, row: i64) {
 }
 fn pin(f: *browser.Frame, row: i64) {
     let b = at(f,row)
-    let s = seat_of(f)
-    if b == null || !join.runs(s) { return }
-    // The engine tells the new list, which is the only truth.
-    extensions.pin(s.e,b.extension,!b.pinned)
-    browser.wake(f.of)
+    if b != null { custom.pin(f,order.of_extension(&f.of.settings.buttons,b.extension)) }
 }
 fn look(f: *browser.Frame, row: i64) {
     let l = &f.of.addons.ledger
@@ -370,8 +359,12 @@ fn show_menu(f: *browser.Frame) {
     if !b.options { options.reason = "It has none" }
     menus.add(&out,options)
     var name = "Show beside the address"
-    if b.pinned { name = "Hide from beside the address" }
+    if placed(f,b.extension) { name = "Hide from beside the address" }
     menus.add(&out,items.MenuItem { target:kit.key(addons.Id.ToPin as i64,l.row),name:name,icon:addons.PIN as i64 })
+    menus.line(&out)
+    let at_item = order.of_extension(&f.of.settings.buttons,b.extension)
+    if at_item >= 0 && placed(f,b.extension) { custom.add_lines(f,&out,at_item) }
+    menus.command(f,&out,commands.Do.Customize,"Customize…",icons.Icon.Sliders,false)
     menus.line(&out)
     menus.add(&out,items.MenuItem { target:kit.key(addons.Id.Manage as i64,2),name:"Manage or remove…",icon:icons.Icon.Settings as i64 })
     f.of.turn += 1

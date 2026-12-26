@@ -18,6 +18,7 @@ import lopix.app.layouts as layouts
 import lopix.draw.icons as icons
 import lopix.ui.menu as items
 import lopix.ui.state
+import window.bar as bar
 import window.browser as browser
 import window.buttons as buttons
 import window.commands as own
@@ -49,6 +50,7 @@ fn command(f: *browser.Frame, l: *List, act: commands.Do, name: *const u8, icon:
 
 fn program(f: *browser.Frame) {
     var l: List
+    bar.into_menu(f,&l)
     command(f,&l,commands.Do.NewTab,null,icons.Icon.Plus,false)
     command(f,&l,commands.Do.NewWindow,null,icons.Icon.Windows,false)
     command(f,&l,commands.Do.NewPrivate,null,icons.Icon.Mask,false)
@@ -72,6 +74,7 @@ fn program(f: *browser.Frame) {
     command(f,&l,commands.Do.FullScreen,null,icons.Icon.Maximize,false)
     add(&l,items.MenuItem { target:kit.key(frame.Id.MoreMenu as i64,1),role:items.MenuRole.Submenu,name:"More tools",icon:icons.Icon.Code as i64 })
     line(&l)
+    command(f,&l,commands.Do.Customize,null,icons.Icon.Sliders,false)
     command(f,&l,commands.Do.Settings,null,icons.Icon.Settings,false)
     command(f,&l,commands.Do.About,null,icons.Icon.Info,false)
     f.of.turn += 1
@@ -115,10 +118,20 @@ fn tools(f: *browser.Frame) {
 // The kit wants the rows of a submenu together with its menu.
 fn zoom(f: *browser.Frame) {
     var l: List
-    command(f,&l,commands.Do.ZoomIn,null,icons.Icon.Plus,false)
-    command(f,&l,commands.Do.ZoomOut,null,icons.Icon.Minus,false)
-    command(f,&l,commands.Do.ZoomNormal,null,icons.Icon.Reset,false)
+    zoom_lines(f,&l)
     kit.submenu(f.w,frame.Id.ZoomMenu as i64,1,l.items[..l.count])
+}
+// The same below a button of its own.
+fn zoom_of(f: *browser.Frame) {
+    var l: List
+    zoom_lines(f,&l)
+    f.of.turn += 1
+    kit.menu(f.w,frame.Id.Zoom as i64,l.items[..l.count])
+}
+fn zoom_lines(f: *browser.Frame, l: *List) {
+    command(f,l,commands.Do.ZoomIn,null,icons.Icon.Plus,false)
+    command(f,l,commands.Do.ZoomOut,null,icons.Icon.Minus,false)
+    command(f,l,commands.Do.ZoomNormal,null,icons.Icon.Reset,false)
 }
 fn tab(f: *browser.Frame, id: u64) {
     let t = model.tab(&f.of.m,id)
@@ -180,12 +193,21 @@ fn space(f: *browser.Frame) {
     var l: List
     if !s.private {
         command(f,&l,commands.Do.RenameSpace,"Name and icon…",icons.Icon.Edit,true)
+        add(&l,items.MenuItem { target:kit.key(frame.Id.ColourMenu as i64,1),role:items.MenuRole.Submenu,name:"Color",icon:icons.Icon.Palette as i64 })
         command(f,&l,commands.Do.NewFolder,"New folder…",icons.Icon.Files,false)
         line(&l)
     }
     command(f,&l,commands.Do.Clear,null,icons.Icon.Close,true)
     if !s.private { command(f,&l,commands.Do.RemoveSpace,null,icons.Icon.Trash,true) }
     kit.menu(f.w,frame.Id.TitleMenu as i64,l.items[..l.count])
+    if !s.private { colours(f,s) }
+}
+fn colours(f: *browser.Frame, s: *const model.Space) {
+    var l: List
+    for a in kit.accent_list(f.w) { add(&l,items.MenuItem { target:kit.key(frame.Id.Colour as i64,a.accent as i64+1),role:items.MenuRole.Radio,name:a.name,checked:a.accent as i64 == s.accent }) }
+    line(&l)
+    add(&l,items.MenuItem { target:kit.key(frame.Id.Tint as i64,1),role:items.MenuRole.Check,name:"Color the bars too",checked:!s.plain })
+    kit.submenu(f.w,frame.Id.ColourMenu as i64,1,l.items[..l.count])
 }
 
 // ---- The page ----

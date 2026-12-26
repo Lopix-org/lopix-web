@@ -1,0 +1,166 @@
+// The page Customize: the box of unused buttons, the colour of the space, and the layout. Every
+// change counts at once. What changes and Undo: window/custom. The rows: data/choices.
+import std.math
+import core.commands as commands
+import core.text as words
+import data.choices as choices
+import data.layout as order
+import data.settings as settings
+import lopix.access.bridge as at
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.draw.canvas
+import lopix.theme.accents
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.theme.roles
+import lopix.ui.choice
+import lopix.ui.layout
+import lopix.ui.paint
+import lopix.ui.push_button
+import window.bar as bar
+import window.browser as browser
+import window.commands as own_commands
+import window.custom as custom
+import window.frame as frame
+import window.own as own
+import window.page_settings as rows
+
+enum Id { Scroll = 2700, Colour, Tint, Round, Undo, Restore, Done, Said, Row = 2720 }
+const WIDE = 1108
+const BETWEEN = 48
+const TILE = 92
+const TILE_WIDE = 150
+const PAD = 12
+
+fn enter(f: *browser.Frame) -> i64 { f.custom.offset = 0; return bar.HANDLE+first_unused(f) }
+fn first_unused(f: *browser.Frame) -> i64 {
+    let l = custom.buttons_of(f.of)
+    for i in 0..l.count { if l.items[i].place == order.Place.Unused { return i } }
+    return 0
+}
+fn place(f: *browser.Frame, box: Box) {
+    let w = f.w
+    let s = browser.space_of(f)
+    kit.drawing(w,box,own.draw_ground,null)
+    let wide = min_i64(WIDE,box.w-48)
+    if wide < 200 || s == null { return }
+    let inside = kit.begin_scroll(w,Id.Scroll as i64,box,"Customize",f.custom.high,&f.custom.offset)
+    var r = Box { x:inside.x+(inside.w-wide)/2,y:inside.y,w:wide,h:1<<20 }
+    let head = Box { x:r.x,y:r.y+28,w:wide,h:32 }
+    kit.drawing(w,head,rows.draw_title,"Customize" as *void)
+    layouts.speak(w,Id.Said as i64,1,at.NativeRole.Heading,"Customize",head)
+    kit.cut_top(w,&r,66)
+    let says = "Drag buttons to the bar above, to the foot of the tabs, or back here. Everything changes at once."
+    let high = layouts.measure(w,says,TypeRole.Body,wide).h
+    layouts.mark(w,kit.cut_top(w,&r,high),layouts.Mark { name:says,style:TypeRole.Body,ink:layouts.Ink.Sub,tone:layouts.Tone.Deep,wrap:true })
+    kit.cut_top(w,&r,18)
+    tiles(f,&r)
+    kit.cut_top(w,&r,8)
+    // Side by side while there is room.
+    var a = r
+    if wide >= 760 {
+        a = leading_part(w.view,r,0,r.y,(wide-BETWEEN)/2,r.h).logical
+        var b = leading_part(w.view,r,wide-(wide-BETWEEN)/2,r.y,(wide-BETWEEN)/2,r.h).logical
+        colours(f,&a,s.accent,s.plain,kit.text(w,words.read(&s.name)),s.private)
+        looks(f,&b)
+        r.y = max_i64(a.y,b.y)
+    } else {
+        colours(f,&r,s.accent,s.plain,kit.text(w,words.read(&s.name)),s.private)
+        looks(f,&r)
+    }
+    kit.cut_top(w,&r,24)
+    ends(f,kit.cut_top(w,&r,34))
+    kit.end_scroll(w)
+    let all = r.y-inside.y+24
+    if all != f.custom.high { f.custom.high = all; kit.refresh(w) }
+}
+fn tiles(f: *browser.Frame, r: *Box) {
+    let w = f.w
+    let l = custom.buttons_of(f.of)
+    var away: [order.MOST]bool
+    bar.absent(f,away[..])
+    var n: i64
+    for i in 0..l.count { if l.items[i].place == order.Place.Unused && !away[i] { n += 1 } }
+    let inner = r.w-2*PAD
+    let across = max_i64(1,min_i64(6,inner/TILE_WIDE))
+    let b = kit.cut_top(w,r,max_i64(1,(n+across-1)/across)*TILE+2*PAD-8)
+    f.custom.box = b
+    kit.drawing(w,b,draw_box,null)
+    var k: i64
+    for i in 0..l.count {
+        if l.items[i].place != order.Place.Unused || away[i] { continue }
+        let c = k%across
+        // Every dot of the width is used, also when it cannot be divided.
+        let from = c*inner/across
+        let to = (c+1)*inner/across
+        bar.handle(f,i,leading_part(w.view,b,PAD+from,b.y+PAD+k/across*TILE,to-from,TILE-8).logical,true)
+        k += 1
+    }
+}
+fn draw_box(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let t = v.theme
+    bar.dash_box(c,snapped(v.box,v.percent),v.percent,indicator_ink(t.deep,wash(t,t.deep,Wash.Frame)))
+}
+fn colours(f: *browser.Frame, r: *Box, accent: i64, plain: bool, name: *const u8, private: bool) {
+    let w = f.w
+    var title = "Color of this private window"
+    if !private { title = layouts.join(w,"Color of the space “",layouts.join(w,name,"”")) }
+    rows.title(w,r,title,80)
+    let top = kit.cut_top(w,r,8)
+    let high = kit.accent_row(w,Id.Colour as i64,Box { x:r.x,y:top.y+top.h,w:r.w,h:34 },title,window_accent(accent))
+    kit.cut_top(w,r,max_i64(34,high)+6)
+    // The bars of a private window have a colour of their own.
+    if !private { rows.toggle(f,r,Id.Tint as i64,"Color the bars too","A little of it on the bars and the tabs",!plain) }
+    rows.toggle(f,r,Id.Round as i64,"Rounded page","With a margin around it",settings.flag(&f.of.settings,settings.Key.RoundedPage))
+    row(f,r,0)
+}
+fn looks(f: *browser.Frame, r: *Box) {
+    rows.title(f.w,r,"Layout",81)
+    for i in 1..choices.COUNT { row(f,r,i) }
+}
+fn row(f: *browser.Frame, r: *Box, i: i64) {
+    let w = f.w
+    let c = choices.choice(i)
+    let n = choices.many(&c)
+    if n < 2 { return }
+    var now = settings.number(&f.of.settings,c.key)
+    // What this window shows, also when only Ctrl+B has changed it.
+    if c.key == settings.Key.Tabs { now = choices.FULL; if !f.beside { now = choices.HIDDEN } }
+    var l: [3]Choice
+    var wide: i64
+    for k in 0..n {
+        let v = choices.value_at(&c,k)
+        l[k] = Choice { key:kit.key(Id.Row+i,v+1),name:c.values[v],value:v,checked:v == now }
+        wide += layouts.measure(w,c.values[v],TypeRole.Body,200).w+44
+    }
+    kit.options(w,rows.row(f,r,Id.Row+i,c.name,c.note,min_i64(wide,r.w*2/3)),ChoiceRole.Radio,c.name,l[..n])
+}
+fn ends(f: *browser.Frame, b: Box) {
+    let w = f.w
+    var box = b
+    let first = PushButton { name:"Restore defaults" }
+    kit.button(w,Id.Restore as i64,kit.cut_start(w,&box,kit.button_width(w,first)),first,null)
+    let done = PushButton { name:"Done" }
+    kit.button(w,Id.Done as i64,kit.cut_end(w,&box,kit.button_width(w,done)),done,null)
+    kit.cut_end(w,&box,10)
+    let back = PushButton { name:"Undo" }
+    var why: *const u8
+    if f.of.past.count == 0 { why = "Nothing was changed yet" }
+    kit.button(w,Id.Undo as i64,kit.cut_end(w,&box,kit.button_width(w,back)),back,why)
+}
+fn act(f: *browser.Frame, a: *const kit.Action) {
+    let s = browser.space_of(f)
+    if s == null { return }
+    if a.kind == kit.ActionKind.Press {
+        if a.id == Id.Undo { custom.undo(f) }
+        if a.id == Id.Restore { custom.restore(f) }
+        if a.id == Id.Done { own_commands.run(f,commands.Do.CloseTab,0) }
+        return
+    }
+    if a.kind != kit.ActionKind.Change && a.kind != kit.ActionKind.Toggle { return }
+    if a.id == Id.Colour { custom.colour(f,s.node.id,window_accent(a.value) as i64,s.plain) }
+    if a.id == Id.Tint { custom.colour(f,s.node.id,s.accent,a.value == 0) }
+    if a.id == Id.Round { custom.set(f,settings.Key.RoundedPage,a.value) }
+    if a.id >= Id.Row && a.id < Id.Row+choices.COUNT { let c = choices.choice(a.id-Id.Row); custom.set(f,c.key,a.value) }
+}

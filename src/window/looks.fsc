@@ -1,0 +1,50 @@
+// The colour of a window, which is that of its space, how much moves, and how round the page is.
+// The kit computes every colour.
+import std.mem
+import core.model as model
+import data.choices as choices
+import data.settings as settings
+import lopix.app.kit as kit
+import lopix.theme.accents
+import lopix.theme.index
+import window.browser as browser
+import window.frame as frame
+
+const FADE_MS = 180
+const RADIUS = 6
+const MARGIN = 8
+
+// `now` and `to` count the changes: between two of them the window has a look between both.
+struct State { known: bool, from: f64, now: f64, to: f64, old: Theme, new: Theme, last: Theme }
+
+fn of(s: *const model.Space) -> WindowLook { return WindowLook { accent:window_accent(s.accent),tinted:!s.plain } }
+// After every round, and before the first picture.
+fn follow(f: *browser.Frame) {
+    let w = f.w
+    let s = browser.space_of(f)
+    if w == null || s == null { return }
+    kit.motion(w,choices.motion(&f.of.settings))
+    let l = of(s)
+    if l.accent == w.look.accent && l.tinted == w.look.tinted { return }
+    let q = &f.look
+    q.old = w.theme
+    kit.window_look(w,l)
+    q.new = w.theme
+    q.last = w.theme
+    // Before the first picture there is nothing to come from.
+    if q.known { q.from = q.now; q.to += 1.0 }
+}
+// First in every picture.
+fn fade(f: *browser.Frame) {
+    let w = f.w
+    let q = &f.look
+    q.known = true
+    q.now = kit.glide(w,frame.Id.Fade as i64,q.to,FADE_MS)
+    if q.from >= q.to { return }
+    // The kit has computed it again, because the desktop changed: that one counts at once.
+    if mem_cmp_bytes((&w.theme) as *u8,(&q.last) as *u8,sizeof(Theme)) != 0 { q.old = w.theme; q.new = w.theme }
+    w.theme = mix_themes(&q.old,&q.new,(q.now-q.from)/(q.to-q.from))
+    q.last = w.theme
+    if q.now >= q.to { q.from = q.to }
+}
+fn round(b: *const browser.Browser) -> bool { return settings.flag(&b.settings,settings.Key.RoundedPage) }

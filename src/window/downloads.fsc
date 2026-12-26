@@ -5,6 +5,7 @@ import std.math
 import std.mem
 import std.os
 import core.commands as commands
+import data.layout as order
 import data.room as room
 import data.settings as settings
 import data.store as store
@@ -23,6 +24,7 @@ import lopix.ui.layout
 import lopix.ui.paint
 import lopix.ui.push_button
 import lopix.ui.state
+import window.bar as bar
 import window.browser as browser
 import window.commands as own_commands
 import window.frame as frame
@@ -117,7 +119,7 @@ fn draw_ring(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaVi
 fn open(f: *browser.Frame) {
     look_again(&f.of.loads)
     f.of.turn += 1
-    kit.open_panel(f.w,frame.Id.LoadsPanel as i64,frame.Id.Downloads as i64,frame.Id.LoadsFolder as i64)
+    kit.open_panel(f.w,frame.Id.LoadsPanel as i64,bar.anchor(f,order.Own.Downloads),frame.Id.LoadsFolder as i64)
 }
 // A file may have gone since the last time.
 fn look_again(l: *loads.Loads) { var d = l.first; while d != null { d.looked = false; d = d.next } }
@@ -159,7 +161,7 @@ fn place(f: *browser.Frame) {
     list[n+1] = rows.PanelRow { id:frame.id_of(commands.Do.Downloads),row:1,icon:icons.Icon.Clock as i64,name:"All downloads",end:own_commands.keys_of(f.of,commands.Do.Downloads) }
     if own_commands.missing(commands.Do.Downloads) { list[n+1].reason = "This comes later" }
     n += 2
-    let at = panels.PanelAt { id:frame.Id.LoadsPanel as i64,name:"Downloads",at:frame.Id.Downloads as i64,width:WIDE,height:rows.height(w,WIDE,list[..n]),end:true }
+    let at = panels.PanelAt { id:frame.Id.LoadsPanel as i64,name:"Downloads",at:bar.anchor(f,order.Own.Downloads),width:WIDE,height:rows.height(w,WIDE,list[..n]),end:true }
     var inside: Box
     if !kit.hanging_panel(w,&at,&inside) { return }
     rows.place(w,inside,list[..n])

@@ -33,13 +33,14 @@ import window.commands as own_commands
 import window.frame as frame
 import window.join as join
 import window.keep as keep
+import window.looks as looks
 import window.own as own
 import window.own_pages as own_pages
 import window.worker as worker
 
-enum Part { General, Tabs, Search, Privacy, Shortcuts, About }
-const PARTS = 6
-enum Id { Part = 2500, Scroll = 2510, Restore, NewTab, Zoom, Bar, Side, Engine, Address, Signal, Days, History, Data, Sure, Said, More,
+enum Part { General, Search, Privacy, Shortcuts, About }
+const PARTS = 5
+enum Id { Part = 2500, Scroll = 2510, Restore, NewTab, Zoom, Looks, Engine, Address, Signal, Days, History, Data, Sure, Said, More,
     Seek, Keys, Catch, Back, Take, Leave, All }
 const SIDE = 210
 // In a narrow page only the pictures of the parts are left.
@@ -65,7 +66,6 @@ struct Site { name: *const u8, address: *const u8 }
 fn name_of(p: Part) -> *const u8 {
     match p {
         Part.General => { return "General" }
-        Part.Tabs => { return "Tabs and bars" }
         Part.Search => { return "Search" }
         Part.Privacy => { return "Privacy" }
         Part.Shortcuts => { return "Shortcuts" }
@@ -75,7 +75,6 @@ fn name_of(p: Part) -> *const u8 {
 fn icon_of(p: Part) -> i64 {
     match p {
         Part.General => { return icons.Icon.Sliders as i64 }
-        Part.Tabs => { return icons.Icon.SidePanel as i64 }
         Part.Search => { return icons.Icon.Search as i64 }
         Part.Privacy => { return icons.Icon.Shield as i64 }
         Part.Shortcuts => { return icons.Icon.Keyboard as i64 }
@@ -163,10 +162,6 @@ fn place(f: *browser.Frame, box: Box) {
     kit.cut_top(w,&r,76)
     match s.part {
         Part.General => { general(f,&r) }
-        Part.Tabs => {
-            toggle(f,&r,Id.Bar,"Bookmarks bar","Below the address",number(f,settings.Key.BookmarksBar) != 0)
-            toggle(f,&r,Id.Side,"Tabs at the side","In this window. Without them they come out when the pointer is at the edge.",f.beside)
-        }
         Part.Search => { search(f,&r) }
         Part.Privacy => { privacy(f,&r) }
         Part.Shortcuts => { shortcuts_part(f,&r) }
@@ -210,14 +205,14 @@ fn title(w: *kit.Window, r: *Box, name: *const u8, id: i64) {
     layouts.mark(w,t,layouts.Mark { name:name,style:TypeRole.Emphasis,tone:layouts.Tone.Deep })
     layouts.speak(w,Id.Said as i64,id,at.NativeRole.Heading,name,t)
 }
-fn toggle(f: *browser.Frame, r: *Box, id: Id, name: *const u8, note: *const u8, on: bool) {
+fn toggle(f: *browser.Frame, r: *Box, id: i64, name: *const u8, note: *const u8, on: bool) {
     let w = f.w
     let m = layouts.metrics_of(w)
     let track = switches.switch_track_size(m).w
-    let b = row(f,r,id as i64,name,note,track)
+    let b = row(f,r,id,name,note,track)
     // The kit puts the name behind the track. It stands at the start of the row already, so there is no room for it.
     let wide = track+2*m.mark_gap+m.inline_gap+1
-    kit.toggle_as(w,id as i64,leading_part(w.view,b,-m.mark_gap,b.y,wide,b.h).logical,switches.SwitchSpec { name:name,on_text:"",off_text:"",checked:on,compact:true })
+    kit.toggle_as(w,id,leading_part(w.view,b,-m.mark_gap,b.y,wide,b.h).logical,switches.SwitchSpec { name:name,on_text:"",off_text:"",checked:on,compact:true })
     // What it draws of the name all the same is a dot.
     kit.drawing(w,leading_part(w.view,b,track+m.mark_gap,b.y,m.inline_gap+m.mark_gap+4,b.h).logical,own.draw_ground,null)
 }
@@ -231,7 +226,7 @@ fn control(r: *const Box) -> i64 { return min_i64(CONTROL,r.w/2) }
 fn general(f: *browser.Frame, r: *Box) {
     let w = f.w
     let s = &f.set
-    toggle(f,r,Id.Restore,"Open the tabs of the last time","Pinned tabs always come back.",number(f,settings.Key.RestoreSession) != 0)
+    toggle(f,r,Id.Restore as i64,"Open the tabs of the last time","Pinned tabs always come back.",number(f,settings.Key.RestoreSession) != 0)
     var wrong: *const u8
     if s.bad == Id.NewTab { wrong = "This is no address" }
     let b = row(f,r,Id.NewTab as i64,"A new tab shows","An address. Empty is the page with the websites you use often.",control(r))
@@ -244,6 +239,7 @@ fn general(f: *browser.Frame, r: *Box) {
     // Somebody wrote another one into the file.
     if !there { l[n] = CollectionItem { name:frame.number(w,now," %"),checked:true }; n += 1 }
     kit.dropdown(w,Id.Zoom as i64,row(f,r,Id.Zoom as i64,"Size of websites","For those where you did not choose another size.",control(r)),"Size of websites",l[..n])
+    button(f,r,Id.Looks,"Buttons, colors and layout","The order of the buttons, tabs, bookmarks bar and animations.","Customize")
 }
 fn search(f: *browser.Frame, r: *Box) {
     let w = f.w
@@ -262,7 +258,7 @@ fn search(f: *browser.Frame, r: *Box) {
 }
 fn privacy(f: *browser.Frame, r: *Box) {
     let w = f.w
-    toggle(f,r,Id.Signal,"Ask websites not to track you","Websites may ignore this.",number(f,settings.Key.PrivacySignal) != 0)
+    toggle(f,r,Id.Signal as i64,"Ask websites not to track you","Websites may ignore this.",number(f,settings.Key.PrivacySignal) != 0)
     let now = number(f,settings.Key.HistoryDays)
     var l: [CHOICES+1]CollectionItem
     var n = CHOICES
@@ -537,7 +533,11 @@ fn draw_title(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaV
 }
 fn draw_side(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
     let t = v.theme
-    device_fill(c,snapped(v.box,v.percent),v.percent,t.face)
+    let f = w.data as *browser.Frame
+    if f.round {
+        edge_fill(c,v.box,v.percent,looks.RADIUS,0,t.face,t.face)
+        device_fill(c,snapped(leading_part(w.view,v.box,v.box.w/2,v.box.y,v.box.w-v.box.w/2,v.box.h).logical,v.percent),v.percent,t.face)
+    } else { device_fill(c,snapped(v.box,v.percent),v.percent,t.face) }
     device_fill(c,snapped(leading_part(w.view,v.box,v.box.w-1,v.box.y,1,v.box.h).logical,v.percent),v.percent,wash(t,t.deep,Wash.Line))
 }
 fn draw_tab(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
@@ -595,6 +595,7 @@ fn act(f: *browser.Frame, a: *const kit.Action) {
     }
     if a.kind == kit.ActionKind.Press {
         if a.id == Id.History { own_pages.turn(f,own_pages.Kind.History) }
+        if a.id == Id.Looks { own_pages.show(f,own_pages.Kind.Customize) }
         if a.id == Id.More { own_pages.show(f,own_pages.Kind.About) }
         if a.id == Id.Data { let _ = edit.open_tab(&b.m,edit.Open { window:f.window,address:CLEAR[..str_len(CLEAR)],beside:true }) }
         return
@@ -602,9 +603,7 @@ fn act(f: *browser.Frame, a: *const kit.Action) {
     if a.kind != kit.ActionKind.Change && a.kind != kit.ActionKind.Toggle { return }
     match a.id {
         Id.Restore => { put(b,settings.Key.RestoreSession,a.value) }
-        Id.Bar => { put(b,settings.Key.BookmarksBar,a.value) }
         Id.Signal => { put(b,settings.Key.PrivacySignal,a.value) }
-        Id.Side => { own_commands.run(f,commands.Do.Sidebar,0) }
         Id.Zoom => { let v = chosen_zoom(a.value); if v > 0 { put(b,settings.Key.Zoom,v) } }
         Id.Days => { if a.value >= 1 && a.value <= CHOICES { days(f,span(a.value-1).days) } }
         Id.Engine => { engine_chosen(f,a.value-1) }

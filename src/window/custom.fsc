@@ -1,0 +1,274 @@
+// What a person changes on the page Customize and in the menus of buttons, with Undo for all of it.
+// The order and the values are in data/layout and data/choices.
+import std.math
+import core.commands as commands
+import core.edit as edit
+import core.model as model
+import data.choices as choices
+import data.layout as order
+import data.settings as settings
+import engine.extensions as extensions
+import lopix.app.kit as kit
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.ui.layout
+import lopix.ui.menu as items
+import window.addons as addons
+import window.bar as bar
+import window.browser as browser
+import window.frame as frame
+import window.join as join
+import window.keep as keep
+import window.menus as menus
+
+// `spots` is where each button stands in this window, without a width when it does not. `held` is one more
+// than the item under the pressed button of the mouse. The three rooms take what is dropped.
+struct State {
+    spots: [order.MOST]Box, bar: Box, address: Box, foot: Box, box: Box,
+    held: i64, moving: bool, x0: i64, y0: i64, x: i64, y: i64,
+    // The button whose menu is open. The order may change below it, in another window.
+    about: order.Item, offset: i64, high: i64,
+}
+
+fn buttons_of(b: *browser.Browser) -> *order.Layout { return &b.settings.buttons }
+
+// ---- Changes ----
+
+fn now(b: *browser.Browser, space: *const model.Space, out: *choices.Before) {
+    choices.note(&b.settings,out)
+    out.space = 0
+    out.accent = 0
+    out.tinted = false
+    if space != null { out.space = space.node.id; out.accent = space.accent; out.tinted = !space.plain }
+}
+// After a change. Nothing that stayed the same can be undone.
+fn done(b: *browser.Browser, was: *const choices.Before) {
+    var is: choices.Before
+    now(b,model.space(&b.m,was.space),&is)
+    if choices.same(was,&is) { return }
+    choices.push(&b.past,was)
+    spread(b,was)
+}
+fn spread(b: *browser.Browser, was: *const choices.Before) {
+    b.settings.changed = true
+    tell_pins(b,&was.buttons)
+    keep.changed(b)
+    browser.refresh(b)
+}
+// The engine tells an extension whether its button shows.
+fn tell_pins(b: *browser.Browser, was: *const order.Layout) {
+    let l = buttons_of(b)
+    for &i in l.items[..l.count] {
+        let id = order.extension(i)
+        let old = order.of_extension(was,id)
+        let shown = i.place != order.Place.Unused
+        if id.len == 0 || (old >= 0 && (was.items[old].place != order.Place.Unused) == shown) { continue }
+        for &s in b.seats { if join.runs(s) { extensions.pin(s.e,id,shown) } }
+    }
+    browser.wake(b)
+}
+fn set(f: *browser.Frame, k: settings.Key, value: i64) {
+    let b = f.of
+    var was: choices.Before
+    now(b,null,&was)
+    settings.set_number(&b.settings,k,value)
+    if k == settings.Key.Tabs { show_tabs(b) }
+    done(b,&was)
+}
+// The setting is for all windows. Ctrl+B is for one, until somebody chooses here again.
+fn show_tabs(b: *browser.Browser) {
+    for f in b.frames[..b.frame_count] { f.beside = !choices.hidden(&b.settings); f.peek = false }
+    browser.refresh(b)
+}
+fn colour(f: *browser.Frame, space: u64, accent: i64, plain: bool) {
+    let b = f.of
+    var was: choices.Before
+    now(b,model.space(&b.m,space),&was)
+    if edit.set_space_look(&b.m,space,accent,plain) { done(b,&was) }
+}
+fn undo(f: *browser.Frame) {
+    let b = f.of
+    var is: choices.Before
+    var was: choices.Before
+    now(b,null,&is)
+    if !choices.pop(&b.past,&b.settings,&was) { return }
+    if was.space != 0 { let _ = edit.set_space_look(&b.m,was.space,was.accent,!was.tinted) }
+    // Extensions that came in the meantime.
+    for &i in is.buttons.items[..is.buttons.count] { let _ = order.learn(buttons_of(b),order.extension(i),i.place != order.Place.Unused) }
+    if is.looks[1] != settings.number(&b.settings,settings.Key.Tabs) { show_tabs(b) }
+    spread(b,&is)
+}
+// Buttons and layout of all windows, and the colour of the space that this one shows.
+fn restore(f: *browser.Frame) {
+    let b = f.of
+    let s = browser.space_of(f)
+    var was: choices.Before
+    now(b,s,&was)
+    choices.usual(&b.settings)
+    if s != null { let _ = edit.set_space_look(&b.m,s.node.id,0,false) }
+    show_tabs(b)
+    done(b,&was)
+}
+fn put(f: *browser.Frame, at: i64, to: order.Place, before: i64) -> i64 {
+    var was: choices.Before
+    now(f.of,null,&was)
+    let there = order.move(buttons_of(f.of),at,to,before)
+    if there >= 0 { done(f.of,&was) }
+    return there
+}
+
+// The pin in the list of extensions: beside the address, or not.
+fn pin(f: *browser.Frame, at: i64) {
+    let l = buttons_of(f.of)
+    if at < 0 { return }
+    if l.items[at].place != order.Place.Unused { let _ = put(f,at,order.Place.Unused,-1); return }
+    var was: choices.Before
+    now(f.of,null,&was)
+    order.show(l,at)
+    done(f.of,&was)
+}
+
+// ---- The menu of a button ----
+
+enum Do { Left = 1, Right, Foot, Bar, Remove }
+fn about(f: *browser.Frame) -> i64 {
+    let l = buttons_of(f.of)
+    let x = &f.custom.about
+    for i in 0..l.count { if l.items[i].place == x.place && order.name_of(&l.items[i]).len > 0 && str_of(&l.items[i],x) { return i } }
+    return -1
+}
+fn str_of(a: *const order.Item, b: *const order.Item) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len { if a.text[i] != b.text[i] { return false } }
+    return true
+}
+fn add_lines(f: *browser.Frame, l: *menus.List, at: i64) {
+    let all = buttons_of(f.of)
+    let i = &all.items[at]
+    f.custom.about = *i
+    var away: [order.MOST]bool
+    bar.absent(f,away[..])
+    if i.place != order.Place.Unused {
+        line(l,Do.Left,"Move left",icons.Icon.Back,order.step(all,at,!f.w.view.rtl,away[..],false) < 0,"It is the first one")
+        line(l,Do.Right,"Move right",icons.Icon.Forward,order.step(all,at,f.w.view.rtl,away[..],false) < 0,"It is the last one")
+    }
+    let fixed = !order.may_stand(i,order.Place.Foot)
+    if i.place != order.Place.Foot { line(l,Do.Foot,"To the foot of the tabs",icons.Icon.EdgeBottom,fixed,"This one stays in the bar") }
+    if i.place == order.Place.Foot || i.place == order.Place.Unused { line(l,Do.Bar,"To the bar",icons.Icon.EdgeTop,false,null) }
+    if i.place != order.Place.Unused { line(l,Do.Remove,"Remove",icons.Icon.Close,fixed,"This one stays in the bar") }
+}
+fn line(l: *menus.List, what: Do, name: *const u8, icon: icons.Icon, off: bool, why: *const u8) {
+    var i = items.MenuItem { target:kit.key(frame.Id.Arrange as i64,what as i64),name:name,icon:icon as i64 }
+    if off { i.reason = why }
+    menus.add(l,i)
+}
+// `anchor` is the control with the keyboard, 0 for the place of the pointer.
+fn menu(f: *browser.Frame, at: i64) {
+    var l: menus.List
+    if at >= 0 { add_lines(f,&l,at); menus.line(&l) }
+    menus.command(f,&l,commands.Do.Customize,"Customize…",icons.Icon.Sliders,false)
+    f.of.turn += 1
+    kit.menu(f.w,0,l.items[..l.count])
+}
+fn chosen(f: *browser.Frame, what: Do) {
+    let b = f.of
+    let l = buttons_of(b)
+    let at = about(f)
+    if at < 0 { return }
+    var away: [order.MOST]bool
+    bar.absent(f,away[..])
+    var was: choices.Before
+    now(b,null,&was)
+    var there = -1
+    match what {
+        Do.Left => { there = order.step(l,at,!f.w.view.rtl,away[..],true) }
+        Do.Right => { there = order.step(l,at,f.w.view.rtl,away[..],true) }
+        Do.Foot => { there = order.move(l,at,order.Place.Foot,-1) }
+        Do.Bar => { order.to_bar(l,at) }
+        Do.Remove => { there = order.move(l,at,order.Place.Unused,-1) }
+    }
+    done(b,&was)
+    // The keyboard goes along with the button.
+    if there < 0 { there = about_name(l,&f.custom.about) }
+    if there >= 0 { bar.focus(f,there) }
+}
+fn about_name(l: *const order.Layout, x: *const order.Item) -> i64 {
+    for i in 0..l.count { if str_of(&l.items[i],x) { return i } }
+    return -1
+}
+// The right button, or the menu key. False when it was on nothing of ours.
+fn context(f: *browser.Frame, a: *const kit.Action) -> bool {
+    let at = bar.item_of(f,a.id,a.row)
+    if at >= 0 { menu(f,at); return true }
+    if a.id != 0 && a.id != frame.Id.Bar as i64 { return false }
+    // Beside everything: only on the bars, and not on a page of ours.
+    let w = f.w
+    let p = f.page_view
+    let x = (w.drag.spot.x-w.native.client.x)*100/w.view.percent
+    let y = (w.drag.spot.y-w.native.client.y)*100/w.view.percent
+    if x >= p.x && x < p.x+p.w && y >= p.y && y < p.y+p.h { return false }
+    menu(f,-1)
+    return true
+}
+
+// ---- Dragging, only while the page is in front ----
+
+struct Landing { ok: bool, to: order.Place, before: i64, mark: Box }
+fn near(b: Box, x: i64, y: i64) -> bool { return b.w > 0 && x >= b.x && x < b.x+b.w && y >= b.y-6 && y < b.y+b.h+6 }
+fn landing(f: *browser.Frame) -> Landing {
+    let s = &f.custom
+    let l = buttons_of(f.of)
+    var out = Landing { before:-1 }
+    let i = &l.items[s.held-1]
+    let rtl = f.w.view.rtl
+    if near(s.box,s.x,s.y) {
+        // The box has no order of its own.
+        out.to = order.Place.Unused
+        out.ok = i.place != order.Place.Unused && order.may_stand(i,out.to)
+        return out
+    }
+    var room: Box
+    if near(s.foot,s.x,s.y) { out.to = order.Place.Foot; room = s.foot }
+    else if near(s.bar,s.x,s.y) {
+        out.to = order.Place.Left
+        let middle = s.address.x+s.address.w/2
+        if (s.x > middle) != rtl { out.to = order.Place.Right }
+        room = s.bar
+    } else { return out }
+    if !order.may_stand(i,out.to) { return out }
+    var last: Box
+    for k in 0..l.count {
+        let b = s.spots[k]
+        if l.items[k].place != out.to || b.w == 0 { continue }
+        if (s.x < b.x+b.w/2) != rtl { out.before = k; break }
+        last = b
+    }
+    var x = room.x
+    if rtl { x = room.x+room.w-2 }
+    if out.before >= 0 { let b = s.spots[out.before]; x = b.x-2; if rtl { x = b.x+b.w } }
+    else if last.w > 0 { x = last.x+last.w; if rtl { x = last.x-2 } }
+    else if out.to == order.Place.Right { x = s.address.x+s.address.w+4; if rtl { x = s.address.x-6 } }
+    else if out.to == order.Place.Foot { x = f.custom.foot.x+f.custom.foot.w-38; if rtl { x = f.custom.foot.x+36 } }
+    out.mark = Box { x:x,y:room.y+2,w:2,h:room.h-4 }
+    out.ok = true
+    return out
+}
+fn hold(f: *browser.Frame, at: i64, x: i64, y: i64) { let s = &f.custom; s.held = at+1; s.moving = false; s.x0 = x; s.y0 = y; s.x = x; s.y = y }
+fn drag(f: *browser.Frame, x: i64, y: i64) {
+    let s = &f.custom
+    s.x = x
+    s.y = y
+    if abs_i64(x-s.x0) > 4 || abs_i64(y-s.y0) > 4 { s.moving = true }
+}
+// True when it was moved, else it was a click.
+fn let_go(f: *browser.Frame) -> bool {
+    let s = &f.custom
+    let moved = s.held > 0 && s.moving
+    if moved && s.held <= buttons_of(f.of).count {
+        let to = landing(f)
+        if to.ok { let _ = put(f,s.held-1,to.to,to.before) }
+    }
+    s.held = 0
+    s.moving = false
+    return moved
+}

@@ -9,6 +9,7 @@ import core.model as model
 import core.steps as steps
 import core.text as words
 import data.address as address
+import data.choices as choices
 import data.history as history
 import data.room as room
 import data.settings as settings
@@ -38,16 +39,19 @@ import lopix.ui.tab_rows
 import window.addons as addons
 import window.asks as asks
 import window.badge as badge
+import window.bar as bar
 import window.browser as browser
 import window.buttons as buttons
 import window.capture as capture
 import window.commands as own_commands
+import window.custom as custom
 import window.downloads as downloads
 import window.drag as drag
 import window.install as install
 import window.icons as pictures
 import window.join as join
 import window.keep as keep
+import window.looks as looks
 import window.menus as menus
 import window.notices as notices
 import window.outside as outside
@@ -76,7 +80,8 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Bar, Mark, Find
     Site, SitePanel, SiteCamera, SitePlace, SiteMicrophone, SiteNotices, SiteChoice,
     LoadsPanel, LoadsFolder, Load, LoadShow, LoadStop, LoadGo, LoadForget,
     FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Drag, Outside,
-    TopEdge, TopPeek, MoreMenu, ClosedMenu, Closed, Captured, Engine }
+    TopEdge, TopPeek, MoreMenu, ClosedMenu, Closed, Captured,
+    Arrange, Home, Zoom, ColourMenu, Colour, Tint, Fade, Engine }
 const COMMANDS = 1000
 const WIDTH = 1280
 const HEIGHT = 800
@@ -90,6 +95,8 @@ const BAR = 36
 const LOW = 480
 // The buttons above a page in full screen.
 const SHEET = 44
+// As long as the kit takes for kit.split_beside.
+const SLIDE_MS = 180
 
 fn id_of(act: commands.Do) -> i64 { return COMMANDS+act as i64 }
 fn program() -> kit.Program {
@@ -105,6 +112,8 @@ fn view(data: *void, w: *kit.Window) {
     let f = data as *browser.Frame
     f.w = w
     join.follow_look(f.of)
+    looks.fade(f)
+    bar.begin(f)
     if browser.window_of(f) == null { own.place(f,w.area); return }
     let t = browser.tab_of(f)
     top.retitle(f,t)
@@ -112,7 +121,7 @@ fn view(data: *void, w: *kit.Window) {
     let whole = kit.is_full_screen(w)
     // The desktop has ended it, or it has just begun. Core hears nothing of that.
     if f.full_of != 0 && f.full_seen != whole { let _ = kit.after(w,Id.Due as i64,0) }
-    if whole && p != null && p.id == f.full_of && !p.blank && p.frame == f && own_pages.shown(f) == own_pages.Kind.None { f.out = false; f.over = false; measure(f,w.area); kit.stage(w,Id.Page as i64,w.area,&p.stage); drag.on_page(w); return }
+    if whole && p != null && p.id == f.full_of && !p.blank && p.frame == f && own_pages.shown(f) == own_pages.Kind.None { f.out = false; f.over = false; measure(f,w.area); kit.stage_radius(&p.stage,0); kit.stage(w,Id.Page as i64,w.area,&p.stage); drag.on_page(w); return }
     // While the settings wait for new keys, none of them may act.
     if !page_settings.waits(f) { own_commands.place(f); buttons.shortcuts(f) }
     var room = w.area
@@ -128,6 +137,7 @@ fn view(data: *void, w: *kit.Window) {
     buttons.list_panel(f)
     popup.place(f)
     install.place(f)
+    bar.carried(f)
 }
 // The window as it usually is. `area` becomes the room of the page.
 fn bars(f: *browser.Frame, t: *model.Tab, area: *Box) {
@@ -136,28 +146,35 @@ fn bars(f: *browser.Frame, t: *model.Tab, area: *Box) {
     f.out = false
     f.over = false
     kit.cut_top(w,&room,4)
-    var bar = kit.cut_top(w,&room,BAR)
-    kit.cut_start(w,&bar,8)
-    kit.cut_end(w,&bar,8)
+    var line = kit.cut_top(w,&room,BAR)
+    kit.cut_start(w,&line,8)
+    kit.cut_end(w,&line,8)
     kit.cut_top(w,&room,2)
-    top.place(f,t,bar)
-    if f.beside && !w.private && w.area.h > LOW && settings.flag(&f.of.settings,settings.Key.BookmarksBar) { top.bookmarks_bar(f,kit.cut_top(w,&room,top.MARKS)) }
+    top.place(f,t,line)
+    // The kit slides the tabs with this very number. Until they are all there the page keeps the size that it
+    // had without them, so what else takes room from it waits as well: the page gets one new size, not three.
+    var to = 0.0
+    if f.beside { to = 1.0 }
+    f.margins = f.beside && kit.glide(w,Id.Split as i64,to,SLIDE_MS) >= 1.0
+    f.round = f.margins && looks.round(f.of)
+    if f.margins && !w.private && w.area.h > LOW && choices.marks_show(&f.of.settings,page_new.blank(f)) { top.bookmarks_bar(f,kit.cut_top(w,&room,top.MARKS)) }
     kit.cut_top(w,&room,3)
     let line_top = room
-    if f.beside {
-        kit.cut_end(w,&room,8)
-        kit.cut_bottom(w,&room,8)
-        // The line between them is the edge of the page, and the side goes on below it.
-        var pane = kit.split(w,Id.Split as i64,&room,"Width of the tabs",SplitLimits { minimum:side.LEAST,maximum:side.MOST,initial:side.WIDTH,content_min:200 },&f.side_width)
-        pane.h += 8
-        if pane.w > 0 { side.place(f,pane) }
-        if f.side_width != f.kept_width { f.kept_width = f.side_width; keep.changed(f.of) }
-    }
+    var air: i64
+    if f.round { air = looks.MARGIN }
+    kit.cut_end(w,&room,air)
+    kit.cut_bottom(w,&room,air)
+    // The line between them is the edge of the page, and the side goes on below it.
+    var fits: bool
+    var pane = kit.split_beside(w,Id.Split as i64,&room,"Width of the tabs",SplitLimits { minimum:side.LEAST,maximum:side.MOST,initial:side.WIDTH,content_min:200 },&f.side_width,f.beside,&fits)
+    pane.h += air
+    if pane.w > 0 { side.place(f,pane) }
+    if f.side_width != f.kept_width { f.kept_width = f.side_width; keep.changed(f.of) }
     trouble.place(f,&room)
     kit.end_ground(w)
     content(f,t,room)
     top.loading(f,t,room)
-    if !f.beside { tabs_at_edge(f,room) }
+    if !f.beside && pane.w == 0 { tabs_at_edge(f,room) }
     *area = room
 }
 fn tabs_at_edge(f: *browser.Frame, page: Box) {
@@ -172,6 +189,8 @@ fn tabs_at_edge(f: *browser.Frame, page: Box) {
 // Only the page. Buttons and address come out at the upper edge, the tabs at the side.
 fn full(f: *browser.Frame, t: *model.Tab, area: *Box) {
     let w = f.w
+    f.margins = false
+    f.round = false
     trouble.place(f,area)
     kit.end_ground(w)
     content(f,t,*area)
@@ -204,14 +223,19 @@ fn at_top(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
 fn content(f: *browser.Frame, t: *model.Tab, box: Box) {
     let w = f.w
     var b = box
-    if f.beside && !kit.is_full_screen(w) {
+    if f.margins && !kit.is_full_screen(w) {
         kit.drawing(w,box,draw_edge,null)
         b = inset(box,1)
     }
     measure(f,b)
     if own_pages.place(f,b) { return }
     let p = f.placed
-    if p != null && !p.blank && p.frame == f && !p.about.crashed { kit.stage(w,Id.Page as i64,b,&p.stage); drag.on_page(w) } else { own.place(f,b) }
+    if p != null && !p.blank && p.frame == f && !p.about.crashed {
+        var bend: i64
+        if f.round { bend = looks.RADIUS }
+        kit.stage_radius(&p.stage,bend)
+        kit.stage(w,Id.Page as i64,b,&p.stage); drag.on_page(w)
+    } else { own.place(f,b) }
 }
 // Where a link leads, at the lower edge of the page and never below the pointer.
 fn link(f: *browser.Frame, page: Box) {
@@ -235,7 +259,9 @@ fn measure(f: *browser.Frame, b: Box) {
     f.page_box = Box { w:d.w,h:d.h }
 }
 fn draw_edge(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
-    edge_fill(c,v.box,v.percent,0,1,wash(v.theme,v.theme.deep,Wash.Line),v.theme.deep)
+    var bend: i64
+    if (w.data as *browser.Frame).round { bend = looks.RADIUS+1 }
+    edge_fill(c,v.box,v.percent,bend,1,wash(v.theme,v.theme.deep,Wash.Line),v.theme.deep)
 }
 
 // ---- What a person does ----
@@ -287,7 +313,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
             else if model.folder(m,a.row as u64) != null { let _ = commands.run(m,commands.Do.FolderToggle,f.window,a.row as u64) }
             else { let _ = edit.set_muted(m,a.row as u64,a.value == 1) }
         }
-        kit.ActionKind.Context => { if a.id == Id.Tabs { side.context(f,a.row) } }
+        kit.ActionKind.Context => { if a.id == Id.Tabs { side.context(f,a.row) } else { let _ = custom.context(f,a) } }
         kit.ActionKind.Move => { side.move(f,&a.move) }
         kit.ActionKind.Drop => { drag.dropped(f,a) }
         kit.ActionKind.Open => { top.open_word(f,a.text) }
@@ -316,6 +342,7 @@ fn started(f: *browser.Frame) {
         let _ = kit.after(w,Id.Begin as i64,0)
     }
     kit.private_window(w,browser.private(f))
+    looks.follow(f)
     badge.put(w)
     let t = browser.tab_of(f)
     page_new.begin(f)
@@ -383,6 +410,11 @@ fn press(f: *browser.Frame, a: *const kit.Action) {
         Id.ToSpace => { menus.to_space(f,a.row as u64) }
         Id.TitleMenu => { menus.space(f) }
         Id.PageMenu => { menus.act(f,a.row as menus.Do) }
+        Id.Arrange => { custom.chosen(f,a.row as custom.Do) }
+        Id.Home => { own_commands.home(f) }
+        Id.Zoom => { menus.zoom_of(f) }
+        Id.Colour => { let s = model.space(m,f.about); if s != null { custom.colour(f,f.about,a.row-1,s.plain) } }
+        Id.Tint => { let s = model.space(m,f.about); if s != null { custom.colour(f,f.about,s.accent,!s.plain) } }
         Id.Links => { top.press_link(f,a.row,a.mods) }
         Id.Mark => { top.press_mark(f,a.row,a.mods) }
         Id.Tabs => { side.press(f,a.row) }

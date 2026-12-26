@@ -6,6 +6,7 @@ import core.model as model
 import core.steps as steps
 import core.text as words
 import data.bookmarks as bookmarks
+import data.choices as choices
 import data.settings as settings
 import data.shortcuts as shortcuts
 import engine.view as view
@@ -16,12 +17,12 @@ import lopix.ui.edit as edits
 import window.asks as asks
 import window.browser as browser
 import window.capture as capture
+import window.custom as custom
 import window.frame as frame
 import window.join as join
 import window.keep as keep
 import window.own_pages as own_pages
 import window.page as page
-import window.page_settings as page_settings
 import window.top as top
 import window.waiting as waiting
 
@@ -176,7 +177,9 @@ fn outside(f: *browser.Frame, act: commands.Do, target: u64) {
         commands.Do.Bookmark => { if t != null { bookmark(f,t) } }
         commands.Do.Sidebar => { if kit.is_full_screen(w) { f.peek = !f.peek; browser.refresh(b); return }; f.beside = !f.beside; f.peek = false; browser.refresh(b) }
         commands.Do.BookmarksBar => {
-            page_settings.put(b,settings.Key.BookmarksBar,1-settings.number(&b.settings,settings.Key.BookmarksBar))
+            var to = choices.NEVER
+            if settings.number(&b.settings,settings.Key.BookmarksBar) == choices.NEVER { to = choices.ALWAYS }
+            custom.set(f,settings.Key.BookmarksBar,to)
         }
         commands.Do.NewSpace => { ask(f,browser.Panel.NewSpace,target,"") }
         commands.Do.RenameSpace,commands.Do.SpaceIcon => {
@@ -210,6 +213,13 @@ fn with_shift(w: *const kit.Window) -> bool {
     var y: i64
     var mods: u32
     return w.app.native.open && pointer.drag_pointer(&w.app.native.display,&x,&y,&mods) && (mods&shortcuts.SHIFT) != 0
+}
+// The address of a new tab, here, or our own page for one.
+fn home(f: *browser.Frame) {
+    let to = settings.text(&f.of.settings,settings.Key.NewTabAddress)
+    if to.len > 0 { frame.go(f,to,0); return }
+    let t = browser.tab_of(f)
+    if t == null || t.face.address.len > 0 { run(f,commands.Do.NewTab,0) }
 }
 fn bookmark(f: *browser.Frame, t: *model.Tab) {
     let b = f.of

@@ -31,14 +31,14 @@ import lopix.ui.paint
 import lopix.ui.push_button
 import lopix.ui.switch
 import window.addons as addons
+import window.bar as buttons_bar
 import window.browser as browser
-import window.buttons as buttons
 import window.commands as own_commands
-import window.downloads as downloads
 import window.drag as drag
 import window.frame as frame
 import window.icons as pictures
 import window.join as join
+import window.looks as looks
 import window.own_pages as own_pages
 import window.page_new as page_new
 import window.suggestions as suggestions
@@ -75,26 +75,7 @@ fn retitle(f: *browser.Frame, t: *const model.Tab) {
 fn place(f: *browser.Frame, t: *const model.Tab, box: Box) {
     let w = f.w
     var bar = box
-    button(f,&bar,frame.id_of(commands.Do.Sidebar),"Tabs at the side",icons.Icon.EdgeLeft,null)
-    var none = "Nothing to go back to"
-    if t != null && t.face.back { none = null }
-    button(f,&bar,frame.id_of(commands.Do.Back),"Back",icons.Icon.Back,none)
-    none = "Nothing to go forward to"
-    if t != null && t.face.forward { none = null }
-    button(f,&bar,frame.id_of(commands.Do.Forward),"Forward",icons.Icon.Forward,none)
-    none = null
-    if t == null || t.face.address.len == 0 { none = "There is no page yet" }
-    if t != null && t.face.loading { button(f,&bar,frame.id_of(commands.Do.Reload),"Stop",icons.Icon.Close,null) }
-    else { button(f,&bar,frame.id_of(commands.Do.Reload),"Reload",icons.Icon.Restart,none) }
-    kit.cut_start(w,&bar,8)
-    end_button(f,&bar,frame.Id.More as i64,"More",icons.Icon.Dots,null)
-    let loads_at = kit.cut_end(w,&bar,BUTTON)
-    kit.cut_end(w,&bar,2)
-    let button_at = Box { x:loads_at.x,y:loads_at.y+1,w:BUTTON,h:BUTTON }
-    kit.place_button(w,kit.key(frame.Id.Downloads as i64,1),button_at,PushButton { name:"Downloads",icon:icons.Icon.Download as i64,plain:true,symbol:true,on:kit.panel_open(w,frame.Id.LoadsPanel as i64) },null)
-    downloads.ring(f,button_at)
-    extensions(f,&bar)
-    kit.cut_end(w,&bar,8)
+    buttons_bar.place(f,t,&bar)
     let b = Box { x:bar.x,y:bar.y+1,w:bar.w,h:BUTTON }
     // Another tab came, also by itself: its address and not what was typed for the old one.
     var here = 0u64
@@ -108,19 +89,8 @@ fn place(f: *browser.Frame, t: *const model.Tab, box: Box) {
         suggestions.place(f)
     } else { at_rest(f,t,b) }
 }
-fn extensions(f: *browser.Frame, bar: *Box) { buttons.place(f,bar) }
-fn button(f: *browser.Frame, bar: *Box, id: i64, name: *const u8, icon: icons.Icon, reason: *const u8) {
-    let b = kit.cut_start(f.w,bar,BUTTON)
-    kit.cut_start(f.w,bar,2)
-    symbol(f.w,kit.key(id,1),b,name,icon,reason)
-}
-fn end_button(f: *browser.Frame, bar: *Box, id: i64, name: *const u8, icon: icons.Icon, reason: *const u8) {
-    let b = kit.cut_end(f.w,bar,BUTTON)
-    kit.cut_end(f.w,bar,2)
-    symbol(f.w,kit.key(id,1),b,name,icon,reason)
-}
-fn symbol(w: *kit.Window, k: ControlKey, b: Box, name: *const u8, icon: icons.Icon, reason: *const u8) {
-    kit.place_button(w,k,Box { x:b.x,y:b.y+1,w:BUTTON,h:BUTTON },PushButton { name:name,icon:icon as i64,plain:true,symbol:true },reason)
+fn symbol(w: *kit.Window, k: ControlKey, b: Box, name: *const u8, icon: icons.Icon, reason: *const u8, on: bool) {
+    kit.place_button(w,k,Box { x:b.x,y:b.y+1,w:BUTTON,h:BUTTON },PushButton { name:name,icon:icon as i64,plain:true,symbol:true,on:on },reason)
     // The kit keeps its grey dark enough for words. A symbol in a row of others must look different.
     if reason != null && w.theme.disabled_ink != w.theme.ink { kit.drawing(w,Box { x:b.x+(BUTTON-SYMBOL)/2,y:b.y+1+(BUTTON-SYMBOL)/2,w:SYMBOL,h:SYMBOL },draw_off,icon as i64 as *void) }
 }
@@ -311,13 +281,30 @@ fn go_mark(f: *browser.Frame, n: *bookmarks.Node, mods: u32) { if n != null && !
 
 // On the edge of the page and not on it, because the kit shows nothing but panels above a page.
 fn loading(f: *browser.Frame, t: *const model.Tab, page: Box) {
-    if t == null || !t.face.loading || f.placed == null || f.placed.tab != t.node.id { return }
-    let part = layout_clamp(t.face.progress,5,100)
+    if t == null || f.placed == null || f.placed.tab != t.node.id { f.line_of = 0; return }
+    let id = t.node.id as i64
+    if t.face.loading { f.line_of = t.node.id }
+    if f.line_of != t.node.id { return }
+    // Each tab has a line of its own, which starts where it is. At the end it goes to the edge and fades.
+    var to = 100.0
+    var shown = 0.0
+    if t.face.loading { to = layout_clamp(t.face.progress,5,100) as f64; shown = 1.0 }
+    let part = kit.glide(f.w,LINE_WIDE+id,to,LINE_MS)
+    let strong = kit.glide(f.w,LINE_FADE+id,shown,LINE_MS)
+    if !t.face.loading && strong <= 0.0 { f.line_of = 0; return }
     var y = page.y-1
-    if !f.beside { y = page.y-2 }
-    kit.drawing(f.w,leading_part(f.w.view,page,0,y,page.w*part/100,2).logical,draw_loading,null)
+    var air: i64
+    if !f.margins { y = page.y-2 }
+    if f.round { air = looks.RADIUS }
+    kit.drawing(f.w,leading_part(f.w.view,page,air,y,((page.w-2*air) as f64*part/100.0) as i64,2).logical,draw_loading,(strong*255.0) as i64 as *void)
 }
-fn draw_loading(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) { device_fill(c,snapped(v.box,v.percent),v.percent,v.theme.action) }
+// Above all numbers of controls, for the glides of each tab.
+const LINE_WIDE = 1<<56
+const LINE_FADE = 1<<57
+const LINE_MS = 200
+fn draw_loading(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    device_fill(c,snapped(v.box,v.percent),v.percent,tint(v.theme.base,v.theme.action,v.data as i64 as u32))
+}
 
 // ---- Undo ----
 
