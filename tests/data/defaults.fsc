@@ -1,0 +1,91 @@
+// The default browser: which one it is, in the order of the standard, and what becoming it leaves alone.
+import std.env
+import std.fs
+import std.mem
+import std.os
+import data.defaults as defaults
+import data.room as room
+import data.store as store
+import check as check
+import sandbox
+
+const LIST = "/tmp/home/web/mimeapps.list"
+fn change(old: []const u8, want: *const u8, what: *const u8) {
+    var b: room.Bytes
+    defaults.change(old,&b)
+    check.same(room.all(&b),want,what)
+    // A second time changes nothing.
+    var c: room.Bytes
+    defaults.change(room.all(&b),&c)
+    check.ok(room.same(room.all(&b),room.all(&c)),"twice is as once")
+    room.drop(&b)
+    room.drop(&c)
+}
+fn test_change() {
+    change(""[..],"[Default Applications]\nx-scheme-handler/http=org.lopix.Web.desktop\nx-scheme-handler/https=org.lopix.Web.desktop\ntext/html=org.lopix.Web.desktop\napplication/xhtml+xml=org.lopix.Web.desktop\n","an empty list")
+    change("# mine\n[Added Associations]\ntext/html=a.desktop;\n\n[Default Applications]\nimage/png=see.desktop\nx-scheme-handler/https=fox.desktop;b.desktop;\n text/html = fox.desktop\nx-scheme-handler/http=fox.desktop\r\n\n[Other]\ntext/html=x"[..],
+        "# mine\n[Added Associations]\ntext/html=a.desktop;\n\n[Default Applications]\nimage/png=see.desktop\nx-scheme-handler/https=org.lopix.Web.desktop;fox.desktop;b.desktop;\ntext/html=org.lopix.Web.desktop;fox.desktop\nx-scheme-handler/http=org.lopix.Web.desktop;fox.desktop\r\napplication/xhtml+xml=org.lopix.Web.desktop\n\n[Other]\ntext/html=x",
+        "all others and the order stay")
+    change("[Default Applications]\nimage/png=see.desktop"[..],"[Default Applications]\nimage/png=see.desktop\nx-scheme-handler/http=org.lopix.Web.desktop\nx-scheme-handler/https=org.lopix.Web.desktop\ntext/html=org.lopix.Web.desktop\napplication/xhtml+xml=org.lopix.Web.desktop\n","without an end of the line")
+    change("a=b"[..],"a=b\n\n[Default Applications]\nx-scheme-handler/http=org.lopix.Web.desktop\nx-scheme-handler/https=org.lopix.Web.desktop\ntext/html=org.lopix.Web.desktop\napplication/xhtml+xml=org.lopix.Web.desktop\n","without a group")
+}
+fn is(installed: bool, ours: bool, file: *const u8, what: *const u8) {
+    var n: defaults.Now
+    defaults.look(&n)
+    check.ok(n.installed == installed && n.ours == ours && str_equal(&n.file.text[0],file),what)
+}
+fn put(path: *const u8, text: *const u8) {
+    var p: store.Path
+    check.ok(store.join(&p,path[..str_len(path)],""[..]) && store.put(&p,text[..str_len(text)]),path)
+}
+fn mode(path: *const u8) -> i64 { var st: FsStat; if fs_lstat(path,&st) != 0 { return -1 }; return (st.mode&511) as i64 }
+fn main() -> i64 {
+    sandbox.only()
+    test_change()
+    for f in ["/tmp/home/web","/tmp/home/sys","/tmp/home/share/applications/kde","/tmp/home/share2/applications","/tmp/home/keep"] { check.ok(store.folder(f[..str_len(f)]),f) }
+    let _ = env_set("XDG_CONFIG_HOME","/tmp/home/web")
+    let _ = env_set("XDG_CONFIG_DIRS","/tmp/home/sys")
+    let _ = env_set("XDG_DATA_HOME","/tmp/home/share")
+    let _ = env_set("XDG_DATA_DIRS","relative:/tmp/home/share2")
+    let _ = env_set("XDG_CURRENT_DESKTOP","Lopix:KDE")
+    is(false,false,"","nothing is there")
+    check.ok(defaults.claim() == defaults.Claimed.NotInstalled && !fs_exists(LIST),"without our desktop file nothing is written")
+    put("/tmp/home/share2/applications/org.lopix.Web.desktop","[Desktop Entry]\n")
+    put("/tmp/home/share/applications/kde/fox.desktop","[Desktop Entry]\n")
+    is(true,false,"","installed, and nobody is chosen")
+    // A program that is gone does not count, and kde-fox.desktop lies in a folder.
+    put("/tmp/home/sys/mimeapps.list","[Default Applications]\nx-scheme-handler/http=gone.desktop;kde-fox.desktop;org.lopix.Web.desktop\n")
+    is(true,false,"/tmp/home/sys/mimeapps.list","another one, by the system")
+    check.ok(defaults.claim() == defaults.Claimed.Good && mode(LIST) == 0x1A4,"a new list of the person")
+    is(true,true,"","now it is ours")
+    put("/tmp/home/sys/lopix-mimeapps.list","[Default Applications]\nx-scheme-handler/http=kde-fox.desktop\n")
+    is(true,true,"","the person's list counts more than the system's")
+    put("/tmp/home/web/kde-mimeapps.list","[Default Applications]\nx-scheme-handler/https=kde-fox.desktop\n")
+    is(true,false,"/tmp/home/web/kde-mimeapps.list","the list of the desktop counts more than the common one")
+    fs_unlink("/tmp/home/web/kde-mimeapps.list")
+    // A list behind a link stays there, with its rights.
+    fs_unlink(LIST)
+    put("/tmp/home/keep/list","[Default Applications]\ntext/plain=pen.desktop\n")
+    @syscall(90,"/tmp/home/keep/list",0x1A0)
+    @syscall(88,"/tmp/home/keep/list",LIST) // symlink
+    check.ok(defaults.claim() == defaults.Claimed.Good,"a list behind a link")
+    var st: FsStat
+    check.ok(fs_lstat(LIST,&st) == 0 && st.kind == FS_KIND_SYMLINK && mode("/tmp/home/keep/list") == 0x1A0,"the link and the rights stay")
+    is(true,true,"","and it counts")
+    var r: room.Room
+    let text = check.read(&r,"mimeapps.list"[..])
+    check.ok(room.starts(text,"[Default Applications]\ntext/plain=pen.desktop\nx-scheme-handler/http=org"[..]),"with what was in it")
+    room.empty(&r)
+    // What cannot be read is left alone.
+    fs_unlink(LIST)
+    @syscall(88,"/tmp/home/nowhere",LIST)
+    check.ok(defaults.claim() == defaults.Claimed.Unreadable && !fs_exists("/tmp/home/nowhere"),"a link to nothing")
+    fs_unlink(LIST)
+    @syscall(133,LIST,0x1180,0) // a pipe
+    check.ok(defaults.claim() == defaults.Claimed.Unreadable,"a pipe does not hold us")
+    fs_unlink(LIST)
+    var p: store.Path
+    check.ok(store.join(&p,check.HOME[..],"mimeapps.list"[..]) && store.put(&p,"a\0b"[..]),"a file with zeros")
+    check.ok(defaults.claim() == defaults.Claimed.Unreadable,"is not changed")
+    return check.end()
+}

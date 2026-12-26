@@ -139,8 +139,13 @@ fn put(path: *const Path, data: []const u8) -> bool {
     mem_copy_bytes(&fresh.text[fresh.len],".new",5)
     // One process owns the profile, so one name is enough and nothing piles up after a crash.
     fs_unlink(&fresh.text[0])
+    return put_as(path,&fresh,data,0x180)
+}
+// `fresh` is a name in the same folder that nobody has.
+fn put_as(path: *const Path, fresh: *const Path, data: []const u8, mode: i64) -> bool {
     let fd = os_open(&fresh.text[0],0xA00C1,0x180) // WRONLY, CREAT, EXCL, NOFOLLOW, CLOEXEC. 0600
     if fd < 0 { return false }
+    if mode != 0x180 { @syscall(91,fd,mode) } // fchmod
     var at: i64
     while at < data.len {
         let n = os_write(fd,data.ptr+at,data.len-at)

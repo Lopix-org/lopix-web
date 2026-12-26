@@ -4,6 +4,7 @@ import std.math
 import std.mem
 import std.os
 import std.sync
+import data.foreign as foreign
 import data.history as history
 import data.room as room
 import data.session as session
@@ -16,7 +17,7 @@ import window.frame as frame
 const WAITING = 4096
 const FILE_LIMIT = 67108864
 
-enum What { Visit, Title, Icon, WantIcon, Look, Save, Steady, List, Forget, File, ReadFile, WriteFile, Often, Manifest, Ledger }
+enum What { Visit, Title, Icon, WantIcon, Look, Save, Steady, List, Forget, File, ReadFile, WriteFile, Often, Manifest, Ledger, Profiles, Foreign }
 // What to forget: one line of the list, a page, a website, or a time.
 enum Gone { Row, Page, Site, Time }
 struct Job {
@@ -31,6 +32,9 @@ struct Job {
     file: *store.File,
     // Of Manifest, which also uses `good`.
     about: *manifest.Info,
+    // Of Profiles and Foreign. It belongs to whoever asked, and nobody else uses it until the answer, except as
+    // it says itself.
+    other: *foreign.Take,
     // Of ReadFile and WriteFile: the path in `text`, the bytes in `more`, and whether it worked.
     good: bool,
 }
@@ -39,6 +43,8 @@ struct Worker {
     // The newest text in the address field. Older searches stop by themselves.
     newest: i64, newest_list: i64,
     runs: bool, thread: Thread,
+    // The import that runs. Only the window's side asks.
+    other: *foreign.Take,
     // Shared by both threads, under the lock.
     lock: Mutex, wake: CondVar, first: *Job, last: *Job, count: i64, ending: bool, found: *Job,
 }
@@ -49,12 +55,16 @@ fn start(w: *Worker, folder: []const u8, keeper: *session.Keeper, app: *kit.App)
     w.keeper = keeper
     w.app = app
     w.opened = history.open(&w.history,folder)
+    // What a crash in the middle of an import left.
+    var own: store.Path
+    if store.join(&own,folder,""[..]) { foreign.clean(&own) }
     w.thread = thread_spawn(work,w)
     w.runs = thread_valid(w.thread)
 }
 // Finishes what waits.
 fn stop(w: *Worker) {
     if w.runs {
+        if w.other != null { @atomic_store(&w.other.stop,1,release) }
         mutex_lock(&w.lock)
         w.ending = true
         cond_notify_all(&w.wake)
@@ -181,22 +191,40 @@ fn manifest_of(w: *Worker, path: []const u8, user: []const u8, number: i64) -> b
     give(w,j)
     return true
 }
+// The profiles of another browser, or what is in one of them. Answer: the same, with the visits already in our
+// history. One at a time: false while another one runs.
+fn from_other(w: *Worker, t: *foreign.Take, what: What) -> bool {
+    if !w.runs || w.other != null { return false }
+    let j = job(what,""[..],""[..])
+    if j == null { return false }
+    j.other = t
+    t.between = between
+    t.with = w as *void
+    w.other = t
+    give(w,j)
+    return true
+}
 fn steady(w: *Worker) { give(w,job(What.Steady,""[..],""[..])) }
 
 // ---- The thread ----
 
 fn work(w: *Worker) {
-    loop {
-        mutex_lock(&w.lock)
-        while w.first == null && !w.ending { cond_wait(&w.wake,&w.lock) }
-        let j = w.first
-        if j != null { w.first = j.next; if w.first == null { w.last = null }; w.count -= 1 }
-        mutex_unlock(&w.lock)
-        if j == null { return }
-        j.next = null
-        if !run(w,j) { free_job(j) }
-    }
+    while one(w,true) {}
 }
+// Does the next job. False when there is none, or with `wait` when the thread should end.
+fn one(w: *Worker, wait: bool) -> bool {
+    mutex_lock(&w.lock)
+    while wait && w.first == null && !w.ending { cond_wait(&w.wake,&w.lock) }
+    let j = w.first
+    if j != null { w.first = j.next; if w.first == null { w.last = null }; w.count -= 1 }
+    mutex_unlock(&w.lock)
+    if j == null { return false }
+    j.next = null
+    if !run(w,j) { free_job(j) }
+    return true
+}
+// An import reads for seconds. In between everything else goes on, so that the address bar answers.
+fn between(data: *void) { while one(data as *Worker,false) {} }
 fn tell(w: *Worker, j: *Job) {
     mutex_lock(&w.lock)
     j.next = w.found
@@ -273,6 +301,21 @@ fn run(w: *Worker, j: *Job) -> bool {
         What.Save => { let _ = session.save(w.keeper,&j.text) }
         What.Steady => { session.steady(w.keeper) }
         What.Ledger => { let _ = store.save(&w.ledger,&j.text) }
+        What.Profiles => { foreign.profiles(j.other); tell(w,j); return true }
+        What.Foreign => {
+            let t = j.other
+            foreign.read(t)
+            if t.fault == foreign.Fault.None && t.visit_count > 0 {
+                foreign.step(t,foreign.Stage.Write,t.visit_count)
+                if !history.bring(h,t.visits[..t.visit_count],&t.brought,&t.done,&t.stop) {
+                    t.fault = foreign.Fault.Ours
+                    if @atomic_load(&t.stop,acquire) != 0 { t.fault = foreign.Fault.Stopped }
+                    if history.damaged(h) { w.opened = history.replace(h) }
+                }
+            }
+            tell(w,j)
+            return true
+        }
         What.Manifest => {
             j.good = manifest.read(&j.text.data[0],room.all(&j.more),j.about)
             tell(w,j)

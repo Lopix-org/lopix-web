@@ -209,6 +209,61 @@ fn add_now(h: *History, v: *const Visit) -> bool {
     sqlite.bind(&q,v.how as i64)
     return sqlite.finish(&q) && !safe.bad && !title.bad
 }
+// Visits from another browser, the newest first: all of them or none. One with the same page and time is there
+// already. A page that we know keeps its title. `done` counts for whoever waits, `stop` is his answer.
+struct Brought { added: i64, known: i64 }
+fn bring(h: *History, list: []const Visit, out: *Brought, done: *i64, stop: *const i64) -> bool {
+    *out = Brought { added:0 }
+    if h.data.db == null || !sqlite.run(&h.data,"BEGIN IMMEDIATE") { forgive(h); return false }
+    var safe: room.Bytes
+    defer room.drop(&safe)
+    var title: room.Bytes
+    defer room.drop(&title)
+    var page = sqlite.ask(&h.data,"SELECT id,rank,title='' FROM pages WHERE address=?")
+    var there = sqlite.ask(&h.data,"SELECT 1 FROM visits WHERE page=? AND day=? AND time=?")
+    var new = sqlite.ask(&h.data,"INSERT INTO visits(page,time,day,how) VALUES(?,?,?,?)")
+    var count = sqlite.ask(&h.data,"UPDATE pages SET count=count+1,last=max(last,?),rank=? WHERE id=?")
+    var good = true
+    for i, &v in list {
+        if (i&255) == 0 { @atomic_store(done,i,release); if @atomic_load(stop,acquire) != 0 { good = false } }
+        if h.data.fault != 0 || safe.bad || title.bad { good = false }
+        if !good { break }
+        if !wanted(v.address) || v.time < 0 { continue }
+        safe.len = 0
+        title.len = 0
+        add_safe(&safe,v.address)
+        letters.clean(&title,v.title,TITLE)
+        sqlite.again(&page)
+        sqlite.bind_text(&page,room.all(&safe))
+        var id: i64
+        var rank = -1.0e9
+        var bare = false
+        if sqlite.row(&page) { id = sqlite.number(&page,0); rank = sqlite.real(&page,1); bare = sqlite.number(&page,2) != 0 }
+        sqlite.again(&page)
+        let day = day_of(v.time)
+        if id != 0 {
+            sqlite.again(&there)
+            sqlite.bind(&there,id); sqlite.bind(&there,day); sqlite.bind(&there,v.time)
+            let known = sqlite.row(&there)
+            sqlite.again(&there)
+            if known { out.known += 1; continue }
+            if bare && title.len > 0 { good = retitle(h,id,room.all(&safe),room.all(&title)) }
+        }
+        else { id = add_page(h,room.all(&safe),room.all(&title)); good = id != 0 }
+        sqlite.again(&count)
+        sqlite.bind(&count,v.time); sqlite.bind_real(&count,ranked(rank,v.time,v.how)); sqlite.bind(&count,id)
+        sqlite.row(&count)
+        sqlite.again(&new)
+        sqlite.bind(&new,id); sqlite.bind(&new,v.time); sqlite.bind(&new,day); sqlite.bind(&new,v.how as i64)
+        sqlite.row(&new)
+        out.added += 1
+    }
+    good = good && h.data.fault == 0
+    sqlite.done(&page); sqlite.done(&there); sqlite.done(&new); sqlite.done(&count)
+    if end(h,good) { return true }
+    *out = Brought { added:0 }
+    return false
+}
 fn add_page(h: *History, a: []const u8, title: []const u8) -> i64 {
     var key: room.Bytes
     defer room.drop(&key)

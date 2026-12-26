@@ -20,6 +20,7 @@ extern "libsqlite3.so.0" fn sqlite3_column_blob(s: *void, at: i32) -> *const u8
 extern "libsqlite3.so.0" fn sqlite3_column_bytes(s: *void, at: i32) -> i32
 extern "libsqlite3.so.0" fn sqlite3_extended_errcode(db: *void) -> i32
 extern "libsqlite3.so.0" fn sqlite3_last_insert_rowid(db: *void) -> i64
+extern "libsqlite3.so.0" fn sqlite3_progress_handler(db: *void, every: i32, call: extern fn(*void) -> i32, data: *void)
 extern "libsqlite3.so.0" fn sqlite3_limit(db: *void, what: i32, most: i32) -> i32
 
 const FAULT_FULL = 13
@@ -43,6 +44,8 @@ fn close(d: *Database) {
     if d.db != null { sqlite3_close_v2(d.db) }
     d.db = null
 }
+// Asked again and again while a question runs. An answer other than 0 ends it with a fault.
+fn watch(d: *Database, call: fn(*void) -> i32, data: *void) { sqlite3_progress_handler(d.db,10000,call,data) }
 fn failed(d: *Database, e: i32) {
     if d.fault == 0 { d.fault = (e&255) as i64 }
 }

@@ -1,0 +1,59 @@
+// Small profiles of other browsers for the tests, made in the sandbox after public descriptions of their files.
+import std.mem
+import data.room as room
+import data.sqlite as sqlite
+import data.store as store
+import data.check as check
+
+const FOX = "/tmp/home/.mozilla/firefox/ab12.default-release"
+const CHROME = "/tmp/home/chromium/Default"
+// The tables of places.sqlite, version 78, and of History, version 70, with the columns that matter and some more.
+const FOX_TABLES = "PRAGMA journal_mode=WAL;
+CREATE TABLE moz_places(id INTEGER PRIMARY KEY, url LONGVARCHAR, title LONGVARCHAR, rev_host LONGVARCHAR, visit_count INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0 NOT NULL, typed INTEGER DEFAULT 0 NOT NULL, frecency INTEGER DEFAULT -1 NOT NULL, last_visit_date INTEGER, guid TEXT, foreign_count INTEGER DEFAULT 0 NOT NULL, url_hash INTEGER DEFAULT 0 NOT NULL);
+CREATE TABLE moz_historyvisits(id INTEGER PRIMARY KEY, from_visit INTEGER, place_id INTEGER, visit_date INTEGER, visit_type INTEGER, session INTEGER, source INTEGER DEFAULT 0 NOT NULL, triggeringPlaceId INTEGER);
+CREATE INDEX moz_historyvisits_dateindex ON moz_historyvisits(visit_date);
+CREATE TABLE moz_bookmarks(id INTEGER PRIMARY KEY, type INTEGER, fk INTEGER DEFAULT NULL, parent INTEGER, position INTEGER, title LONGVARCHAR, keyword_id INTEGER, folder_type TEXT, dateAdded INTEGER, lastModified INTEGER, guid TEXT, syncStatus INTEGER NOT NULL DEFAULT 0, syncChangeCounter INTEGER NOT NULL DEFAULT 1);
+CREATE INDEX moz_bookmarks_parentindex ON moz_bookmarks(parent, position);"
+const FOX_ROWS = "INSERT INTO moz_places(id,url,title,hidden) VALUES
+ (1,'https://huts.example/','Lookout hut bookings',0),(2,'https://weather.example/ridge','Weather for the ridge',0),(3,'https://jump.example/','',1),
+ (4,'https://me:secret@login.example/','Login',0),(5,'about:config','Settings',0),(6,'javascript:alert(1)','A script',0),(7,'https://parts.example/frame','',1),(8,'https://recipes.example/','Camp stove recipes',0),(9,'https://file.example/a.zip','',0);
+INSERT INTO moz_historyvisits(place_id,visit_date,visit_type) VALUES
+ (1,1766660000000000,1),(1,1766661000000123,2),(1,1766662000000000,9),(2,1766663000000000,6),(3,1766662999000000,1),(4,1766650000000000,1),(5,1766650001000000,2),(7,1766650002000000,4),(9,1766650003000000,7),(8,9000000000000000,1),(8,-5,1);
+INSERT INTO moz_bookmarks(id,type,fk,parent,position,title,dateAdded,guid) VALUES
+ (1,2,NULL,0,0,'',1700000000000000,'root________'),(2,2,NULL,1,0,'menu',1700000000000000,'menu________'),(3,2,NULL,1,1,'toolbar',1700000000000000,'toolbar_____'),
+ (4,2,NULL,1,2,'tags',1700000000000000,'tags________'),(5,2,NULL,1,3,'unfiled',1700000000000000,'unfiled_____'),(6,2,NULL,1,4,'mobile',1700000000000000,'mobile______'),
+ (10,2,NULL,3,1,'Trips',1700000001000000,'aaaaaaaaaaaa'),(11,1,1,10,0,'Huts',1700000002000000,'aaaaaaaaaaab'),(12,3,NULL,10,1,NULL,1700000002000000,'aaaaaaaaaaac'),(13,1,2,3,0,NULL,1700000003000000,'aaaaaaaaaaad'),
+ (14,1,6,3,2,'Bad',1700000003000000,'aaaaaaaaaaae'),(15,2,NULL,10,2,'Deeper',0,'aaaaaaaaaaaf'),(16,1,8,15,0,'Stove',0,'aaaaaaaaaaag'),
+ (17,2,NULL,4,0,'hiking',0,'aaaaaaaaaaah'),(18,1,1,17,0,NULL,0,'aaaaaaaaaaai');"
+const CHROME_TABLES = "CREATE TABLE urls(id INTEGER PRIMARY KEY AUTOINCREMENT,url LONGVARCHAR,title LONGVARCHAR,visit_count INTEGER DEFAULT 0 NOT NULL,typed_count INTEGER DEFAULT 0 NOT NULL,last_visit_time INTEGER NOT NULL,hidden INTEGER DEFAULT 0 NOT NULL);
+CREATE TABLE visits(id INTEGER PRIMARY KEY AUTOINCREMENT,url INTEGER NOT NULL,visit_time INTEGER NOT NULL,from_visit INTEGER,external_referrer_url TEXT,transition INTEGER DEFAULT 0 NOT NULL,segment_id INTEGER,visit_duration INTEGER DEFAULT 0 NOT NULL);
+CREATE INDEX visits_time_index ON visits(visit_time);"
+const CHROME_ROWS = "INSERT INTO urls(id,url,title,last_visit_time) VALUES(1,'https://paper.example/','Morning paper',0),(2,'https://jump.example/','',0),(3,'https://parts.example/frame','',0),(4,'chrome://settings/','Settings',0);
+INSERT INTO visits(url,visit_time,transition) VALUES(1,(1766660000+11644473600)*1000000,0x30000001),(1,(1766660100+11644473600)*1000000,0x20000000),(2,(1766660099+11644473600)*1000000,0x10000000),(3,(1766660050+11644473600)*1000000,0x30000003),(4,(1766660060+11644473600)*1000000,0x30000001);"
+const CHROME_MARKS = "{\"checksum\":\"0\",\"roots\":{\"bookmark_bar\":{\"children\":[{\"date_added\":\"13350000000000000\",\"guid\":\"x\",\"id\":\"5\",\"name\":\"Paper & <more>\",\"type\":\"url\",\"url\":\"https://paper.example/\"},{\"children\":[{\"id\":\"7\",\"name\":\"Boots\",\"type\":\"url\",\"url\":\"https://outpost.example/\"},{\"id\":\"8\",\"name\":\"Bad\",\"type\":\"url\",\"url\":\"data:text/html,x\"}],\"date_added\":\"13350000000000000\",\"id\":\"6\",\"name\":\"Reading\",\"type\":\"folder\"}],\"id\":\"1\",\"name\":\"Bookmarks\",\"type\":\"folder\"},\"other\":{\"children\":[],\"id\":\"2\",\"name\":\"Other\",\"type\":\"folder\"},\"synced\":{\"children\":[],\"id\":\"3\",\"name\":\"Mobile\",\"type\":\"folder\"}},\"version\":1}"
+
+fn folder(path: *const u8) { check.ok(store.folder(path[..str_len(path)]),path) }
+fn put(folder_of: *const u8, name: *const u8, text: []const u8) {
+    var p: store.Path
+    check.ok(store.join(&p,folder_of[..str_len(folder_of)],name[..str_len(name)]) && store.put(&p,text),name)
+}
+fn words(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+// The database stays open and in use when `d` is asked for, as with a browser that runs.
+fn database(folder_of: *const u8, name: *const u8, tables: *const u8, rows: *const u8, d: *sqlite.Database) {
+    var p: store.Path
+    check.ok(store.join(&p,words(folder_of),words(name)) && sqlite.open(d,&p.text[0]) && sqlite.run(d,tables) && sqlite.run(d,rows),name)
+}
+fn firefox(d: *sqlite.Database) {
+    folder(FOX)
+    folder("/tmp/home/.mozilla/firefox/cd34.work")
+    put("/tmp/home/.mozilla/firefox","profiles.ini",words("[Profile1]\nName=work\nIsRelative=1\nPath=cd34.work\nDefault=1\n\n[Profile0]\nName=default-release\nIsRelative=1\nPath=ab12.default-release\n\n[Profile2]\nName=gone\nIsRelative=1\nPath=gone\n\n[General]\nStartWithLastProfile=1\nVersion=2\n\n[Install4F96D1932A9F858E]\nDefault=ab12.default-release\nLocked=1\n"))
+    database(FOX,"places.sqlite",FOX_TABLES,FOX_ROWS,d)
+}
+fn chromium() {
+    folder(CHROME)
+    put("/tmp/home/chromium","Local State",words("{\"browser\":{},\"profile\":{\"info_cache\":{\"Default\":{\"name\":\"Person 1\"},\"Profile 1\":{\"name\":\"Not there\"},\"../..\":{\"name\":\"Out\"}},\"last_used\":\"Default\"}}"))
+    put(CHROME,"Bookmarks",words(CHROME_MARKS))
+    var d: sqlite.Database
+    database(CHROME,"History",CHROME_TABLES,CHROME_ROWS,&d)
+    sqlite.close(&d)
+}

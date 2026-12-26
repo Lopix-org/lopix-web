@@ -1,0 +1,284 @@
+// Which browser the desktop starts for websites, and becoming that one. The files are those of the standard
+// "Association between MIME types and applications" of freedesktop.org. Only `claim` writes.
+import std.env
+import std.fs
+import std.mem
+import std.os
+import data.address as address
+import data.room as room
+import data.store as store
+
+const OURS = "org.lopix.Web.desktop"
+const NAME = "mimeapps.list"
+const GROUP = "[Default Applications]"
+const LIMIT = 1048576
+const FOLDERS = 64
+const DESKTOPS = 8
+fn kinds() -> [4]*const u8 { return ["x-scheme-handler/http","x-scheme-handler/https","text/html","application/xhtml+xml"] }
+
+// `installed`: the desktop knows our program. `ours`: it starts us for http and https. Else `file` is the
+// list that names another one, empty when none does.
+struct Now { installed: bool, ours: bool, file: store.Path }
+enum Claimed { Good, NotInstalled, Unreadable, Unwritable }
+
+// ---- Folders ----
+
+struct Folders { room: room.Room, lists: [FOLDERS][]const u8, list_count: i64, programs: [FOLDERS][]const u8, program_count: i64, desktops: [DESKTOPS][]const u8, desktop_count: i64, config: []const u8 }
+fn value(r: *room.Room, name: *const u8) -> []const u8 {
+    var text: [store.PATH]u8
+    let n = env_get(name,text[..])
+    if n <= 0 || n >= store.PATH { return ""[..] }
+    return room.copy(r,(&text[0] as *const u8)[..n])
+}
+fn joined(r: *room.Room, a: []const u8, b: *const u8) -> []const u8 {
+    var p: store.Path
+    if a.len == 0 || a[0] != '/' || !store.join(&p,a,b[..str_len(b)]) { return ""[..] }
+    return room.copy(r,(&p.text[0] as *const u8)[..p.len])
+}
+fn add_list(f: *Folders, folder: []const u8) { if folder.len > 0 && folder[0] == '/' && f.list_count < FOLDERS { f.lists[f.list_count] = folder; f.list_count += 1 } }
+fn add_program(f: *Folders, folder: []const u8) { if folder.len > 0 && f.program_count < FOLDERS { f.programs[f.program_count] = folder; f.program_count += 1 } }
+// In the order of the standard: configuration before data, the person's before the system's.
+fn folders(f: *Folders) {
+    let r = &f.room
+    let home = value(r,"HOME")
+    f.config = value(r,"XDG_CONFIG_HOME")
+    if f.config.len == 0 || f.config[0] != '/' { f.config = joined(r,home,".config") }
+    add_list(f,f.config)
+    var all = value(r,"XDG_CONFIG_DIRS")
+    if all.len == 0 { all = "/etc/xdg"[..] }
+    var from: i64
+    for i in 0..all.len+1 { if i == all.len || all[i] == ':' { add_list(f,all[from..i]); from = i+1 } }
+    var data = value(r,"XDG_DATA_HOME")
+    if data.len == 0 || data[0] != '/' { data = joined(r,home,".local/share") }
+    add_program(f,joined(r,data,"applications"))
+    all = value(r,"XDG_DATA_DIRS")
+    if all.len == 0 { all = "/usr/local/share:/usr/share"[..] }
+    from = 0
+    for i in 0..all.len+1 { if i == all.len || all[i] == ':' { add_program(f,joined(r,all[from..i],"applications")); from = i+1 } }
+    for p in f.programs[..f.program_count] { add_list(f,p) }
+    // "KDE" has a list of its own, kde-mimeapps.list, which counts more than the common one beside it.
+    all = value(r,"XDG_CURRENT_DESKTOP")
+    from = 0
+    for i in 0..all.len+1 {
+        if i < all.len && all[i] != ':' { continue }
+        let name = all[from..i]
+        from = i+1
+        if name.len == 0 || name.len > 64 || room.find_byte(name,'/') >= 0 || f.desktop_count == DESKTOPS { continue }
+        var b: room.Bytes
+        for c in name { if c >= 'A' && c <= 'Z' { room.add_byte(&b,c+32) } else { room.add_byte(&b,c) } }
+        room.add_byte(&b,'-')
+        room.add(&b,NAME[..])
+        f.desktops[f.desktop_count] = room.copy(r,room.all(&b))
+        room.drop(&b)
+        f.desktop_count += 1
+    }
+}
+// A plain file up to the limit. `mode` and `path`: its rights, and where it is behind all links.
+fn read(p: *const store.Path, out: *room.Bytes, mode: *i64, path: *store.Path) -> i64 {
+    let fd = os_open(&p.text[0],0x80800,0) // read only, close on exec, no waiting for a pipe
+    if fd < 0 { return fd }
+    var st: FsStat
+    var n = -1
+    if fs_fstat(fd,&st) == 0 && st.kind == FS_KIND_FILE && st.size <= LIMIT {
+        n = 0
+        *mode = (st.mode&511) as i64
+        if path != null {
+            var link: room.Bytes
+            room.add(&link,"/proc/self/fd/"[..])
+            room.add_number(&link,fd)
+            room.add_byte(&link,0)
+            path.len = 0
+            if !link.bad { path.len = @syscall(89,link.data,&path.text[0],store.PATH-1) } // readlink
+            room.drop(&link)
+            if path.len <= 0 || path.text[0] != '/' { n = -1 } else { path.text[path.len] = 0 }
+        }
+        if n == 0 && st.size > 0 {
+            if room.grow(out,st.size) { n = store.all_of(fd,out.data,st.size) } else { n = -1 }
+            if n >= 0 { out.len = n }
+        }
+    }
+    let _ = os_close(fd)
+    return n
+}
+// "kde-okular.desktop" may also be the file kde/okular.desktop.
+fn program(f: *const Folders, id: []const u8) -> bool {
+    if id.len == 0 || id.len > 255 || id[0] == '.' || room.find_byte(id,'/') >= 0 || room.find_byte(id,0) >= 0 { return false }
+    for folder in f.programs[..f.program_count] {
+        var p: store.Path
+        if !store.join(&p,folder,id) { continue }
+        var at = p.len-id.len
+        loop {
+            var st: FsStat
+            if fs_stat(&p.text[0],&st) == 0 && st.kind == FS_KIND_FILE { return true }
+            while at < p.len && p.text[at] != '-' { at += 1 }
+            if at == p.len { break }
+            p.text[at] = '/'
+        }
+    }
+    return false
+}
+
+// ---- Which one it is ----
+
+struct Line { key: []const u8, value: []const u8 }
+// The parts of "key=value" without the space around them.
+fn parts(line: []const u8) -> Line {
+    let eq = room.find_byte(line,'=')
+    if eq < 0 || (line.len > 0 && line[0] == '#') { return Line { key:""[..],value:""[..] } }
+    return Line { key:address.trim(line[..eq]),value:address.trim(line[eq+1..]) }
+}
+// The first program of this list that is there: 0 none, 1 ours, 2 another one.
+fn named(f: *const Folders, text: []const u8, kind: []const u8) -> i64 {
+    var inside = false
+    var from: i64
+    while from < text.len {
+        var end = from
+        while end < text.len && text[end] != '\n' { end += 1 }
+        let line = address.trim(text[from..end])
+        from = end+1
+        if line.len > 0 && line[0] == '[' { inside = room.same(line,GROUP[..]); continue }
+        if !inside { continue }
+        let l = parts(line)
+        if !room.same(l.key,kind) { continue }
+        var a: i64
+        for i in 0..l.value.len+1 {
+            if i < l.value.len && l.value[i] != ';' { continue }
+            let id = address.trim(l.value[a..i])
+            a = i+1
+            if !program(f,id) { continue }
+            if room.same(id,OURS[..]) { return 1 }
+            return 2
+        }
+    }
+    return 0
+}
+fn decided(f: *const Folders, kind: []const u8, file: *store.Path) -> bool {
+    for folder in f.lists[..f.list_count] {
+        for i in 0..f.desktop_count+1 {
+            var name = NAME[..]
+            if i < f.desktop_count { name = f.desktops[i] }
+            var p: store.Path
+            if !store.join(&p,folder,name) { continue }
+            var text: room.Bytes
+            var mode: i64
+            var who: i64
+            if read(&p,&text,&mode,null) > 0 { who = named(f,room.all(&text),kind) }
+            room.drop(&text)
+            if who == 1 { return true }
+            if who == 2 { *file = p; return false }
+        }
+    }
+    return false
+}
+fn look(out: *Now) {
+    *out = Now { installed:false }
+    var f: Folders
+    folders(&f)
+    out.installed = program(&f,OURS[..])
+    out.ours = out.installed
+    // This is what other programs ask for. Files of HTML may well open elsewhere.
+    for k in ["x-scheme-handler/http","x-scheme-handler/https"] { if out.ours { out.ours = decided(&f,k[..str_len(k)],&out.file) } }
+    room.empty(&f.room)
+}
+
+// ---- Becoming it ----
+
+// The list with us first for our four kinds. Everything else stays as it is, byte for byte, and whoever was
+// first before comes second.
+fn change(old: []const u8, out: *room.Bytes) {
+    var done: [4]bool
+    // Where missing lines go: behind the last line with words in the first group of this name.
+    var gap = -1
+    var inside = false
+    var first = false
+    var from: i64
+    while from < old.len {
+        var end = from
+        while end < old.len && old[end] != '\n' { end += 1 }
+        var next = end
+        if next < old.len { next += 1 }
+        let line = address.trim(old[from..end])
+        var ours = -1
+        var l = Line { key:""[..],value:""[..] }
+        if line.len > 0 && line[0] == '[' { inside = room.same(line,GROUP[..]); first = inside && gap < 0 }
+        else if inside {
+            l = parts(line)
+            for i, k in kinds() { if room.same(l.key,k[..str_len(k)]) { ours = i } }
+        }
+        if ours < 0 { room.add(out,old[from..next]) }
+        else {
+            done[ours] = true
+            room.add(out,l.key)
+            room.add_byte(out,'=')
+            room.add(out,OURS[..])
+            var a: i64
+            for i in 0..l.value.len+1 {
+                if i < l.value.len && l.value[i] != ';' { continue }
+                let id = address.trim(l.value[a..i])
+                a = i+1
+                if id.len > 0 && !room.same(id,OURS[..]) { room.add_byte(out,';'); room.add(out,id) }
+            }
+            if l.value.len > 0 && l.value[l.value.len-1] == ';' { room.add_byte(out,';') }
+            if end > from && old[end-1] == '\r' { room.add_byte(out,'\r') }
+            room.add(out,old[end..next])
+        }
+        if first && line.len > 0 { gap = out.len }
+        from = next
+    }
+    if done[0] && done[1] && done[2] && done[3] { return }
+    var fresh: room.Bytes
+    defer room.drop(&fresh)
+    if gap < 0 {
+        gap = out.len
+        if out.len > 0 { if out.data[out.len-1] != '\n' { room.add_byte(&fresh,'\n') }; room.add_byte(&fresh,'\n') }
+        room.add(&fresh,GROUP[..])
+        room.add_byte(&fresh,'\n')
+    }
+    else if out.data[gap-1] != '\n' { room.add_byte(&fresh,'\n') }
+    for i, k in kinds() { if !done[i] { room.add(&fresh,k[..str_len(k)]); room.add_byte(&fresh,'='); room.add(&fresh,OURS[..]); room.add_byte(&fresh,'\n') } }
+    let whole = room.all(out)
+    var all: room.Bytes
+    room.add(&all,whole[..gap])
+    room.add(&all,room.all(&fresh))
+    room.add(&all,whole[gap..])
+    all.bad = all.bad || fresh.bad || out.bad
+    room.drop(out)
+    *out = all
+}
+// Only after a click. May wait for the disk for a moment.
+fn claim() -> Claimed {
+    var f: Folders
+    folders(&f)
+    defer room.empty(&f.room)
+    if !program(&f,OURS[..]) { return Claimed.NotInstalled }
+    var p: store.Path
+    if f.config.len == 0 || !store.join(&p,f.config,NAME[..]) { return Claimed.Unwritable }
+    var old: room.Bytes
+    defer room.drop(&old)
+    var new: room.Bytes
+    defer room.drop(&new)
+    var mode = 0x1A4 // 0644, as other programs make it
+    var real: store.Path
+    let n = read(&p,&old,&mode,&real)
+    if n < 0 {
+        var st: FsStat
+        // Missing is fine, a link to nothing is not.
+        if n != -2 || fs_lstat(&p.text[0],&st) == 0 { return Claimed.Unreadable }
+        real = p
+        let _ = fs_mkdir_p(room.copy(&f.room,f.config).ptr,0x1C0)
+    }
+    if room.find_byte(room.all(&old),0) >= 0 { return Claimed.Unreadable }
+    change(room.all(&old),&new)
+    if new.bad { return Claimed.Unwritable }
+    // Beside the file itself, also when the person keeps it elsewhere behind a link.
+    var fresh = real
+    var tail: room.Bytes
+    room.add(&tail,".lopix-web-"[..])
+    room.add_number(&tail,@syscall(39)) // getpid
+    room.add_byte(&tail,0)
+    let fits = !tail.bad && fresh.len+tail.len < store.PATH
+    if fits { mem_copy_bytes(&fresh.text[fresh.len],tail.data,tail.len); fresh.len += tail.len-1 }
+    room.drop(&tail)
+    if !fits || !store.put_as(&real,&fresh,room.all(&new),mode) { return Claimed.Unwritable }
+    return Claimed.Good
+}
