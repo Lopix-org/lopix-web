@@ -200,7 +200,7 @@ fn events(s: *browser.Seat) -> ev.Events {
         unused_key:popup.on_unused_key,buttons:buttons.on_buttons,button_menu:buttons.on_button_menu,shortcuts:buttons.on_shortcuts,popup:popup.on_popup,question:asks.on_question,question_gone:asks.on_question_gone,menu:menus.on_menu,
         download:downloads.on_download,window:wishes.on_window,copied:on_copied,paste:on_paste,notice:notices.on_notice,notice_gone:notices.on_gone,saved:capture.saved,media:outside.on_media,message:on_message,offered:suggestions.offered,program:asks.on_program }
 }
-fn on_stage(to: *void, stage: ev.Stage) { let s = to as *browser.Seat; s.stage = stage; if stage == ev.Stage.Ready { page_settings.tell(s.of,s); store_button.started(&s.of.addons.page.button,s.number as i64) }; browser.refresh(s.of) }
+fn on_stage(to: *void, stage: ev.Stage) { let s = to as *browser.Seat; s.stage = stage; s.of.loud = true; if stage == ev.Stage.Ready { page_settings.tell(s.of,s); store_button.started(&s.of.addons.page.button,s.number as i64) }; browser.refresh(s.of) }
 
 // ---- What core changed ----
 
@@ -380,7 +380,10 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
     let m = &b.m
     let p = of_view(own,number)
     if p == null { return }
+    let old = p.about
     p.about = *about
+    // Core knows neither, and both stand in the window: the lock and the panel below it.
+    if (old.safety != about.safety || old.blocked != about.blocked) && p.frame != null && p.frame.w != null { kit.refresh(p.frame.w) }
     if p.refused && what != ev.Change.Address {
         if what == ev.Change.Loading && !about.loading { turn_back(p) }
         return
