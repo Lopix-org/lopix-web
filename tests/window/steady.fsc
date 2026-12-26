@@ -1,0 +1,245 @@
+// How often a window arranges and paints itself again. While a video plays only its page is new, so the window
+// around it does nothing. Everything else that the engine tells is still seen at once. Against the played Hub of
+// tests/window/window.fsc, but with the actions of the kit, because they decide it.
+import std.mem
+import std.testing
+import core.commands as commands
+import engine.events as ev
+import lopix.app.kit as kit
+import lopix.app.parts as parts
+import lopix.app.rounds as rounds
+import lopix.app.trial as trial
+import protocol.from_hub as from_hub
+import protocol.types as t
+import wire.wire as wire
+import link.link as link
+import window.asks as asks
+import window.browser as browser
+import window.commands as own_commands
+import window.frame as frame
+import window.join as join
+import window.site as site
+import window.waiting as waiting
+import window.window as play
+
+const SIDE = 64
+const FILM = "https://films.example/one"
+// Pictures of each window since the last time, and buffers that came back.
+var views: [2]i64
+var back: i64
+var next: i64
+var film: t.ViewState
+
+fn view(data: *void, w: *kit.Window) {
+    let f = data as *browser.Frame
+    if f == play.b.frames[0] { views[0] += 1 } else { views[1] += 1 }
+    frame.view(data,w)
+}
+fn heard(name: *const u8, rd: *wire.Reader) -> bool {
+    if !str_equal(name,"release_backing_store") { return false }
+    back += 1
+    return true
+}
+fn w() -> *kit.Window { return play.front().w }
+fn end() { test_expect(wire.end(&play.fake.out),"a message of the Hub") }
+fn hub() { link.flush(&play.fake); while link.receive(&play.fake) {} }
+fn draw() { for i in 0..play.app.count { trial.settle(play.app.windows[i]) } }
+// As the kit does it: the socket of the engines belongs to the first window, then come the timers.
+fn read() { hub(); parts.act(w(),kit.Action { kind:kit.ActionKind.Ready,id:frame.Id.Engine as i64 }); draw() }
+fn tick() { hub(); rounds.timers(&play.app); draw() }
+fn turn() { for i in 0..3 { read(); tick() } }
+fn rest() { turn(); turn(); views[0] = 0; views[1] = 0; back = 0 }
+fn quiet(what: *const u8) { turn(); test_expect(views[0] == 0 && views[1] == 0,what); rest() }
+fn paints(what: *const u8) { turn(); test_expect(views[0] > 0,what); rest() }
+fn both(what: *const u8) { turn(); test_expect(views[0] > 0 && views[1] > 0,what); rest() }
+
+fn buffers(id: u64, page: u64) {
+    let dots = heap_alloc_zeroed(SIDE*SIDE*4)
+    if dots == null { test_expect(false,"memory"); return }
+    let o = &play.fake.out
+    play.say("view_install_backing_stores",id)
+    wire.put(o,page); wire.put(o,3u32)
+    for i in 1..4 { wire.put(o,i as i32) }
+    wire.put(o,3u32)
+    for i in 0..3 {
+        let file = wire.sealed("page",(dots as *const u8)[0..SIDE*SIDE*4],wire.BUFFER_SEALS)
+        let s = t.SharedImage { bitmap:wire.some(t.Pixels { file:file,size:t.IntSize { width:SIDE as i32,height:SIDE as i32 },format:t.BitmapFormat.BGRx8888 }) }
+        t.write_SharedImage(o,&s)
+    }
+    heap_free(dots)
+    end()
+}
+fn present(id: u64, page: u64) {
+    let o = &play.fake.out
+    next = next%3+1
+    play.say("view_present_backing_store",id)
+    wire.put(o,page); wire.put(o,next as i32); wire.put(o,SIDE as i32); wire.put(o,SIDE as i32); wire.put(o,1.0)
+    end()
+}
+fn accept(id: u64) {
+    let o = &play.fake.out
+    play.say("view_accept_presented_backing_store",id)
+    wire.put(o,next as i32); wire.put(o,0i32); wire.put(o,0i32); wire.put(o,SIDE as i32); wire.put(o,SIDE as i32)
+    end()
+}
+// With the colour of the page, as the real engine does it each time.
+fn shot(id: u64) { wire.put(play.say("view_page_background_color_change",id),0xfffbf9f4u32); end(); present(id,id); accept(id) }
+fn tell(id: u64) { t.write_ViewState(play.say("view_state_changed",id),&film); end() }
+fn block(id: u64) {
+    var list = [t.BlockedResource { host:"ads.example"[..] }]
+    var s = film
+    s.content_blocking_snapshot.blocked_resources = list[..]
+    t.write_ViewState(play.say("view_state_changed",id),&s)
+    end()
+}
+// What stands in the memory of the kit's picture.
+fn words() -> i64 {
+    var n: i64
+    for &k in w().pictures { var m = k.memory.first; while m != null { n += m.used; m = m.next } }
+    return n
+}
+
+fn pictures() {
+    buffers(1,1)
+    rest()
+    next = 0
+    shot(1)
+    paints("the first picture of a page brings it into the window")
+    shot(1); rest()
+    let before = words()
+    for i in 0..200 { shot(1); read(); tick() }
+    test_expect(views[0] == 0,"no picture of a video and no buffer that goes back does")
+    tick()
+    test_expect(back >= 199,"and every buffer goes back")
+    test_expect(words() == before,"nothing piles up in the memory of the kit's picture")
+    rest()
+    present(1,1); read(); accept(1)
+    quiet("the two halves of a picture may come apart")
+    // The timer reads the socket as well.
+    shot(1); browser.arm(play.b); tick()
+    test_expect(views[0] == 0,"nor does a picture that a timer found")
+    rest()
+    kit.refresh(w()); shot(1); read()
+    test_expect(views[0] == 1,"what was asked for before still comes")
+    rest()
+}
+fn news() {
+    film.title = "Two"[..]; tell(1); shot(1)
+    paints("a title between the pictures")
+    film.title = "Three"[..]; tell(1); browser.arm(play.b); hub(); rounds.timers(&play.app); draw()
+    test_expect(views[0] > 0,"also when a timer found it")
+    rest()
+    film.displayed_url.text = "https://films.example/two"[..]; film.url = film.displayed_url; tell(1)
+    paints("the address")
+    film.is_loading = true; tell(1)
+    paints("loading")
+    film.is_loading = false; tell(1)
+    paints("and its end")
+    film.plays_audio_indicator_visible = true; tell(1)
+    paints("sound")
+    let u = t.URL { text:"https://films.example/three"[..] }
+    t.write_URL(play.say("view_link_hover",1),&u); end()
+    paints("where a link leads")
+    play.say("view_link_unhover",1); end()
+    paints("and that the pointer has left it")
+    // Nobody shows it, so nobody asks for a picture. The list of what is quiet does not have it.
+    wire.put_text(play.say("view_enter_tooltip_area",1),"x"[..]); end(); shot(1)
+    paints("a message that is not known as quiet")
+    browser.wake(play.b); tick()
+    test_expect(views[0] > 0,"a timer that something else has set")
+    rest()
+    shot(1)
+    quiet("and then pictures are quiet again")
+}
+fn question() {
+    wire.put_wide(play.say("view_request_alert",1),"Wait"[..]); end()
+    paints("a question")
+    test_expect(play.b.asks.waiting.count == 1,"it waits")
+    shot(1)
+    paints("while it waits everything is as it was")
+    // It was read for long enough.
+    let o = asks.current(play.front())
+    if o != null { o.seen -= waiting.GUARD_MS }
+    trial.wait_guard(w())
+    trial.click(w(),frame.Id.AskYes as i64,1)
+    rest()
+    shot(1)
+    quiet("without one they are quiet")
+}
+fn blocked() {
+    site.open(play.front())
+    kit.refresh(w())
+    rest()
+    test_expect(kit.panel_open(w(),frame.Id.SitePanel as i64),"the panel of the website")
+    block(1)
+    paints("another number of blocked adverts")
+    test_expect(play.front().placed.about.blocked == 1,"which the panel shows")
+    kit.close_panel(w())
+    rest()
+}
+// The first window hears the engines. What the page of another one tells must reach that one.
+fn second() {
+    let b = play.b
+    b.opened = false
+    let _ = commands.run(&b.m,commands.Do.NewPrivate,play.front().window,0)
+    let f = browser.new_frame(b,b.m.windows.last.id)
+    browser.first_tab(f)
+    b.opened = true
+    var p = frame.program()
+    p.style = &play.style
+    p.view = view
+    trial.open(&play.app,&p,f as *void,1280,800)
+    turn()
+    let page = browser.page_of(f)
+    test_expect(page != null,"a page in the second window")
+    if page == null { return }
+    let id = play.views
+    film = t.ViewState { url:t.URL { text:FILM[..] },displayed_url:t.URL { text:FILM[..] },title:"Film"[..],zoom_level:1.0,page_mute_state:t.MuteState.Unmuted }
+    tell(id)
+    rest()
+    buffers(id,id)
+    rest()
+    next = 0
+    shot(id); turn()
+    test_expect(views[1] > 0,"its first picture")
+    shot(id); rest()
+    for i in 0..20 { shot(id); shot(1); read(); tick() }
+    test_expect(views[0] == 0 && views[1] == 0,"two videos in two windows")
+    rest()
+    film.title = "Other"[..]; tell(id)
+    both("a title there")
+    block(id)
+    both("a number of blocked adverts there")
+    // As when the address becomes another one that looks the same to core.
+    var about = page.about
+    about.safety = ev.Safety.Broken
+    join.on_page(page.seat as *void,page.view,ev.Change.Edits,&about,""[..])
+    draw()
+    test_expect(views[1] > 0 && page.about.safety == ev.Safety.Broken,"and that its connection is not safe any more")
+    rest()
+    // A page out of sight may have its card open, which shows its last picture.
+    own_commands.run(f,commands.Do.NewTab,0)
+    rest()
+    test_expect(browser.page_of(f) != page,"another tab is shown")
+    shot(id)
+    paints("a picture of a page that is not shown")
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    play.look_of(argc,argv)
+    play.open()
+    w().program.view = view
+    play.pump()
+    trial.type_text(w(),"films.example/one"[..])
+    let _ = trial.submit(w(),false)
+    film = t.ViewState { url:t.URL { text:FILM[..] },displayed_url:t.URL { text:FILM[..] },title:"One"[..],zoom_level:1.0,page_mute_state:t.MuteState.Unmuted }
+    tell(1)
+    play.more = heard
+    rest()
+    pictures()
+    news()
+    question()
+    blocked()
+    second()
+    play.close()
+    return test_finish()
+}
