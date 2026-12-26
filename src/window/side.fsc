@@ -64,7 +64,7 @@ fn place(f: *browser.Frame, box: Box) {
         kit.area(w,frame.Id.TitleMenu as i64,Box { x:box.x+(box.w-34)/2,y:box.y+2,w:34,h:room.y-box.y-2 },&a)
     } else if !s.private { kit.button(w,frame.Id.TitleMenu as i64,more,PushButton { name:"More for these tabs",icon:icons.Icon.Dots as i64,plain:true,symbol:true,quiet:true },null) }
     if s.private { kit.cut_bottom(w,&room,8) } else { spaces(f,s,&room) }
-    playing.place(f,&room)
+    let cards_below = playing.stack(f,&room)
     if f.side_set != s.node.id {
         f.side_way = 1
         if after(s,f.side_set) { f.side_way = -1 }
@@ -74,6 +74,8 @@ fn place(f: *browser.Frame, box: Box) {
         icons:only_icons,end:choices.at_end(&f.of.settings),height:row_height(f),picks:true,out:split.over,card:cards.fill }
     kit.tab_list(w,frame.Id.Tabs as i64,room,&spec,&f.tabs)
     drag.on_links(w,frame.Id.Tabs)
+    // Open they lie above the last tabs, which stay where they are.
+    playing.place(f,&cards_below)
 }
 fn row_height(f: *browser.Frame) -> TabHeight {
     match settings.number(&f.of.settings,settings.Key.RowHeight) { 0 => { return TabHeight.Compact } 2 => { return TabHeight.Large } _ => { return TabHeight.Normal } }

@@ -40,7 +40,13 @@ const HIGH = 52
 const BUTTON = 28
 // So much stays for the tabs, or there is no card.
 const LEAST = 180
-const CARDS = 3
+const CARDS = 5
+// Of the cards behind the first one, how many show their edge, and how much of it.
+const EDGES = 2
+const PEEK = 5
+// For the glides of each card, as in top.fsc.
+const SLOT = 1<<58
+const SLIDE_MS = 180
 const ORDERS = 8
 
 // What one engine plays. `picture`: another number is another picture, 0 is none.
@@ -51,9 +57,9 @@ struct Song {
 // What the helper says about a tab. Silent: a film without sound. None also when there is no helper.
 enum Now { None, Pause, Silent, Play }
 struct Told { tab: u64, now: Now, title: [LONG]u8, artist: [LONG]u8 }
-// Of each page. `since` keeps the place of its card, 0 without one. `away`: a person hid the card until it plays
-// again. The picture stays when the engine goes on to another tab, as long as the title does: `art_title`.
-struct Mine { now: Now, title: [LONG]u8, artist: [LONG]u8, since: u64, away: bool, art: *u32, picture: u64, art_title: u64 }
+// Of each page. `since` is the order of the cards, 0 without one. `again`: it began once more and goes to the front. `away`: a person hid the card until it plays
+// again. `next`: it can go to the next one. The picture stays when the engine goes on to another tab, as long as the title does: `art_title`.
+struct Mine { now: Now, title: [LONG]u8, artist: [LONG]u8, since: u64, away: bool, again: bool, next: bool, art: *u32, picture: u64, art_title: u64 }
 // `poll`: the question of the helper that waits for the next one.
 struct Order { view: u64, pause: bool }
 struct Orders { poll: u64, list: [ORDERS]Order, count: i64 }
@@ -153,7 +159,7 @@ fn whole(s: *const u8) -> []const u8 { return browser.zero_ended(s) }
 fn on_song(s: *browser.Seat, q: *const ev.Playing) {
     if !heard(&s.song,q,&s.of.plays) { return }
     let p = page_of(s)
-    if p != null { p.card.away = false }
+    if p != null { p.card.away = false; if p.card.now == Now.None { p.card.again = true } }
 }
 fn told(s: *browser.Seat, path: []const u8) {
     var q: Told
@@ -163,14 +169,14 @@ fn told(s: *browser.Seat, path: []const u8) {
     let p = join.of_view(s,v.number)
     if p == null || p.private { return }
     let c = &p.card
-    if q.now == Now.Play && c.now != Now.Play { s.of.plays += 1; p.sounded = s.of.plays; c.away = false }
+    if q.now == Now.Play && c.now != Now.Play { s.of.plays += 1; p.sounded = s.of.plays; c.away = false; c.again = true }
     c.now = q.now
     c.title = q.title
     c.artist = q.artist
     browser.refresh(s.of)
 }
 // Another website is there. The helper tells by itself when the one before is gone.
-fn arrived(p: *browser.Page) { if !p.about.sound && p.card.now == Now.None { p.sounded = 0 } }
+fn arrived(p: *browser.Page) { p.card.next = false; if !p.about.sound && p.card.now == Now.None { p.sounded = 0 } }
 fn drop(p: *browser.Page) { if p.card.art != null { heap_free(p.card.art as *u8); p.card.art = null } }
 fn lost(s: *browser.Seat) { s.song = Song { used:false }; s.orders = Orders { poll:0 } }
 
@@ -238,6 +244,8 @@ fn collect(f: *browser.Frame, out: []Item) -> i64 {
     let private = browser.private(f)
     var leads: [browser.SEATS]*browser.Page
     for i, &s in b.seats { if s.used { leads[i] = page_of(s) } }
+    var still = false
+    for g in b.frames[..b.frame_count] { if g.stacked { still = true } }
     var n: i64
     var p = b.pages
     while p != null {
@@ -253,7 +261,8 @@ fn collect(f: *browser.Frame, out: []Item) -> i64 {
         if c.away || join.in_sight(b,now) { continue }
         // Nothing of a private window is told in another one.
         if private { let w = model.window_of(&b.m,model.space_id(&t.node)); if w == null || w.node.id != f.window { continue } }
-        if c.since == 0 { b.plays += 1; c.since = b.plays }
+        // Below the pointer nothing changes its place.
+        if c.since == 0 || (c.again && !still) { b.plays += 1; c.since = b.plays; c.again = false }
         if n == out.len {
             if n == 0 || c.since < out[0].page.card.since { continue }
             for i in 1..n { out[i-1] = out[i] }
@@ -270,6 +279,7 @@ fn collect(f: *browser.Frame, out: []Item) -> i64 {
 fn keep(p: *browser.Page) {
     let n = &p.seat.song
     let c = &p.card
+    c.next = n.next
     if n.picture == 0 || n.picture == c.picture { return }
     if c.art == null { c.art = heap_alloc(ART*ART*4) as *u32 }
     if c.art == null { return }
@@ -285,20 +295,66 @@ fn plays(i: *const Item) -> bool {
 // ---- The card ----
 
 struct Card { tab: u64, title: *const u8, below: *const u8, art: Dots, small: bool, alone: bool }
-fn place(f: *browser.Frame, room: *Box) {
+// The newest card lies in front, and the others show only an edge behind it until the pointer or the keyboard is there.
+struct Stack { list: [CARDS]Item, count: i64, high: i64, alone: bool, whole: Box }
+// Takes the room of the closed stack.
+fn stack(f: *browser.Frame, room: *Box) -> Stack {
     let w = f.w
-    let alone = choices.icons(&f.of.settings)
-    var high = HIGH
-    if alone { high = 2*34+2 }
-    var list: [CARDS]Item
-    let fits = max_i64(0,min_i64(CARDS,(room.h-LEAST-8)/(high+4)))
-    let n = collect(f,list[..fits])
-    if n == 0 { return }
+    var q = Stack { high:HIGH,alone:choices.icons(&f.of.settings) }
+    if q.alone { q.high = 2*34+2 }
+    let fits = min_i64(CARDS,(room.h-12)/(q.high+4))
+    if room.h >= LEAST+q.high+EDGES*PEEK+12 { q.count = collect(f,q.list[..fits]) }
+    if q.count == 0 { f.stacked = false; return q }
     kit.cut_bottom(w,room,8)
-    // A new one comes on top, so that the others stay below the pointer.
-    for i in 0..n { card(f,&list[i],i,kit.cut_bottom(w,room,high),alone); kit.cut_bottom(w,room,4) }
+    q.whole = *room
+    kit.cut_bottom(w,room,height(&q,0.0)+4)
+    return q
 }
-fn card(f: *browser.Frame, i: *const Item, number: i64, space: Box, alone: bool) {
+// Part is 0 for closed and 1 for open.
+fn height(q: *const Stack, part: f64) -> i64 { return q.high+up(q,(q.count-1) as f64,part) }
+// How far above the first one a card stands. Between two places during a movement, and below the edge when it comes in.
+fn up(q: *const Stack, slot: f64, part: f64) -> i64 {
+    let far = (q.high+4) as f64
+    if slot < 0.0 { return (slot*far) as i64 }
+    let edge = behind(slot)*PEEK as f64
+    return (edge+(slot*far-edge)*part+0.5) as i64
+}
+fn behind(slot: f64) -> f64 {
+    if slot < 0.0 { return 0.0 }
+    if slot > EDGES as f64 { return EDGES as f64 }
+    return slot
+}
+fn spread(q: *const Stack, part: f64) -> Box {
+    var h = height(q,part)
+    // A little ground above them.
+    h += (part*8.0) as i64
+    return Box { x:q.whole.x,y:q.whole.y+q.whole.h-h,w:q.whole.w,h:h }
+}
+fn place(f: *browser.Frame, q: *const Stack) {
+    let w = f.w
+    if q.count == 0 { return }
+    var open = f.stacked && q.count > 1
+    if q.count > 1 && kit.hovering(w,spread(q,open as i64 as f64)) != open {
+        open = !open
+        let _ = kit.hovering(w,spread(q,open as i64 as f64))
+    }
+    f.stacked = open
+    let part = kit.glide(w,frame.Id.Playing as i64,open as i64 as f64,SLIDE_MS)
+    if part > 0.0 { kit.drawing(w,spread(q,part),draw_ground,null) }
+    kit.begin_clip(w,q.whole)
+    // The first one last, above the others.
+    for n in 0..q.count {
+        let i = &q.list[n]
+        let slot = kit.glide_from(w,SLOT+i.page.tab as i64,-1.0,(q.count-1-n) as f64,SLIDE_MS)
+        // Behind another one they are smaller, too.
+        let less = (behind(slot)*7.0*(1.0-part)+0.5) as i64
+        let b = Box { x:q.whole.x,y:q.whole.y+q.whole.h-q.high-up(q,slot,part),w:q.whole.w,h:q.high }
+        card(f,i,n,b,less,q.alone,part > 0.0 || n == q.count-1)
+    }
+    kit.end_clip(w)
+}
+// Without live it is only to look at: most of it is behind another one.
+fn card(f: *browser.Frame, i: *const Item, number: i64, space: Box, less: i64, alone: bool, live: bool) {
     let w = f.w
     let p = i.page
     let n = &p.seat.song
@@ -318,15 +374,20 @@ fn card(f: *browser.Frame, i: *const Item, number: i64, space: Box, alone: bool)
     let go = kit.Area { name:c.title,input:use_card,draw:draw_card,keys:kit.Keys.Some,role:at.NativeRole.Command,data:c as *void }
     let id = frame.Id.Playing as i64+number
     if alone {
-        box = Box { x:box.x+(box.w-34)/2,y:box.y,w:34,h:box.h }
-        kit.area(w,id,kit.cut_top(w,&box,34),&go)
+        let side = 34-less/2
+        box = Box { x:box.x+(box.w-side)/2,y:box.y,w:side,h:box.h }
+        // One more above, between it and the picture behind it.
+        kit.drawing(w,Box { x:box.x,y:box.y-1,w:box.w,h:box.h+1 },draw_ground,null)
+        let art = kit.cut_top(w,&box,side)
+        if !live { kit.drawing(w,art,draw_card,c as *void); return }
+        kit.area(w,id,art,&go)
         kit.cut_top(w,&box,2)
         play_button(w,i,box)
         return
     }
-    kit.cut_start(w,&box,8)
-    kit.cut_end(w,&box,8)
+    box = Box { x:box.x+8+less,y:box.y,w:box.w-16-2*less,h:box.h }
     kit.drawing(w,box,draw_frame,null)
+    if !live { return }
     let wide = box.w >= 230
     kit.cut_end(w,&box,6)
     // Paused there is nothing to mute, so the same place sends the card away.
@@ -336,7 +397,12 @@ fn card(f: *browser.Frame, i: *const Item, number: i64, space: Box, alone: bool)
         if t.muted { b.name = "Unmute this tab"; b.icon = icons.Icon.VolumeMuted as i64 }
         kit.place_button(w,kit.key(frame.Id.PlayingMute as i64,p.tab as i64),last,b,null)
     } else { kit.place_button(w,kit.key(frame.Id.PlayingClose as i64,p.tab as i64),last,PushButton { name:"Hide until it plays again",icon:icons.Icon.Close as i64,plain:true,symbol:true,quiet:true },null) }
-    if i.lead && n.next && wide { kit.place_button(w,kit.key(frame.Id.PlayingNext as i64,p.tab as i64),button_box(w,&box),PushButton { name:"Next",icon:icons.Icon.NextTrack as i64,plain:true,symbol:true },null) }
+    // It stays when another tab becomes the one of the engine, so that nothing moves below the pointer.
+    if p.card.next && wide {
+        var reason: *const u8
+        if !i.lead { reason = "Only in the tab that began last" }
+        kit.place_button(w,kit.key(frame.Id.PlayingNext as i64,p.tab as i64),button_box(w,&box),PushButton { name:"Next",icon:icons.Icon.NextTrack as i64,plain:true,symbol:true },reason)
+    }
     play_button(w,i,button_box(w,&box))
     kit.area(w,id,box,&go)
 }
@@ -360,6 +426,7 @@ fn website(w: *kit.Window, t: *const model.Tab) -> *const u8 {
     defer room.empty(&r)
     return kit.text(w,address.show(&r,words.read(&t.face.address)).site)
 }
+fn draw_ground(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) { device_fill(c,snapped(v.box,v.percent),v.percent,v.theme.base) }
 fn draw_frame(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
     edge_fill(c,v.box,v.percent,v.theme.radius,1,wash(v.theme,v.theme.base,Wash.Frame),v.theme.base)
 }
@@ -368,7 +435,7 @@ fn draw_card(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaVi
     let t = v.theme
     var from = 8
     if s.alone { from = 0 }
-    let side = min_i64(36,v.box.h)
+    let side = min_i64(36,min_i64(v.box.w,v.box.h))
     let b = leading_part(w.view,v.box,from,v.box.y+(v.box.h-side)/2,side,side).logical
     if s.art.dots != null && !s.small { paint_dots(c,s.art,b,1.0) }
     else {

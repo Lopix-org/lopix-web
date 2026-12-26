@@ -19,6 +19,8 @@ const CARD_PLAY = 184
 const CARD_NEXT = 212
 const CARD_END = 240
 const CARD_Y = 834
+// The next card of an open stack is so much higher.
+const CARD_UP = 56
 var l: listen.Listener
 var id: u32
 var left: i64
@@ -46,6 +48,12 @@ fn origin() { check(desk.place(id,130,74,1660,918),"its place"); os_sleep_ms(100
 // Something in the accent colour in the place of a mark in the list.
 fn marked(x: i64, y: i64) -> bool {
     for i in 0..256 { let c = desk.dot(x-8+i%16,y-8+i/16); if (c>>16&255) > 200 && (c&255) < 130 { return true } }
+    return false
+}
+// Whether a card is there: its picture, words and line are not all one colour.
+fn edged(x: i64, y: i64) -> bool {
+    let first = desk.dot(x,y-24)
+    for i in 0..48 { if desk.dot(x,y-24+i) != first { return true } }
     return false
 }
 fn main() -> i64 {
@@ -107,13 +115,23 @@ fn main() -> i64 {
     }
     os_sleep_ms(600); desk.shot("two")
     check(marked(left+215,top+227),"the film has its mark, though it has no sound")
-    listen.clear(&l); desk.click(left+CARD_END-28,top+CARD_Y,1)
-    os_sleep_ms(1500); desk.go(left+600,top+400); os_sleep_ms(200); desk.shot("two-paused")
+    // The newest card is in front. The pointer opens the stack, and the older one is above it.
+    desk.go(left+100,top+CARD_Y); os_sleep_ms(400); desk.shot("two-open")
+    listen.clear(&l); desk.click(left+CARD_PLAY,top+CARD_Y-CARD_UP,1)
+    os_sleep_ms(1500); desk.shot("two-paused")
     check(!listen.has(&l,"Paused") && state("PlaybackStatus Playing"),"the other one goes on")
-    desk.click(left+60,top+CARD_Y,1)
+    // Straight into the page, over nothing else.
+    desk.go(left+600,top+400); os_sleep_ms(400); desk.shot("two-closed")
+    check(!edged(left+100,top+CARD_Y-CARD_UP),"the stack closes")
+    desk.go(left+100,top+CARD_Y); os_sleep_ms(400)
+    desk.click(left+60,top+CARD_Y-CARD_UP,1)
     title("paused","only the first was paused")
     desk.click(left+100,top+191,1); title("Local page","the last tab")
-    desk.click(left+CARD_END-28,top+CARD_Y,1); os_sleep_ms(800)
+    desk.go(left+100,top+CARD_Y); os_sleep_ms(400)
+    desk.click(left+CARD_PLAY,top+CARD_Y-CARD_UP,1); os_sleep_ms(800)
+    desk.shot("two-again")
+    // It played last now, so it is in front when the pointer is gone.
+    desk.go(left+600,top+400); os_sleep_ms(400); desk.shot("two-front")
     desk.click(left+60,top+CARD_Y,1)
     title("playing","and plays again by its card")
     // How far a download is.
