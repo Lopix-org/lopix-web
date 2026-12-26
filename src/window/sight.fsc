@@ -1,5 +1,8 @@
-// Whether a person can see a window, from plain facts. signs.fsc collects them from the display.
+// Whether a person can see a window, and how often its monitor shows a new picture, from plain facts.
+// signs.fsc collects them from the display.
 // Without a window, so tests/window/sight.fsc can ask everything. When unsure: visible.
+
+import std.math
 
 // A window on every workspace.
 const EVERYWHERE = 0xffffffffu32
@@ -26,4 +29,42 @@ fn unseen(f: *const Facts) -> bool {
     if f.sticky || !f.placed || !f.shown || f.desktop == EVERYWHERE || f.desktop == f.current { return false }
     // Some window managers show another workspace on each monitor and name only the one with the keyboard.
     return !f.several || !f.viewable
+}
+
+// ---- How often the monitor shows a new picture ----
+
+// Thousandths of a hertz, because 59.94 is not 60.
+const USUAL = 60000u32
+// Below and above, the display does not know what it says.
+const LEAST = 20000u32
+const MOST = 1000000u32
+// More pictures than this cost work that nobody sees.
+const ENOUGH = 240000u32
+
+struct Box { x: i64, y: i64, w: i64, h: i64 }
+struct Monitor { box: Box, rate: u32 }
+
+fn shared(a: *const Box, b: *const Box) -> i64 {
+    let w = min_i64(a.x+a.w,b.x+b.w)-max_i64(a.x,b.x)
+    let h = min_i64(a.y+a.h,b.y+b.h)-max_i64(a.y,b.y)
+    if w <= 0 || h <= 0 { return 0 }
+    return w*h
+}
+// Of the monitor with the largest part of the window, of two with as much the faster one. 0: it is on none.
+fn rate_at(list: []const Monitor, window: *const Box) -> u32 {
+    var most: i64
+    var rate: u32
+    for &m in list {
+        let part = shared(&m.box,window)
+        let own = usable(m.rate)
+        if part > most || (part == most && part > 0 && own > rate) { most = part; rate = own }
+    }
+    return rate
+}
+// Every second or third picture of a very fast monitor keeps an even pace, another number would not.
+fn usable(rate: u32) -> u32 {
+    if rate < LEAST || rate > MOST { return USUAL }
+    var n = 1u32
+    while rate/n > ENOUGH { n += 1 }
+    return rate/n
 }

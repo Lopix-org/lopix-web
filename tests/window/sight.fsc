@@ -1,4 +1,4 @@
-// Pages of a window that nobody can see draw nothing. First the decision from plain facts, then what the engine
+// Pages of a window that nobody can see draw nothing, and all others as often as their monitor does. First the decision from plain facts, then what the engine
 // hears of it and how many pictures come, against the played Hub of tests/window/window.fsc. It paints as the
 // real engine does: only what it was told to be visible.
 import std.mem
@@ -24,6 +24,10 @@ var seen: [VIEWS]bool
 var chosen: [VIEWS]bool
 // Messages about it, pictures that came, and how often the window was arranged again.
 var said: i64
+// The rate that each view has, and how often one was told.
+var rates: [VIEWS]f64
+var clocks: [VIEWS]u64
+var paced: i64
 var came: i64
 var now: i64
 
@@ -37,6 +41,14 @@ fn heard(name: *const u8, rd: *wire.Reader) -> bool {
     if str_equal(name,"view_set_current_tab_of_window") {
         let id = wire.get[u64](rd) as i64
         if id < VIEWS { chosen[id] = wire.get_bool(rd) }
+        return true
+    }
+    if str_equal(name,"view_set_display_metadata") {
+        let id = wire.get[u64](rd) as i64
+        var clock: u64
+        if wire.get_bool(rd) { clock = wire.get[u64](rd) }
+        if id < VIEWS { clocks[id] = clock; rates[id] = wire.get[f64](rd) }
+        paced += 1
         return true
     }
     return steady.heard(name,rd)
@@ -166,8 +178,61 @@ fn pair() {
     back()
     test_expect(seen[1] && seen[2],"and both are back")
 }
+fn screen(x: i64, w: i64, rate: u32) -> sight.Monitor { return sight.Monitor { box:sight.Box { x:x,w:w,h:1080 },rate:rate } }
+fn monitors() {
+    let list = [screen(0,1920,60000),screen(1920,1920,143856),screen(3840,1920,59940)]
+    var w = sight.Box { x:100,y:100,w:800,h:600 }
+    test_expect(sight.rate_at(list[..],&w) == 60000,"on the first monitor")
+    w.x = 1500
+    test_expect(sight.rate_at(list[..],&w) == 60000,"more on the first")
+    w.x = 1530
+    test_expect(sight.rate_at(list[..],&w) == 143856,"more on the second, with its fraction")
+    w.x = 1520
+    test_expect(sight.rate_at(list[..],&w) == 143856,"half and half: the faster one")
+    w.x = 3440
+    test_expect(sight.rate_at(list[..],&w) == 143856,"on either side")
+    w.x = 4000
+    test_expect(sight.rate_at(list[..],&w) == 59940,"and 59.94 is not 60")
+    w.x = -5000
+    test_expect(sight.rate_at(list[..],&w) == 0,"on none")
+    test_expect(sight.rate_at(list[..0],&w) == 0,"there is none")
+    test_expect(sight.usable(0) == 60000 && sight.usable(19999) == 60000 && sight.usable(1000001) == 60000,"nonsense is 60")
+    test_expect(sight.usable(24000) == 24000 && sight.usable(240000) == 240000,"slow and fast ones")
+    test_expect(sight.usable(360000) == 180000 && sight.usable(500000) == 166666,"a very fast one gets an even part")
+}
+fn on(rate: u32) { f().own_signs.rate = rate; if signs.tell(play.b) { browser.arm(play.b) }; steady.turn() }
+fn paces() {
+    steady.rest(); paced = 0; said = 0
+    on(60000)
+    test_expect(paced == 0,"60 was said when the view was made")
+    on(143856); on(143856); on(143856)
+    test_expect(paced == 1 && rates[1] == 143.856 && clocks[1] == 143856,"a faster monitor, said once, with a clock of its own")
+    test_expect(steady.views[0] == 0 && said == 0,"which draws no window and changes nothing else")
+    gone()
+    paced = 0
+    on(120000)
+    test_expect(paced == 0 && !seen[1],"out of sight it hears nothing and stays hidden")
+    film(1,100)
+    test_expect(came == 0,"and paints nothing, however fast the monitor is")
+    back()
+    test_expect(paced == 1 && rates[1] == 120.0 && seen[1],"it hears it on the way back")
+    on(0)
+    test_expect(rates[1] == 60.0,"a rate that is not known any more is 60")
+    on(120000)
+}
+// A view gets the rate of its window when it is made or comes to the front.
+fn paced_tabs() {
+    let p = browser.page_of(f())
+    test_expect(p.view == 2 && p.rate == 120000,"a new tab has the rate of its window")
+    on(75000)
+    test_expect(rates[2] == 75.0 && rates[1] == 120.0,"only the page in front hears of a change")
+    let _ = edit.choose(&play.b.m,f().window,f().of.pages.next.tab); browser.settle(play.b); steady.turn()
+    test_expect(rates[1] == 75.0,"another one when it comes to the front")
+    let _ = edit.choose(&play.b.m,f().window,f().of.pages.tab); browser.settle(play.b); steady.turn()
+}
 fn main(argc: i64, argv: **u8) -> i64 {
     decision()
+    monitors()
     steady.start(argc,argv)
     play.more = heard
     // What was told before this listened.
@@ -175,6 +240,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     steady.buffers(1,1); steady.shot(1); steady.rest()
     minimized()
     needed()
+    paces()
     tabs()
     pair()
     play.close()

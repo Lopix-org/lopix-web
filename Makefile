@@ -30,7 +30,7 @@ SUITE = --ro-bind $(abspath $(BUILD)) /suite
 OWN_ROOTS = --bind $(abspath $(BUILD)/$(@F).pem) $(realpath /etc/ssl/certs/ca-certificates.crt)
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --setenv LOPIX_WEB_ENGINE /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-blocking blocking-try window-sound window-unseen window-tabs window-notices window-rights window-kept window-websites window-extensions window-popup window-helper helper-try window-drag window-look look-pages look-shortcuts look-import look-blocking look-marks look-custom look-tabs look-split window-split window-keys window-import window-custom window-pages window-dns window-search site-window install install-web install-engine window-installed
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-blocking blocking-try window-sound window-unseen window-rates window-tabs window-notices window-rights window-kept window-websites window-extensions window-popup window-helper helper-try window-drag window-look look-pages look-shortcuts look-import look-blocking look-marks look-custom look-tabs look-split window-split window-keys window-import window-custom window-pages window-dns window-search site-window install install-web install-engine window-installed
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 $(BUILD)/%.pem:
 	mkdir -p $(@D)
@@ -299,6 +299,13 @@ window-sound: $(BUILD)/tests/window/sound $(BUILD)/lopix-web
 window-unseen: $(BUILD)/tests/window/unseen $(BUILD)/lopix-web
 	mkdir -p build/unseen
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/unseen) /output /usr/bin/timeout -k 3 60 /suite/tests/window/unseen
+# Pages follow the rate of their monitor. The server of Lopix has one rate for all of them, so this takes XLibre with its driver without a
+# screen: two monitors, 120 and 144 Hz. It never sees a real one. Pictures are in build/rates.
+TWO_MONITORS = --ro-bind $(XLIBRE) /xlibre --dir /var/lib/xkb --tmpfs /etc/X11 --dir /etc/X11/xorg.conf.d --ro-bind $(abspath tests/window/monitors.conf) /etc/X11/xorg.conf \
+	--tmpfs /usr/share/X11/xorg.conf.d --tmpfs /usr/lib/xorg/modules/xlibre-25/drivers --ro-bind $(DUMMY_DRIVERS)/dummy_drv.so /usr/lib/xorg/modules/xlibre-25/drivers/dummy_drv.so
+window-rates: $(BUILD)/tests/window/rates $(BUILD)/lopix-web
+	mkdir -p build/rates
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) $(TWO_MONITORS) --bind $(abspath build/rates) /output /usr/bin/timeout -k 3 60 /suite/tests/window/rates
 # Finding tabs across windows and unloading them. Pictures are in build/tabs.
 window-tabs: $(BUILD)/tests/window/unload $(BUILD)/lopix-web
 	mkdir -p build/tabs

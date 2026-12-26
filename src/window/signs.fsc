@@ -1,12 +1,15 @@
-// What the display says of our windows: who can be seen. The kit does not tell it, so this has a connection of its
+// What the display says of our windows: who can be seen, and how fast the monitor of each one is. The kit does not tell it, so this has a connection of its
 // own, which hears the window manager and never disturbs that of the kit. sight.fsc decides.
 import std.math
+import std.mem
 import engine.engine as engine
 import engine.view as view
 import lopix.app.kit as kit
 import lopix.x11.core as x
 import lopix.x11.events as events
+import lopix.x11.limits as limits
 import lopix.x11.monitors as monitors
+import lopix.x11.outputs as outputs
 import lopix.x11.properties as prop
 import lopix.x11.windows as windows
 import window.browser as browser
@@ -17,6 +20,8 @@ import window.sight as sight
 // Out of sight for so long before a page hears of it, because a workspace may slide away or come back at once.
 // Back in sight it hears it without delay.
 const GRACE_MS = 500
+// While a window moves its monitor is looked for only so often.
+const MOVE_MS = 250
 // Windows around ours, such as the frame of the window manager.
 const AROUND = 6
 const ROUNDS = 16
@@ -29,11 +34,14 @@ struct Signs {
     state: u32, states: u32, hidden: u32, sticky: u32, desktop: u32, current: u32, check: u32,
     // The window that a living window manager keeps, else 0.
     manager: u32, shown: bool, here: u32, several: bool, monitors: monitors.Watch,
-    // Has to be read again: what is common to all windows.
-    stale: bool,
+    // The monitors that are on. None when the display does not say it.
+    screens: [limits.MONITOR_LIMIT]sight.Monitor, screen_count: i64,
+    // Has to be read again: what is common to all windows, and the monitors.
+    stale: bool, changed: bool,
 }
 // Of one window. `out`: it cannot be seen, and its pages know. `since`: it cannot, but they do not know yet.
-struct Own { id: u32, around: [AROUND]u32, facts: sight.Facts, stale: bool, out: bool, since: i64 }
+// `moved`: when it was moved, and where it is has not been read since. `rate`: of its monitor, 0 when unknown.
+struct Own { id: u32, around: [AROUND]u32, facts: sight.Facts, stale: bool, out: bool, since: i64, moved: i64, rate: u32 }
 
 fn begin(b: *browser.Browser) {
     let s = &b.signs
@@ -51,6 +59,7 @@ fn begin(b: *browser.Browser) {
     x.select_events(d,d.screen.root,events.PROPERTY)
     let _ = monitors.follow_monitors(d,&s.monitors)
     s.stale = true
+    s.changed = true
     round(b)
 }
 fn end(b: *browser.Browser) {
@@ -92,7 +101,7 @@ fn round(b: *browser.Browser) {
         if !s.open || !read(b) { break }
     }
     let now = kit.now()
-    for f in b.frames[..b.frame_count] { if lives(f) { decide(f,now) } }
+    for f in b.frames[..b.frame_count] { if lives(f) { decide(f,now); wait(f,now) } }
 }
 // The display has closed this connection. Nothing is known any more.
 fn lost(b: *browser.Browser) {
@@ -103,7 +112,7 @@ fn lost(b: *browser.Browser) {
 }
 fn hear(b: *browser.Browser, e: *const events.Event) {
     let s = &b.signs
-    if monitors.monitor_event(&s.monitors,e) { let _ = monitors.update_monitors(&s.d,&s.monitors,e); s.stale = true; return }
+    if monitors.monitor_event(&s.monitors,e) { let _ = monitors.update_monitors(&s.d,&s.monitors,e); s.stale = true; s.changed = true; return }
     if e.kind == 28 && e.window == s.d.screen.root { if e.atom == s.current || e.atom == s.check { s.stale = true }; return }
     // The window manager has ended.
     if e.kind == 17 && e.window == s.manager { s.stale = true; return }
@@ -111,9 +120,11 @@ fn hear(b: *browser.Browser, e: *const events.Event) {
         let o = &f.own_signs
         if o.id == 0 { continue }
         if e.kind == 28 { if e.window == o.id && (e.atom == s.state || e.atom == s.states || e.atom == s.desktop) { o.stale = true }; continue }
-        if e.kind < 17 || e.kind > 21 { continue }
-        if e.window == o.id { o.stale = true }
-        for id in o.around { if id != 0 && id == e.window { o.stale = true } }
+        if e.kind < 17 || e.kind > 22 { continue }
+        var ours = e.window == o.id
+        for id in o.around { if id != 0 && id == e.window { ours = true } }
+        if !ours { continue }
+        if e.kind != 22 { o.stale = true } else if o.moved == 0 && differ(s) { o.moved = kit.now() }
     }
 }
 // False when nothing had to be read.
@@ -128,18 +139,62 @@ fn read(b: *browser.Browser) -> bool {
         s.here = one[0]
         s.several = s.monitors.current.count != 1 || s.monitors.current.fallback
     }
-    var some = common
+    let screens = s.changed
+    if screens { s.changed = false; read_screens(s) }
+    var some = common || screens
     for f in b.frames[..b.frame_count] {
         if !lives(f) { continue }
         let o = &f.own_signs
-        if o.id != f.w.native.id { *o = Own { id:f.w.native.id,out:o.out,stale:true }; x.select_events(&s.d,o.id,events.PROPERTY|events.STRUCTURE) }
-        if o.stale { o.stale = false; look(s,o); some = true }
+        if o.id != f.w.native.id { *o = Own { id:f.w.native.id,out:o.out,stale:true,rate:o.rate }; x.select_events(&s.d,o.id,events.PROPERTY|events.STRUCTURE) }
+        let late = o.moved != 0 && kit.now()-o.moved >= MOVE_MS
+        if o.stale || late || screens {
+            if o.stale { look(s,o) }
+            o.stale = false
+            o.moved = 0
+            place(s,o)
+            some = true
+        }
         o.facts.managed = s.manager != 0
         o.facts.shown = s.shown
         o.facts.current = s.here
         o.facts.several = s.several
     }
     return some
+}
+// Large, because every monitor comes with all its modes.
+fn read_screens(s: *Signs) {
+    s.screen_count = 0
+    let all = heap_alloc_zeroed(sizeof(outputs.State)) as *outputs.State
+    if all == null { return }
+    defer heap_free(all as *u8)
+    if !outputs.read(&s.d,all) { return }
+    for &o in all.outputs[..all.count] {
+        let far = outputs.bounds(o)
+        let box = sight.Box { x:o.x,y:o.y,w:far.right-o.x,h:far.bottom-o.y }
+        s.screens[s.screen_count] = sight.Monitor { box:box,rate:o.modes[outputs.mode_index(o,o.mode)].millihz }
+        s.screen_count += 1
+    }
+}
+// Only then it matters where a window is.
+fn differ(s: *const Signs) -> bool {
+    for &m in s.screens[..s.screen_count] { if m.rate != s.screens[0].rate { return true } }
+    return false
+}
+fn place(s: *const Signs, o: *Own) {
+    if s.screen_count == 0 { o.rate = 0; return }
+    var box: sight.Box
+    var g: windows.Geometry
+    if windows.geometry(&s.d,o.id,&g) != 0 { return }
+    box.x = (g.x as i64)+g.border as i64; box.y = (g.y as i64)+g.border as i64
+    box.w = g.width as i64; box.h = g.height as i64
+    for id in o.around {
+        if id == 0 { break }
+        if windows.geometry(&s.d,id,&g) != 0 { return }
+        box.x += (g.x as i64)+g.border as i64; box.y += (g.y as i64)+g.border as i64
+    }
+    // Some window managers put a hidden window far away. Then it keeps the monitor from before.
+    let rate = sight.rate_at(s.screens[..s.screen_count],&box)
+    if rate != 0 { o.rate = rate }
 }
 fn manager(s: *const Signs) -> u32 {
     let d = &s.d
@@ -196,8 +251,27 @@ fn decide(f: *browser.Frame, now: i64) {
     if !sight.unseen(&o.facts) { o.out = false; o.since = 0; return }
     if o.out { return }
     if o.since == 0 { o.since = now }
-    if now-o.since >= GRACE_MS { o.out = true; o.since = 0; return }
-    let _ = kit.after(f.w,frame.Id.Signs as i64,GRACE_MS-(now-o.since))
+    if now-o.since >= GRACE_MS { o.out = true; o.since = 0 }
+}
+// One timer for whatever comes first.
+fn wait(f: *browser.Frame, now: i64) {
+    let o = &f.own_signs
+    var due: i64
+    if o.since != 0 { due = o.since+GRACE_MS }
+    if o.moved != 0 && (due == 0 || o.moved+MOVE_MS < due) { due = o.moved+MOVE_MS }
+    if due != 0 { let _ = kit.after(f.w,frame.Id.Signs as i64,max_i64(1,due-now)) }
+}
+fn rate_of(f: *const browser.Frame) -> u32 {
+    if f == null || f.own_signs.rate == 0 { return sight.USUAL }
+    return f.own_signs.rate
+}
+// The engine hears the rate of its monitor, when that is a new one. True when it is.
+fn pace(p: *browser.Page) -> bool {
+    let rate = rate_of(p.frame)
+    if p.rate == rate { return false }
+    p.rate = rate
+    view.rate(p.seat.e,p.view,rate)
+    return true
 }
 // Whether the engine has to draw this page, which stands in front in its window.
 fn in_sight(p: *const browser.Page) -> bool { return p.frame == null || !p.frame.own_signs.out || needed(p) }
@@ -217,6 +291,8 @@ fn tell(b: *browser.Browser) -> bool {
             let p = browser.pane_page(f,i)
             if p == null || p.frame != f || !join.runs(p.seat) { continue }
             let on = in_sight(p)
+            // A page out of sight hears it when it comes back.
+            if on && pace(p) { some = true }
             if on != p.drawn { p.drawn = on; view.visible(p.seat.e,p.view,on); some = true }
         }
     }

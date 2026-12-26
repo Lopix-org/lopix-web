@@ -42,9 +42,12 @@ fn helper(args: []const *const u8) -> bool {
     return true
 }
 fn open() -> bool {
-    if !env_has("LOPIX_ISOLATED") || env_has("DISPLAY") { return false }
     let server = ["/server",":77","--headless","--software","--width","1920","--height","1080","--no-reset","--auth-out","/tmp/home/auth"]
-    if !helper(server[..]) { return false }
+    return open_on(server[..])
+}
+// Another server for :77, which writes the same file.
+fn open_on(server: []const *const u8) -> bool {
+    if !env_has("LOPIX_ISOLATED") || env_has("DISPLAY") || !helper(server) { return false }
     let _ = env_set("DISPLAY",":77")
     let _ = env_set("XAUTHORITY","/tmp/home/auth")
     for i in 0..500 { if fs_exists("/tmp/home/auth") && x.connect(null,&d) { break }; os_sleep_ms(10) }

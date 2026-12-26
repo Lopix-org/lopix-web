@@ -1,0 +1,84 @@
+// Pages are drawn as often as the monitor of their window shows a picture, with the real engine and two monitors of
+// 120 and 144 Hz: on each, after a move, after another mode, and not at all while minimized. It only looks which
+// rate it is. make window-rates
+import std.io
+import std.os
+import std.process
+import std.testing
+import engine.client as client
+import lopix.x11.core as x
+import sandbox
+import window.desk as desk
+import window.unseen as unseen
+
+// All of 1920x1080. The names say the rate.
+const MODES = "for m in 'm75 185.625' 'm120 297.0' 'm144 356.4'; do xrandr --newmode $m 1920 2008 2052 2200 1080 1084 1089 1125; xrandr --addmode DUMMY0 ${m% *}; xrandr --addmode DUMMY1 ${m% *}; done"
+
+fn run(words: *const u8) -> bool {
+    let all = ["/usr/bin/bash","-c",words]
+    let p = proc_spawn(all[..],null)
+    if p == null { return false }
+    var end: ProcStatus
+    return proc_wait(p,&end) == 0 && end.exited && end.exit_code == 0
+}
+// The nearest of the rates in question. A busy computer may lose some pictures, so there are a few tries.
+fn paced(rate: i64, what: *const u8) {
+    var ok = false
+    for i in 0..5 {
+        let m = unseen.measure()
+        unseen.counted(what,m)
+        let each = m.drawn*2/3
+        ok = m.right && m.visible && each*100 > rate*92 && each*100 < rate*108
+        if ok { break }
+    }
+    unseen.check(ok,what)
+}
+fn main() -> i64 {
+    sandbox.only()
+    // It has no list of who may connect: nobody else is in this sandbox.
+    let server = ["/usr/bin/bash","-c","touch /tmp/home/auth; exec /xlibre :77 -noreset -nolisten tcp -ac -logfile /tmp/x.log >/dev/null 2>&1"]
+    if !client.serve() || !desk.open_on(server[..]) { io_eprintln("the isolated desktop did not start"); return 1 }
+    unseen.check(run(MODES),"the modes")
+    // This driver says that the second one is not connected until somebody looks for new monitors, as the last word does.
+    unseen.check(run("xrandr --output DUMMY0 --mode m120 --pos 0x0 --output DUMMY1 --mode m144 --pos 1920x0 && xrandr >/dev/null"),"two monitors")
+    os_sleep_ms(300)
+    let args = ["/suite/lopix-web","http://127.0.0.1:8080/unseen.html"]
+    let p = proc_spawn(args[..],null)
+    if p == null { return 1 }
+    unseen.id = desk.window(1)
+    let id = unseen.id
+    unseen.check(id != 0 && desk.active(id) && desk.place(id,200,100,900,700),"a window")
+    unseen.waits(true,"the page")
+    paced(120,"on the first monitor")
+    unseen.check(desk.place(id,2200,100,900,701),"to the second")
+    paced(144,"on the second monitor")
+    // A second window on the first monitor. Each keeps the rate of its own.
+    desk.with(desk.CTRL,'n' as u64)
+    let other = desk.window(2)
+    unseen.check(other != 0 && other != id && desk.place(other,200,100,900,700),"another window")
+    unseen.check(desk.active(other),"in front")
+    desk.with(desk.CTRL,'l' as u64)
+    desk.line("127.0.0.1:8080/unseen.html")
+    unseen.id = other
+    unseen.waits(true,"its page")
+    paced(120,"on the first, beside the other")
+    unseen.id = id
+    paced(144,"on the second, still")
+    desk.ask_to_close(other)
+    unseen.check(run("xrandr --output DUMMY1 --mode m75"),"another mode")
+    paced(75,"with 75 Hz")
+    unseen.ask(id,"WM_CHANGE_STATE"[..],3,0)
+    unseen.waits(false,"minimized")
+    let m = unseen.measure()
+    unseen.check(m.right && m.drawn == 0,"it draws nothing")
+    unseen.check(run("xrandr --output DUMMY1 --mode m120"),"a mode that it does not see")
+    unseen.ask(id,"_NET_ACTIVE_WINDOW"[..],2,0)
+    unseen.waits(true,"back")
+    paced(120,"with the rate of now")
+    desk.shot("end")
+    desk.ask_to_close(id)
+    unseen.check(desk.ended(p),"it ends")
+    proc_close(p)
+    desk.close()
+    return test_finish()
+}

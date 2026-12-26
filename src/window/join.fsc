@@ -268,10 +268,11 @@ fn leave_engine(b: *browser.Browser, number: u64) {
     *s = browser.Seat { of:b }
     browser.watch(b)
 }
-// Its window may be out of sight, see signs.fsc.
+// Its window may be out of sight or on another monitor, see signs.fsc.
 fn show(p: *browser.Page, on: bool) {
     if p == null || !runs(p.seat) { return }
     p.drawn = on && signs.in_sight(p)
+    if on { let _ = signs.pace(p) }
     view.visible(p.seat.e,p.view,p.drawn)
     view.front(p.seat.e,p.view,on)
 }
@@ -324,7 +325,8 @@ fn open(b: *browser.Browser, tab: u64, made: u64, by: *browser.Seat) -> *browser
     if made == 0 {
         p.box = split.room_of(f,t)
         if f != null { p.percent = f.percent }
-        let o = view.Open { width:page.side(p.box.w),height:page.side(p.box.h),scale:page.scale(p.percent),private:p.private }
+        let o = view.Open { width:page.side(p.box.w),height:page.side(p.box.h),scale:page.scale(p.percent),private:p.private,rate:signs.rate_of(f) }
+        p.rate = o.rate
         p.view = view.open(s.e,&o)
         if p.view == 0 { heap_free(p as *u8); return null }
         p.blank = address.len == 0

@@ -19,7 +19,8 @@ import wire.wire as wire
 
 const HISTORY_LIMIT = 16777216
 
-struct Open { width: i32, height: i32, scale: f64, private: bool }
+// `rate`: see `rate` below. 0: 60 Hz.
+struct Open { width: i32, height: i32, scale: f64, private: bool, rate: u32 }
 enum Act {
     Reload, ReloadAll, Stop, Back, Forward, // ReloadAll: nothing from the cache
     ZoomIn, ZoomOut, ZoomReset, ToggleMute, Source, // Source opens another view
@@ -37,7 +38,9 @@ fn open(e: *engine.Engine, o: *const Open) -> u64 {
     v.early = heap_alloc_zeroed(sizeof(wire.Writer)) as *wire.Writer
     var scale = o.scale
     if !(scale >= 0.25 && scale <= 16.0) { scale = 1.0 }
-    var q = t.NewViewRequest { device_pixel_ratio:scale,maximum_frames_per_second:e.rate,websites_prefer_dark:e.dark,is_tab:true }
+    var pace = o.rate
+    if pace == 0 { pace = 60000 }
+    var q = t.NewViewRequest { device_pixel_ratio:scale,maximum_frames_per_second:pace as f64/1000.0,display_id:wire.some(pace as u64),websites_prefer_dark:e.dark,is_tab:true }
     q.system_theme = hub.theme_of(&e.h)
     if o.private { q.is_private = t.IsPrivate.Yes; v.page.private = true }
     if v.early == null || !to_hub.create_view(&e.h.link.out,&q) { engine.drop_view(e,v); return 0 }
@@ -160,6 +163,13 @@ fn visible(e: *engine.Engine, view: u64, on: bool) {
     var state = t.VisibilityState.Hidden
     if on { state = t.VisibilityState.Visible }
     to_hub.view_set_system_visibility_state(engine.out(e,v),v.id,state)
+}
+// How often the monitor shows a new picture, in thousandths of a hertz. The engine has one clock for each number of a
+// display, and the last view would set it for all others. So the rate itself is the number: one clock for each rate.
+fn rate(e: *engine.Engine, view: u64, millihertz: u32) {
+    let v = engine.find(e,view)
+    if v == null || millihertz == 0 { return }
+    to_hub.view_set_display_metadata(engine.out(e,v),v.id,wire.some(millihertz as u64),millihertz as f64/1000.0,wire.Optional[f32] {})
 }
 // Its tab is the chosen one of a window. The engine never proposes such a page for unloading, seen or not.
 fn front(e: *engine.Engine, view: u64, on: bool) {
