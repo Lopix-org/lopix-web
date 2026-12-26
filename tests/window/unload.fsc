@@ -17,6 +17,10 @@ const ROW_X = 100
 const ROWS_Y = 191
 const ROW = 36
 const UNLOAD_Y = 289
+const CARD_X = 500
+const CARD_Y = 150
+// The ground of a.html
+const LOCAL = 0xddffee
 var id: u32
 var left: i64
 var top: i64
@@ -99,6 +103,46 @@ fn several() {
     desk.click(left+ROW_X,row(1),1); title("abc","the typed text is still there")
 }
 
+// The small picture in the card beside this row, at a place where the page is empty.
+fn pictured(n: i64, rgb: i64, want: bool) -> bool {
+    for i in 0..300 {
+        if (desk.dot(left+CARD_X,row(n)+CARD_Y) == rgb) == want { return true }
+        os_sleep_ms(10)
+    }
+    return false
+}
+fn rest(n: i64) { desk.go(left+ROW_X-9,row(n)-2); os_sleep_ms(30); desk.go(left+ROW_X,row(n)) }
+// From the top: Local page, which is out of sight, and the window test.
+fn cards() {
+    rest(0)
+    check(pictured(0,LOCAL,true),"the card shows the page as it was left, above the one in front")
+    desk.shot("card")
+    rest(1); check(pictured(0,LOCAL,false),"none of the one in front"); os_sleep_ms(200); desk.shot("card-front")
+    rest(0); check(pictured(0,LOCAL,true),"back at once")
+    desk.go(left+1200,top+600); check(pictured(0,LOCAL,false),"the pointer has left")
+    // A tab that goes to another website and back.
+    open_tab("localhost:8080/a.html"); title("Local page","a third tab")
+    desk.with(desk.CTRL,'l'); os_sleep_ms(150); desk.line("127.0.0.1:8080/article.html"); title("whole page","another website")
+    desk.click(left+ROW_X,row(2),1); title("Window test","away from it")
+    rest(0); os_sleep_ms(900); desk.shot("card-other")
+    check(pictured(0,LOCAL,false),"not the website before")
+    desk.click(left+ROW_X,row(0),1); title("whole page","there again")
+    desk.with(desk.ALT,LEFT); title("Local page","back")
+    os_sleep_ms(300)
+    desk.click(left+ROW_X,row(2),1); title("Window test","away from it")
+    rest(0); check(pictured(0,LOCAL,true),"the picture of this website again")
+    // The list over the page.
+    desk.go(left+1200,top+600); os_sleep_ms(100)
+    desk.with(desk.CTRL,'b'); os_sleep_ms(600)
+    desk.go(left+1,top+500); os_sleep_ms(900); desk.shot("card-peek-list")
+    rest(0); os_sleep_ms(1200); desk.shot("card-peek")
+    desk.go(left+1200,top+600); os_sleep_ms(800)
+    desk.with(desk.CTRL,'b'); os_sleep_ms(600)
+    desk.click(left+ROW_X,row(0),1); title("Local page","the third tab")
+    desk.with(desk.CTRL,'w'); os_sleep_ms(300)
+    desk.click(left+ROW_X,row(1),1); title("Window test","closed")
+}
+
 fn main() -> i64 {
     sandbox.only()
     if !client.serve() || !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
@@ -131,6 +175,8 @@ fn main() -> i64 {
     desk.click(left+ROW_X,row(1),1)
     title("Visit 2 below","it was unloaded, and is back with its place and its sessionStorage")
     desk.with(desk.ALT,LEFT); title("Window test","and with what was before it")
+
+    cards()
 
     // Typed text keeps a tab.
     desk.click(left+ROW_X,row(0),1); title("Local page","the page with a field")

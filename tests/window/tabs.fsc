@@ -18,13 +18,18 @@ import data.suggest as suggest
 import engine.events as ev
 import lopix.app.input as input
 import lopix.app.kit as kit
+import lopix.app.tab_card as tab_card
 import lopix.app.tab_list as tab_list
 import lopix.app.trial as trial
+import lopix.draw.canvas
+import lopix.ui.layout
 import lopix.ui.state
 import protocol.to_hub as to_hub
 import protocol.types as t
 import window.browser as browser
+import window.cards as cards
 import window.commands as own_commands
+import window.custom as custom
 import window.frame as frame
 import window.idle as idle
 import window.join as join
@@ -318,6 +323,153 @@ fn click(tab: u64, mods: u32) {
 }
 fn menu_of(tab: u64) { play.act(kit.ActionKind.Context,frame.Id.Tabs as i64,tab as i64); play.pump() }
 fn take(what: several.Do) { test_expect(trial.choose(w(),frame.Id.Several as i64,what as i64),"in the menu"); play.pump() }
+// ---- Cards ----
+
+fn end() { let _ = wire.end(&play.fake.out) }
+// The engine shows a page: a band of this color, and lines. `new` is another website than before.
+fn paint(tab: u64, rgb: u32, new: bool) {
+    let id = view_of(tab)
+    let w = &play.fake.out
+    if new { play.say("view_top_level_navigation_commit",id); wire.put_bool(w,true); end(); play.pump() }
+    let wide = 1376*play.scale/100
+    let high = 860*play.scale/100
+    let bytes = wide*high*4
+    if bytes < 4 || bytes > 40000000 { return }
+    let dots = heap_alloc(bytes)
+    if dots == null { return }
+    let one = play.scale/100
+    for y in 0..high { for x in 0..wide {
+        var c = 0xfffbf9f4u32
+        if y < 220*one { c = 0xff000000|rgb }
+        else if y > 260*one && y/one%40 < 14 && x > 60*one && x < wide-(y/one/40*37%400+60)*one { c = 0xff8a9099 }
+        ((dots+(y*wide+x)*4) as *u32)[0] = c
+    } }
+    let memory = wire.sealed("page",(dots as *const u8)[0..bytes],wire.BUFFER_SEALS)
+    heap_free(dots)
+    shows += 2
+    play.say("view_install_backing_stores",id)
+    wire.put(w,shows as u64); wire.put(w,1u32); wire.put(w,shows as i32); wire.put(w,1u32)
+    let s = t.SharedImage { bitmap:wire.some(t.Pixels { file:memory,size:t.IntSize { width:wide as i32,height:high as i32 },format:t.BitmapFormat.BGRx8888 }) }
+    t.write_SharedImage(w,&s)
+    end()
+    play.say("view_present_backing_store",id)
+    wire.put(w,shows as u64); wire.put(w,shows as i32); wire.put(w,wide as i32); wire.put(w,high as i32); wire.put(w,1.0)
+    end()
+    play.say("view_accept_presented_backing_store",id)
+    wire.put(w,shows as i32); wire.put(w,0i32); wire.put(w,0i32); wire.put(w,wide as i32); wire.put(w,high as i32)
+    end()
+    play.pump()
+}
+var shows: i64
+fn look_at(tab: u64) { let _ = edit.choose(m(),f().window,tab); settle() }
+// Rests on this tab, after the pointer was somewhere else.
+fn rest(tab: u64) -> *const tab_card.Card {
+    let q = w().app
+    if trial.card(w()) != null { let _ = trial.key(w(),'x',CTRL) }
+    at_tab(tab,4,InputKind.Move,0)
+    at_tab(tab,6,InputKind.Move,0)
+    let _ = trial.wait_tip(w())
+    test_expect(q.tip.window == w(),"the pointer rests")
+    return trial.card(w())
+}
+fn has(tab: u64, rgb: u32) -> bool {
+    let c = rest(tab)
+    return c != null && c.wide > 0 && c.dots[c.wide*4+c.wide/2] == (0xff000000|rgb)
+}
+fn plain(tab: u64) -> bool { let c = rest(tab); return c != null && c.wide == 0 }
+fn picture_cards() {
+    let b = play.b
+    let ridge = 0x2f6f5eu32
+    let huts = 0xa5594au32
+    look_at(map)
+    play.state(view_of(map),"https://maps.example/ridge","Map of the ridge and its huts",false,false)
+    paint(map,ridge,true)
+    test_expect(plain(map),"none for the one in front")
+    test_expect(str_equal(&trial.card(w()).place,"maps.example"),"the website alone")
+    // Where the pointer rests a new picture is made, so not there.
+    let _ = trial.key(w(),'x',CTRL)
+    look_at(hut)
+    paint(hut,huts,true)
+    let before = cards.count(&b.shots)
+    test_expect(before == 0,"nothing is made for a switch")
+    test_expect(has(map,ridge) && cards.count(&b.shots) == 1,"one that was left, at the first rest")
+    play.picture("tabs-card")
+    custom.set(f(),settings.Key.TabsSide,1); play.pump()
+    test_expect(has(map,ridge),"on the right")
+    play.picture("tabs-card-right")
+    custom.set(f(),settings.Key.TabsSide,0)
+    custom.set(f(),settings.Key.Tabs,1); play.pump()
+    test_expect(has(map,ridge),"icons only")
+    play.picture("tabs-card-icons")
+    custom.set(f(),settings.Key.Tabs,0); play.pump()
+    // The last row of a window at the edge of the screen.
+    let work = w().native.work
+    let low = tab_list.row_box(w(),frame.Id.Tabs as i64,map as i64)
+    w().native.work = Box { x:work.x,y:work.y,w:work.w,h:low.y+low.h+w().native.client.y-work.y }
+    test_expect(has(map,ridge) && w().app.tip.bounds.y+w().app.tip.bounds.h <= low.y+low.h+w().native.client.y,"never over the edge")
+    play.picture("tabs-card-last")
+    w().native.work = work
+    // Another picture of the same page is another card.
+    look_at(map); paint(map,0x34508a,false); look_at(hut)
+    test_expect(has(map,0x34508a),"as it was left the last time")
+    speed()
+    // The setting
+    settings.set_number(&b.settings,settings.Key.TabPictures,0)
+    test_expect(plain(map),"without pictures")
+    play.picture("tabs-card-plain")
+    settings.set_number(&b.settings,settings.Key.TabPictures,1)
+    test_expect(has(map,0x34508a),"and with them again")
+    // To another website: the kit still holds the old picture until the next one comes.
+    let v = view_of(map)
+    play.state(v,"https://other.example/","Another website",false,false)
+    play.pump()
+    test_expect(cards.count(&b.shots) == 0 && plain(map),"gone with the website")
+    play.say("view_top_level_navigation_commit",v); wire.put_bool(&play.fake.out,true); end(); play.pump()
+    test_expect(plain(map),"never the picture of another one")
+    play.state(v,"https://maps.example/ridge","Map of the ridge and its huts",false,false)
+    play.pump()
+    look_at(map); paint(map,ridge,true); look_at(hut)
+    test_expect(has(map,ridge),"a new one")
+    // It sleeps, and is closed.
+    old(map)
+    settings.set_number(&b.settings,settings.Key.UnloadTabs,idle.HOUR)
+    cards.empty(&b.shots)
+    propose(v); play.pump(); state_kept(11); play.pump()
+    test_expect(asleep(map) && has(map,ridge) && str_equal(trial.card(w()).says,"Not loaded"),"it is kept when the tab is unloaded")
+    let passing = page_in(browser.space_of(f()).node.id,"https://passing.example/","Passing")
+    look_at(passing); paint(passing,huts,true); look_at(hut)
+    test_expect(has(passing,huts) && cards.count(&b.shots) == 2,"another tab")
+    let _ = edit.close_tab(m(),passing)
+    settle()
+    test_expect(cards.of(&b.shots,passing) == null,"gone with the tab")
+}
+fn us(name: *const u8, ns: i64) { io_print("  "); io_print(name); io_print(", microseconds: "); io_print_i64(ns/1000); io_println("") }
+// Our own work, without the engine.
+fn speed() {
+    let b = play.b
+    // As full as it gets.
+    for i in 0..cards.MOST-1 { let _ = cards.make(&b.shots,1000000+i as u64,1,240,150) }
+    var each: [2]i64
+    for round in 0..40 { for on in 0..2 {
+        settings.set_number(&b.settings,settings.Key.TabPictures,on)
+        let from = os_clock_ns()
+        look_at(map); look_at(hut)
+        each[on] += os_clock_ns()-from
+    } }
+    settings.set_number(&b.settings,settings.Key.TabPictures,1)
+    us("a switch without pictures",each[0]/80); us("a switch with them",each[1]/80)
+    test_expect((each[1]-each[0])/80 < 2000000,"a switch is as quick as before")
+    cards.empty(&b.shots)
+    let p = join.find(b,model.tab(m(),map).face.node.id)
+    let wide = 240*play.scale/100
+    let from = os_clock_ns()
+    let q = cards.shot(b,model.tab(m(),map),wide,150*play.scale/100)
+    us("the picture at the first rest",os_clock_ns()-from)
+    test_expect(q != null && p.pictures == q.number,"made")
+}
+
+// ---- Several ----
+
 fn several_tabs() {
     let s = browser.space_of(f())
     let one = page_in(s.node.id,"https://chat.harbour.example/","Harbour Chat")
@@ -433,6 +585,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     play.more = answers
     finding()
     unloading()
+    picture_cards()
     several_tabs()
     many()
     play.close()

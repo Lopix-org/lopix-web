@@ -260,7 +260,7 @@ window-sound: $(BUILD)/tests/window/sound $(BUILD)/lopix-web
 # Finding tabs across windows and unloading them. Pictures are in build/tabs.
 window-tabs: $(BUILD)/tests/window/unload $(BUILD)/lopix-web
 	mkdir -p build/tabs
-	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/tabs) /output /usr/bin/timeout -k 3 60 /suite/tests/window/unload
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/tabs) /output /usr/bin/timeout -k 3 90 /suite/tests/window/unload
 # Two pages beside each other. Pictures are in build/split.
 window-split: $(BUILD)/tests/window/beside $(BUILD)/lopix-web
 	mkdir -p build/split

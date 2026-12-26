@@ -1,0 +1,35 @@
+// Which small pictures of pages are kept for the cards of the tabs. Without a window.
+import std.mem
+import std.testing
+import window.cards as cards
+
+var all: cards.Shots
+fn add(tab: u64, site: *const u8) -> bool {
+    let q = cards.make(&all,tab,at(site),24,15)
+    if q == null { return false }
+    for i in 0..q.room { q.dots[i] = tab as u32 }
+    return true
+}
+fn at(s: *const u8) -> u64 { return cards.site(s[..str_len(s)]) }
+fn has(tab: u64, site: *const u8) -> bool { let q = cards.find(&all,tab,at(site)); return q != null && q.dots[q.room-1] == tab as u32 }
+
+fn main() -> i64 {
+    test_expect(at("https://a.example/one?x#y") == at("https://a.example") && at("https://a.example?q") == at("https://a.example/"),"pages of one website")
+    test_expect(at("https://a.example/") != at("https://b.example/") && at("https://a.example/") != at("http://a.example/") && at("https://a.example:81/") != at("https://a.example/"),"another name, scheme or port is another one")
+    test_expect(at("file:///home/a") != at("file:///home/b") && at("") != at("about:blank") && at("://") != at(":"),"without a name each address is for itself")
+
+    for i in 1..cards.MOST+1 { test_expect(add(i as u64,"https://a.example/"),"room") }
+    test_expect(cards.count(&all) == cards.MOST && has(1,"https://a.example/two"),"as many as there may be")
+    // The first one is made again, so the second is the oldest.
+    test_expect(add(1,"https://a.example/") && add(100,"https://a.example/"),"one more")
+    test_expect(cards.count(&all) == cards.MOST && has(1,"https://a.example/") && has(100,"https://a.example/"),"never more")
+    test_expect(!has(2,"https://a.example/") && has(3,"https://a.example/"),"the oldest one went")
+
+    test_expect(!has(3,"https://b.example/") && !has(3,"https://a.example/"),"gone with the website, also when it comes back")
+    cards.forget(&all,4)
+    test_expect(!has(4,"https://a.example/") && cards.count(&all) == cards.MOST-2,"gone with the tab")
+    test_expect(cards.make(&all,5,1,0,10) == null && cards.make(&all,5,1,10,-1) == null && cards.make(&all,5,1,4000,4000) == null && cards.make(&all,0,1,10,10) == null,"no size that is wrong")
+    cards.empty(&all)
+    test_expect(cards.count(&all) == 0,"nothing is left")
+    return test_finish()
+}

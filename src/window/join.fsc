@@ -21,6 +21,7 @@ import window.addons as addons
 import window.browser as browser
 import window.buttons as buttons
 import window.capture as capture
+import window.cards as cards
 import window.commands as commands
 import window.downloads as downloads
 import window.frame as frame
@@ -175,7 +176,7 @@ fn follow(b: *browser.Browser) {
     loop {
         match model.next_change(&b.m,&b.join_at,&c) {
             model.News.Nothing => { break }
-            model.News.Late => { all(b) }
+            model.News.Late => { all(b); cards.sweep(b) }
             model.News.Change => { apply(b,&c) }
         }
     }
@@ -186,7 +187,11 @@ fn apply(b: *browser.Browser, c: *const model.Change) {
         model.What.PageEnd => { end(b,find(b,c.page)) }
         model.What.Hidden => { let p = find(b,c.page); if p != null && !in_sight(b,p) { show(p,false) } }
         model.What.Shown => { let f = browser.frame_of(b,c.id); if f != null { shown(b,f) } }
-        model.What.Changed => { if c.kind == model.Kind.Tab && (c.parts&model.STATE) != 0 { mute(b,c.id) } }
+        model.What.Changed => {
+            if c.kind == model.Kind.Tab && (c.parts&model.STATE) != 0 { mute(b,c.id) }
+            if c.kind == model.Kind.Tab && (c.parts&model.ADDRESS) != 0 { cards.sweep(b) }
+        }
+        model.What.Removed => { if c.kind == model.Kind.Tab { cards.forget(&b.shots,c.id) } }
         model.What.Forgotten => {
             if c.kind == model.Kind.Tab { keep.forget_tab(b,c.id) }
             if c.kind == model.Kind.Space && c.page != 0 { leave_engine(b,c.page) }
@@ -373,7 +378,7 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
         ev.Change.Raise => { let _ = wishes.bring(b,p.tab) }
         ev.Change.Called => { notices.bring(b,p.tab,p.id) }
         ev.Change.Grants => { notices.follow(p,s); page.heard(p,what) }
-        ev.Change.Committed => { if !p.private && !on_source(p) { view.save(own.e,p.view) } }
+        ev.Change.Committed => { cards.arrived(p); if !p.private && !on_source(p) { view.save(own.e,p.view) } }
         ev.Change.MayClose => { asks.closed(p) }
         ev.Change.Stays => { p.closing = 0 }
         ev.Change.Proposed => { sleep.proposed(p) }

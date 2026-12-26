@@ -26,6 +26,7 @@ import lopix.ui.fields
 import window.addons as addons
 import window.asks as asks
 import window.capture as capture
+import window.cards as cards
 import window.custom as custom
 import window.downloads as downloads
 import window.icons as pictures
@@ -89,6 +90,8 @@ struct Page {
     unloading: bool, touched: bool, closing: i64, stage: stages.Stage, frame: *Frame,
     // What the engine knows of its size, in dots. `beside`: the next tab that it opens goes beside it.
     box: Box, percent: i64, beside: bool,
+    // How many pictures it has shown, and of which website the last one is. `changes`: `site` is there, but no picture of it yet.
+    pictures: i64, pictured: u64, site: u64, changes: bool,
 }
 enum Panel { None, NewSpace, RenameSpace, RenameFolder, NewFolder }
 struct Frame {
@@ -150,6 +153,8 @@ struct Browser {
     // Grows when something begins that a key pressed before must not end or change: the page lost
     // the keyboard, or something opened above it. A key that a page gives back late has an old one.
     turn: u64,
+    // Small pictures of pages, for the cards of the tabs.
+    shots: cards.Shots,
     // What the desktop is told.
     extras: extras.Extras,
     // The page that waits for the clipboard.
@@ -444,6 +449,7 @@ fn stop(b: *Browser) {
         page_new.close(b)
         page_import.close(b)
         capture.close(b)
+        cards.empty(&b.shots)
         choices.forget(&b.past)
         pictures.close(&b.icons)
         saved.stop(&b.m)

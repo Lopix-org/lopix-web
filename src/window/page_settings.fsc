@@ -29,6 +29,7 @@ import lopix.ui.switch as switches
 import lopix.platform.drag_source as pointer
 import window.browser as browser
 import window.buttons as buttons
+import window.cards as cards
 import window.commands as own_commands
 import window.frame as frame
 import window.idle as idle
@@ -43,7 +44,7 @@ import window.worker as worker
 enum Part { General, Search, Privacy, Shortcuts, Import, About }
 const PARTS = 6
 enum Id { Part = 2500, Scroll = 2510, Restore, NewTab, Zoom, Looks, Engine, Address, Signal, Days, History, Data, Sure, Said, More,
-    Seek, Keys, Catch, Back, Take, Leave, All, Unload }
+    Seek, Keys, Catch, Back, Take, Leave, All, Unload, Pictures }
 const SIDE = 210
 // In a narrow page only the pictures of the parts are left.
 const SLIM = 56
@@ -250,6 +251,7 @@ fn general(f: *browser.Frame, r: *Box) {
     var u: [3]CollectionItem
     for i, name in ["Never","After 1 hour","After 4 hours"] { u[i] = CollectionItem { name:name,checked:i == rest } }
     kit.dropdown(w,Id.Unload as i64,row(f,r,Id.Unload as i64,"Unload tabs you do not use","They load again when you choose them. Four hours counts only when memory is short. Tabs that play, record or hold typed text stay.",control(r)),"Unload tabs you do not use",u[..])
+    toggle(f,r,Id.Pictures as i64,"Pictures of tabs","When the pointer rests on a tab, its card shows the page as you left it. Only in memory, never on the disk.",number(f,settings.Key.TabPictures) != 0)
     button(f,r,Id.Looks,"Buttons, colors and layout","The order of the buttons, tabs, bookmarks bar and animations.","Customize")
     page_import.default_row(f,r)
 }
@@ -616,6 +618,7 @@ fn act(f: *browser.Frame, a: *const kit.Action) {
     if a.kind != kit.ActionKind.Change && a.kind != kit.ActionKind.Toggle { return }
     match a.id {
         Id.Restore => { put(b,settings.Key.RestoreSession,a.value) }
+        Id.Pictures => { put(b,settings.Key.TabPictures,a.value); if a.value == 0 { cards.empty(&b.shots) } }
         Id.Signal => { put(b,settings.Key.PrivacySignal,a.value) }
         Id.Zoom => { let v = chosen_zoom(a.value); if v > 0 { put(b,settings.Key.Zoom,v) } }
         Id.Unload => { if a.value >= 1 && a.value <= 3 { put(b,settings.Key.UnloadTabs,a.value-1) } }

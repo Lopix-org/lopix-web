@@ -1,0 +1,144 @@
+// What the card beside a tab shows: the website and a small picture of the page. The picture is made only when a
+// person rests on the tab, from the last one of the page, which the kit holds anyway for a quick switch.
+// Only in memory. The first half has no window: which pictures are kept.
+import std.mem
+import core.model as model
+import core.text as words
+import data.address as address
+import data.room as room
+import data.settings as settings
+import engine.text as text
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.app.tab_list
+import lopix.ui.layout
+import lopix.ui.paint
+import window.browser as browser
+import window.join as join
+import window.own_pages as own_pages
+
+const MOST = 60
+// 240 by 150 at 400 percent.
+const DOTS = 960*600
+
+// ---- Which ones are kept ----
+
+// Of this tab, while it was at this website. `page` and `number` say which picture of the page it was made from.
+struct Shot { tab: u64, site: u64, page: u64, number: i64, made: i64, dots: *u32, room: i64, wide: i64, high: i64 }
+struct Shots { list: [MOST]Shot, made: i64 }
+
+// The website of an address, as one number: scheme, name and port. All of it when it has no name.
+fn site(s: []const u8) -> u64 {
+    for i in 0..s.len-2 {
+        if s[i] != ':' || s[i+1] != '/' || s[i+2] != '/' { continue }
+        var end = i+3
+        while end < s.len && s[end] != '/' && s[end] != '?' && s[end] != '#' { end += 1 }
+        if end > i+3 { return text.sum(1,s[..end]) }
+        break
+    }
+    return text.sum(1,s)
+}
+fn free(q: *Shot) { if q.dots != null { heap_free(q.dots as *u8) }; *q = Shot { tab:0 } }
+fn of(all: *Shots, tab: u64) -> *Shot {
+    for &q in all.list { if q.tab == tab && tab != 0 { return q } }
+    return null
+}
+fn forget(all: *Shots, tab: u64) { let q = of(all,tab); if q != null { free(q) } }
+fn empty(all: *Shots) { for &q in all.list { free(q) } }
+fn count(all: *const Shots) -> i64 { var n: i64; for &q in all.list { if q.tab != 0 { n += 1 } }; return n }
+// Null when there is none, or it was of another website: then it is gone.
+fn find(all: *Shots, tab: u64, at: u64) -> *Shot {
+    let q = of(all,tab)
+    if q == null || q.site == at { return q }
+    free(q)
+    return null
+}
+// Room for a new picture of this tab. The oldest one goes when there are too many. Null without memory.
+fn make(all: *Shots, tab: u64, at: u64, wide: i64, high: i64) -> *Shot {
+    if tab == 0 || wide < 1 || high < 1 || wide > 960 || high > 600 { return null }
+    var q = of(all,tab)
+    if q == null {
+        q = &all.list[0]
+        for &x in all.list { if x.tab == 0 { q = x; break }; if x.made < q.made { q = x } }
+        free(q)
+    }
+    let n = wide*high
+    if q.room != n {
+        free(q)
+        if n < 1 || n > DOTS { return null }
+        q.dots = heap_alloc(n*4) as *u32
+        if q.dots == null { return null }
+        q.room = n
+    }
+    all.made += 1
+    q.tab = tab
+    q.site = at
+    q.wide = wide
+    q.high = high
+    q.made = all.made
+    return q
+}
+
+// ---- Pages ----
+
+// Another page is there. What is held is still a picture of the one before, until the next one comes. The website
+// is taken now: the address may show where a person goes next while this page still paints.
+fn arrived(p: *browser.Page) { p.changes = true; p.site = 0; name(p) }
+// A new view may tell of its address after this.
+fn name(p: *browser.Page) {
+    let f = model.page(&p.seat.of.m,p.id)
+    if f != null && p.arrived { p.site = site(words.read(&f.address)) }
+}
+fn painted(p: *browser.Page) {
+    p.pictures += 1
+    if !p.changes { return }
+    if p.site == 0 { name(p) }
+    if p.site != 0 { p.pictured = p.site; p.changes = false }
+}
+// Something was closed or went elsewhere.
+fn sweep(b: *browser.Browser) {
+    for &q in b.shots.list {
+        if q.tab == 0 { continue }
+        let t = model.tab(&b.m,q.tab)
+        if t == null || site(words.read(&t.face.address)) != q.site { free(q) }
+    }
+}
+fn on(b: *const browser.Browser) -> bool { return settings.flag(&b.settings,settings.Key.TabPictures) }
+// The picture of a tab out of sight, or null.
+fn shot(b: *browser.Browser, t: *const model.Tab, wide: i64, high: i64) -> *Shot {
+    if !on(b) || t.face.address.len == 0 || own_pages.of_tab(t) != own_pages.Kind.None { return null }
+    let at = site(words.read(&t.face.address))
+    let old = find(&b.shots,t.node.id,at)
+    let p = join.find(b,t.face.node.id)
+    // Before the first picture of this website what the kit holds shows another one.
+    if p == null || p.pictured != at { return old }
+    if old != null && old.page == p.id && old.number == p.pictures && old.wide == wide && old.high == high { return old }
+    let q = make(&b.shots,t.node.id,at,wide,high)
+    if q == null { return null }
+    q.page = p.id
+    q.number = p.pictures
+    if kit.stage_small(&p.stage,q.dots[..q.room],wide,high) { return q }
+    free(q)
+    return null
+}
+// The page ends and the row stays, so this is the last moment.
+fn keep(b: *browser.Browser, t: *const model.Tab) {
+    let f = browser.any(b)
+    if f != null { let _ = shot(b,t,snap_edge(240,f.w.view.percent),snap_edge(150,f.w.view.percent)) }
+}
+
+// ---- The card ----
+
+fn fill(data: *void, w: *kit.Window, row: i64, c: *TabCard) {
+    let b = (data as *browser.Frame).of
+    let t = model.tab(&b.m,row as u64)
+    if t == null || t.face.address.len == 0 || own_pages.of_tab(t) != own_pages.Kind.None { return }
+    var r: room.Room
+    defer room.empty(&r)
+    let s = address.show(&r,words.read(&t.face.address))
+    if s.site.len > 0 { c.place = layouts.join(w,kit.text(w,s.before),kit.text(w,s.site)) }
+    let p = join.find(b,t.face.node.id)
+    if c.words || (p != null && join.in_sight(b,p)) { return }
+    let q = shot(b,t,c.wide,c.high)
+    if q != null { c.picture = Dots { dots:q.dots as *const u32,wide:q.wide,high:q.high } }
+}
