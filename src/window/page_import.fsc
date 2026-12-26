@@ -1,0 +1,368 @@
+// The part Import of the settings: bookmarks and history of another browser, and the offer on an empty tab.
+// Also the row about the default browser. What is read and how: data/foreign and data/defaults.
+import std.math
+import std.mem
+import core.edit as edit
+import data.bookmarks as bookmarks
+import data.defaults as defaults
+import data.exchange as exchange
+import data.foreign as foreign
+import data.history as history
+import data.room as room
+import data.settings as settings
+import data.store as store
+import lopix.access.bridge as at
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.draw.canvas
+import lopix.theme.metrics
+import lopix.ui.collection
+import lopix.ui.layout
+import lopix.ui.progress
+import lopix.ui.push_button
+import window.browser as browser
+import window.frame as frame
+import window.keep as keep
+import window.own_pages as own_pages
+import window.page_bookmarks as page_bookmarks
+import window.page_history as page_history
+import window.page_new as page_new
+import window.page_settings as page_settings
+import window.worker as worker
+
+// The settings have the numbers below these.
+enum Id { Go = 2560, File, Profile, Marks, Past, Start, Cancel, Stop, Show, Done, Said, Track, Tick, Default }
+enum Step { List, Asking, Choose, Work, End }
+// The same for all windows. `take` belongs to the worker while its answer is awaited.
+struct State {
+    step: Step, places: [foreign.PLACES]foreign.Place, count: i64, take: foreign.Take,
+    marks: bool, past: bool, got: exchange.Imported,
+    now: defaults.Now, claimed: defaults.Claimed,
+}
+
+// Only whether folders exist, and the small lists of the desktop about programs.
+fn look(b: *browser.Browser) {
+    let s = &b.brought
+    s.count = foreign.find(s.places[..])
+    s.claimed = defaults.Claimed.Good
+    defaults.look(&s.now)
+}
+fn close(b: *browser.Browser) { foreign.give_back(&b.brought.take) }
+
+// ---- The offer ----
+
+// While there is no past here, and nobody said no. The root and the bar are always among the bookmarks.
+fn offered(b: *const browser.Browser) -> bool {
+    return b.brought.count > 0 && b.brought.step == Step.List && settings.flag(&b.settings,settings.Key.ImportOffer) && page_new.often(b).len == 0 && b.bookmarks.count <= 2
+}
+// "Firefox and Chromium", each name once.
+fn names(w: *kit.Window, b: *const browser.Browser) -> *const u8 {
+    let s = &b.brought
+    var out: *const u8
+    var last: *const u8
+    for i in 0..s.count {
+        let name = s.places[i].name
+        // The same ones stand together.
+        if last != null && str_equal(name,last) { continue }
+        if last != null { if out == null { out = last } else { out = layouts.join(w,out,layouts.join(w,", ",last)) } }
+        last = name
+    }
+    if out == null { return last }
+    return layouts.join(w,out,layouts.join(w," and ",last))
+}
+fn refuse(f: *browser.Frame) { page_settings.put(f.of,settings.Key.ImportOffer,0) }
+fn open(f: *browser.Frame) {
+    f.set.part = page_settings.Part.Import
+    f.set.offset = 0
+    own_pages.show(f,own_pages.Kind.Settings)
+}
+
+// ---- What lies where ----
+
+fn words(f: *browser.Frame, r: *Box, id: i64, text: *const u8, ink: layouts.Ink) {
+    let w = f.w
+    let high = layouts.measure(w,text,TypeRole.Body,r.w).h
+    let b = kit.cut_top(w,r,high)
+    layouts.mark(w,b,layouts.Mark { name:text,style:TypeRole.Body,ink:ink,tone:layouts.Tone.Deep,wrap:true })
+    var role = at.NativeRole.Label
+    if ink != layouts.Ink.Sub { role = at.NativeRole.Alert }
+    layouts.speak(w,Id.Said as i64,id,role,text,b)
+    kit.cut_top(w,r,12)
+}
+fn button(f: *browser.Frame, r: *Box, id: Id, number: i64, name: *const u8, note: *const u8, says: *const u8) {
+    let p = PushButton { name:says }
+    let b = page_settings.row(f,r,id*10+number,name,note,kit.button_width(f.w,p))
+    kit.place_button(f.w,kit.key(id as i64,number),b,p,null)
+}
+// At the end of the page, the last one is the main one.
+fn buttons(f: *browser.Frame, r: *Box, other: Id, other_name: *const u8, main: Id, main_name: *const u8, reason: *const u8) {
+    let w = f.w
+    kit.cut_top(w,r,14)
+    var line = kit.cut_top(w,r,34)
+    let a = PushButton { name:main_name,primary:true }
+    kit.button(w,main as i64,kit.cut_end(w,&line,kit.button_width(w,a)),a,reason)
+    if other_name == null { return }
+    kit.cut_end(w,&line,10)
+    let c = PushButton { name:other_name }
+    kit.button(w,other as i64,kit.cut_end(w,&line,kit.button_width(w,c)),c,null)
+}
+fn place(f: *browser.Frame, r: *Box) {
+    match f.of.brought.step {
+        Step.List,Step.Asking => { list(f,r) }
+        Step.Choose => { choose(f,r) }
+        Step.Work => { work(f,r) }
+        Step.End => { end(f,r) }
+    }
+}
+fn list(f: *browser.Frame, r: *Box) {
+    let w = f.w
+    let s = &f.of.brought
+    words(f,r,1,"Bookmarks and history from another browser on this computer. Its files are read only after you press Import, and never changed. Passwords and cookies are not taken.",layouts.Ink.Sub)
+    for i in 0..s.count {
+        let p = &s.places[i]
+        var where = kit.text(w,(&p.path.text[0] as *const u8)[..p.path.len])
+        if p.note != null { where = layouts.join(w,p.note,layouts.join(w,", ",where)) }
+        button(f,r,Id.Go,i+1,p.name,where,"Import…")
+    }
+    if s.count == 0 { page_settings.fact(f,r,Id.Said+5,"No other browser was found","Firefox, LibreWolf, Zen, Chromium, Chrome, Brave, Vivaldi and Edge are looked for.") }
+    button(f,r,Id.File,1,"A file with bookmarks","HTML, as every browser can export it","Choose…")
+}
+fn heading(f: *browser.Frame, r: *Box) {
+    let p = &f.of.brought.take.place
+    var name = p.name
+    if p.note != null { name = layouts.join(f.w,name,layouts.join(f.w," – ",p.note)) }
+    kit.cut_top(f.w,r,-24)
+    page_settings.title(f.w,r,name,95)
+}
+fn choose(f: *browser.Frame, r: *Box) {
+    let w = f.w
+    let s = &f.of.brought
+    let t = &s.take
+    heading(f,r)
+    var l: [foreign.PROFILES]CollectionItem
+    for i in 0..t.profile_count { l[i] = CollectionItem { name:kit.text(w,name_of(&t.profiles[i])),checked:str_equal(&t.profiles[i].folder[0],&t.profile.folder[0]) } }
+    let b = page_settings.row(f,r,Id.Profile as i64,"Profile",null,page_settings.control(r))
+    kit.dropdown(w,Id.Profile as i64,b,"Profile",l[..t.profile_count])
+    page_settings.toggle(f,r,Id.Marks as i64,"Bookmarks","Into a new folder. You can undo it.",s.marks)
+    var note = "Pages you visited, with their times. The address bar uses them at once."
+    let days = settings.number(&f.of.settings,settings.Key.HistoryDays)
+    if days > 0 { note = layouts.join(w,"Only the last ",frame.number(w,days," days, as you chose under Privacy.")) }
+    page_settings.toggle(f,r,Id.Past as i64,"History",note,s.past)
+    kit.cut_top(w,r,12)
+    words(f,r,2,layouts.join(w,"Passwords and cookies are not taken. Nothing is changed in ",layouts.join(w,t.place.name,", and it may stay open.")),layouts.Ink.Sub)
+    var none: *const u8
+    if !s.marks && !s.past { none = "Choose bookmarks, history or both" }
+    buttons(f,r,Id.Cancel,"Cancel",Id.Start,"Import",none)
+}
+fn name_of(p: *const foreign.Profile) -> []const u8 { return (&p.name[0] as *const u8)[..str_len(&p.name[0])] }
+fn work(f: *browser.Frame, r: *Box) {
+    let w = f.w
+    let t = &f.of.brought.take
+    heading(f,r)
+    let done = @atomic_load(&t.done,acquire)
+    let total = @atomic_load(&t.total,acquire)
+    var says = "Starting…"
+    match @atomic_load(&t.stage,acquire) {
+        foreign.Stage.Copy => { says = "Copying the files…" }
+        foreign.Stage.Bookmarks => { says = "Reading bookmarks…" }
+        foreign.Stage.History => { says = "Reading history…" }
+        foreign.Stage.Write => { says = layouts.join(w,"Adding to your history: ",layouts.join(w,frame.number(w,done," of "),frame.number(w,total,""))) }
+        _ => {}
+    }
+    if t.stop != 0 { says = "Stopping…" }
+    kit.cut_top(w,r,14)
+    words(f,r,3,says,layouts.Ink.Main)
+    let line = kit.cut_top(w,r,4)
+    let turn = kit.take[layouts.Turning](w)
+    if turn != null {
+        turn.id = Id.Track as i64
+        turn.spec = ProgressSpec { key:kit.key(Id.Track as i64,1),name:says,maximum:max_i64(1,total),value:min_i64(done,max_i64(1,total)),busy:total == 0,thin:true }
+        kit.drawing(w,line,layouts.paint_line,turn as *void)
+    }
+    kit.cut_top(w,r,8)
+    let p = PushButton { name:"Stop" }
+    var foot = kit.cut_top(w,r,34)
+    var why: *const u8
+    if t.stop != 0 { why = "It stops" }
+    kit.button(w,Id.Stop as i64,kit.cut_end(w,&foot,kit.button_width(w,p)),p,why)
+    // Only while somebody looks.
+    let _ = kit.after(w,Id.Tick as i64,150)
+}
+fn many(w: *kit.Window, n: i64, one: *const u8, more: *const u8) -> *const u8 { if n == 1 { return one }; return frame.number(w,n,more) }
+fn end(f: *browser.Frame, r: *Box) {
+    let w = f.w
+    let s = &f.of.brought
+    let t = &s.take
+    heading(f,r)
+    kit.cut_top(w,r,14)
+    if t.fault != foreign.Fault.None {
+        var ink = layouts.Ink.Bad
+        if t.fault == foreign.Fault.Stopped { ink = layouts.Ink.Main }
+        words(f,r,4,wrong(t.fault),ink)
+        words(f,r,5,"Nothing was imported.",layouts.Ink.Sub)
+        buttons(f,r,Id.Done,null,Id.Done,"Back",null)
+        return
+    }
+    if s.marks {
+        var a = many(w,s.got.links,"1 bookmark"," bookmarks")
+        if s.got.links == 0 { a = "No bookmarks" }
+        let out = s.got.skipped+t.left
+        var note = "In a new folder"
+        if s.got.links == 0 { note = "This profile has none that can be used here." }
+        if out > 0 { note = layouts.join(w,note,layouts.join(w,". Left out, because they are no websites, too deep or too many: ",frame.number(w,out,""))) }
+        page_settings.fact(f,r,Id.Marks as i64,a,note)
+    }
+    if s.past {
+        var a = many(w,t.brought.added,"1 visit"," visits")
+        if t.brought.added == 0 { a = "No new visits" }
+        var note: *const u8
+        if t.brought.known > 0 { note = layouts.join(w,"Here already: ",frame.number(w,t.brought.known,"")) }
+        if t.late > 0 { note = layouts.join(w,"Only the newest. Older ones left out: ",frame.number(w,t.late,"")) }
+        page_settings.fact(f,r,Id.Past as i64,a,note)
+    }
+    var show: *const u8
+    if s.marks && s.got.links > 0 { show = "Show bookmarks" }
+    buttons(f,r,Id.Show,show,Id.Done,"Done",null)
+}
+fn wrong(e: foreign.Fault) -> *const u8 {
+    match e {
+        foreign.Fault.None => { return "" }
+        foreign.Fault.Stopped => { return "Stopped." }
+        foreign.Fault.NoProfile => { return "There is no profile here that Lopix Web can find." }
+        foreign.Fault.Closed => { return "The files cannot be read. They may belong to somebody else, or a link leads out of the profile." }
+        foreign.Fault.Large => { return "The files are larger than Lopix Web reads." }
+        foreign.Fault.Damaged => { return "The files are damaged, or of a kind that Lopix Web does not know." }
+        foreign.Fault.Busy => { return "The other browser is writing just now. Close it and try again." }
+        foreign.Fault.NoRoom => { return "There is no room on the disk for a copy." }
+        foreign.Fault.Memory => { return "There is not enough memory." }
+        foreign.Fault.Ours => { return "Lopix Web could not write to its own folder." }
+    }
+}
+
+// ---- What a person does ----
+
+fn ask(f: *browser.Frame, i: i64) {
+    let s = &f.of.brought
+    if i < 0 || i >= s.count || s.step != Step.List || f.of.worker.other != null { return }
+    foreign.give_back(&s.take)
+    s.take = foreign.Take { place:s.places[i] }
+    s.marks = true
+    s.past = true
+    if worker.from_other(&f.of.worker,&s.take,worker.What.Profiles) { s.step = Step.Asking }
+}
+fn begin(f: *browser.Frame) {
+    let b = f.of
+    let s = &b.brought
+    let t = &s.take
+    if s.step != Step.Choose || (!s.marks && !s.past) { return }
+    t.marks = s.marks
+    t.past = s.past
+    t.now = browser.now()
+    let days = settings.number(&b.settings,settings.Key.HistoryDays)
+    t.since = 0
+    if days > 0 { t.since = t.now-days*history.DAY }
+    t.stop = 0
+    t.stage = foreign.Stage.Wait as i64
+    t.done = 0
+    t.total = 0
+    t.brought = history.Brought { added:0 }
+    s.got = exchange.Imported { folder:0 }
+    if !store.join(&t.folder,browser.folder_of(b),""[..]) { return }
+    if worker.from_other(&b.worker,t,worker.What.Foreign) { s.step = Step.Work; kit.focus(f.w,Id.Stop as i64) }
+}
+fn shown(f: *browser.Frame) -> bool { return own_pages.shown(f) == own_pages.Kind.Settings && f.set.part == page_settings.Part.Import }
+// The keyboard goes to what comes next, in each window that shows it.
+fn next(b: *browser.Browser, id: Id) { for f in b.frames[..b.frame_count] { if f.w != null && shown(f) { kit.focus(f.w,id as i64) } } }
+// The answer of the worker.
+fn came(b: *browser.Browser, j: *const worker.Job) {
+    let s = &b.brought
+    let t = &s.take
+    b.worker.other = null
+    if j.what == worker.What.Profiles {
+        s.step = Step.End
+        if t.fault != foreign.Fault.None { next(b,Id.Done); return }
+        s.step = Step.Choose
+        t.profile = t.profiles[0]
+        for &p in t.profiles[..t.profile_count] { if p.main { t.profile = *p; break } }
+        next(b,Id.Start)
+        return
+    }
+    s.step = Step.End
+    let f = browser.any(b)
+    if t.fault == foreign.Fault.None && s.marks && t.entry_count > 0 {
+        s.got = exchange.plant(&b.bookmarks,t.entries[..t.entry_count],title_of(t),browser.now())
+        // The empty folder goes again.
+        if s.got.links == 0 { if s.got.folder != 0 { let _ = bookmarks.undo(&b.bookmarks) } }
+        else if f != null {
+            page_bookmarks.told(f,many(f.w,s.got.links,"1 bookmark imported"," bookmarks imported"))
+            page_bookmarks.saved(f)
+        }
+    }
+    foreign.give_back(t)
+    if t.brought.added > 0 { page_history.changed(b); page_new.ask(b) }
+    next(b,Id.Done)
+}
+fn title_of(t: *const foreign.Take) -> []const u8 {
+    for name in ["Firefox","LibreWolf","Zen","Chromium","Chrome","Brave","Vivaldi","Edge"] { if str_equal(name,t.place.name) { return name[..str_len(name)] } }
+    return "Imported"[..]
+}
+fn act(f: *browser.Frame, a: *const kit.Action) {
+    let b = f.of
+    let s = &b.brought
+    let w = f.w
+    if a.kind == kit.ActionKind.Change || a.kind == kit.ActionKind.Toggle {
+        if s.step != Step.Choose { return }
+        if a.id == Id.Marks { s.marks = a.value == 1 }
+        if a.id == Id.Past { s.past = a.value == 1 }
+        if a.id == Id.Profile && a.value >= 1 && a.value <= s.take.profile_count { s.take.profile = s.take.profiles[a.value-1] }
+    }
+    if a.kind == kit.ActionKind.Press {
+        match a.id {
+            Id.Go => { ask(f,a.row-1) }
+            Id.File => { from_file(f) }
+            Id.Start => { begin(f) }
+            Id.Stop => { if s.step == Step.Work { @atomic_store(&s.take.stop,1,release) } }
+            Id.Cancel,Id.Done => { if s.step == Step.Choose || s.step == Step.End { s.step = Step.List; kit.focus(w,Id.Go as i64) } }
+            Id.Show => { if s.step == Step.End { s.step = Step.List; own_pages.show(f,own_pages.Kind.Bookmarks); if s.got.folder != 0 { page_bookmarks.follow(f,s.got.folder) } } }
+            Id.Default => { claim(f) }
+            _ => {}
+        }
+    }
+    browser.refresh(b)
+}
+fn from_file(f: *browser.Frame) {
+    own_pages.show(f,own_pages.Kind.Bookmarks)
+    let p = kit.Action { kind:kit.ActionKind.Press,id:page_bookmarks.Id.Import as i64,row:1 }
+    page_bookmarks.act(f,&p)
+}
+
+// ---- The default browser ----
+
+fn default_row(f: *browser.Frame, r: *Box) {
+    let w = f.w
+    let s = &f.of.brought
+    let n = &s.now
+    let id = Id.Default as i64
+    if n.ours { page_settings.fact(f,r,id,"Lopix Web is your default browser","Other programs open links here."); return }
+    if !n.installed {
+        page_settings.fact(f,r,id,"Lopix Web is not your default browser","It cannot be chosen yet: the desktop does not know the file org.lopix.Web.desktop. Installing Lopix Web puts it there.")
+        return
+    }
+    var note = "Links in other programs open elsewhere."
+    match s.claimed {
+        defaults.Claimed.Unreadable => { note = "Your list of programs, mimeapps.list, cannot be read. Nothing was changed." }
+        defaults.Claimed.Unwritable => { note = "Your list of programs, mimeapps.list, cannot be written. Nothing was changed." }
+        _ => {}
+    }
+    // After a click it can only be a list that counts more than the one that we may change.
+    if n.file.len > 0 && counts_more(n) { note = layouts.join(w,"Another list of this desktop counts more: ",kit.text(w,(&n.file.text[0] as *const u8)[..n.file.len])) }
+    let p = PushButton { name:"Make default" }
+    kit.button(w,id,page_settings.row(f,r,id,"Lopix Web is not your default browser",note,kit.button_width(w,p)),p,null)
+}
+fn counts_more(n: *const defaults.Now) -> bool { return room.ends((&n.file.text[0] as *const u8)[..n.file.len],"-mimeapps.list"[..]) }
+fn claim(f: *browser.Frame) {
+    let s = &f.of.brought
+    s.claimed = defaults.claim()
+    defaults.look(&s.now)
+    if s.now.ours { let _ = kit.notice(f.w,Id.Said as i64,"Lopix Web is your default browser",null) }
+}

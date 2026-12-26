@@ -27,12 +27,12 @@ import window.frame as frame
 import window.icons as pictures
 import window.own as own
 import window.own_pages as own_pages
-import window.page_bookmarks as page_bookmarks
 import window.page_history as page_history
+import window.page_import as page_import
 import window.top as top
 import window.worker as worker
 
-enum Id { Card = 2001, Closed = 2011, Scroll = 2020, Entry, Welcome = 2030, Import, Extensions, Open }
+enum Id { Card = 2001, Closed = 2011, Scroll = 2020, Entry, Welcome = 2030, Import, Extensions, Open, Other, Refuse }
 enum Entry { Open = 1, Copy, Forget }
 const CARDS = 8
 const CLOSED = 4
@@ -60,7 +60,7 @@ fn begin(f: *browser.Frame) { if f.of.keep.first && f.of.fresh.welcome == 0 && b
 fn follow(f: *browser.Frame) {
     var tab: u64
     if blank(f) { tab = browser.tab_of(f).node.id }
-    if tab != 0 && tab != f.blank_tab { ask(f.of); if welcome(f) { kit.focus(f.w,Id.Open as i64); kit.refresh(f.w) } }
+    if tab != 0 && tab != f.blank_tab { ask(f.of); page_import.look(f.of); if welcome(f) { kit.focus(f.w,Id.Open as i64); kit.refresh(f.w) } }
     f.blank_tab = tab
 }
 fn ask(b: *browser.Browser) {
@@ -116,6 +116,7 @@ fn place(f: *browser.Frame, box: Box) -> bool {
     let sites = often(b)
     let n = closed(b,gone[..],false)
     if sites.len == 0 && n == 0 {
+        if b.fresh.answered && page_import.offered(b) { offer(f,box); return true }
         // A moment without words is better than words that go again at once.
         if !b.fresh.answered { kit.drawing(w,box,own.draw_ground,null) }
         return !b.fresh.answered
@@ -180,7 +181,19 @@ fn thing(w: *kit.Window, box: Box, t: *Thing) {
     let a = kit.Area { name:name,draw:draw,input:use,keys:kit.Keys.Some,role:at.NativeRole.Command,data:t as *void }
     kit.area(w,t.id,box,&a)
 }
+// Bookmarks and history of another browser, until somebody says no or there are some here.
+fn offer(f: *browser.Frame, box: Box) {
+    let w = f.w
+    let l = [layouts.Button { id:Id.Refuse as i64,name:"No, thanks" },layouts.Button { id:Id.Other as i64,name:"Choose what to import…",primary:!welcome(f) },layouts.Button { id:Id.Open as i64,name:"Open a page",primary:true }]
+    var n = 3
+    var title = "Welcome to Lopix Web"
+    if !welcome(f) { n = 2; title = "Bring your bookmarks and history?" }
+    let s = layouts.Screen { id:Id.Welcome as i64,icon:frame.SITE_ICON,title:title,buttons:l[..n],
+        text:layouts.join(w,"Lopix Web can take over bookmarks and history from ",layouts.join(w,page_import.names(w,f.of),". Passwords and cookies are not taken, and nothing is read before you say so.")) }
+    layouts.screen(w,box,&s)
+}
 fn greet(f: *browser.Frame, box: Box) {
+    if page_import.offered(f.of) { offer(f,box); return }
     var l: [3]layouts.Button
     var n: i64
     l[n] = layouts.Button { id:Id.Import as i64,name:"Import bookmarks…" }
@@ -265,11 +278,9 @@ fn act(f: *browser.Frame, a: *const kit.Action) {
     if a.kind != kit.ActionKind.Press { return }
     match a.id {
         Id.Entry => { entry(f,a.row as Entry) }
-        Id.Import => {
-            own_pages.show(f,own_pages.Kind.Bookmarks)
-            let p = kit.Action { kind:kit.ActionKind.Press,id:page_bookmarks.Id.Import as i64,row:1 }
-            page_bookmarks.act(f,&p)
-        }
+        Id.Import => { page_import.from_file(f) }
+        Id.Other => { page_import.open(f) }
+        Id.Refuse => { page_import.refuse(f); frame.to_address(f) }
         Id.Extensions => { own_pages.show(f,own_pages.Kind.Store) }
         Id.Open => { frame.to_address(f) }
         _ => {}

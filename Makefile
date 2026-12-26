@@ -30,7 +30,7 @@ SUITE = --ro-bind $(abspath $(BUILD)) /suite
 OWN_ROOTS = --bind $(abspath $(BUILD)/$(@F).pem) $(realpath /etc/ssl/certs/ca-certificates.crt)
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --setenv LOPIX_WEB_ENGINE /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-sound window-notices window-extensions window-popup window-drag window-look look-pages look-shortcuts look-custom window-keys window-custom window-pages site-window install install-web install-engine window-installed
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-sound window-notices window-extensions window-popup window-drag window-look look-pages look-shortcuts look-import look-custom window-keys window-import window-custom window-pages site-window install install-web install-engine window-installed
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 $(BUILD)/%.pem:
 	mkdir -p $(@D)
@@ -192,6 +192,11 @@ look-shortcuts: $(LOOKS:%=look-shortcuts/%)
 look-shortcuts/%: $(BUILD)/tests/window/shortcuts
 	mkdir -p build/look-shortcuts/$*
 	$(ISOLATE) --bind $(abspath build/look-shortcuts) /look /suite/tests/window/shortcuts /look/$* $(subst -, ,$*)
+# Import from other browsers, its offer, and the row about the default browser. In build/look-import.
+look-import: $(LOOKS:%=look-import/%)
+look-import/%: $(BUILD)/tests/window/imported
+	mkdir -p build/look-import/$*
+	$(ISOLATE) --bind $(abspath build/look-import) /look /suite/tests/window/imported /look/$* $(subst -, ,$*)
 # The page Customize, colours of spaces and the middle of a movement. In build/look-custom.
 look-custom: $(LOOKS:%=look-custom/%)
 look-custom/%: $(BUILD)/tests/window/custom
@@ -255,6 +260,10 @@ window-pages: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 window-keys: $(BUILD)/tests/window/keys $(BUILD)/lopix-web
 	mkdir -p build/keys
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/keys) /output /usr/bin/timeout -k 3 60 /suite/tests/window/keys
+# Import from another browser and becoming the default one, with the keyboard only. Pictures are in build/import.
+window-import: $(BUILD)/tests/window/bring $(BUILD)/lopix-web
+	mkdir -p build/import
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/import) /output /usr/bin/timeout -k 3 60 /suite/tests/window/bring
 # Customize by hand, with movements, two windows and the real engine. Pictures are in build/custom.
 window-custom: MOTION = 1
 window-custom: $(BUILD)/tests/window/customize $(BUILD)/lopix-web

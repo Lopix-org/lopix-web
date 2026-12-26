@@ -36,10 +36,11 @@ import window.keep as keep
 import window.looks as looks
 import window.own as own
 import window.own_pages as own_pages
+import window.page_import as page_import
 import window.worker as worker
 
-enum Part { General, Search, Privacy, Shortcuts, About }
-const PARTS = 5
+enum Part { General, Search, Privacy, Shortcuts, Import, About }
+const PARTS = 6
 enum Id { Part = 2500, Scroll = 2510, Restore, NewTab, Zoom, Looks, Engine, Address, Signal, Days, History, Data, Sure, Said, More,
     Seek, Keys, Catch, Back, Take, Leave, All }
 const SIDE = 210
@@ -69,6 +70,7 @@ fn name_of(p: Part) -> *const u8 {
         Part.Search => { return "Search" }
         Part.Privacy => { return "Privacy" }
         Part.Shortcuts => { return "Shortcuts" }
+        Part.Import => { return "Import" }
         Part.About => { return "About" }
     }
 }
@@ -78,6 +80,7 @@ fn icon_of(p: Part) -> i64 {
         Part.Search => { return icons.Icon.Search as i64 }
         Part.Privacy => { return icons.Icon.Shield as i64 }
         Part.Shortcuts => { return icons.Icon.Keyboard as i64 }
+        Part.Import => { return icons.Icon.Download as i64 }
         Part.About => { return icons.Icon.Info as i64 }
     }
 }
@@ -128,6 +131,7 @@ fn enter(f: *browser.Frame) -> i64 {
     s.other = false
     s.bad = 0
     stop(s)
+    page_import.look(f.of)
     return Id.Part+s.part as i64
 }
 fn place(f: *browser.Frame, box: Box) {
@@ -165,6 +169,7 @@ fn place(f: *browser.Frame, box: Box) {
         Part.Search => { search(f,&r) }
         Part.Privacy => { privacy(f,&r) }
         Part.Shortcuts => { shortcuts_part(f,&r) }
+        Part.Import => { page_import.place(f,&r) }
         Part.About => {
             button(f,&r,Id.More,"Lopix Web",layouts.join(w,"Version ",frame.VERSION),"More")
             fact(f,&r,3,"Your bookmarks, history and logins",kit.text(w,browser.folder_of(f.of)))
@@ -240,6 +245,7 @@ fn general(f: *browser.Frame, r: *Box) {
     if !there { l[n] = CollectionItem { name:frame.number(w,now," %"),checked:true }; n += 1 }
     kit.dropdown(w,Id.Zoom as i64,row(f,r,Id.Zoom as i64,"Size of websites","For those where you did not choose another size.",control(r)),"Size of websites",l[..n])
     button(f,r,Id.Looks,"Buttons, colors and layout","The order of the buttons, tabs, bookmarks bar and animations.","Customize")
+    page_import.default_row(f,r)
 }
 fn search(f: *browser.Frame, r: *Box) {
     let w = f.w
@@ -586,6 +592,7 @@ fn use_tab(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
 fn act(f: *browser.Frame, a: *const kit.Action) {
     let b = f.of
     let s = &f.set
+    if a.id >= page_import.Id.Go { page_import.act(f,a); return }
     if act_keys(f,a) { return }
     if a.kind == kit.ActionKind.Answer {
         if a.id == Id.Sure && a.value == 1 { put(b,settings.Key.HistoryDays,s.days); forget_old(b) }
