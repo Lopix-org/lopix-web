@@ -1,0 +1,54 @@
+// Startup, saves and the next startup, without a display or an engine.
+import std.mem
+import std.testing
+import core.model as model
+import core.saved as saved
+import data.room as room
+import data.session as session
+import data.store as store
+import sandbox
+import window.browser as browser
+import window.keep as keep
+import window.loads as loads
+import window.worker as worker
+
+const DATA = "/tmp/home/.local/share/lopix-web"
+const CONFIG = "/tmp/home/lopix-web"
+fn put(folder: []const u8, name: []const u8, data: []const u8) {
+    var path: store.Path
+    test_expect(store.folder(folder) && store.join(&path,folder,name) && store.put(&path,data),"test file")
+}
+fn finish(b: *browser.Browser) {
+    worker.stop(&b.worker)
+    keep.close(b)
+    keep.unlock(b)
+    loads.empty(&b.loads)
+    saved.stop(&b.m)
+    heap_free(b as *u8)
+}
+fn restored(crash: bool) {
+    let b = heap_alloc_zeroed(sizeof(browser.Browser)) as *browser.Browser
+    if b == null { test_expect(false,"browser"); return }
+    test_expect(keep.open(b),"open the saved session")
+    defer finish(b)
+    let k = &b.keep
+    test_expect(k.start.crashed == crash && k.start.older == crash && !k.first,"fallback and the marker")
+    test_eq_i64(k.room.total,(sizeof(session.Window)+15)/16*16,"only geometry remains in the startup room")
+    let w = keep.window_before(b,1)
+    test_expect(w != null && w.width == 805 && w.sidebar == session.Sidebar.Hidden && w.sidebar_width == 255,"placement after parsing")
+    test_expect((model.tab(&b.m,3) != null) == crash && k.had_tabs == crash,"only a crash brings back the unpinned tab")
+    if crash {
+        test_expect(room.same(keep.past_of(b,3),"history"[..]),"the engine's copy survives")
+        test_expect(model.tab(&b.m,3) != null && model.tab(&b.m,3).face.title.len == 4,"the model owns the title")
+    }
+}
+fn main() -> i64 {
+    sandbox.only()
+    put(CONFIG[..],"settings.json"[..],"{\"format\":1,\"restore_session\":false}"[..])
+    put(DATA[..],"running.json"[..],"{\"format\":1}"[..])
+    put(DATA[..],"session.json"[..],"{\"format\":1,\"spaces\":["[..])
+    put(DATA[..],"session.before.json"[..],"{\"format\":1,\"windows\":[{\"id\":1,\"space\":2,\"width\":805,\"sidebar\":false,\"sidebar_width\":255}],\"spaces\":[{\"id\":2,\"name\":\"Home\"}],\"tabs\":[{\"id\":3,\"space\":2,\"title\":\"Test\",\"address\":\"https://example.org/\",\"history\":\"aGlzdG9yeQ==\"}]}"[..])
+    restored(true)
+    restored(false)
+    return test_finish()
+}

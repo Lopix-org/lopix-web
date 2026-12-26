@@ -36,7 +36,9 @@ const LOCK_MS = 7000
 // `state`: what the engine `seat` keeps of an unloaded tab under this number, 0 for nothing.
 struct Past { next: *Past, tab: u64, bytes: room.Bytes, seat: u64, state: u64 }
 struct Keep {
-    lock: i64, keeper: session.Keeper, start: session.Start, room: room.Room, last: session.Session,
+    lock: i64, keeper: session.Keeper, start: session.Start,
+    // Only placement and the crash notice still need the previous session after restore.
+    room: room.Room, windows: []session.Window, had_tabs: bool,
     past: [BUCKETS]*Past,
     // Something is not saved, and the timer runs.
     dirty: bool,
@@ -82,13 +84,17 @@ fn open(b: *browser.Browser) -> bool {
     part_blocking.open(b,config)
     let _ = bookmarks.open(&b.bookmarks,data)
     loads.open(&b.loads,data)
+    var r: room.Room
+    defer room.empty(&r)
+    var last: session.Session
     if !k.off {
-        k.start = session.open(&k.keeper,data,&k.room,&k.last)
+        k.start = session.open(&k.keeper,data,&r,&last)
+        if r.bad { return false }
         worker.start(&b.worker,data,&k.keeper,b.app)
         page_settings.forget_old(b)
-        k.first = k.last.spaces.len == 0 && b.worker.opened == history.Opened.New
+        k.first = last.spaces.len == 0 && b.worker.opened == history.Opened.New
     }
-    if !restore(b) { return false }
+    if !restore(b,&last) { return false }
     // Another copy has the files, and the marker is about its run.
     if k.off { return true }
     k.video = settings.flag(&b.settings,settings.Key.VideoOnCard)
@@ -114,11 +120,14 @@ fn unlock(b: *browser.Browser) {
 
 // ---- The session comes back ----
 
-fn restore(b: *browser.Browser) -> bool {
+fn restore(b: *browser.Browser, s: *session.Session) -> bool {
     let k = &b.keep
-    let s = &k.last
+    k.windows = room.many[session.Window](&k.room,s.windows.len)
+    if k.room.bad { return false }
+    for i, w in s.windows { k.windows[i] = w }
     if !saved.start(&b.m,s.next as u64) { return false }
     if !settings.flag(&b.settings,settings.Key.RestoreSession) && !k.start.crashed { only_pinned(s) }
+    k.had_tabs = s.tabs.len != 0
     for &w in s.windows { var p = part(model.Kind.Window,w.id,0); p.space = w.space as u64; let _ = saved.add_part(&b.m,&p) }
     for &x in s.spaces {
         var p = part(model.Kind.Space,x.id,x.window)
@@ -161,7 +170,7 @@ fn only_pinned(s: *session.Session) {
     s.tabs = s.tabs[..n]
 }
 fn window_before(b: *browser.Browser, id: u64) -> *session.Window {
-    for &w in b.keep.last.windows { if w.id == id as i64 { return w } }
+    for &w in b.keep.windows { if w.id == id as i64 { return w } }
     return null
 }
 // Size and sidebar as they were. The kit itself remembers the place of the last window that closed.
@@ -357,5 +366,5 @@ fn close(b: *browser.Browser) {
     settings.close(&b.settings)
     for &first in k.past { while *first != null { forget_tab(b,(*first).tab) } }
     room.empty(&k.room)
-    k.last = session.Session { time:0 }
+    k.windows = (null as *session.Window)[..0]
 }
