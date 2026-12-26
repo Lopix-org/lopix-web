@@ -51,6 +51,21 @@ fn up_to(m: *Model, s: *Space, id: u64) -> bool {
     tell_of(m,What.Changed,&s.node,CHOSEN)
     return true
 }
+// Ctrl+A: all in sight among the pinned ones, or among the others.
+fn all_of(m: *Model, s: *Space, among_pinned: bool) {
+    begin_picks(s)
+    var first: u64
+    var x = first_tab(&s.node)
+    while x != null {
+        x.picked = visible(s,x) && pinned(x) == among_pinned
+        if x.picked && first == 0 { first = x.node.id }
+        x = next_tab(x,&s.node)
+    }
+    if first != 0 { s.anchor = first }
+    let n = count(s)
+    if n == 0 || (n == 1 && tab(m,s.chosen) != null && tab(m,s.chosen).picked) { let _ = end_picks(m,s) }
+    else { tell_of(m,What.Changed,&s.node,CHOSEN) }
+}
 // Their numbers in the order of the sidebar, for heap_free. Empty when there is no memory.
 fn numbers(s: *const Space) -> []u64 {
     let n = count(s)

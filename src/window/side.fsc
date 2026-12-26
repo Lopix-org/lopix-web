@@ -66,7 +66,7 @@ fn place(f: *browser.Frame, box: Box) {
         f.side_set = s.node.id
     }
     let spec = TabSpec { name:"Tabs",rows:rows_of(f,s),chosen:s.chosen as i64,set:s.node.id as i64,way:f.side_way,
-        icons:only_icons,end:choices.at_end(&f.of.settings),height:row_height(f) }
+        icons:only_icons,end:choices.at_end(&f.of.settings),height:row_height(f),picks:true }
     kit.tab_list(w,frame.Id.Tabs as i64,room,&spec,&f.tabs)
     drag.on_links(w,frame.Id.Tabs)
 }
@@ -163,11 +163,14 @@ fn rows_of(f: *browser.Frame, s: *model.Space) -> []const SideRow {
 }
 // One tab alone needs no line above it.
 fn lined(s: *const model.Space) -> bool { return !s.private && (s.pinned.count > 0 || s.open.count > 1) }
+// Its page is there as well, or will be as soon as the window has room for both.
+fn beside(f: *browser.Frame, t: *const model.Tab) -> bool { let w = browser.window_of(f); return w != null && w.panes[1].tab == t.node.id }
 fn row(f: *browser.Frame, t: *model.Tab, inside: bool) -> SideRow {
     let b = f.of
     let q = t.face
     var r = SideRow { kind:TabKind.Tab,row:t.node.id as i64,name:kit.text(f.w,top.title_of(t)),inside:inside,
-        asleep:q.node.id == 0,busy:q.loading,calls:q.attention,icon:frame.SITE_ICON }
+        shown:beside(f,t),asleep:q.node.id == 0,busy:q.loading,calls:q.attention,icon:frame.SITE_ICON,
+        picked:t.picked && model.space_of(&t.node).anchor != 0 }
     if q.address.len == 0 { r.icon = icons.Icon.Plus as i64; r.asleep = false }
     let own = own_pages.of_tab(t)
     if own != own_pages.Kind.None { r.icon = own_pages.of(own).icon as i64; return r }
@@ -178,8 +181,7 @@ fn row(f: *browser.Frame, t: *model.Tab, inside: bool) -> SideRow {
     return r
 }
 
-// With Ctrl one tab more, with Shift all up to this one. The kit's list neither says which keys were down nor
-// shows what was picked, so nobody gets there yet:
+// With Ctrl one tab more, with Shift all up to this one:
 fn press(f: *browser.Frame, row: i64, mods: u32) {
     let b = f.of
     if row == NEW { own_commands.run(f,commands.Do.NewTab,0); f.peek = false; return }
@@ -192,6 +194,18 @@ fn press(f: *browser.Frame, row: i64, mods: u32) {
     let _ = edit.end_picks(&b.m,s)
     if edit.choose(&b.m,f.window,row as u64) && t.face.address.len > 0 { frame.stop_editing(f); if f.placed != null && f.placed.tab == t.node.id { frame.to_page(f) } }
     f.peek = false
+}
+// The keys of the list for several tabs.
+fn pick(f: *browser.Frame, row: i64, what: TabPick) {
+    let m = &f.of.m
+    let s = browser.space_of(f)
+    if s == null { return }
+    match what {
+        TabPick.One => { let _ = choice.toggle(m,s,row as u64) }
+        TabPick.UpTo => { let _ = choice.up_to(m,s,row as u64) }
+        TabPick.All => { let n = model.find(m,row as u64); choice.all_of(m,s,n != null && (n.kind == model.Kind.Folder || model.pinned(n as *model.Tab))) }
+        _ => {}
+    }
 }
 fn context(f: *browser.Frame, row: i64) {
     // Beside all rows.
@@ -211,5 +225,6 @@ fn move(f: *browser.Frame, to: *const TabMove) {
     var p = edit.Place { into:s.node.id,pinned:to.line == 0 && lined(s),before:edit.LAST }
     if to.folder != 0 { p.into = to.folder as u64 }
     if to.before != 0 && to.before != LINE && to.before != NEW { p.before = to.before as u64 }
+    if to.picked { let _ = choice.move_all(&f.of.m,s,p); return }
     let _ = edit.move(&f.of.m,to.row as u64,p)
 }

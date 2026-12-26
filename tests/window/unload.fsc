@@ -8,6 +8,7 @@ import engine.client as client
 import sandbox
 import window.desk as desk
 
+const UP = 0xff52u64
 const VISITS = "http://127.0.0.1:8080/visits.html"
 const LEFT = 0xff51u64
 const END = 0xff57u64
@@ -48,6 +49,54 @@ fn unload(n: i64, picture: *const u8) {
     if picture != null { desk.shot(picture) }
     desk.click(left+ROW_X+40,row(n)+UNLOAD_Y,1)
     os_sleep_ms(300)
+}
+
+// The edge of a picked row, right above its words.
+fn picked(n: i64, want: bool) -> bool {
+    for i in 0..200 {
+        var edge = false
+        for y in row(n)-18..row(n)-13 { let c = desk.dot(left+ROW_X,y); edge = edge || ((c >> 16)&255)-(c&255) > 50 }
+        if edge == want { return true }
+        os_sleep_ms(10)
+    }
+    return false
+}
+fn picks(want: []const bool, what: *const u8) { for i, &one in want { check(picked(i,*one),what) } }
+fn with_key(mod: u64, n: i64) { desk.hold(mod,1); desk.click(left+ROW_X,row(n),1); desk.hold(mod,0) }
+// Four tabs from the top: keys, article, the typed text, the window test.
+fn several() {
+    open_tab("127.0.0.1:8080/article.html"); title("whole page","a third tab")
+    open_tab("127.0.0.1:8080/keys.html"); title("top","a fourth one")
+    with_key(desk.CTRL,2)
+    picks([true,false,true,false][..],"Ctrl and a click pick one more")
+    title("top","and show no other page")
+    desk.shot("picked")
+    // Both to the end of the list.
+    desk.go(left+ROW_X,row(2)); os_sleep_ms(50)
+    desk.XTestFakeButtonEvent(desk.keys,1,1,0)
+    for i in 1..9 { desk.go(left+ROW_X,row(2)+i*(ROW+8)/8); os_sleep_ms(10) }
+    os_sleep_ms(150); desk.shot("picked-drag")
+    desk.XTestFakeButtonEvent(desk.keys,1,0,0)
+    picks([false,false,false,false][..],"the drop ends the choice")
+    desk.click(left+ROW_X,row(3),1); title("abc","the second one is the last")
+    desk.click(left+ROW_X,row(2),1); title("top","the first one is before it")
+    desk.click(left+ROW_X,row(0),1); title("whole page","and the others are above")
+    // Keys, with the list as it is now: article, window test, keys, typed text.
+    with_key(desk.CTRL,3)
+    picks([true,false,false,true][..],"the last one, too")
+    desk.with(desk.SHIFT,UP); picks([false,false,true,true][..],"Shift+Up from there")
+    desk.with(desk.CTRL,' '); picks([false,false,false,true][..],"Ctrl+Space takes one out")
+    desk.with(desk.CTRL,'a'); picks([true,true,true,true][..],"Ctrl+A")
+    desk.key(desk.ESCAPE); picks([false,false,false,false][..],"Escape")
+    title("whole page","still the same page")
+    with_key(desk.SHIFT,1); picks([true,true,false,false][..],"Shift and a click")
+    desk.key(desk.ESCAPE); picks([false,false,false,false][..],"Escape again")
+    // The menu for two, whose last line closes them.
+    with_key(desk.CTRL,2); picks([true,false,true,false][..],"two")
+    desk.click(left+ROW_X,row(2),3); os_sleep_ms(300); desk.shot("picked-menu")
+    desk.key(END); desk.key(desk.ENTER)
+    title("Window test","both are closed, and the next one is shown")
+    desk.click(left+ROW_X,row(1),1); title("abc","the typed text is still there")
 }
 
 fn main() -> i64 {
@@ -92,6 +141,7 @@ fn main() -> i64 {
     desk.key(desk.ESCAPE); os_sleep_ms(200)
     desk.click(left+ROW_X,row(0),1); title("ab","it stayed")
     desk.key('c'); title("abc","with its text")
+    several()
 
     // From another window.
     let first = id
