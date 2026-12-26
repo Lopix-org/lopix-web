@@ -30,7 +30,7 @@ SUITE = --ro-bind $(abspath $(BUILD)) /suite
 OWN_ROOTS = --bind $(abspath $(BUILD)/$(@F).pem) $(realpath /etc/ssl/certs/ca-certificates.crt)
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --setenv LOPIX_WEB_ENGINE /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-blocking blocking-try window-sound window-tabs window-notices window-rights window-kept window-extensions window-popup window-helper helper-try window-drag window-look look-pages look-shortcuts look-import look-blocking look-marks look-custom look-tabs look-split window-split window-keys window-import window-custom window-pages window-dns site-window install install-web install-engine window-installed
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-blocking blocking-try window-sound window-tabs window-notices window-rights window-kept window-websites window-extensions window-popup window-helper helper-try window-drag window-look look-pages look-shortcuts look-import look-blocking look-marks look-custom look-tabs look-split window-split window-keys window-import window-custom window-pages window-dns site-window install install-web install-engine window-installed
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 $(BUILD)/%.pem:
 	mkdir -p $(@D)
@@ -316,8 +316,8 @@ named/%: $(BUILD)/tests/window/named $(BUILD)/lopix-web $(BUILD)/answers.pem $(B
 	mkdir -p build/$@
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) $(OWN_ROOTS) --uid 0 --gid 0 --cap-add CAP_NET_BIND_SERVICE --ro-bind $(abspath tests/window/resolv.conf) $(realpath /etc/resolv.conf) \
 		--bind $(abspath build/$@) /output /usr/bin/timeout -k 3 60 /suite/tests/window/named --$*
-# The settings with the real engine: permissions, and where downloads go and what websites keep. Pictures are in build/rights and build/kept.
-window-rights window-kept: window-%: $(BUILD)/tests/window/rights $(BUILD)/lopix-web
+# The settings with the real engine: permissions, where downloads go, what websites keep, and what they see. Pictures are in build/rights, build/kept and build/websites.
+window-rights window-kept window-websites: window-%: $(BUILD)/tests/window/rights $(BUILD)/lopix-web
 	mkdir -p build/$*
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/$*) /output /usr/bin/timeout -k 3 60 /suite/tests/window/rights $*
 # Only our own pages and a website that wants to open them: make window-pages

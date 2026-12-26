@@ -61,15 +61,13 @@ fn ready(p: Part) -> bool {
         _ => { return true }
     }
 }
-enum Id { Part = 2500, Scroll = 2510, Restore, NewTab, Zoom, Looks, Signal, Days, History, Sure, Said, More,
+enum Id { Part = 2500, Scroll = 2515, Restore, NewTab, Looks, Signal, Days, History, Sure, Said, More,
     Seek, Keys, Catch, Back, Take, Leave, All, Unload, Pictures }
 const SIDE = 210
 // In a narrow page only the pictures of the parts are left.
 const SLIM = 56
 const WIDE = 740
 const CONTROL = 250
-const ZOOM_COUNT = 13
-const ZOOMS: [13]i64 = [50,67,75,80,90,100,110,125,150,175,200,250,300]
 
 // `bad`: the field with this number holds what cannot be used. `days` waits
 // for the answer to the question.
@@ -120,7 +118,6 @@ fn number(f: *browser.Frame, k: settings.Key) -> i64 { return settings.number(&f
 // An engine is ready, or something changed. Private windows share the common engine, spaces with logins of their own have another.
 fn tell(b: *browser.Browser, s: *browser.Seat) {
     if !join.runs(s) { return }
-    engine.set_zoom(s.e,settings.number(&b.settings,settings.Key.Zoom))
     engine.set_unload(s.e,idle.minutes(settings.number(&b.settings,settings.Key.UnloadTabs)))
     engine.set(s.e,engine.Switch.PrivacySignal,settings.flag(&b.settings,settings.Key.PrivacySignal))
     part_websites.tell(b,s)
@@ -132,7 +129,7 @@ fn tell(b: *browser.Browser, s: *browser.Seat) {
 }
 fn put(b: *browser.Browser, k: settings.Key, value: i64) {
     settings.set_number(&b.settings,k,value)
-    if (k as i64 >= settings.Key.Camera as i64 && k as i64 <= settings.Key.Autoplay as i64) || k == settings.Key.Zoom || k == settings.Key.PrivacySignal || k == settings.Key.UnloadTabs { for &s in b.seats { tell(b,s) }; browser.wake(b) }
+    if (k as i64 >= settings.Key.Camera as i64 && k as i64 <= settings.Key.Autoplay as i64) || (k as i64 >= settings.Key.WebsiteColours as i64 && k as i64 <= settings.Key.MiddleScroll as i64) || k == settings.Key.Zoom || k == settings.Key.PrivacySignal || k == settings.Key.UnloadTabs { for &s in b.seats { tell(b,s) }; browser.wake(b) }
     keep.changed(b)
     browser.refresh(b)
 }
@@ -269,14 +266,6 @@ fn general(f: *browser.Frame, r: *Box) {
     if s.bad == Id.NewTab { wrong = "This is no address" }
     let b = row(f,r,Id.NewTab as i64,"A new tab shows","An address. Empty is the page with the websites you use often.",control(r))
     kit.field_as(w,b,FieldSpec { key:kit.key(Id.NewTab as i64,1),name:"A new tab shows",placeholder:"Often used websites",error:wrong,clearable:true,clear_name:"Clear" },&s.new_tab)
-    let now = number(f,settings.Key.Zoom)
-    var l: [ZOOM_COUNT+1]CollectionItem
-    var n: i64
-    var there = false
-    for z in ZOOMS { l[n] = CollectionItem { name:frame.number(w,z," %"),checked:z == now }; n += 1; if z == now { there = true } }
-    // Somebody wrote another one into the file.
-    if !there { l[n] = CollectionItem { name:frame.number(w,now," %"),checked:true }; n += 1 }
-    kit.dropdown(w,Id.Zoom as i64,row(f,r,Id.Zoom as i64,"Size of websites","For those where you did not choose another size.",control(r)),"Size of websites",l[..n])
     let rest = number(f,settings.Key.UnloadTabs)
     var u: [3]CollectionItem
     for i, name in ["Never","After 1 hour","After 4 hours"] { u[i] = CollectionItem { name:name,checked:i == rest } }
@@ -642,16 +631,11 @@ fn act(f: *browser.Frame, a: *const kit.Action) {
         Id.Restore => { put(b,settings.Key.RestoreSession,a.value) }
         Id.Pictures => { put(b,settings.Key.TabPictures,a.value); if a.value == 0 { cards.empty(&b.shots) } }
         Id.Signal => { put(b,settings.Key.PrivacySignal,a.value) }
-        Id.Zoom => { let v = chosen_zoom(a.value); if v > 0 { put(b,settings.Key.Zoom,v) } }
         Id.Unload => { if a.value >= 0 && a.value < 3 { put(b,settings.Key.UnloadTabs,a.value) } }
         Id.Days => { if a.value >= 0 && a.value < CHOICES { days(f,span(a.value).days) } }
         Id.NewTab => { new_tab(f) }
         _ => {}
     }
-}
-fn chosen_zoom(i: i64) -> i64 {
-    if i < 0 || i >= ZOOM_COUNT { return 0 }
-    return ZOOMS[i]
 }
 // Only an address that could be opened counts. Words would become a search.
 fn new_tab(f: *browser.Frame) {

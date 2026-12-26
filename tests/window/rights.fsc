@@ -1,6 +1,7 @@
 // The settings with the real engine and a played desktop. `rights`: a website is refused without a
 // question, asks again, and is forgotten. `kept`: downloads go to another folder at once, the question
-// where to save, and what websites stored is gone. make window-rights window-kept
+// where to save, and what websites stored is gone. `websites`: what the part Websites says reaches a
+// page that is open. make window-rights window-kept window-websites
 import std.env
 import std.fs
 import std.io
@@ -12,6 +13,9 @@ import data.store as store
 import engine.client as client
 import lopix.board as board
 import lopix.listen as listen
+import lopix.x11.core as x
+import lopix.x11.events as events
+import lopix.x11.selection as clip
 import sandbox
 import window.desk as desk
 
@@ -25,11 +29,12 @@ const LAST = 0xff57u64
 // A yes counts only after half a second.
 const GUARD = 700
 // The parts of the settings, from the top of the window.
-const SEARCH = 156
-const PRIVACY = 192
-const PERMISSIONS = 264
-const NETWORK = 300
-const DOWNLOADS = 336
+const WEBSITES = 156
+const SEARCH = 192
+const PRIVACY = 228
+const PERMISSIONS = 300
+const NETWORK = 336
+const DOWNLOADS = 372
 var b: board.Board
 var id: u32
 var left: i64
@@ -171,12 +176,57 @@ fn kept() {
     title("nothing","and nothing is there after a start")
     end(last)
 }
+// Another program, in which a person has selected something.
+var other: x.Display
+var selected: clip.Exchange
+fn give() { board.serve(&b); var e: events.Event; while events.next(&other,false,&e) > 0 { clip.dispatch(&selected,&e,os_clock_ns()/1000000) } }
+fn becomes(want: *const u8, what: *const u8) {
+    for i in 0..800 { give(); if desk.is_titled(id,want) { test_expect(true,what); return }; os_sleep_ms(10) }
+    check(desk.titled(id,want),what)
+}
+// The ground of the page, away from its field.
+fn ground(dark: bool, what: *const u8) {
+    var c: i64
+    for i in 0..500 { give(); c = desk.dot(left+900,top+600); if ((c&255) < 100) == dark { break }; os_sleep_ms(10) }
+    check(c >= 0 && ((c&255) < 100) == dark && (dark || c == 0xffffff),what)
+}
+fn go_down() { for i in 0..30 { desk.click(left+900,top+600,5) }; rest(300) }
+fn websites() {
+    check(x.connect(null,&other) && clip.open_exchange(&selected,&other) && clip.copy_text(&selected,clip.PRIMARY,1,"ridge"[..]),"a program with a selection")
+    let page = "http://127.0.0.1:8080/websites.html"
+    let p = start(page)
+    rest(1500); desk.shot("start")
+    part(WEBSITES); desk.shot("part")
+    click(1134,181); rest(200); desk.key(LAST); desk.key(desk.ENTER); rest(200); desk.shot("dark")
+    desk.with(desk.CTRL,'w')
+    becomes("dark en-US,en 100","an open page hears that it is dark")
+    ground(false,"which this one does not care for")
+    desk.click(left+400,top+141,2)
+    becomes("dark en-US,en 100 ridge","a middle click pastes what another program has selected")
+    desk.with(desk.CTRL,'=')
+    becomes("dark en-US,en 110 ridge","a size of its own")
+
+    part(WEBSITES)
+    click(1134,181); rest(200); desk.key(FIRST); desk.key(DOWN); desk.key(desk.ENTER); rest(200)
+    click(1146,637); rest(200); desk.shot("order")
+    go_down(); desk.shot("sizes"); click(1214,857); rest(200); desk.shot("no-sizes")
+    desk.with(desk.CTRL,'w')
+    becomes("light en,en-US 100 ridge","light, another order of languages and no size of its own, all without a new start")
+
+    part(WEBSITES)
+    click(1238,244); rest(200)
+    desk.with(desk.CTRL,'w')
+    ground(true,"a white page is made dark"); desk.shot("forced")
+    click(179,22); rest(300); desk.shot("lock"); click(300,173)
+    ground(false,"but not this website"); desk.shot("not-this")
+    end(p)
+}
 fn main(argc: i64, argv: **u8) -> i64 {
     sandbox.only()
     let _ = env_set("DBUS_SESSION_BUS_ADDRESS",listen.ADDRESS)
     let daemon = listen.start_bus()
     if daemon == null || !board.open(&b) || !client.serve() || !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
-    if argc > 1 && str_equal(argv[1],"rights") { rights() } else { kept() }
+    if argc > 1 && str_equal(argv[1],"rights") { rights() } else if argc > 1 && str_equal(argv[1],"websites") { websites() } else { kept() }
     desk.close()
     proc_kill(daemon); proc_close(daemon)
     return test_finish()

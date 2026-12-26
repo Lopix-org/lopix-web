@@ -1,17 +1,344 @@
-// A part of the settings: How websites look and what the mouse does in them.
+// A part of the settings: How websites look, what the mouse does in them, their languages, and the websites with a
+// size or a dark look of their own. The words for the engine and what it keeps: data/websites.
+import std.math
+import std.mem
+import data.json as json
+import data.room as room
+import data.settings as settings
+import data.websites as websites
+import engine.engine as engine
 import lopix.app.kit as kit
+import lopix.app.layouts as layouts
 import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.ui.collection
+import lopix.ui.fields
+import lopix.ui.layout
+import lopix.ui.push_button
 import window.browser as browser
+import window.frame as frame
+import window.join as join
+import window.keep as keep
+import window.page_settings as page_settings
+import window.trouble as trouble
 
-const READY = false
+const READY = true
 // Up to 2979.
-enum Id { First = 2960 }
-struct State { none: bool }
+enum Id { Colours = 2960, Dark, Bars, Paste, Scroll, Up, Remove, Choice, Code, Add, System, Size, NoSize, NoDark }
+// Lines of the lists, by their first number.
+const LANGUAGE = 420
+const SIZES = 1000
+const DARKS = 2000
+const SHOWN = 200
+const BUTTON = 34
+const ZOOM_COUNT = 13
+const ZOOMS: [13]i64 = [50,67,75,80,90,100,110,125,150,175,200,250,300]
+// The choices for a new language: none yet, the common ones, and any other by its code.
+const OTHER = websites.COMMON+1
+struct State { choice: i64, code: FieldState, wrong: *const u8 }
 
 // The page Settings was opened.
-fn enter(f: *browser.Frame) {}
-fn place(f: *browser.Frame, r: *Box) {}
-// True when it was about this part.
-fn act(f: *browser.Frame, a: *const kit.Action) -> bool { return false }
+fn enter(f: *browser.Frame) {
+    let q = &f.set.websites
+    q.choice = 0
+    q.wrong = null
+    frame.put(&q.code,""[..])
+}
+fn number(b: *const browser.Browser, k: settings.Key) -> i64 { return settings.number(&b.settings,k) }
+fn flag(b: *const browser.Browser, k: settings.Key) -> bool { return settings.flag(&b.settings,k) }
+
+// ---- The engines ----
+
+// The languages that count, valid as long as `spoken` and the settings.
+fn languages(b: *const browser.Browser, spoken: []u8, out: [][]const u8) -> i64 {
+    let n = websites.split(settings.text(&b.settings,settings.Key.Languages),out)
+    if n > 0 { return n }
+    return frame.languages(spoken,out)
+}
+fn write(b: *const browser.Browser, out: *room.Bytes) {
+    var spoken: [128]u8
+    var l: [websites.LANGUAGES][]const u8
+    let n = languages(b,spoken[..],l[..])
+    let w = websites.Wish { colours:number(b,settings.Key.WebsiteColours) as websites.Colours,dark:flag(b,settings.Key.WebsitesDark),bars:flag(b,settings.Key.Scrollbars),
+        scroll:flag(b,settings.Key.MiddleScroll),paste:flag(b,settings.Key.MiddlePaste),languages:l[..n] }
+    websites.write(out,&w)
+}
+// The first words to an engine, behind those of part_network: its first page may be asked for before it is ready.
+fn first(b: *const browser.Browser, out: *room.Bytes) {
+    if out.len == 0 { room.add_byte(out,'{') } else { out.len -= 1 }
+    write(b,out)
+    json.close(out,'}')
+}
 // An engine is ready, or something changed. Private windows share the common engine, spaces with logins of their own have another.
-fn tell(b: *browser.Browser, s: *browser.Seat) {}
+fn tell(b: *browser.Browser, s: *browser.Seat) {
+    engine.set_zoom(s.e,number(b,settings.Key.Zoom))
+    var out: room.Bytes
+    defer room.drop(&out)
+    json.open(&out,""[..],'{')
+    write(b,&out)
+    json.close(&out,'}')
+    if !out.bad { engine.change(s.e,room.all(&out)) }
+}
+fn close(s: *browser.Seat) { websites.empty(&s.own); room.drop(&s.dark) }
+
+// ---- Dark for one website ----
+
+// What counts in windows that are not private.
+fn dark_outside(s: *const browser.Seat, site: []const u8) -> bool {
+    let own = websites.value(&s.own.darks,site)
+    if own != websites.NONE { return own == 1 }
+    return flag(s.of,settings.Key.WebsitesDark)
+}
+fn is_dark(p: *const browser.Page, site: []const u8) -> bool {
+    if p.private { let own = websites.kept(&p.seat.dark,site); if own != websites.NONE { return own == 1 } }
+    return dark_outside(p.seat,site)
+}
+// Whether the panel behind the lock has a row for it.
+fn dark_matters(p: *const browser.Page, site: []const u8) -> bool {
+    return flag(p.seat.of,settings.Key.WebsitesDark) || websites.value(&p.seat.own.darks,site) != websites.NONE || (p.private && websites.kept(&p.seat.dark,site) != websites.NONE)
+}
+// The other way round. What is then as everywhere is no exception any more. A private window remembers it only as long
+// as private pages are open.
+fn turn_dark(p: *browser.Page, site: []const u8) {
+    let s = p.seat
+    if !join.runs(s) { return }
+    let want = !is_dark(p,site)
+    var usual = flag(s.of,settings.Key.WebsitesDark)
+    if p.private { usual = dark_outside(s,site) }
+    var choice = want as i64
+    if want == usual { choice = websites.NONE }
+    if p.private { if websites.keep(&s.dark,site,choice) { engine.private_dark(s.e,site,choice != websites.NONE,want) } }
+    else { set_dark(s,site,choice) }
+    browser.wake(s.of)
+}
+fn set_dark(s: *browser.Seat, site: []const u8, choice: i64) {
+    var out: room.Bytes
+    defer room.drop(&out)
+    websites.write_dark(&out,site,choice)
+    if !out.bad { engine.change(s.e,room.all(&out)) }
+}
+// A private page is gone. With the last one the engine forgets its choices a moment later, so both do it now.
+fn private_gone(s: *browser.Seat) {
+    if s.dark.len == 0 { return }
+    var p = s.of.pages
+    while p != null { if p.seat == s && p.private { return }; p = p.next }
+    var from: i64
+    let l = room.all(&s.dark)
+    for i in 0..l.len { if l[i] == '\n' { if join.runs(s) { engine.private_dark(s.e,l[from+1..i],false,false) }; from = i+1 } }
+    room.drop(&s.dark)
+}
+
+// ---- The page ----
+
+fn place(f: *browser.Frame, r: *Box) {
+    let w = f.w
+    let b = f.of
+    let wide = page_settings.control(r)
+    var c: [3]CollectionItem
+    for i, name in ["Like Lopix","Light","Dark"] { c[i] = CollectionItem { name:name,checked:i == number(b,settings.Key.WebsiteColours) } }
+    kit.dropdown(w,Id.Colours as i64,page_settings.row(f,r,Id.Colours as i64,"Colors of websites","For websites that have a light and a dark look.",wide),"Colors of websites",c[..])
+    page_settings.toggle(f,r,Id.Dark as i64,"Make all websites dark","Also those without a dark look: their colors are turned around, so some pictures and colors may look wrong. For one website you change it behind the lock beside its address.",flag(b,settings.Key.WebsitesDark))
+    page_settings.toggle(f,r,Id.Bars as i64,"Always show scrollbars",null,flag(b,settings.Key.Scrollbars))
+    page_settings.toggle(f,r,Id.Paste as i64,"Middle click pastes","Puts the text you selected last into a field.",flag(b,settings.Key.MiddlePaste))
+    page_settings.toggle(f,r,Id.Scroll as i64,"Middle click scrolls","The page then follows the pointer until the next click.",flag(b,settings.Key.MiddleScroll))
+    spoken(f,r)
+    page_settings.title(w,r,"Size",93)
+    size(f,r)
+    let s = trouble.seat_of(f)
+    if !join.runs(s) { page_settings.fact(f,r,400,"The web engine does not run now","It keeps the sizes of single websites."); return }
+    page_settings.title(w,r,"Websites with a size of their own",94)
+    var used: i64
+    for &x in b.seats { if join.runs(x) { used += 1 } }
+    if used > 1 { page_settings.fact(f,r,401,"These are the websites of this space","Spaces with logins of their own remember their own.") }
+    if s.own.bad { page_settings.fact(f,r,402,"Some websites cannot be shown","The web engine keeps them in a way that Lopix Web does not know.") }
+    let l = &s.own.sizes
+    if l.count == 0 && !s.own.bad { page_settings.fact(f,r,403,"There are none","A website whose size you change appears here.") }
+    for i, &o in l.all[..min_i64(SHOWN,l.count)] { line(f,r,SIZES+i,Id.NoSize,i,o.host,frame.number(w,o.value," %")) }
+    more(f,r,404,l.total)
+    let d = &s.own.darks
+    if d.count == 0 { return }
+    page_settings.title(w,r,"Websites with a choice of their own about dark",95)
+    for i, &o in d.all[..min_i64(SHOWN,d.count)] {
+        var says = "Keeps its own colors"
+        if o.value == 1 { says = "Is made dark" }
+        line(f,r,DARKS+i,Id.NoDark,i,o.host,says)
+    }
+    more(f,r,405,d.total)
+}
+fn line(f: *browser.Frame, r: *Box, id: i64, button: Id, i: i64, name: []const u8, note: *const u8) {
+    let p = PushButton { name:"Remove" }
+    kit.place_button(f.w,kit.key(button as i64,i+1),page_settings.row(f,r,id,kit.text(f.w,name),note,kit.button_width(f.w,p)),p,null)
+}
+fn more(f: *browser.Frame, r: *Box, id: i64, total: i64) {
+    if total > SHOWN { page_settings.fact(f,r,id,layouts.join(f.w,frame.number(f.w,total-SHOWN," more")," are not shown"),null) }
+}
+fn size(f: *browser.Frame, r: *Box) {
+    let w = f.w
+    let now = number(f.of,settings.Key.Zoom)
+    var l: [ZOOM_COUNT+1]CollectionItem
+    var n: i64
+    var there = false
+    for z in ZOOMS { l[n] = CollectionItem { name:frame.number(w,z," %"),checked:z == now }; n += 1; if z == now { there = true } }
+    // Somebody wrote another one into the file.
+    if !there { l[n] = CollectionItem { name:frame.number(w,now," %"),checked:true }; n += 1 }
+    kit.dropdown(w,Id.Size as i64,page_settings.row(f,r,Id.Size as i64,"Size of websites","For those where you did not choose another size.",page_settings.control(r)),"Size of websites",l[..n])
+}
+fn spoken(f: *browser.Frame, r: *Box) {
+    let w = f.w
+    let q = &f.set.websites
+    var buf: [128]u8
+    var l: [websites.LANGUAGES][]const u8
+    let n = languages(f.of,buf[..],l[..])
+    page_settings.title(w,r,"Languages",92)
+    if settings.text(&f.of.settings,settings.Key.Languages).len == 0 { page_settings.fact(f,r,406,"These are the languages of the system","Websites that have several show the first one they know. When you change something, the list is your own.") }
+    else {
+        let p = PushButton { name:"Use those of the system" }
+        kit.button(w,Id.System as i64,page_settings.row(f,r,406,"This list is your own","Websites that have several show the first one they know. Load an open page again to see it.",kit.button_width(w,p)),p,null)
+    }
+    // What the engine has thrown out, as soon as it has heard our last change.
+    let s = trouble.seat_of(f)
+    let heard = join.runs(s) && engine.settled(s.e) && s.own.languages.len > 0
+    let remove = PushButton { name:"Remove" }
+    let last = kit.button_width(w,remove)
+    var only: *const u8
+    if n == 1 { only = "One language has to stay" }
+    for i, code in l[..n] {
+        let shown = kit.text(w,code)
+        var name = websites.name_of(code)
+        var note = shown
+        if name == null { name = shown; note = null }
+        if heard && websites.at(s.own.languages,code) < 0 { note = "The web engine does not know this language and leaves it out" }
+        var b = page_settings.row(f,r,LANGUAGE+i,name,note,last+8+BUTTON)
+        kit.place_button(w,kit.key(Id.Remove as i64,i+1),kit.cut_end(w,&b,last),remove,only)
+        if i > 0 { kit.place_button(w,kit.key(Id.Up as i64,i+1),kit.cut_start(w,&b,BUTTON),PushButton { name:"Further up",icon:icons.Icon.Up as i64,symbol:true },null) }
+    }
+    if n >= websites.LANGUAGES { page_settings.fact(f,r,407,"There is no room for more languages",null); return }
+    let c = kit.many[CollectionItem](w,OTHER+1)
+    if c.len == 0 { return }
+    c[0] = CollectionItem { name:"Choose one",checked:q.choice == 0 }
+    for i in 0..websites.COMMON { c[i+1] = CollectionItem { name:websites.common(i).name,checked:q.choice == i+1 } }
+    c[OTHER] = CollectionItem { name:"Another one",checked:q.choice == OTHER }
+    let add = PushButton { name:"Add" }
+    let wide = min_i64(400,r.w*3/5)
+    var b = page_settings.row(f,r,Id.Choice as i64,"One more language",null,wide)
+    if q.choice != OTHER {
+        var none: *const u8
+        if q.choice == 0 { none = "Choose a language first" }
+        kit.button(w,Id.Add as i64,kit.cut_end(w,&b,kit.button_width(w,add)),add,none)
+        kit.cut_end(w,&b,8)
+    }
+    kit.dropdown(w,Id.Choice as i64,b,"One more language",c)
+    if q.choice == OTHER {
+        b = page_settings.row(f,r,Id.Code as i64,"Its code","For example pt-BR: the language, and the country if it matters.",wide)
+        kit.button(w,Id.Add as i64,kit.cut_end(w,&b,kit.button_width(w,add)),add,null)
+        kit.cut_end(w,&b,8)
+        kit.field_as(w,b,FieldSpec { key:kit.key(Id.Code as i64,1),name:"Its code",placeholder:"pt-BR",error:q.wrong },&q.code)
+    }
+    // The error hangs below the last line.
+    if q.wrong != null { kit.cut_top(w,r,16) }
+}
+
+// ---- What a person does ----
+
+// True when it was about this part.
+fn act(f: *browser.Frame, a: *const kit.Action) -> bool {
+    if a.id < Id.Colours || a.id > Id.NoDark { return false }
+    let b = f.of
+    let q = &f.set.websites
+    if (a.kind == kit.ActionKind.Change || a.kind == kit.ActionKind.Toggle) && a.value >= 0 {
+        match a.id {
+            Id.Colours => { page_settings.put(b,settings.Key.WebsiteColours,a.value) }
+            Id.Dark => { page_settings.put(b,settings.Key.WebsitesDark,a.value) }
+            Id.Bars => { page_settings.put(b,settings.Key.Scrollbars,a.value) }
+            Id.Paste => { page_settings.put(b,settings.Key.MiddlePaste,a.value) }
+            Id.Scroll => { page_settings.put(b,settings.Key.MiddleScroll,a.value) }
+            Id.Size => { if a.value < ZOOM_COUNT { page_settings.put(b,settings.Key.Zoom,ZOOMS[a.value]) } }
+            Id.Choice => { q.choice = min_i64(OTHER,a.value); q.wrong = null; if q.choice == OTHER { kit.focus(f.w,Id.Code as i64) } }
+            Id.Code => { q.wrong = null }
+            _ => {}
+        }
+    }
+    if a.kind == kit.ActionKind.Submit && a.id == Id.Code { add(f) }
+    if a.kind == kit.ActionKind.Press {
+        match a.id {
+            Id.Add => { add(f) }
+            Id.Up => { up(f,a.row-1) }
+            Id.Remove => { remove(f,a.row-1) }
+            Id.System => { var none: []const []const u8; take(b,none) }
+            Id.NoSize,Id.NoDark => { forget(f,a.id as Id,a.row-1) }
+            _ => {}
+        }
+    }
+    kit.refresh(f.w)
+    return true
+}
+// None is the system.
+fn take(b: *browser.Browser, l: []const []const u8) {
+    var text: room.Bytes
+    defer room.drop(&text)
+    websites.joined(l,&text)
+    if text.bad || !settings.set_text(&b.settings,settings.Key.Languages,room.all(&text)) { return }
+    for &s in b.seats { if join.runs(s) { tell(b,s) } }
+    browser.wake(b)
+    keep.changed(b)
+    browser.refresh(b)
+}
+fn up(f: *browser.Frame, i: i64) {
+    var buf: [128]u8
+    var l: [websites.LANGUAGES][]const u8
+    let n = languages(f.of,buf[..],l[..])
+    if i < 1 || i >= n { return }
+    let one = l[i]
+    l[i] = l[i-1]
+    l[i-1] = one
+    take(f.of,l[..n])
+    // The keyboard goes with the line. The first one has no such button.
+    if i > 1 { kit.focus_key(f.w,kit.key(Id.Up as i64,i)) } else { kit.focus_key(f.w,kit.key(Id.Remove as i64,1)) }
+}
+fn remove(f: *browser.Frame, i: i64) {
+    var buf: [128]u8
+    var l: [websites.LANGUAGES][]const u8
+    let n = languages(f.of,buf[..],l[..])
+    if i < 0 || i >= n || n < 2 { return }
+    for k in i..n-1 { l[k] = l[k+1] }
+    take(f.of,l[..n-1])
+    kit.focus_key(f.w,kit.key(Id.Remove as i64,min_i64(i+1,n-1)))
+}
+fn add(f: *browser.Frame) {
+    let q = &f.set.websites
+    var buf: [128]u8
+    var l: [websites.LANGUAGES][]const u8
+    let n = languages(f.of,buf[..],l[..])
+    if q.choice == 0 || n >= websites.LANGUAGES { return }
+    var own: [websites.CODE]u8
+    var code: []const u8
+    if q.choice == OTHER { code = websites.code(frame.field_text(&q.code),own[..]) }
+    else { let c = websites.common(q.choice-1).code; code = c[..str_len(c)] }
+    if code.len == 0 { q.wrong = "This is no code of a language"; return }
+    if websites.at(l[..n],code) >= 0 {
+        if q.choice == OTHER { q.wrong = "This language is in the list already" } else { let _ = kit.notice(f.w,frame.Id.Message as i64,"This language is in the list already",null) }
+        return
+    }
+    l[n] = code
+    take(f.of,l[..n+1])
+    frame.put(&q.code,""[..])
+    q.wrong = null
+    q.choice = 0
+    kit.focus(f.w,Id.Choice as i64)
+}
+fn forget(f: *browser.Frame, what: Id, i: i64) {
+    let s = trouble.seat_of(f)
+    if !join.runs(s) { return }
+    var l = &s.own.sizes
+    if what == Id.NoDark { l = &s.own.darks }
+    if i < 0 || i >= l.count { return }
+    // The engine tells its new list, and the line goes with that.
+    if what == Id.NoDark { set_dark(s,l.all[i].host,websites.NONE) }
+    else {
+        var out: room.Bytes
+        defer room.drop(&out)
+        websites.write_no_size(&out,l.all[i].host)
+        if !out.bad { engine.change(s.e,room.all(&out)) }
+    }
+    browser.wake(f.of)
+}

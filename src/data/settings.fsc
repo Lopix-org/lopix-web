@@ -8,6 +8,7 @@ import data.letters as letters
 import data.room as room
 import data.shortcuts as shortcuts
 import data.store as store
+import data.websites as websites
 
 const FORMAT = 1
 const FILE_LIMIT = 1048576
@@ -37,8 +38,10 @@ enum Key {
     Blocking, BlockingUpdates,
     // Who turns names into addresses. What the text means: data/dns.
     DnsServer, DnsSigned, DnsApart,
+    // How websites look and what the mouse does in them. Colours: data/websites.
+    WebsiteColours, WebsitesDark, Scrollbars, MiddlePaste, MiddleScroll, Languages,
 }
-const COUNT = 30
+const COUNT = 36
 // Flags are numbers from 0 to 1 here and true or false in the file.
 struct Rule { name: *const u8, kind: json.Kind, number: i64, least: i64, most: i64, text: *const u8 }
 fn rule(k: Key) -> Rule {
@@ -62,6 +65,14 @@ fn rule(k: Key) -> Rule {
         Key.DnsServer => { return Rule { name:"dns_server",kind:json.Kind.Text,text:"" } }
         Key.DnsSigned => { return Rule { name:"dns_signed",kind:json.Kind.Flag,most:1,text:"" } }
         Key.DnsApart => { return Rule { name:"dns_system_for",kind:json.Kind.Text,text:"" } }
+        Key.WebsiteColours => { return Rule { name:"website_colors",kind:json.Kind.Number,most:2,text:"" } }
+        Key.WebsitesDark => { return Rule { name:"websites_dark",kind:json.Kind.Flag,most:1,text:"" } }
+        Key.Scrollbars => { return Rule { name:"scrollbars",kind:json.Kind.Flag,most:1,text:"" } }
+        // As other browsers do it on X11.
+        Key.MiddlePaste => { return Rule { name:"middle_click_pastes",kind:json.Kind.Flag,number:1,most:1,text:"" } }
+        Key.MiddleScroll => { return Rule { name:"middle_click_scrolls",kind:json.Kind.Flag,most:1,text:"" } }
+        // Codes with commas between them. Empty is the system.
+        Key.Languages => { return Rule { name:"languages",kind:json.Kind.Text,text:"" } }
         // An empty tab asks about other browsers, until somebody says no.
         Key.ImportOffer => { return Rule { name:"import_offer",kind:json.Kind.Flag,number:1,most:1,text:"" } }
         Key.Camera => { return Rule { name:"camera",kind:json.Kind.Number,most:1,text:"" } }
@@ -154,6 +165,7 @@ fn set_text(s: *Settings, k: Key, v: []const u8) -> bool {
     }
     if k == Key.DnsServer && !dns.usable(v) { return false }
     if k == Key.DnsApart && !dns.all_domains(v) { return false }
+    if k == Key.Languages && !websites.usable(v) { return false }
     let t = &s.texts[k as i64]
     t.len = 0
     room.add(t,v)

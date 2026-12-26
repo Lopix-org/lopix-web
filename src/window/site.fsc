@@ -34,6 +34,7 @@ import window.frame as frame
 import window.icons as pictures
 import window.join as join
 import window.part_blocking as part_blocking
+import window.part_websites as part_websites
 
 const WIDE = 348
 const LOCK = 28
@@ -151,6 +152,12 @@ fn place(f: *browser.Frame) {
         if w.private { list[n].note = "A private window cannot change it"; list[n].reason = "It would be remembered" }
         n += 1
     }
+    let here = blocking.host_of(from,name[..])
+    if here.len > 0 && part_websites.dark_matters(p,here) {
+        list[n] = rows.PanelRow { id:frame.Id.SiteDark as i64,name:"Make this website dark",icon:icons.Icon.Moon as i64,end:"Off" }
+        if part_websites.is_dark(p,here) { list[n].end = "On" }
+        n += 1
+    }
     var titled = false
     for i in 0..sites.RIGHTS {
         let g = p.about.grants[i]
@@ -195,6 +202,14 @@ fn press(f: *browser.Frame, a: *const kit.Action) -> bool {
         var name: [blocking.HOST]u8
         let site = blocked_site(f,name[..])
         if site.len > 0 && !f.w.private && part_blocking.set_off(f.of,site,!part_blocking.is_off(f.of,site)) { join.act(f.placed,view.Act.Reload) }
+        return true
+    }
+    if a.id == frame.Id.SiteDark {
+        let t = browser.tab_of(f)
+        let p = f.placed
+        var name: [blocking.HOST]u8
+        if t != null && p != null && p.tab == t.node.id { let site = blocking.host_of(words.read(&t.face.address),name[..]); if site.len > 0 { part_websites.turn_dark(p,site) } }
+        kit.refresh(f.w)
         return true
     }
     if a.id >= frame.Id.SiteCamera && a.id <= frame.Id.SiteNotices { choices(f,a.id); return true }

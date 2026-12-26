@@ -34,6 +34,7 @@ import window.join as join
 import window.lines as lines
 import window.loads as loads
 import window.own_pages as own_pages
+import window.page as page
 import window.page_about as page_about
 import window.page_bookmarks as page_bookmarks
 import window.page_downloads as page_downloads
@@ -45,6 +46,9 @@ import window.part_downloads as part_downloads
 import window.part_permissions as part_permissions
 import window.part_network as part_network
 import window.part_search as part_search
+import window.part_websites as part_websites
+import window.site as site
+import wire.wire as wire
 import window.window as play
 import window.worker as worker
 
@@ -590,6 +594,120 @@ fn rights() {
     play.pump()
     test_expect(room_of.find(room_of.all(&play.update),"https://tv.example"[..]) > 0 && room_of.find(room_of.all(&play.update),"https://radio.example"[..]) > 0,"one more, and none is lost")
 }
+// How websites look, their languages, and those with a choice of their own.
+const OWN = "{\"languages\":[\"en-US\",\"de\",\"en\",\"pt-BR\"],\"content\":{\"zoomPerHost\":{\"maps.example\":1.2000000000000002,\"huts.example\":0.67},\"forceDarkPerHost\":{\"news.example\":false,\"wiki.example\":true}}}"
+fn hears(part_of: *const u8, what: *const u8) { play.pump(); test_expect(room_of.find(room_of.all(&play.update),part_of[..str_len(part_of)]) >= 0,what); play.update.len = 0 }
+fn websites_part(w: *kit.Window) {
+    let b = play.b
+    let s = &b.seats[0]
+    part(page_settings.Part.Websites)
+    play.picture("web-settings-websites")
+    play.update.len = 0
+    change(part_websites.Id.Size as i64,8)
+    play.same(room_of.all(&play.update),"{\"tabs\":{\"discardHiddenTabsAfterMinutes\":240}}{\"globalPrivacyControl\":true}{\"content\":{\"defaultZoomLevelFactor\":1.50}}{\"appearance\":{\"websiteColorScheme\":\"system\",\"alwaysShowScrollbars\":false},\"content\":{\"enableForceDark\":false},\"browsingBehavior\":{\"enableAutoscroll\":false,\"enablePrimaryPaste\":true},\"languages\":[\"en-US\",\"en\"]}{\"camera\":{\"policy\":\"ask\"},\"microphone\":{\"policy\":\"ask\"},\"notifications\":{\"policy\":\"ask\"},\"autoplay\":{\"policy\":\"block-audio\"}}{\"dnsSettings\":{\"mode\":\"system\",\"exceptions\":[]}}","the engine hears another size at once")
+    play.update.len = 0
+    change(part_websites.Id.Colours as i64,2)
+    hears("\"websiteColorScheme\":\"dark\"","dark websites")
+    // Languages: one of the common ones, one by its code, and their order.
+    change(part_websites.Id.Choice as i64,5)
+    trial.click(w,part_websites.Id.Add as i64,1)
+    hears("\"languages\":[\"en-US\",\"en\",\"de\"]","one more")
+    trial.click(w,part_websites.Id.Up as i64,3)
+    hears("\"languages\":[\"en-US\",\"de\",\"en\"]","further up")
+    test_expect(kit.focused(w) == part_websites.Id.Up,"the keyboard goes with it")
+    change(part_websites.Id.Choice as i64,part_websites.OTHER)
+    test_expect(kit.focused(w) == part_websites.Id.Code,"the field for a code")
+    trial.write(w,part_websites.Id.Code as i64,"portugu"[..])
+    trial.click(w,part_websites.Id.Add as i64,1)
+    play.pump()
+    test_expect(front().set.websites.wrong != null && play.update.len == 0,"no code")
+    kit.focus(w,part_websites.Id.Code as i64)
+    play.picture("web-settings-websites-wrong")
+    trial.write(w,part_websites.Id.Code as i64,"pt_br"[..])
+    trial.click(w,part_websites.Id.Add as i64,1)
+    hears("\"languages\":[\"en-US\",\"de\",\"en\",\"pt-BR\"]","another one")
+    play.same(settings.text(&b.settings,settings.Key.Languages),"en-US,de,en,pt-BR","they are saved")
+    // Two websites with a size, two with a choice about dark.
+    part_permissions.on_settings(s as *void,OWN[..])
+    change(part_websites.Id.Dark as i64,1)
+    test_expect(s.own.sizes.count == 2 && s.own.darks.count == 2,"what the engine keeps")
+    kit.focus_key(w,kit.key(part_websites.Id.NoDark as i64,2))
+    play.pump()
+    play.picture("web-settings-websites-own")
+    play.update.len = 0
+    trial.click(w,part_websites.Id.NoSize as i64,2)
+    hears("\"zoomPerHost\":{\"maps.example\":null}","a size is forgotten")
+    trial.click(w,part_websites.Id.NoDark as i64,1)
+    hears("\"forceDarkPerHost\":{\"news.example\":null}","and a choice")
+    trial.click(w,part_websites.Id.Remove as i64,1)
+    hears("\"languages\":[\"de\",\"en\",\"pt-BR\"]","a language less")
+    trial.click(w,part_websites.Id.System as i64,1)
+    hears("\"languages\":[\"en-US\",\"en\"]","those of the system again")
+    trial.resize(w,700*play.scale/100,900*play.scale/100)
+    front().set.offset = 0
+    play.pump()
+    play.picture("web-settings-websites-narrow")
+    trial.resize(w,1660*play.scale/100,918*play.scale/100)
+    play.pump()
+}
+// The row behind the lock. Private windows are played: only the page says that it is one.
+var private_word: [2]i64
+fn private_dark(name: *const u8, rd: *wire.Reader) -> bool {
+    if !str_equal(name,"set_private_force_dark_for_host") { return false }
+    let _ = wire.get_text(rd)
+    private_word[0] += 1
+    private_word[1] = -1
+    if wire.get_bool(rd) { private_word[1] = wire.get_bool(rd) as i64 }
+    return true
+}
+fn dark_row() {
+    let s = &play.b.seats[0]
+    own_commands.run(front(),commands.Do.NewTab,0)
+    browser.settle(play.b)
+    play.pump()
+    go("https://news.example/today")
+    play.state(play.views,"https://news.example/today","News",false,false)
+    play.pump()
+    let w = front().w
+    // The page before stays for a moment, until this one has a picture.
+    for i in 0..100 { page.follow(front()); if front().placed == browser.page_of(front()) { break }; os_sleep_ms(10) }
+    let p = front().placed
+    if p == null || p != browser.page_of(front()) { test_expect(false,"a page"); return }
+    part_permissions.on_settings(s as *void,"{}"[..])
+    site.open(front())
+    play.pump()
+    test_expect(kit.has(w,frame.Id.SiteDark as i64) && part_websites.is_dark(p,"news.example"[..]),"a row while all are made dark")
+    play.picture("web-lock-dark")
+    play.update.len = 0
+    trial.click(w,frame.Id.SiteDark as i64,1)
+    hears("\"forceDarkPerHost\":{\"news.example\":false}","not this one")
+    part_permissions.on_settings(s as *void,OWN[..])
+    test_expect(!part_websites.is_dark(p,"news.example"[..]),"as the engine says")
+    trial.click(w,frame.Id.SiteDark as i64,1)
+    hears("\"forceDarkPerHost\":{\"news.example\":null}","as all others is no exception")
+    // What a private window chooses goes another way and is not kept.
+    play.more = private_dark
+    p.private = true
+    part_websites.turn_dark(p,"news.example"[..])
+    play.pump()
+    test_expect(private_word[0] == 1 && private_word[1] == 1 && play.update.len == 0 && part_websites.is_dark(p,"news.example"[..]),"only there")
+    part_websites.private_gone(s)
+    test_expect(s.dark.len > 0,"as long as a private page is open")
+    p.private = false
+    part_websites.private_gone(s)
+    play.pump()
+    test_expect(s.dark.len == 0 && private_word[0] == 2 && private_word[1] == -1,"and gone with the last one")
+    play.more = null
+    page_settings.put(play.b,settings.Key.WebsitesDark,0)
+    part_permissions.on_settings(s as *void,"{}"[..])
+    play.pump()
+    test_expect(!kit.has(w,frame.Id.SiteDark as i64),"no row when it says nothing")
+    kit.close_panel(w)
+    own_commands.run(front(),commands.Do.CloseTab,0)
+    own_commands.run(front(),commands.Do.Settings,0)
+    browser.settle(play.b)
+    play.pump()
+}
 fn folders() {
     let w = front().w
     let b = play.b
@@ -680,10 +798,6 @@ fn settings_page() {
     test_expect(kit.focused(w) == page_settings.Id.Part,"with the keyboard at the side")
     play.picture("web-settings-general")
     test_expect(trial.click(w,page_settings.Id.Restore as i64,1) && !settings.flag(&b.settings,settings.Key.RestoreSession),"a switch counts at once")
-    play.update.len = 0
-    change(page_settings.Id.Zoom as i64,8)
-    play.pump()
-    play.same(room_of.all(&play.update),"{\"content\":{\"defaultZoomLevelFactor\":1.50}}{\"tabs\":{\"discardHiddenTabsAfterMinutes\":240}}{\"globalPrivacyControl\":true}{\"camera\":{\"policy\":\"ask\"},\"microphone\":{\"policy\":\"ask\"},\"notifications\":{\"policy\":\"ask\"},\"autoplay\":{\"policy\":\"block-audio\"}}{\"dnsSettings\":{\"mode\":\"system\",\"exceptions\":[]}}","the engine hears another size at once")
     trial.write(w,page_settings.Id.NewTab as i64,"two words"[..])
     play.act_with(kit.ActionKind.Change,page_settings.Id.NewTab as i64,0)
     test_expect(front().set.bad == page_settings.Id.NewTab && settings.text(&b.settings,settings.Key.NewTabAddress).len == 0,"words are no address")
@@ -714,6 +828,8 @@ fn settings_page() {
     test_expect(trial.answer(w,1) && settings.number(&b.settings,settings.Key.HistoryDays) == 91,"3 months")
     forgetting()
     rights()
+    websites_part(w)
+    dark_row()
     folders()
     network(w)
     part(page_settings.Part.Shortcuts)
