@@ -99,11 +99,38 @@ fn test_settings() {
     check.ok(room.find(check.read(&r,"settings.json"[..]),"\"later\":{\"x\":[1.50]}"[..]) > 0,"unknown settings stay")
     settings.close(&s)
 }
+// Decoding on the graphics card can stop the computer: only a clear yes in a whole file counts.
+fn test_video() {
+    var r: room.Room
+    defer room.empty(&r)
+    var s: settings.Settings
+    let k = settings.Key.VideoOnCard
+    let name = "/tmp/home/web/settings.json"
+    let _ = fs_unlink(name)
+    check.ok(settings.open(&s,check.HOME[..]) == store.State.Missing && !settings.flag(&s,k),"off without a file")
+    settings.close(&s)
+    for text in ["{\"format\":1,\"zoom\":100}","{\"format\":1,\"video_on_card\":false}","{\"format\":1,\"video_on_card\":1}","{\"format\":1,\"video_on_card\":\"true\"}",
+        "{\"format\":1,\"video_on_card\":[true]}","{\"format\":1,\"video_on_card\":null}","{\"format\":1,\"video_on_card\":true","{\"format\":2,\"video_on_card\":true}","[true]",""] {
+        check.write("settings.json"[..],text[..settings.length(text)])
+        let _ = settings.open(&s,check.HOME[..])
+        check.ok(!settings.flag(&s,k),text)
+        settings.close(&s)
+    }
+    let _ = fs_unlink(name)
+    let _ = settings.open(&s,check.HOME[..])
+    settings.set_number(&s,k,1)
+    check.ok(settings.save(&s),"save the choice")
+    settings.close(&s)
+    check.ok(room.find(check.read(&r,"settings.json"[..]),"\"video_on_card\":true"[..]) > 0,"what is in the file")
+    check.ok(settings.open(&s,check.HOME[..]) == store.State.Good && settings.flag(&s,k),"on when it was chosen")
+    settings.close(&s)
+}
 fn main() -> i64 {
     sandbox.only()
     check.ok(store.folder(check.HOME[..]),"folder")
     test_json()
     test_store()
     test_settings()
+    test_video()
     return check.end()
 }

@@ -28,6 +28,8 @@ struct Setup {
     // Pictures in the memory of the graphics card with these numbers, in one of these layouts.
     // Leave it off: only the way through main memory is tested.
     card: bool, card_major: u32, card_minor: u32, layouts: []const u64,
+    // Lets the engine decode video on the graphics card. A trial, off unless the user has chosen it.
+    video_on_card: bool,
 }
 struct Hub { link: link.Link, process: *Process, theme: i64 }
 // Why a Hub ended before its first answer. InUse: another browser has this profile and was asked
@@ -128,9 +130,12 @@ fn start(h: *Hub, s: *const Setup) -> bool {
     if words.bad { return false }
     let base = room as *const u8
     // The video part of a graphics card hung and took the computer with it on 25 December 2026.
-    // Until decoding was tried on real cards, the processor does it. Painting is not concerned.
-    let argv = [base+fourth,base,base+second,base+third,"--disable-features=vaapi_video,vulkan_video",base+fifth,base+sixth]
-    let count = 5+load as i64+forget as i64
+    // Until decoding was tried on real cards, the processor does it unless the user wants the trial. Painting is
+    // not concerned. Without this argument the engine decides by its own rules, and what the card cannot do stays
+    // with the processor. Nothing is forced, and no text of the settings gets here.
+    var argv = [base+fourth,base,base+second,base+third,"--disable-features=vaapi_video,vulkan_video",base+fifth,base+sixth]
+    var count = 5+load as i64+forget as i64
+    if s.video_on_card { argv[4] = argv[5]; argv[5] = argv[6]; count -= 1 }
     // The Hub's end of the socket is its standard input, so no other program can inherit it.
     let more = [ProcEnvPair { key:"INHERITED_HANDLES",val:"ipc:socket:0" },ProcEnvPair { key:"XDG_DOWNLOAD_DIR",val:s.downloads }]
     var used = 2

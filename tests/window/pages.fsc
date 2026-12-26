@@ -1079,6 +1079,11 @@ fn offered(w: *kit.Window) {
     play.pump()
     test_expect(play.b.pages != null && !play.b.pages.private,"with its page")
 }
+// What an engine is told that starts now.
+fn on_card(b: *browser.Browser) -> bool {
+    var spoken: join.Spoken
+    return join.setup(b,&spoken,null).video_on_card
+}
 fn settings_page() {
     var w = play.open()
     var b = play.b
@@ -1095,6 +1100,11 @@ fn settings_page() {
     play.picture("web-settings-general")
     find_setting()
     test_expect(trial.click(w,page_settings.Id.Restore as i64,1) && !settings.flag(&b.settings,settings.Key.RestoreSession),"a switch counts at once")
+    test_expect(!on_card(b),"the processor decodes video")
+    test_expect(trial.click(w,page_settings.Id.Video as i64,1) && settings.flag(&b.settings,settings.Key.VideoOnCard),"the trial with the graphics card is chosen")
+    play.pump()
+    play.picture("web-settings-video")
+    test_expect(!on_card(b),"an engine that starts now does not get it yet")
     trial.write(w,page_settings.Id.NewTab as i64,"two words"[..])
     play.act_with(kit.ActionKind.Change,page_settings.Id.NewTab as i64,0)
     test_expect(front().set.bad == page_settings.Id.NewTab && settings.text(&b.settings,settings.Key.NewTabAddress).len == 0,"words are no address")
@@ -1147,6 +1157,7 @@ fn settings_page() {
     let first = room_of.find(room_of.all(&play.update),"\"type\":\"udp\""[..])
     test_expect(first > 0 && first < room_of.find(room_of.all(&play.update),"defaultZoom"[..]),"an engine that starts hears of the DNS server before all else")
     test_expect(settings.number(&b.settings,settings.Key.Zoom) == 150 && settings.number(&b.settings,settings.Key.HistoryDays) == 91,"they stay")
+    test_expect(settings.flag(&b.settings,settings.Key.VideoOnCard) && on_card(b),"the graphics card decodes after a new start")
     for i in 0..settings.COUNT { settings.reset(&b.settings,i as settings.Key) }
     play.close()
 }
