@@ -1,0 +1,364 @@
+// Two pages beside each other in the window of tests/window/window.fsc, without a display and against the same
+// played Hub. With arguments it writes pictures, too: make look-split. With the real engine: beside.fsc
+import std.io
+import std.mem
+import std.testing
+import core.commands as commands
+import core.edit as edit
+import core.model as model
+import core.pages as pages
+import core.steps as steps
+import data.choices as choices
+import data.settings as settings
+import engine.events as ev
+import lopix.app.input as keyboard
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import lopix.draw.canvas
+import lopix.ui.control
+import lopix.ui.state
+import protocol.types as t
+import window.asks as asks
+import window.browser as browser
+import window.commands as own_commands
+import window.custom as custom
+import window.frame as frame
+import window.join as join
+import window.menus as menus
+import window.page as page
+import window.split as split
+import window.suggestions as suggestions
+import window.window as play
+import wire.wire as wire
+
+const ESCAPE = 0xff1bu32
+const F6 = 0xffc3u32
+const RIGHT = 0xff53u32
+const CTRL = 4u32
+const ALT = 8u32
+const LEFT_ID = frame.Id.Page as i64
+const RIGHT_ID = frame.Id.PageRight as i64
+fn f() -> *browser.Frame { return play.front() }
+fn w() -> *kit.Window { return play.front().w }
+fn m() -> *model.Model { return &play.b.m }
+fn whole(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+// No picture ever comes from the played Hub, and the window would wait a moment for the first one.
+fn settle() {
+    browser.settle(play.b)
+    var p = play.b.pages
+    while p != null { p.painted = true; p = p.next }
+    page.follow(f())
+    play.pump()
+}
+fn shown() -> u64 { return browser.tab_of(f()).node.id }
+fn run(act: commands.Do) { own_commands.run(f(),act,0); play.pump() }
+
+// ---- The Hub ----
+
+// How often each view was told a size, and whether it is visible.
+var sizes: [32]i64
+var seen: [32]bool
+fn answers(name: *const u8, rd: *wire.Reader) -> bool {
+    let size = str_equal(name,"view_set_viewport")
+    if !size && !str_equal(name,"view_set_system_visibility_state") { return false }
+    let v = wire.get[u64](rd) as i64
+    if v < 0 || v >= 32 { return true }
+    if size { sizes[v] += 1 } else { seen[v] = wire.get[u8](rd) == t.VisibilityState.Visible as u8 }
+    return true
+}
+fn forget() { play.pump(); for &n in sizes { *n = 0 } }
+fn page_of(tab: u64) -> *browser.Page { return join.find(play.b,model.tab(m(),tab).face.node.id) }
+fn view_of(tab: u64) -> i64 {
+    let p = page_of(tab)
+    for v in p.seat.e.views { if v != null && v.number == p.view { return v.id as i64 } }
+    return 0
+}
+fn page_in(address: *const u8, title: *const u8) -> u64 {
+    let id = edit.open_tab(m(),edit.Open { window:f().window,address:whole(address),background:true })
+    settle()
+    play.state(view_of(id) as u64,address,title,false,false)
+    play.pump()
+    return id
+}
+// Both are there: `a` on the left, `b` on the right.
+fn two(a: u64, b: u64, active: u64, what: *const u8) {
+    settle()
+    let s = &f().split
+    let l = split.page_at(f(),LEFT_ID)
+    let r = split.page_at(f(),RIGHT_ID)
+    let ok = s.on && l != null && r != null && l.tab == a && r.tab == b && f().placed.tab == active && shown() == active
+    test_expect(ok && kit.has(w(),frame.Id.Page) && kit.has(w(),frame.Id.PageRight) && kit.has(w(),frame.Id.Divider),what)
+    test_expect(seen[view_of(a)] && seen[view_of(b)],"and the engine draws both")
+}
+fn one(tab: u64, what: *const u8) {
+    settle()
+    test_expect(!f().split.on && f().placed != null && f().placed.tab == tab && !kit.has(w(),frame.Id.PageRight) && !kit.has(w(),frame.Id.Divider),what)
+}
+fn at(id: i64) -> Box { return trial.spot(w(),id,1) }
+fn mouse(kind: InputKind, x: i64, y: i64) {
+    var e = keyboard.Event { kind:kind,time:1000,x:x,y:y,rx:x+w().native.client.x,ry:y+w().native.client.y }
+    if kind != InputKind.Move { e.button = 1 }
+    keyboard.event(w(),&e)
+    trial.settle(w())
+}
+// A key in the active page, which does not use it.
+fn in_page(tab: u64, sym: u32, mods: u32) {
+    let e = keyboard.Event { kind:InputKind.KeyDown,sym:sym,mods:mods,state:mods }
+    keyboard.event(w(),&e)
+    play.pump()
+    play.unused(view_of(tab) as u64,play.asked)
+}
+fn tab_menu(tab: u64) { play.act(kit.ActionKind.Context,frame.Id.Tabs,tab as i64); trial.settle(w()) }
+
+// ---- The tests ----
+
+var ridge: u64
+var huts: u64
+var boots: u64
+fn beginning() {
+    ridge = shown()
+    frame.go(f(),"https://northridge.example/"[..],0)
+    play.pump()
+    play.state(1,"https://northridge.example/","North Ridge Trails",false,false)
+    huts = page_in("https://huts.example/lookout","Lookout hut")
+    boots = page_in("https://outpost.example/boots","Boots and packs")
+    let empty = edit.open_tab(m(),edit.Open { window:f().window,address:""[..],background:true })
+    settle()
+    one(ridge,"one page at first")
+    test_expect(own_commands.why(f(),commands.Do.Split,empty) != null,"an empty tab cannot be in a pair")
+    let _ = edit.close_tab(m(),empty)
+    settle()
+
+    forget()
+    tab_menu(ridge)
+    test_expect(trial.choose(w(),frame.Id.SplitMenu as i64,1),"the menu of a tab has the others")
+    play.picture("split-menu")
+    test_expect(trial.choose(w(),frame.Id.SplitWith as i64,huts as i64),"the hut")
+    two(ridge,huts,ridge,"Split view with")
+    test_expect(sizes[view_of(ridge)] == 1 && sizes[view_of(huts)] == 1,"each page got one new size")
+    test_expect(kit.focused(w()) == LEFT_ID,"the keyboard stays where it was")
+    let l = f().page_view
+    let r = f().split.view
+    test_expect(l.w == r.w && r.x-(l.x+l.w) == split.GAP+2 && l.y == r.y && l.h == r.h,"halves with a gap of 8 between their frames")
+    play.picture("split")
+}
+fn active() {
+    play.log_len = 0
+    test_expect(trial.click(w(),RIGHT_ID,1),"a click into the other page")
+    two(ridge,huts,huts,"makes it the active one")
+    test_expect(page_of(huts).touched && kit.focused(w()) == RIGHT_ID,"reaches it, and gives it the keyboard")
+    play.same(play.title(),"Lookout hut – Lopix Web","the title")
+    forget()
+    in_page(huts,F6,0)
+    two(ridge,huts,ridge,"F6 goes to the other page")
+    test_expect(kit.focused(w()) == LEFT_ID && sizes[view_of(ridge)]+sizes[view_of(huts)] == 0,"with the keyboard, and no size changes")
+    trial.key(w(),'l',CTRL)
+    play.pump()
+    test_expect(f().editing,"the address")
+    trial.key(w(),F6,0)
+    two(ridge,huts,huts,"F6 out of the address, too")
+    test_expect(!f().editing && kit.focused(w()) == RIGHT_ID,"which is left then")
+    // The pair stays when another tab is chosen, and comes back with either of the two.
+    play.act(kit.ActionKind.Press,frame.Id.Tabs,boots as i64)
+    one(boots,"another tab stands alone")
+    test_expect(!seen[view_of(ridge)] && !seen[view_of(huts)],"and the engine rests with both")
+    play.act(kit.ActionKind.Press,frame.Id.Tabs,ridge as i64)
+    two(ridge,huts,ridge,"both come back")
+}
+fn dividing() {
+    forget()
+    let old = f().page_view.w
+    let b = at(frame.Id.Divider as i64)
+    let y = b.y+b.h/2
+    mouse(InputKind.Move,b.x+b.w/2,y)
+    mouse(InputKind.Down,b.x+b.w/2,y)
+    let k = w().view.percent
+    for i in 1..5 { mouse(InputKind.Move,b.x+b.w/2+i*40*k/100,y) }
+    test_expect(f().page_view.w == old && kit.has(w(),frame.Id.Page) && sizes[view_of(ridge)] == 0,"the pages wait")
+    let _ = trial.ring(w(),frame.Id.Divider as i64)
+    settle()
+    test_expect(f().page_view.w == old,"also when it is held for long")
+    play.picture("split-divider")
+    mouse(InputKind.Up,b.x+b.w/2+160*k/100,y)
+    test_expect(trial.ring(w(),frame.Id.Divider as i64),"the timer")
+    settle()
+    let got = f().page_view.w-old
+    test_expect(got >= 158 && got <= 162,"and follow at the end")
+    test_expect(sizes[view_of(ridge)] == 1 && sizes[view_of(huts)] == 1,"with one new size each")
+    test_expect(model.tab(m(),ridge).share > 550 && model.tab(m(),huts).share == model.tab(m(),ridge).share,"core knows the share")
+    // By keyboard, and a double click for halves.
+    kit.focus(w(),frame.Id.Divider as i64)
+    trial.settle(w())
+    trial.key(w(),RIGHT,0)
+    let _ = trial.ring(w(),frame.Id.Divider as i64)
+    settle()
+    test_expect(f().page_view.w > old+got,"an arrow")
+    let _ = edit.set_share(m(),ridge,500)
+    settle()
+    test_expect(f().page_view.w == old,"halves again")
+    // No page gets less than 320.
+    let _ = edit.set_share(m(),ridge,100)
+    settle()
+    test_expect(f().page_view.w == split.LEAST-2,"the least")
+    let _ = edit.set_share(m(),ridge,500)
+    settle()
+    frame.to_page(f())
+    play.pump()
+}
+fn searching() {
+    in_page(ridge,'s',CTRL|ALT)
+    test_expect(f().only_tabs && f().split.seeks == ridge,"the command searches the open tabs")
+    var n: i64
+    for i in 1..f().ask.count+1 { let x = suggestions.row(f(),i); if x != null { n += 1; test_expect(x.tab as u64 == boots,"only what can stand beside it") } }
+    test_expect(n == 1,"one website is left")
+    play.picture("split-find")
+    trial.type_text(w(),"boots"[..])
+    play.pump()
+    play.act(kit.ActionKind.Pick,frame.Id.Address,f().list.chosen)
+    two(ridge,boots,ridge,"and it takes the place of the other")
+    test_expect(kit.focused(w()) == LEFT_ID,"back to the page")
+    let _ = steps.undo(m(),0)
+    settle()
+    two(ridge,huts,ridge,"Undo brings the pair before")
+}
+// What belongs to one page stands above that one.
+fn above() {
+    let l = f().page_view
+    run(commands.Do.Find)
+    let bar = at(frame.Id.Find as i64)
+    let k = w().view.percent
+    test_expect(bar.w > 0 && bar.x+bar.w <= (l.x+l.w)*k/100,"the bar for finding")
+    play.picture("split-find-in-page")
+    own_commands.end_find(f())
+    page_of(huts).about.crashed = true
+    let _ = pages.set_crashed(m(),page_of(huts).id)
+    settle()
+    test_expect(f().split.on && !kit.has(w(),frame.Id.PageRight) && kit.has(w(),frame.Id.Page),"a crash of the other page leaves this one")
+    test_expect(at(frame.Id.AgainBeside as i64).x > (l.x+l.w)*k/100,"and is told in its place")
+    play.picture("split-crashed")
+    let _ = trial.click(w(),frame.Id.AgainBeside,1)
+    two(ridge,huts,huts,"Reload makes it the active one")
+    test_expect(!page_of(huts).about.crashed,"and loads it")
+    // Its own full screen, and back.
+    test_expect(page.begin_full(f(),page_of(huts)),"a video on the right")
+    play.pump()
+    test_expect(!f().split.on && f().page_view.w == w().area.w && kit.has(w(),frame.Id.PageRight) && !kit.has(w(),frame.Id.Page),"fills the screen alone")
+    page.end_full(f())
+    two(ridge,huts,huts,"and goes back to the pair")
+    run(commands.Do.FullScreen)
+    two(ridge,huts,huts,"F11 keeps both")
+    test_expect(kit.is_full_screen(w()) && !kit.has(w(),frame.Id.Tabs),"without the bars")
+    play.picture("split-full")
+    run(commands.Do.FullScreen)
+    two(ridge,huts,huts,"also at the end")
+}
+fn message(view: i64, text: *const u8) {
+    let q = play.say("view_request_alert",view as u64)
+    wire.put_wide(q,whole(text))
+    let _ = wire.end(&play.fake.out)
+    play.pump()
+}
+fn asking() {
+    // huts is the active one, on the right.
+    message(view_of(ridge),"From the left page")
+    test_expect(asks.current(f()) == null,"a question of the other page waits")
+    test_expect(model.tab(m(),ridge).face.attention,"and its tab says so")
+    test_expect(trial.click(w(),LEFT_ID,1),"until it is the active one")
+    play.pump()
+    let k = w().view.percent
+    let l = f().page_view
+    let yes = at(frame.Id.AskYes as i64)
+    test_expect(asks.current(f()) != null && yes.w > 0 && yes.x >= l.x*k/100 && yes.x+yes.w <= (l.x+l.w)*k/100,"then it stands above that page")
+    play.picture("split-question")
+    let o = asks.current(f())
+    if o != null { trial.wait_guard(w()); o.seen -= 2000; let _ = trial.click(w(),frame.Id.AskYes,1) }
+    two(ridge,huts,ridge,"answered")
+}
+fn links() {
+    let p = page_of(ridge)
+    let g = ev.Menu { view:p.view,link:"https://weather.example/"[..] }
+    menus.on_menu(p.seat as *void,&g)
+    trial.settle(w())
+    play.picture("split-link")
+    test_expect(trial.choose(w(),frame.Id.PageMenu as i64,menus.Do.OpenBeside as i64) && p.beside,"Open link beside this page")
+    let o = ev.Opened { from:p.view,address:"https://weather.example/"[..] }
+    join.on_opened(p.seat as *void,&o)
+    settle()
+    let weather = f().split.other.tab
+    test_expect(weather != huts && weather != boots,"a new tab")
+    two(ridge,weather,ridge,"beside the page with the link")
+    test_expect(!p.beside,"only this once")
+    join.on_opened(p.seat as *void,&o)
+    settle()
+    two(ridge,weather,ridge,"the next link opens as always")
+}
+fn narrow() {
+    let _ = edit.pair(m(),ridge,huts,ridge)
+    settle()
+    let k = w().view.percent
+    trial.resize(w(),880*k/100,918*k/100)
+    one(ridge,"no room for both")
+    play.picture("split-narrow")
+    trial.resize(w(),1660*k/100,918*k/100)
+    two(ridge,huts,ridge,"they come back with the room")
+}
+// Icons only, tabs at the right, no round corners.
+fn sides() {
+    forget()
+    custom.set(f(),settings.Key.Tabs,1)
+    settle()
+    trial.settle(w())
+    two(ridge,huts,ridge,"with icons only")
+    test_expect(choices.icons(&play.b.settings) && sizes[view_of(ridge)] == 1 && sizes[view_of(huts)] == 1,"one new size each")
+    play.picture("split-icons")
+    custom.set(f(),settings.Key.Tabs,0)
+    custom.set(f(),settings.Key.TabsSide,1)
+    settle()
+    two(ridge,huts,ridge,"with the tabs at the right")
+    play.picture("split-right")
+    custom.set(f(),settings.Key.TabsSide,0)
+    custom.set(f(),settings.Key.RoundedPage,0)
+    settle()
+    play.picture("split-square")
+    custom.set(f(),settings.Key.RoundedPage,1)
+    settle()
+    forget()
+    run(commands.Do.Sidebar)
+    settle()
+    test_expect(sizes[view_of(ridge)] == 1 && sizes[view_of(huts)] == 1,"without the tabs: one new size each")
+    play.picture("split-hidden")
+    run(commands.Do.Sidebar)
+    settle()
+}
+fn ending() {
+    tab_menu(huts)
+    test_expect(trial.choose(w(),frame.id_of(commands.Do.EndSplit),menus.ABOUT),"End split view")
+    one(ridge,"the active one stays")
+    test_expect(steps.undo(m(),0),"Undo")
+    settle()
+    two(ridge,huts,ridge,"brings the pair back")
+    let _ = edit.close_tab(m(),ridge)
+    settle()
+    one(huts,"closing one leaves the other")
+    test_expect(steps.undo(m(),0),"Undo")
+    settle()
+    two(ridge,huts,ridge,"brings both back")
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    play.look_of(argc,argv)
+    play.open()
+    play.more = answers
+    play.pump()
+    beginning()
+    active()
+    dividing()
+    searching()
+    above()
+    asking()
+    links()
+    narrow()
+    sides()
+    ending()
+    play.close()
+    return test_finish()
+}

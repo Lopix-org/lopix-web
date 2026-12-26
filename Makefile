@@ -30,7 +30,7 @@ SUITE = --ro-bind $(abspath $(BUILD)) /suite
 OWN_ROOTS = --bind $(abspath $(BUILD)/$(@F).pem) $(realpath /etc/ssl/certs/ca-certificates.crt)
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --setenv LOPIX_WEB_ENGINE /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-sound window-tabs window-notices window-extensions window-popup window-drag window-look look-pages look-shortcuts look-import look-custom look-tabs window-keys window-import window-custom window-pages site-window install install-web install-engine window-installed
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-sound window-tabs window-notices window-extensions window-popup window-drag window-look look-pages look-shortcuts look-import look-custom look-tabs look-split window-split window-keys window-import window-custom window-pages site-window install install-web install-engine window-installed
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 $(BUILD)/%.pem:
 	mkdir -p $(@D)
@@ -207,6 +207,11 @@ look-tabs: $(LOOKS:%=look-tabs/%)
 look-tabs/%: $(BUILD)/tests/window/tabs
 	mkdir -p build/look-tabs/$*
 	$(ISOLATE) --bind $(abspath build/look-tabs) /look /suite/tests/window/tabs /look/$* $(subst -, ,$*)
+# Two pages beside each other. In build/look-split.
+look-split: $(LOOKS:%=look-split/%)
+look-split/%: $(BUILD)/tests/window/split
+	mkdir -p build/look-split/$*
+	$(ISOLATE) --bind $(abspath build/look-split) /look /suite/tests/window/split /look/$* $(subst -, ,$*)
 # The browser as a person uses it, on an isolated software server with a window manager:
 SERVER ?= $(SIBLINGS)lopix-server/build/lopix-server
 WM ?= $(SIBLINGS)lopix-desktop/build/lopix-wm
@@ -256,6 +261,10 @@ window-sound: $(BUILD)/tests/window/sound $(BUILD)/lopix-web
 window-tabs: $(BUILD)/tests/window/unload $(BUILD)/lopix-web
 	mkdir -p build/tabs
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/tabs) /output /usr/bin/timeout -k 3 60 /suite/tests/window/unload
+# Two pages beside each other. Pictures are in build/split.
+window-split: $(BUILD)/tests/window/beside $(BUILD)/lopix-web
+	mkdir -p build/split
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/split) /output /usr/bin/timeout -k 3 60 /suite/tests/window/beside
 # Notifications of a website, its file question and a download in its folder, with a played desktop on a private bus.
 # Pictures are in build/notices.
 window-notices: $(BUILD)/tests/window/noticed $(BUILD)/lopix-web

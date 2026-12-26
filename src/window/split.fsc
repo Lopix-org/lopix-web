@@ -5,6 +5,7 @@ import core.commands as core_commands
 import core.edit as edit
 import core.model as model
 import core.text as words
+import data.choices as choices
 import lopix.app.kit as kit
 import lopix.app.panels as panels
 import lopix.draw.canvas
@@ -62,7 +63,7 @@ fn pair(f: *browser.Frame, tab: u64, other: u64) {
     if t.right { let _ = edit.pair(m,other,tab,active) } else { let _ = edit.pair(m,tab,other,active) }
 }
 // The websites of the space that were used last, for the menu of a tab.
-fn choices(f: *browser.Frame, t: *const model.Tab, l: *menus.List) {
+fn partners(f: *browser.Frame, t: *const model.Tab, l: *menus.List) {
     let m = &f.of.m
     let s = model.space_of(&t.node)
     var last = 9223372036854775807
@@ -72,7 +73,7 @@ fn choices(f: *browser.Frame, t: *const model.Tab, l: *menus.List) {
         var x = model.first_tab(&s.node)
         while x != null {
             let later = x.used < last || (x.used == last && x.node.id > last_id)
-            if later && x != t && x.node.id != t.partner && why(x) == null && (best == null || x.used > best.used) { best = x }
+            if later && x != t && x.node.id != t.partner && why(x) == null && (best == null || x.used > best.used || (x.used == best.used && x.node.id < best.node.id)) { best = x }
             x = model.next_tab(x,&s.node)
         }
         if best == null { break }
@@ -87,13 +88,16 @@ fn choices(f: *browser.Frame, t: *const model.Tab, l: *menus.List) {
 
 // ---- What lies where ----
 
-struct Lay { on: bool, left: Box, right: Box }
+struct Lay { on: bool, room: Box, left: Box, right: Box }
 fn width_of(room: i64, share: i64) -> i64 { return layout_clamp(((room-GAP)*share+500)/1000,LEAST,room-GAP-LEAST) }
 // Two tabs in this room. Without room for both, or when one shows a page of ours meanwhile, there is one page.
-fn lay(room: Box, a: *const model.Tab, b: *const model.Tab) -> Lay {
+fn lay(f: *const browser.Frame, all: Box, a: *const model.Tab, b: *const model.Tab) -> Lay {
+    var room = all
+    // The line of the tabs lies on the edge of a page without round corners, and would hide its frame.
+    if f.margins && !f.round && !kit.is_full_screen(f.w) { room.w -= 1; if choices.at_end(&f.of.settings) == f.w.view.rtl { room.x += 1 } }
     if a == null || b == null || a.partner != b.node.id || why(a) != null || why(b) != null || room.w < 2*LEAST+GAP { return Lay {} }
     let w = width_of(room.w,a.share)
-    return Lay { on:true,left:Box { x:room.x,y:room.y,w:w,h:room.h },right:Box { x:room.x+w+GAP,y:room.y,w:room.w-w-GAP,h:room.h } }
+    return Lay { on:true,room:room,left:Box { x:room.x,y:room.y,w:w,h:room.h },right:Box { x:room.x+w+GAP,y:room.y,w:room.w-w-GAP,h:room.h } }
 }
 // The room of this tab once it is shown, in dots of the screen, so that a page begins with its last size.
 fn room_of(f: *const browser.Frame, t: *const model.Tab) -> Box {
@@ -101,7 +105,7 @@ fn room_of(f: *const browser.Frame, t: *const model.Tab) -> Box {
     var b = f.split.room
     var edge = f.margins && !kit.is_full_screen(f.w)
     if t != null {
-        let l = lay(b,t,model.partner(&f.of.m,t))
+        let l = lay(f,b,t,model.partner(&f.of.m,t))
         if l.on { edge = true; if t.right { b = l.right } else { b = l.left } }
     }
     if edge { b = inset(b,1) }
@@ -166,7 +170,7 @@ fn moved(f: *browser.Frame) {
     if !s.on || s.width == s.kept { return }
     if held(f) { let _ = kit.after(f.w,frame.Id.Divider as i64,LOOK_MS); return }
     let t = browser.tab_of(f)
-    let wide = s.room.w-GAP
+    let wide = f.page_view.w+s.view.w+4
     if t != null && wide > 0 { let _ = edit.set_share(&f.of.m,t.node.id,((s.width-GAP/2)*1000+wide/2)/wide) }
     s.width = s.kept
     kit.refresh(f.w)
