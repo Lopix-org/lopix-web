@@ -1,4 +1,5 @@
 // Startup, saves and the next startup, without a display or an engine.
+import std.fs
 import std.mem
 import std.testing
 import core.edit as edit
@@ -160,6 +161,26 @@ fn slow() {
     w.runs = false
     finish(b)
 }
+// A session that needs more memory than the reader may use. The browser opens without it,
+// and the file stays as it is.
+fn too_much() {
+    var b: room.Bytes
+    room.add(&b,"{\"format\":1,\"tabs\":["[..])
+    for i in 0..6000000 { room.add(&b,"0,"[..]) }
+    room.add(&b,"0]}"[..])
+    put(DATA[..],"session.json"[..],room.all(&b))
+    let size = b.len
+    room.drop(&b)
+    let m = heap_alloc_zeroed(sizeof(browser.Browser)) as *browser.Browser
+    if m == null { test_expect(false,"browser"); return }
+    test_expect(keep.open(m),"opens without the session")
+    test_expect(!m.keep.off && !m.keep.saved.enabled && m.m.windows.count == 1 && !m.keep.had_tabs,"an empty browser that leaves the session alone")
+    keep.session_changed(m)
+    test_expect(!m.keep.dirty,"nothing to save")
+    finish(m)
+    var st: FsStat
+    test_expect(fs_stat("/tmp/home/.local/share/lopix-web/session.json",&st) == 0 && st.size == size,"the file is untouched")
+}
 fn drain() {
     let b = heap_alloc_zeroed(sizeof(browser.Browser)) as *browser.Browser
     if b == null { test_expect(false,"browser"); return }
@@ -192,5 +213,6 @@ fn main() -> i64 {
     restored(false)
     slow()
     drain()
+    too_much()
     return test_finish()
 }

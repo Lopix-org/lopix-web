@@ -97,7 +97,9 @@ fn open(b: *browser.Browser) -> bool {
         k.marks.enabled = store.may_save(&b.bookmarks.file)
         if k.keeper.crashes > 0 && store.may_save(&k.keeper.marker) { k.steady_at = kit.now()+STEADY_MS }
     }
-    if r.bad || !restore(b,&last) {
+    // What could not be read whole stays on the disk. The browser still opens, with nothing in it.
+    if r.bad { last = session.Session { time:0 }; k.saved.enabled = false }
+    if !restore(b,&last) {
         // Never replace a good session with a partial one after an allocation failure.
         k.off = true
         close(b)
