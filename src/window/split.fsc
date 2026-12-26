@@ -8,6 +8,7 @@ import core.text as words
 import data.choices as choices
 import lopix.app.kit as kit
 import lopix.app.panels as panels
+import lopix.app.tab_list
 import lopix.draw.canvas
 import lopix.draw.icons as icons
 import lopix.theme.index
@@ -96,11 +97,15 @@ struct Lay { on: bool, room: Box, left: Box, right: Box }
 fn width_of(room: i64, share: i64) -> i64 { return layout_clamp(((room-GAP)*share+500)/1000,LEAST,room-GAP-LEAST) }
 // Two tabs in this room. Without room for both, or when one shows a page of ours meanwhile, there is one page.
 fn lay(f: *const browser.Frame, all: Box, a: *const model.Tab, b: *const model.Tab) -> Lay {
+    if a == null || b == null || a.partner != b.node.id || why(a) != null || why(b) != null { return Lay {} }
+    return halves(f,all,a.share)
+}
+fn halves(f: *const browser.Frame, all: Box, share: i64) -> Lay {
     var room = all
     // The line of the tabs lies on the edge of the page, and would hide its frame.
     if f.margins && !kit.is_full_screen(f.w) { room.w -= 1; if choices.at_end(&f.of.settings) == f.w.view.rtl { room.x += 1 } }
-    if a == null || b == null || a.partner != b.node.id || why(a) != null || why(b) != null || room.w < 2*LEAST+GAP { return Lay {} }
-    let w = width_of(room.w,a.share)
+    if room.w < 2*LEAST+GAP { return Lay {} }
+    let w = width_of(room.w,share)
     return Lay { on:true,room:room,left:Box { x:room.x,y:room.y,w:w,h:room.h },right:Box { x:room.x+w+GAP,y:room.y,w:room.w-w-GAP,h:room.h } }
 }
 // The room of this tab once it is shown, in dots of the screen, so that a page begins with its last size.
@@ -137,6 +142,67 @@ fn page_at(f: *const browser.Frame, id: i64) -> *browser.Page {
 fn view_of(f: *const browser.Frame, p: *const browser.Page) -> Box {
     if f.split.on && p == f.split.other { return f.split.view }
     return f.page_view
+}
+
+// ---- A tab dragged onto the page ----
+
+// Where it would stand, and beside which tab.
+struct Landing { right: bool, other: u64, box: Box }
+// The left and the right quarter of the page take it. The page of the other side stays.
+fn landing(f: *browser.Frame, id: u64, many: bool, x: i64, y: i64) -> Landing {
+    let m = &f.of.m
+    let t = model.tab(m,id)
+    let a = browser.tab_of(f)
+    let all = f.split.room
+    if many || t == null || t == a || why(t) != null || why(a) != null || x < all.x || x >= all.x+all.w || y < all.y || y >= all.y+all.h { return Landing {} }
+    let right = x >= all.x+all.w-all.w/4
+    if !right && x >= all.x+all.w/4 { return Landing {} }
+    let b = model.partner(m,a)
+    var stays = a
+    var share = 500
+    if b != null {
+        // It is there already.
+        if t == b && b.right == right { return Landing {} }
+        // As edit.pair does.
+        share = a.share
+        if a.right == right && t != b && why(b) == null { stays = b }
+    }
+    let l = halves(f,all,share)
+    if !l.on { return Landing {} }
+    if right { return Landing { right:true,other:stays.node.id,box:l.right } }
+    return Landing { other:stays.node.id,box:l.left }
+}
+// The kit asks while the tab is carried, and marks the place.
+fn over(data: *void, w: *kit.Window, a: *const TabOut) -> Box { return landing(data as *browser.Frame,a.row as u64,a.picked,a.x,a.y).box }
+fn dropped(f: *browser.Frame, a: *const kit.Action) {
+    let id = a.row as u64
+    let to = landing(f,id,a.move.picked,a.x,a.y)
+    if to.other == 0 { return }
+    // In the place of the active page it is the active one.
+    var active = browser.tab_of(f).node.id
+    if to.other != active && id != active { active = id; frame.stop_editing(f) }
+    if to.right { let _ = edit.pair(&f.of.m,to.other,id,active) } else { let _ = edit.pair(&f.of.m,id,to.other,active) }
+    f.peek = false
+    if !f.editing { frame.to_page(f) }
+}
+
+// ---- The button and the menu of the divider ----
+
+fn press(f: *browser.Frame) {
+    let t = browser.tab_of(f)
+    if t != null && t.partner != 0 { commands.run(f,core_commands.Do.EndSplit,0) } else { commands.run(f,core_commands.Do.Split,0) }
+}
+fn menu(f: *browser.Frame) {
+    var l: menus.List
+    menus.command(f,&l,core_commands.Do.EndSplit,null,icons.Icon.SplitView,false)
+    menus.add(&l,items.MenuItem { target:kit.key(frame.Id.SplitSwap as i64,1),name:"Swap sides",icon:icons.Icon.Replace as i64 })
+    f.of.turn += 1
+    kit.menu(f.w,0,l.items[..l.count])
+}
+fn swap(f: *browser.Frame) {
+    let t = browser.tab_of(f)
+    if t == null || t.partner == 0 { return }
+    if t.right { let _ = edit.pair(&f.of.m,t.node.id,t.partner,t.node.id) } else { let _ = edit.pair(&f.of.m,t.partner,t.node.id,t.node.id) }
 }
 
 // ---- The divider ----

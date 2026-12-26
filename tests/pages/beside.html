@@ -3,11 +3,13 @@
 <i></i><main>Two pages beside each other</main><a href="beside.html?third">A third page</a><script>
 // tests/window/beside.fsc reads the title: name, typed letters, clicks, new sizes, percent. The strip at the top moves only while the page is drawn.
 const name = location.search.slice(1) || '?', strip = document.querySelector('i')
-let typed = '', clicks = 0, sizes = 0, keep
+let typed = '', clicks = 0, sizes = 0, held = '', keep
 document.body.style.background = {left: '#eef4ff', right: '#fff3e6'}[name] || '#f0fff0'
-const tell = () => document.title = [name, typed || '-', 'c' + clicks, 's' + sizes, 'p' + Math.round(devicePixelRatio * 100)].join(' ') + (document.fullscreenElement ? ' full' : '')
+const tell = () => document.title = [name, typed || '-', 'c' + clicks, 's' + sizes, 'p' + Math.round(devicePixelRatio * 100)].join(' ') + (document.fullscreenElement ? ' full' : '') + held
 onresize = () => { sizes++; tell() }
 onmousedown = () => { clicks++; tell() }
+// Only what is dragged over it moves here with a button down.
+onmousemove = e => { if (e.buttons) { held = ' held'; tell() } }
 document.onfullscreenchange = tell
 onkeydown = e => {
     if (e.ctrlKey || e.altKey || e.key.length > 1) return
