@@ -1,0 +1,124 @@
+// An engine that has ended for us may save for seconds. Meanwhile the windows go on, and nobody touches its folder:
+// no deletion, and no second engine. In the place of its program stands one that ends when this test says so.
+import std.fs
+import std.mem
+import std.os
+import std.process
+import std.testing
+import data.store as store
+import engine.engine as engine
+import engine.events as ev
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import link.link as link
+import sandbox
+import window.browser as browser
+import window.clearing as clearing
+import window.frame as frame
+import window.join as join
+import window.window as play
+
+const CACHE = "/tmp/home/.local/share/lopix-web/engine/cache/Cache/x"
+// Far longer than anything here takes, and the engine's own time is five seconds.
+fn program(script: *const u8) -> *Process {
+    let argv = ["/bin/sh","-c",script]
+    let how = ProcOpts { stdin_mode:PROC_STDIO_PIPE }
+    return proc_spawn(argv[..],&how)
+}
+fn slow(s: *browser.Seat) { s.e.h.process = program("read x; exit 86"); test_expect(s.e.h.process != null,"a program") }
+fn cached() {
+    var p: store.Path
+    test_expect(store.join(&p,browser.folder_of(play.b),"engine/cache/Cache"[..]) && fs_mkdir_p(&p.text[0],0x1C0) == 0 &&
+        store.join(&p,browser.folder_of(play.b),"engine/cache/Cache/x"[..]) && store.put(&p,"x"[..]),"something in the cache")
+}
+fn there() -> bool { return fs_exists(CACHE) }
+fn count() -> i64 { var n: i64; for l in play.b.leaving { if l.used { n += 1 } }; return n }
+fn turn() { play.pump(); frame.found(play.b) }
+fn delete() { let f = play.front(); f.clear = clearing.State { span:clearing.Span.All,cache:true }; clearing.go(f) }
+// Seat 0 has the played engine, and another one belongs to a space with logins of its own.
+fn deletion() {
+    let b = play.b
+    let other = &b.seats[1]
+    *other = browser.Seat { of:b,used:true,number:5,stage:ev.Stage.Ready,e:heap_alloc_zeroed(sizeof(engine.Engine)) as *engine.Engine }
+    var theirs: i64
+    test_expect(link.open(&other.e.h.link,&theirs),"a second engine")
+    defer os_close(theirs)
+    other.e.stage = ev.Stage.Ready
+    slow(&b.seats[0]); slow(other)
+    cached()
+    delete()
+    test_expect(count() == 2 && b.clearing.busy,"both engines end at the same time, and nobody waits for them")
+    for i in 0..20 { turn(); os_sleep_ms(1) }
+    test_expect(count() == 2 && b.clearing.waits && there(),"while they save nothing is deleted")
+    test_expect(!join.start(b,0) && b.seats[0].stage == ev.Stage.Off,"and none starts")
+    proc_close_stdin(b.leaving[0].how.process)
+    for i in 0..3000 { if count() < 2 { break }; turn(); os_sleep_ms(1) }
+    for i in 0..20 { turn(); os_sleep_ms(1) }
+    test_expect(count() == 1 && b.clearing.waits && there(),"one that is gone is not enough")
+    proc_close_stdin(b.leaving[1].how.process)
+    for i in 0..3000 { if !b.clearing.busy { break }; turn(); os_sleep_ms(1) }
+    test_expect(count() == 0 && !b.clearing.busy && !there(),"then the cache goes")
+    let said = trial.message(play.front().w)
+    test_expect(said != null && str_equal(said,"The data is deleted"),"which it says")
+    // There is no engine in its folder here, so a start fails.
+    test_expect(b.seats[0].stage == ev.Stage.Failed && other.stage == ev.Stage.Failed,"and both start again")
+}
+// "Start it again" while the last one still saves.
+fn restart() {
+    let b = play.b
+    let s = &b.seats[0]
+    slow(s)
+    join.leave(s)
+    s.stage = ev.Stage.Ended
+    test_expect(!join.start(b,0) && s.stage == ev.Stage.Starting,"the next one waits")
+    for i in 0..20 { turn(); os_sleep_ms(1) }
+    test_expect(count() == 1 && s.stage == ev.Stage.Starting,"as long as it takes")
+    proc_close_stdin(b.leaving[0].how.process)
+    for i in 0..3000 { if s.stage != ev.Stage.Starting { break }; turn(); os_sleep_ms(1) }
+    test_expect(count() == 0 && s.stage == ev.Stage.Failed,"and then starts by itself")
+}
+// It breaks off before its first answer, and only its end says why.
+fn reason() {
+    let b = play.b
+    let s = &b.seats[0]
+    var theirs: i64
+    test_expect(link.open(&s.e.h.link,&theirs),"an engine that starts")
+    slow(s)
+    s.e.h.until = 0
+    s.e.stage = ev.Stage.Starting
+    s.stage = ev.Stage.Starting
+    os_close(theirs)
+    for i in 0..20 { turn(); os_sleep_ms(1) }
+    test_expect(s.stage == ev.Stage.Starting && !join.runs(s) && browser.seat_fd(s) < 0,"nobody waits for its file any more")
+    test_expect(b.armed,"but somebody looks again")
+    proc_close_stdin(s.e.h.process)
+    for i in 0..3000 { if s.stage != ev.Stage.Starting { break }; turn(); os_sleep_ms(1) }
+    test_expect(s.stage == ev.Stage.Stuck && s.ends == 1 && count() == 0,"until the reason is known")
+}
+// The browser ends in the middle: what was promised is still done.
+fn promised() {
+    let b = play.b
+    let s = &b.seats[0]
+    var theirs: i64
+    test_expect(link.open(&s.e.h.link,&theirs),"an engine that runs")
+    s.e.stage = ev.Stage.Ready
+    s.stage = ev.Stage.Ready
+    s.e.h.process = program("sleep 0.1")
+    cached()
+    delete()
+    test_expect(b.clearing.waits && there(),"it waits")
+    play.close()
+    os_close(theirs)
+    test_expect(!there(),"and is done before the end")
+}
+fn main() -> i64 {
+    sandbox.only()
+    play.scale = 100
+    let _ = play.open()
+    play.pump()
+    deletion()
+    restart()
+    reason()
+    promised()
+    return test_finish()
+}

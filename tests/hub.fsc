@@ -24,10 +24,15 @@ fn ended(h: *hub.Hub) -> bool {
     for i in 0..500 { if h.link.broken != null { return true }; if !link.receive(&h.link) { link.wait(&h.link,true,10) } }
     return false
 }
+fn why(h: *hub.Hub) -> hub.End {
+    var end: hub.End
+    while !hub.why(h,&end) { os_sleep_ms(1) }
+    return end
+}
 fn expect(h: *hub.Hub, script: *const u8, want: hub.End) -> bool {
     if !write("libexec/ladybird-hub",script,493) { return false }
     let s = hub.Setup { engine:".",profile:"/p/a" }
-    let ok = hub.start(h,&s) && !hub.start(h,&s) && ended(h) && hub.why(h) == want
+    let ok = hub.start(h,&s) && !hub.start(h,&s) && ended(h) && why(h) == want
     hub.stop(h)
     if !ok { io_print("not as expected: "); io_println(script) }
     return ok && h.process == null && h.link.socket == 0
@@ -58,18 +63,18 @@ fn main() -> i64 {
     // An extension of ours beside the others, and its ID set free only with it.
     if !write("libexec/ladybird-hub","#!/bin/sh\n[ $# = 6 ] && [ $4 = --disable-features=vaapi_video,vulkan_video ] && [ $5 = --load-extension=/p/x ] && [ $6 = --forget-extension=x@y ] && exit 86\n",493) { return 14 }
     let with = hub.Setup { engine:".",profile:"/p/a",extension:"/p/x",forget:"x@y" }
-    if !hub.start(&one,&with) || !ended(&one) || hub.why(&one) != hub.End.Stuck { return 15 }
+    if !hub.start(&one,&with) || !ended(&one) || why(&one) != hub.End.Stuck { return 15 }
     hub.stop(&one)
     // The trial with the graphics card leaves out one argument. Everything else is the same, also the environment.
-    if !write("libexec/ladybird-hub","#!/bin/sh\nenv | sort >env.off\nexit 86\n",493) || !hub.start(&one,&with) || !ended(&one) || hub.why(&one) != hub.End.Stuck { return 16 }
+    if !write("libexec/ladybird-hub","#!/bin/sh\nenv | sort >env.off\nexit 86\n",493) || !hub.start(&one,&with) || !ended(&one) || why(&one) != hub.End.Stuck { return 16 }
     hub.stop(&one)
     if !write("libexec/ladybird-hub","#!/bin/sh\nenv | sort | cmp -s - env.off && [ $# = 5 ] && [ $2 = --ui-pid=$PPID ] && [ $3 = --profile-path=/p/a ] && [ $4 = --load-extension=/p/x ] && [ $5 = --forget-extension=x@y ] && exit 86\n",493) { return 17 }
     let trial = hub.Setup { engine:".",profile:"/p/a",extension:"/p/x",forget:"x@y",video_on_card:true }
-    if !hub.start(&one,&trial) || !ended(&one) || hub.why(&one) != hub.End.Stuck { return 18 }
+    if !hub.start(&one,&trial) || !ended(&one) || why(&one) != hub.End.Stuck { return 18 }
     hub.stop(&one)
     if !write("libexec/ladybird-hub","#!/bin/sh\n[ $# = 3 ] && [ $3 = --profile-path=/p/a ] && exit 86\n",493) { return 19 }
     let alone = hub.Setup { engine:".",profile:"/p/a",video_on_card:true }
-    if !hub.start(&one,&alone) || !ended(&one) || hub.why(&one) != hub.End.Stuck { return 20 }
+    if !hub.start(&one,&alone) || !ended(&one) || why(&one) != hub.End.Stuck { return 20 }
     hub.stop(&one)
     // Two at once: the end of one does not touch the other.
     if !write("libexec/ladybird-hub","#!/bin/sh\nread nothing\n",493) { return 7 }
@@ -78,9 +83,26 @@ fn main() -> i64 {
     if !hub.start(&one,&a) || !hub.start(&other,&b) { return 8 }
     hub.stop(&one)
     var s: ProcStatus
-    if hub.ended(&other,50,&s) { return 9 }
-    // One that does not end when its socket closes is killed, after five seconds: not tested here.
+    os_sleep_ms(50)
+    if proc_try_wait(other.process,&s) != 0 { return 9 }
     hub.stop(&other)
+    // One that still saves holds up nobody, and says when it is gone. One that breaks off in the middle of its start neither.
+    if !write("libexec/ladybird-hub","#!/bin/sh\nread nothing\nwhile [ ! -e go ]; do sleep 0.01; done\nexit 86\n",493) || !hub.start(&one,&a) || !hub.start(&other,&b) { return 21 }
+    var end: hub.End
+    if hub.why(&one,&end) || one.until == 0 { return 22 }
+    link.close(&one.link)
+    var first = hub.leave(&other)
+    if hub.left(&first) || first.process == null || other.process != null || hub.why(&one,&end) { return 23 }
+    if !write("go","",384) || why(&one) != hub.End.Stuck { return 24 }
+    hub.wait(&first)
+    hub.stop(&one)
+    // One that does not end when its socket closes is killed when its time is over.
+    if !write("libexec/ladybird-hub","#!/bin/sh\nexec sleep 100\n",493) || !hub.start(&one,&a) { return 25 }
+    var last = hub.leave(&one)
+    if hub.left(&last) { return 26 }
+    last.until = 1
+    hub.wait(&last)
+    if !last.killed { return 27 }
     if next_file() != free { io_println("a file was left open"); return 10 }
     return 0
 }

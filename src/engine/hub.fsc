@@ -31,7 +31,12 @@ struct Setup {
     // Lets the engine decode video on the graphics card. A trial, off unless the user has chosen it.
     video_on_card: bool,
 }
-struct Hub { link: link.Link, process: *Process, theme: i64 }
+// `until`: until when an answer of `why` may take, once somebody has asked.
+struct Hub { link: link.Link, process: *Process, theme: i64, until: i64 }
+// A Hub that was told to end. It has its profile until `left` says true, so nobody else may touch that before.
+struct Leaving { process: *Process, until: i64, killed: bool }
+const REASON_MS = 2000
+const GRACE_MS = 5000
 // Why a Hub ended before its first answer. InUse: another browser has this profile and was asked
 // to open a window, so there is nothing left to do. Stuck: it has the profile and does not answer.
 enum End { InUse, Stuck, Failed }
@@ -91,6 +96,7 @@ fn start(h: *Hub, s: *const Setup) -> bool {
     var theirs: i64
     if !link.open(&h.link,&theirs) { return false }
     defer os_close(theirs)
+    h.until = 0
     let info = info_of(s)
     var w: wire.Writer
     defer wire.writer_free(&w)
@@ -165,24 +171,20 @@ fn info_of(s: *const Setup) -> t.UIInfo {
     return info
 }
 fn none[T]() -> []T { var a: []T; return a }
-// After the connection broke before the first answer. The program is at its end then.
-fn why(h: *Hub) -> End {
+// After the connection broke before the first answer. The program is at its end then, but may need a moment for
+// that. False: ask again soon.
+fn why(h: *Hub, out: *End) -> bool {
     var s: ProcStatus
-    if !ended(h,2000,&s) || !s.exited { return End.Failed }
-    if s.exit_code == 0 { return End.InUse }
-    if s.exit_code == STUCK_STATUS { return End.Stuck }
-    return End.Failed
-}
-// Has the program ended, within this time? Looks again every few milliseconds, only for the
-// first answer and the end: a running Hub that ends closes its socket.
-fn ended(h: *Hub, patience_ms: i64, s: *ProcStatus) -> bool {
-    if h.process == null { return false }
-    let end = os_clock_ns()+patience_ms*1000000
-    loop {
-        if proc_try_wait(h.process,s) != 0 { return true }
-        if os_clock_ns() >= end { return false }
-        os_sleep_ms(5)
+    *out = End.Failed
+    if h.process == null { return true }
+    if proc_try_wait(h.process,&s) == 0 {
+        let now = os_clock_ns()
+        if h.until == 0 { h.until = now+REASON_MS*1000000 }
+        return now >= h.until
     }
+    if s.exited && s.exit_code == 0 { *out = End.InUse }
+    if s.exited && s.exit_code == STUCK_STATUS { *out = End.Stuck }
+    return true
 }
 // Blue, green, red and alpha for each colour that the engine asks for.
 fn set_theme(h: *Hub, colors: *const u32, dark: bool) -> bool {
@@ -198,15 +200,22 @@ fn set_theme(h: *Hub, colors: *const u32, dark: bool) -> bool {
 fn theme_of(h: *const Hub) -> wire.Optional[t.SharedBytes] {
     return wire.some(t.SharedBytes { size:THEME_BYTES as u64,file:h.theme })
 }
-// Closing the socket ends the Hub, and with it its helpers. It gets a moment to save.
-fn stop(h: *Hub) {
+// Closing the socket ends the Hub, and with it its helpers. It gets a moment to save. Never waits: ask `left`.
+fn leave(h: *Hub) -> Leaving {
     link.close(&h.link)
-    if h.process != null {
-        var s: ProcStatus
-        if ended(h,5000,&s) { proc_close(h.process) }
-        else { proc_kill(h.process); let _ = proc_wait(h.process,&s) }
-    }
-    h.process = null
     if h.theme > 0 { os_close(h.theme) }
     h.theme = 0
+    let l = Leaving { process:h.process,until:os_clock_ns()+GRACE_MS*1000000 }
+    h.process = null
+    return l
 }
+// True when it is gone. One that takes too long is killed.
+fn left(l: *Leaving) -> bool {
+    if l.process == null { return true }
+    var s: ProcStatus
+    if proc_try_wait(l.process,&s) != 0 { proc_close(l.process); l.process = null; return true }
+    if !l.killed && os_clock_ns() >= l.until { proc_kill(l.process); l.killed = true }
+    return false
+}
+fn wait(l: *Leaving) { while !left(l) { os_sleep_ms(5) } }
+fn stop(h: *Hub) { var l = leave(h); wait(&l) }

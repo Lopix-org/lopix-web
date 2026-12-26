@@ -7,6 +7,7 @@ import data.room as room
 import data.settings as settings
 import data.website_data as website_data
 import engine.downloads as calls
+import engine.events as ev
 import lopix.access.bridge as at
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
@@ -31,8 +32,9 @@ enum Id { Open = 2540, Panel, Span, History, Loads, Stored, Cache, Cancel, Go, T
 enum Span { Hour, Day, All }
 // What this window's panel shows.
 struct State { span: Span, history: bool, loads: bool, stored: bool, cache: bool }
-// While the engines rest. `again` are the numbers of those that ran, one more than each.
-struct Work { busy: bool, again: [browser.SEATS]u64 }
+// While the engines rest. `again` are the numbers of those that ran, one more than each. `waits`: `wish` and `history`
+// are for the worker as soon as the programs of all engines are gone.
+struct Work { busy: bool, again: [browser.SEATS]u64, waits: bool, history: bool, wish: website_data.Wish }
 
 fn rows(f: *browser.Frame, r: *Box) {
     let b = f.of
@@ -147,15 +149,38 @@ fn go(f: *browser.Frame) {
         c.busy = true
         for i, &q in b.seats {
             c.again[i] = 0
-            if !join.runs(q) { continue }
+            // One that starts may not have a connection yet, or not any more.
+            if !q.used || (!join.runs(q) && q.stage != ev.Stage.Starting) { continue }
             c.again[i] = q.number+1
             join.halt(q)
         }
         browser.watch(b)
     }
-    let w = website_data.Wish { since:from,stored:s.stored,cache:s.cache }
-    if !worker.clear(&b.worker,browser.folder_of(b),s.history,&w) { run_again(b); downloads.say(f,"The data could not be deleted") }
+    c.wish = website_data.Wish { since:from,stored:s.stored,cache:s.cache }
+    c.history = s.history
+    c.waits = true
+    // Only the history: no engine has it.
+    if !engines(&s) || !join.leaving(b) { engines_left(b) }
     browser.refresh(b)
+}
+// The programs of all engines are gone, so nobody writes in their folders.
+fn engines_left(b: *browser.Browser) {
+    let c = &b.clearing
+    if !c.waits { return }
+    c.waits = false
+    if worker.clear(&b.worker,browser.folder_of(b),c.history,&c.wish) { return }
+    run_again(b)
+    let f = browser.front(b)
+    if f != null { downloads.say(f,"The data could not be deleted") }
+    browser.refresh(b)
+}
+// The last window is gone, and the worker is about to end: what was promised is still done.
+fn finish(b: *browser.Browser) {
+    let c = &b.clearing
+    if !c.waits { return }
+    c.waits = false
+    join.wait_left(b)
+    let _ = worker.clear(&b.worker,browser.folder_of(b),c.history,&c.wish)
 }
 fn run_again(b: *browser.Browser) {
     let c = &b.clearing

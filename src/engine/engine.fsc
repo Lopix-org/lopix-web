@@ -1,6 +1,6 @@
 // One engine with its views, as the window sees it. 
 // Here: start, rounds, stop, our own numbers, answers that come later, and engine settings.
-// Never waits, except that `stop` gives the engine a moment to save.
+// Never waits, except that `stop` gives the engine a moment to save. `leave` does not wait for that either.
 import std.mem
 import std.os
 import engine.desktop as desktop
@@ -125,9 +125,11 @@ fn restyle(e: *Engine, s: *const hub.Setup, colours: *const u32) {
     }
 }
 // From inside an event it happens at the end of the round.
-fn stop(e: *Engine) {
-    if e.inside { e.ending = true; link.fail(&e.h.link,"stopped"); return }
-    hub.stop(&e.h)
+fn stop(e: *Engine) { var l = leave(e); hub.wait(&l) }
+// The same without waiting. The program has its profile until hub.left says that it is gone.
+fn leave(e: *Engine) -> hub.Leaving {
+    if e.inside { e.ending = true; link.fail(&e.h.link,"stopped"); return hub.Leaving {} }
+    let l = hub.leave(&e.h)
     for &slot in e.views { if *slot != null { free_view(*slot); *slot = null } }
     menu.forget(e)
     windows.forget(e)
@@ -138,6 +140,7 @@ fn stop(e: *Engine) {
     e.ending = false
     e.updates_off = false
     e.stage = ev.Stage.Off
+    return l
 }
 
 // ---- Rounds ----
@@ -147,6 +150,8 @@ fn fd(e: *const Engine) -> i64 {
     if e.stage != ev.Stage.Starting && e.stage != ev.Stage.Ready { return -1 }
     return e.h.link.socket
 }
+// It broke off before its first answer, and the reason is not known yet: call `round` again soon, not for the file.
+fn deciding(e: *const Engine) -> bool { return e.stage == ev.Stage.Starting && e.h.until != 0 }
 fn wants_write(e: *const Engine) -> bool {
     if e.ending { return true }
     for v in e.views[..e.used] { if v != null && v.moved { return true } }
@@ -182,8 +187,10 @@ fn only_pictures(e: *Engine) -> bool {
 fn ended(e: *Engine) {
     var s = ev.Stage.Ended
     if e.stage == ev.Stage.Starting {
+        var end: hub.End
+        if !hub.why(&e.h,&end) { return }
         s = ev.Stage.Failed
-        match hub.why(&e.h) {
+        match end {
         hub.End.InUse => { s = ev.Stage.InUse }
         hub.End.Stuck => { s = ev.Stage.Stuck }
         _ => {}

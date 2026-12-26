@@ -17,6 +17,7 @@ import data.settings as settings
 import data.websites as websites
 import engine.engine as engine
 import engine.events as ev
+import engine.hub as hub
 import engine.windows as reports
 import lopix.app.drops as drops
 import lopix.app.kit as kit
@@ -71,10 +72,14 @@ import lopix.draw.canvas
 const SEATS = 8
 const FRAMES = kit.WINDOW_LIMIT
 const PATH = 4096
+// How often to look whether an engine is gone, while one ends.
+const LEFT_MS = 10
 
 // One engine. Core counts them by `engine` of a space: 0 is the common one.
 struct Seat {
     of: *Browser, used: bool, number: u64, e: *engine.Engine, stage: ev.Stage,
+    // Its space is gone for good, and it goes after this round.
+    over: bool,
     // How often it ended by itself, when the last time, and that it was soon after the one before.
     ends: i64, ended_at: i64, again: bool,
     // What it plays as it says itself, and what our helper in it still has to do.
@@ -86,6 +91,8 @@ struct Seat {
     // Websites that private windows make dark, or not. Only here and in the engine.
     dark: room.Bytes,
 }
+// The program of an engine that has ended for us and still saves. `again`: the same one starts anew afterwards.
+struct Leaving { used: bool, number: u64, again: bool, how: hub.Leaving }
 // One loaded page: its number in core, its view in the engine, and its place in the window.
 struct Page {
     next: *Page, id: u64, tab: u64, seat: *Seat, view: u64, private: bool,
@@ -161,7 +168,7 @@ struct Browser {
     m: model.Model, app: *kit.App,
     // What the engines know of the look of the desktop.
     look: join.Look,
-    seats: [SEATS]Seat, pages: *Page, frames: [FRAMES]*Frame, frame_count: i64,
+    seats: [SEATS]Seat, leaving: [2*SEATS]Leaving, pages: *Page, frames: [FRAMES]*Frame, frame_count: i64,
     // How far join and the windows have read the changes of core.
     join_at: u64, frame_at: u64,
     // Folders, each ending in zero.
@@ -392,11 +399,14 @@ fn pump(b: *Browser) -> bool {
     var more = false
     var write = false
     var news = false
+    var slow = join.follow_left(b)
     for &s in b.seats {
         if !s.used { continue }
+        let heard = seat_fd(s) >= 0
         // Bounded, so that a loud page does not stop the window.
         for i in 0..64 { if !engine.round(s.e) { break }; if i == 63 { more = true } }
         if !engine.only_pictures(s.e) { b.loud = true }
+        if engine.deciding(s.e) { slow = true; if heard { watch(b) }; continue }
         if engine.wants_write(s.e) { write = true }
         join.tidy(s)
     }
@@ -413,6 +423,8 @@ fn pump(b: *Browser) -> bool {
     if f == null { return quiet }
     // The engine does not read now.
     if write { b.armed = kit.after(f.w,frame.Id.Pump as i64,4) }
+    // An engine ends, and its program tells nobody when it has.
+    else if slow || join.leaving(b) { b.armed = kit.after(f.w,frame.Id.Pump as i64,LEFT_MS) }
     let due = steps.due(&b.m)
     if due > 0 { let _ = kit.after(f.w,frame.Id.Due as i64,max_i64(1,due-now())) }
     return quiet
@@ -432,7 +444,8 @@ fn watch(b: *Browser) {
     part_blocking.arm(b)
     wake(b)
 }
-fn seat_fd(s: *const Seat) -> i64 { if !s.used { return -1 }; return engine.fd(s.e) }
+// The file of one that broke off can always be read, so nobody waits for it any more.
+fn seat_fd(s: *const Seat) -> i64 { if s == null || !s.used || engine.deciding(s.e) { return -1 }; return engine.fd(s.e) }
 
 // Extensions hear of our windows and tabs only through this.
 fn report(b: *Browser) {
@@ -503,6 +516,7 @@ fn leave(b: *Browser) {
     extras.end(&b.extras)
     signs.end(b)
     addons.leave(b)
+    clearing.finish(b)
     worker.stop(&b.worker)
     if b.read { keep.close(b) }
 }

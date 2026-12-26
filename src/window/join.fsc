@@ -23,6 +23,7 @@ import window.addons as addons
 import window.browser as browser
 import window.buttons as buttons
 import window.capture as capture
+import window.clearing as clearing
 import window.cards as cards
 import window.commands as commands
 import window.direct as direct
@@ -77,7 +78,7 @@ fn seat(b: *browser.Browser, number: u64) -> *browser.Seat {
     for &s in b.seats { if s.used && s.number == number { return s } }
     return null
 }
-fn runs(s: *const browser.Seat) -> bool { return s != null && s.used && engine.fd(s.e) >= 0 }
+fn runs(s: *const browser.Seat) -> bool { return browser.seat_fd(s) >= 0 }
 
 // ---- Engines ----
 
@@ -94,6 +95,10 @@ fn start(b: *browser.Browser, number: u64) -> bool {
     if runs(s) { return true }
     // Its files are being deleted, and then it starts by itself.
     if b.clearing.busy { return false }
+    // The reason why it does not start is about to come.
+    if engine.deciding(s.e) { return false }
+    // The one before still saves in the same folder. `follow_left` starts this one after it.
+    for &l in b.leaving { if l.used && l.number == number { l.again = true; s.stage = ev.Stage.Starting; return false } }
     s.loads = b.downloads
     var folder: store.Path
     if !profile(b,number,&folder) { s.stage = ev.Stage.Failed; return false }
@@ -158,6 +163,7 @@ fn profile(b: *const browser.Browser, number: u64, out: *store.Path) -> bool {
 // After the rounds of an engine, because it cannot be stopped inside one of its events.
 fn tidy(s: *browser.Seat) {
     let b = s.of
+    if s.used && s.over { leave_engine(b,s.number); return }
     if !s.used || s.stage == ev.Stage.Off || s.stage == ev.Stage.Starting || s.stage == ev.Stage.Ready { return }
     if s.e.stage == ev.Stage.Off { return }
     direct.engine_ended(s)
@@ -172,7 +178,7 @@ fn tidy(s: *browser.Seat) {
 }
 fn lost(s: *browser.Seat) {
     let b = s.of
-    engine.stop(s.e)
+    leave(s)
     addons.engine_ended(s)
     drop_pages(s)
     notices.drop_seat(s)
@@ -182,6 +188,31 @@ fn lost(s: *browser.Seat) {
     playing.lost(s)
     pages.engine_lost(&b.m,s.number)
 }
+// Its program ends by itself, and the windows go on meanwhile. See follow_left.
+fn leave(s: *browser.Seat) {
+    let b = s.of
+    var l = engine.leave(s.e)
+    if hub.left(&l) { return }
+    for &q in b.leaving { if !q.used { *q = browser.Leaving { used:true,number:s.number,how:l }; browser.arm(b); return } }
+    // So many at once can only be a fault.
+    hub.wait(&l)
+}
+// In every round while there are any. Nobody touches the files of an engine before it is gone. True while one is there.
+fn follow_left(b: *browser.Browser) -> bool {
+    var more = false
+    for &l in b.leaving {
+        if !l.used { continue }
+        if !hub.left(&l.how) { more = true; continue }
+        let number = l.number
+        let again = l.again
+        *l = browser.Leaving {}
+        if again { let _ = start(b,number); b.loud = true; browser.refresh(b) }
+    }
+    if !more { clearing.engines_left(b) }
+    return more
+}
+fn leaving(b: *const browser.Browser) -> bool { for l in b.leaving { if l.used { return true } }; return false }
+fn wait_left(b: *browser.Browser) { for &l in b.leaving { if l.used { hub.wait(&l.how); *l = browser.Leaving {} } } }
 // Stops it for a moment. `start` brings its pages back.
 fn halt(s: *browser.Seat) { lost(s); s.stage = ev.Stage.Off }
 fn drop_pages(s: *browser.Seat) {
@@ -193,13 +224,14 @@ fn drop_pages(s: *browser.Seat) {
 fn stop(b: *browser.Browser) {
     for &s in b.seats {
         if !s.used { continue }
-        engine.stop(s.e)
+        leave(s)
         drop_pages(s)
         part_permissions.close(s)
         part_websites.close(s)
         heap_free(s.e as *u8)
         *s = browser.Seat { of:b }
     }
+    wait_left(b)
 }
 fn events(s: *browser.Seat) -> ev.Events {
     return ev.Events { to:s as *void,stage:on_stage,settings:part_permissions.on_settings,page:on_page,icon:on_icon,opened:on_opened,wanted:on_wanted,found:on_found,
@@ -262,7 +294,10 @@ fn all_in(b: *browser.Browser, top: *model.Node) {
 fn leave_engine(b: *browser.Browser, number: u64) {
     let s = seat(b,number)
     if s == null { return }
-    engine.stop(s.e)
+    // One of its own events led here, and it is still needed for the rest of that: see tidy.
+    if s.e.inside { s.over = true; return }
+    leave(s)
+    for &l in b.leaving { if l.number == number { l.again = false } }
     drop_pages(s)
     notices.drop_seat(s)
     waiting.drop_seat(&b.asks.waiting,number)
