@@ -164,8 +164,11 @@ $(BUILD)/%: %.fsc $(SOURCES) $(LIBS)/.ready Makefile
 # ---- The browser ----
 lopix-web: $(BUILD)/lopix-web
 $(BUILD)/lopix-web: $(BUILD)/src/main $(BUILD)/fetch/lopix-web-fetch
-	cp $(BUILD)/fetch/lopix-web-fetch $(@D)
-	cp $< $@
+	cp $(BUILD)/fetch/lopix-web-fetch $(@D)/lopix-web-fetch.tmp
+	mv $(@D)/lopix-web-fetch.tmp $(@D)/lopix-web-fetch
+	# Moved into place, because a browser that runs keeps its file.
+	cp $< $@.tmp
+	mv $@.tmp $@
 # For a person, on the own desktop: make run, or make run OPEN=ladybird.org
 # Everything is kept in ~/.local/share/lopix-web. Tests never do this.
 # CARD=no hides the graphics card from the whole browser, to see whether a fault comes from there.
