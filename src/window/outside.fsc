@@ -11,6 +11,7 @@ import window.browser as browser
 import window.frame as frame
 import window.join as join
 import window.loads as loads
+import window.playing as playing
 
 fn begin(b: *browser.Browser) { extras.begin(&b.extras,b as *void,act,raise) }
 // After every round of the browser, and when the bus has something.
@@ -24,7 +25,7 @@ fn round(b: *browser.Browser) {
     if fd >= 0 { let _ = kit.watch(f.w,frame.Id.Outside as i64,fd) } else { kit.unwatch(f.w,frame.Id.Outside as i64) }
     if wait >= 0 { let _ = kit.after(f.w,frame.Id.Outside as i64,wait) }
 }
-fn on_media(to: *void, p: *const ev.Playing) { let s = to as *browser.Seat; extras.playing(&s.of.extras,s.number,p) }
+fn on_media(to: *void, p: *const ev.Playing) { let s = to as *browser.Seat; extras.playing(&s.of.extras,s.number,p); playing.heard(&s.song,p,&s.of.plays) }
 
 fn act(to: *void, seat: u64, what: desktop.Play) {
     let b = to as *browser.Browser
@@ -33,20 +34,21 @@ fn act(to: *void, seat: u64, what: desktop.Play) {
     desktop.media(s.e,what,0.0)
     browser.wake(b)
 }
-// The engine does not say which tab plays, so it is the last one that was heard.
 fn raise(to: *void, seat: u64) {
     let b = to as *browser.Browser
     let s = join.seat(b,seat)
     var f: *browser.Frame
     for g in b.frames[..b.frame_count] { if g.w != null && !g.closed && !browser.private(g) && (f == null || frame.active(g.w)) { f = g } }
     if s == null || f == null { return }
-    let t = model.tab(&b.m,s.heard)
+    let p = playing.page_of(s)
+    var t: *model.Tab
+    if p != null { t = model.tab(&b.m,p.tab) }
     if t != null {
         let space = model.space_of(&t.node)
         if space == null || space.private { return }
         for g in b.frames[..b.frame_count] { if g.w != null && !g.closed && browser.space_of(g) == space { f = g } }
         browser.begin(b)
-        let _ = edit.choose(&b.m,f.window,s.heard)
+        let _ = edit.choose(&b.m,f.window,t.node.id)
     }
     frame.raise(f.w)
     browser.wake(b)

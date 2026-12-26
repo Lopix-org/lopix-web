@@ -14,6 +14,11 @@ const PLAYER = "org.mpris.MediaPlayer2.Player"
 const SOUND = "http://127.0.0.1:8080/sound.html"
 const PAGE_X = 269
 const PAGE_Y = 78
+// Of the card, from the corner of the window: play and pause, next, the button at its end, and its middle line.
+const CARD_PLAY = 184
+const CARD_NEXT = 212
+const CARD_END = 240
+const CARD_Y = 834
 var l: listen.Listener
 var id: u32
 var left: i64
@@ -63,14 +68,30 @@ fn main() -> i64 {
     check(hears("PlaybackStatus Paused"),"and it hears that")
     press("Play")
     title("playing","play")
-    press("Next")
-    title("next","next")
-    check(hears("Lower path"),"the next title")
     // Behind another tab.
     desk.with(desk.CTRL,'t'); os_sleep_ms(200); desk.line("127.0.0.1:8080/a.html")
     title("Local page","another tab")
+    // The card at the foot of the tabs. Its page is out of sight, so the desktop hears what a press did.
+    os_sleep_ms(400); desk.shot("card")
+    listen.clear(&l); desk.click(left+CARD_NEXT,top+CARD_Y,1)
+    check(hears("Lower path"),"the next title")
+    listen.clear(&l); desk.click(left+CARD_PLAY,top+CARD_Y,1)
+    check(hears("PlaybackStatus Paused"),"the card pauses")
+    desk.go(left+600,top+400); os_sleep_ms(300); desk.shot("card-paused")
+    listen.clear(&l); desk.click(left+CARD_PLAY,top+CARD_Y,1)
+    check(hears("PlaybackStatus Playing"),"and plays")
+    os_sleep_ms(300)
+    desk.click(left+CARD_END,top+CARD_Y,1)
+    desk.go(left+600,top+400); os_sleep_ms(400); desk.shot("card-muted")
+    desk.click(left+CARD_END,top+CARD_Y,1)
+    desk.click(left+60,top+CARD_Y,1)
+    title("playing","the card leads to its tab")
+    os_sleep_ms(300); desk.shot("card-gone")
+    desk.click(left+100,top+CARD_Y,1)
+    desk.with(desk.CTRL,'t'); os_sleep_ms(200); desk.line("127.0.0.1:8080/a.html")
+    title("Local page","another tab again")
     listen.clear(&l); listen.call(&l,"org.mpris.MediaPlayer2","Raise",null,null)
-    title("next","the tab that plays comes to the front")
+    title("playing","the tab that plays comes to the front")
     // How far a download is.
     listen.clear(&l)
     address("127.0.0.1:8080/slow")
@@ -93,6 +114,10 @@ fn main() -> i64 {
     check(!listen.has(&l,"path") && !listen.has(&l,"Ladybird") && !listen.has(&l,"cover"),"nothing of the private window is told")
     listen.show(&l)
     desk.shot("private")
+    // Its own card is only in this window.
+    desk.with(desk.CTRL,'t'); os_sleep_ms(600); desk.shot("private-card")
+    listen.read(&l)
+    check(!listen.has(&l,"path"),"nor of its card")
     listen.clear(&l)
     desk.ask_to_close(id)
     id = desk.window(1)

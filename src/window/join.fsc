@@ -41,6 +41,7 @@ import window.part_permissions as part_permissions
 import window.part_network as part_network
 import window.part_search as part_search
 import window.part_websites as part_websites
+import window.playing as playing
 import window.popup as popup
 import window.signs as signs
 import window.sleep as sleep
@@ -175,6 +176,7 @@ fn lost(s: *browser.Seat) {
     waiting.drop_seat(&b.asks.waiting,s.number)
     loads.drop_seat(&b.loads,s.number)
     extras.gone(&b.extras,s.number)
+    s.song = playing.Song { used:false }
     pages.engine_lost(&b.m,s.number)
 }
 // Stops it for a moment. `start` brings its pages back.
@@ -420,14 +422,14 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
             if !about.loading && p.frame != null && p.frame.placed == p && p.frame.finding { commands.look_for(p.frame) }
         }
         ev.Change.Moves => { let _ = pages.set_history(m,p.id,about.back,about.forward) }
-        ev.Change.Sound => { if about.sound && !p.private { own.heard = p.tab }; let _ = pages.set_sound(m,p.id,about.sound) }
+        ev.Change.Sound => { if about.sound && !old.sound { b.plays += 1; p.sounded = b.plays }; let _ = pages.set_sound(m,p.id,about.sound) }
         ev.Change.Zoom => { let _ = edit.set_zoom(m,p.tab,(about.zoom*100.0+0.5) as i64) }
         ev.Change.Crashed => { if about.crashed { let _ = pages.set_crashed(m,p.id) }; page.heard(p,what) }
         // Only an extension or the engine can want this: the tab shall be seen.
         ev.Change.Raise => { let _ = wishes.bring(b,p.tab) }
         ev.Change.Called => { notices.bring(b,p.tab,p.id) }
         ev.Change.Grants => { notices.follow(p,s); page.heard(p,what) }
-        ev.Change.Committed => { cards.arrived(p); if !p.private && !on_source(p) { view.save(own.e,p.view) } }
+        ev.Change.Committed => { if !about.sound { p.sounded = 0 }; cards.arrived(p); if !p.private && !on_source(p) { view.save(own.e,p.view) } }
         ev.Change.MayClose => { asks.closed(p) }
         ev.Change.Stays => { p.closing = 0 }
         ev.Change.Proposed => { sleep.proposed(p) }

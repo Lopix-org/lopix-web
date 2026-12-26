@@ -54,6 +54,7 @@ import window.page_settings as page_settings
 import window.page_store as page_store
 import window.part_blocking as part_blocking
 import window.part_search as part_search
+import window.playing as playing
 import window.popup as popup
 import window.saving as saving
 import window.side as side
@@ -75,8 +76,8 @@ struct Seat {
     of: *Browser, used: bool, number: u64, e: *engine.Engine, stage: ev.Stage,
     // How often it ended by itself, when the last time, and that it was soon after the one before.
     ends: i64, ended_at: i64, again: bool,
-    // The last tab that made a sound, no private one.
-    heard: u64,
+    // What it plays.
+    song: playing.Song,
     // The folder that its engine got for downloads.
     loads: [PATH]u8,
     // All settings of its engine, and out of them the websites with a choice of their own.
@@ -89,6 +90,8 @@ struct Page {
     next: *Page, id: u64, tab: u64, seat: *Seat, view: u64, private: bool,
     // Nothing was asked for yet, so the new tab page shows in its place.
     blank: bool,
+    // When it made a sound the last time, as Browser.plays counts. 0: this website has not.
+    sounded: u64,
     // The view has left the empty page that it begins with.
     arrived: bool,
     // A website led to an address of ours. As soon as the engine has loaded that, it goes back.
@@ -179,6 +182,8 @@ struct Browser {
     shots: cards.Shots,
     // What the desktop is told.
     extras: extras.Extras,
+    // Counts what began to play or to sound, in every engine.
+    plays: u64,
     // Who knows the names of websites, as every engine is told: part_network.
     names: room.Bytes,
     // The page that waits for the clipboard.
