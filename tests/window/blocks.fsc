@@ -14,7 +14,6 @@ import window.desk as desk
 const PAGE = "https://www.northridge.example/blocked.html"
 const NOTHING = "advert blocked, tracker blocked, own came"
 const ALL = "advert came, tracker came, own came"
-const PROFILE = "/tmp/home/.local/share/lopix-web/engine"
 var id: u32
 var left: i64
 var top: i64
@@ -45,6 +44,14 @@ fn lists_there(ms: i64) -> bool {
         os_sleep_ms(10)
     }
     return false
+}
+fn engines() -> i64 {
+    let count = ["/usr/bin/bash","-c","exit $(ls -d /tmp/home/.local/share/lopix-web/engine*/data/ContentBlocking/Lists/easyList.txt | wc -l)"]
+    let p = proc_spawn(count[..],null)
+    var s: ProcStatus
+    if p == null { return 0 }
+    let _ = proc_wait(p,&s)
+    return s.exit_code as i64
 }
 // The lists apply a moment after the last file is there.
 fn blocks_soon(what: *const u8) {
@@ -94,6 +101,15 @@ fn main(argc: i64, argv: **u8) -> i64 {
     desk.ask_to_close(id)
     id = first; left = x; top = y
     check(desk.window(1) == id && desk.active(id),"closed")
+    // A space with logins of its own has an engine of its own.
+    desk.click(left+243,top+893,1); os_sleep_ms(400)
+    desk.write("Two")
+    desk.click(left+646,top+526,1); os_sleep_ms(100)
+    desk.click(left+996,top+625,1); os_sleep_ms(400)
+    go(PAGE)
+    title(NOTHING,"which blocks from its first page")
+    check(size(secure.LISTS) == 2 && engines() == 2,"with the lists that are there")
+    desk.shot("space")
     desk.with(desk.CTRL,'t'); os_sleep_ms(200)
     go("about:settings")
     title("Settings","the settings")
@@ -116,16 +132,19 @@ fn main(argc: i64, argv: **u8) -> i64 {
 fn real(off: bool) -> i64 {
     if !desk.open() { return 1 }
     if off { let make = ["/usr/bin/bash","-c","mkdir -p /tmp/home/lopix-web; echo '{\"format\":1,\"blocking\":false}' > /tmp/home/lopix-web/settings.json"]; let m = proc_spawn(make[..],null); let _ = proc_wait(m,null) }
-    for round in 0..2 {
+    // The first two also show the files and the memory, the others only the time.
+    for round in 0..8 {
         let from = os_clock_ns()
         let p = start("file:///pages/a.html")
         title("Local page","a page")
         io_print("until the page is there, ms: "); io_print_i64((os_clock_ns()-from)/1000000); io_println("")
         if round == 0 && !off { if lists_there(60000) { io_print("both lists are there, ms: ") } else { io_print("the lists did not come, ms: ") }; io_print_i64((os_clock_ns()-from)/1000000); io_println("") }
-        os_sleep_ms(6000)
-        let look = ["/usr/bin/bash","-c","ls -l /tmp/home/.local/share/lopix-web/engine/data/ContentBlocking/Lists 2>&1; for p in /proc/[0-9]*; do n=$(tr '\\0' ' ' <$p/cmdline 2>/dev/null | cut -c1-60); m=$(awk '/^Pss:/{print $2}' $p/smaps_rollup 2>/dev/null); case \"$n\" in *lopix-web*|*ladybird*) echo \"$m KiB $n\";; esac; done"]
-        let l = proc_spawn(look[..],null)
-        let _ = proc_wait(l,null)
+        if round < 2 {
+            os_sleep_ms(6000)
+            let look = ["/usr/bin/bash","-c","ls -l /tmp/home/.local/share/lopix-web/engine/data/ContentBlocking/Lists 2>&1; for p in /proc/[0-9]*; do n=$(tr '\\0' ' ' <$p/cmdline 2>/dev/null | cut -c1-60); m=$(awk '/^Pss:/{print $2}' $p/smaps_rollup 2>/dev/null); case \"$n\" in *lopix-web*|*ladybird*) echo \"$m KiB $n\";; esac; done"]
+            let l = proc_spawn(look[..],null)
+            let _ = proc_wait(l,null)
+        }
         desk.ask_to_close(id)
         let _ = desk.ended(p)
         proc_close(p)
