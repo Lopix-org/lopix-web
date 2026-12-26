@@ -9,14 +9,18 @@ import core.commands as commands
 import core.edit as edit
 import core.model as model
 import core.pages as pages
+import core.steps as steps
 import core.text as words
 import data.bookmarks as bookmarks
 import data.room as room
 import data.settings as settings
 import data.suggest as suggest
 import engine.events as ev
+import lopix.app.input as input
 import lopix.app.kit as kit
+import lopix.app.tab_list as tab_list
 import lopix.app.trial as trial
+import lopix.ui.state
 import protocol.to_hub as to_hub
 import protocol.types as t
 import window.browser as browser
@@ -33,6 +37,7 @@ import window.window as play
 import wire.wire as wire
 
 const ESCAPE = 0xff1bu32
+const UP = 0xff52u32
 const CTRL = 4u32
 const SHIFT = 1u32
 fn f() -> *browser.Frame { return play.front() }
@@ -297,10 +302,18 @@ fn says(before: *const u8, n: u64) -> bool {
 
 // ---- Several at once ----
 
-// A click as the kit's list will tell it, once it says which keys were down:
+// The pointer on the row itself, with these keys down.
+fn at_tab(tab: u64, down: i64, kind: InputKind, mods: u32) {
+    let b = tab_list.row_box(w(),frame.Id.Tabs as i64,tab as i64)
+    var e = input.Event { kind:kind,time:1000,x:b.x+b.w/3,y:b.y+down,mods:mods }
+    if kind != InputKind.Move { e.button = 1 }
+    e.rx = e.x+w().native.client.x
+    e.ry = e.y+w().native.client.y
+    input.event(w(),&e)
+    let _ = trial.settle(w())
+}
 fn click(tab: u64, mods: u32) {
-    let a = kit.Action { kind:kit.ActionKind.Press,id:frame.Id.Tabs as i64,row:tab as i64,mods:mods,key:kit.key(frame.Id.Tabs as i64,tab as i64) }
-    frame.act(f() as *void,w(),&a)
+    for kind in [InputKind.Move,InputKind.Down,InputKind.Up] { at_tab(tab,8,kind,mods) }
     play.pump()
 }
 fn menu_of(tab: u64) { play.act(kit.ActionKind.Context,frame.Id.Tabs as i64,tab as i64); play.pump() }
@@ -331,12 +344,35 @@ fn several_tabs() {
     play.pump()
     test_expect(play.count() == before && browser.tab_of(f()).node.id == hut,"brings all of them back at once")
     click(two,CTRL)
-    let e = kit.Action { kind:kit.ActionKind.Escape,id:frame.Id.Tabs as i64,row:1,key:kit.key(frame.Id.Tabs as i64,1) }
-    frame.act(f() as *void,w(),&e)
+    let _ = trial.key(w(),ESCAPE,0)
     test_expect(choice.count(s) == 0,"Escape ends it")
     click(two,CTRL)
     click(hut,0)
     test_expect(choice.count(s) == 0 && browser.tab_of(f()).node.id == hut,"and so does a plain click")
+    // Keys. The newest is at the top: three, two, one.
+    click(two,CTRL)
+    let _ = trial.key(w(),UP,SHIFT)
+    test_expect(choice.count(s) == 2 && model.tab(m(),two).picked && model.tab(m(),three).picked,"Shift+Up from the last one picked")
+    let _ = trial.key(w(),' ',CTRL)
+    test_expect(choice.count(s) == 1 && model.tab(m(),two).picked,"Ctrl+Space takes it out")
+    let _ = trial.key(w(),'a',CTRL)
+    test_expect(choice.count(s) == s.open.count && s.open.count > 3,"Ctrl+A takes all open ones")
+    play.picture("tabs-several-keys")
+    let _ = trial.key(w(),ESCAPE,0)
+    test_expect(choice.count(s) == 0 && browser.tab_of(f()).node.id == hut,"and none of it shows another tab")
+    // Two in the hand, above the one that is shown.
+    click(two,CTRL)
+    at_tab(two,8,InputKind.Move,0)
+    at_tab(two,8,InputKind.Down,0)
+    at_tab(three,4,InputKind.Move,0)
+    test_expect(choice.count(s) == 2,"holding one keeps the choice")
+    play.picture("tabs-several-drag")
+    at_tab(three,4,InputKind.Up,0)
+    play.pump()
+    let below = model.tab(m(),two).node.next
+    test_expect(choice.count(s) == 0 && s.open.first.id == two && below.id == hut && below.next.id == three,"both fall above the third, in their order")
+    test_expect(browser.tab_of(f()).node.id == hut && steps.undo(m(),0) && s.open.first.id == three,"in one step")
+    settle()
     // Bookmarks, once each
     click(two,CTRL)
     menu_of(two)
