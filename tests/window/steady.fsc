@@ -5,10 +5,12 @@ import std.mem
 import std.testing
 import core.commands as commands
 import engine.events as ev
+import lopix.app.input as keyboard
 import lopix.app.kit as kit
 import lopix.app.parts as parts
 import lopix.app.rounds as rounds
 import lopix.app.trial as trial
+import lopix.ui.state as state
 import protocol.from_hub as from_hub
 import protocol.types as t
 import wire.wire as wire
@@ -29,6 +31,9 @@ var views: [2]i64
 var back: i64
 var next: i64
 var film: t.ViewState
+// Moves and wheels that the engine got, and the number of the last one.
+var inputs: i64
+var input_id: u64
 
 fn view(data: *void, w: *kit.Window) {
     let f = data as *browser.Frame
@@ -36,6 +41,7 @@ fn view(data: *void, w: *kit.Window) {
     frame.view(data,w)
 }
 fn heard(name: *const u8, rd: *wire.Reader) -> bool {
+    if str_equal(name,"view_enqueue_mouse_event") { let _ = wire.get[u64](rd); inputs += 1; input_id = wire.get[u64](rd); return true }
     if !str_equal(name,"release_backing_store") { return false }
     back += 1
     return true
@@ -156,6 +162,50 @@ fn news() {
     shot(1)
     quiet("and then pictures are quiet again")
 }
+// The pointer or, with a button from 4 on, the wheel, so far from the middle of the page.
+fn point(w: *kit.Window, by: i64, button: u8) {
+    let b = trial.spot(w,frame.Id.Page as i64,1)
+    var e = keyboard.Event { kind:state.InputKind.Move,time:1000,x:b.x+b.w/2+by,y:b.y+b.h/4 }
+    if button != 0 { e.kind = state.InputKind.Down; e.button = button }
+    e.rx = e.x+w.native.client.x
+    e.ry = e.y+w.native.client.y
+    keyboard.event(w,&e)
+}
+fn used(id: u64, input: u64) { wire.put(play.say("view_release_input",id),input); end() }
+fn finished(id: u64, input: u64) {
+    let m = t.MouseEvent { click_count:1 }
+    wire.put(play.say("view_finish_handling_mouse_event",id),input)
+    t.write_MouseEvent(&play.fake.out,&m)
+    wire.put(&play.fake.out,t.EventResult.Accepted as i32)
+    end()
+}
+// Moves and scrolling in a page, and what the engine says of them. The timer for them belongs to the first window.
+fn motion(w: *kit.Window, id: u64) {
+    // The first press after a key is news for the kit.
+    point(w,0,0); point(w,0,5)
+    rest()
+    inputs = 0
+    for i in 0..20 {
+        var button: u8
+        if i%4 == 3 { button = 5 }
+        point(w,i+1,button); draw(); tick(); hub()
+        if i%2 == 0 { used(id,input_id) } else { finished(id,input_id) }
+        read(); tick()
+    }
+    test_eq_i64(inputs,20,"every move and every step of the wheel reaches the engine")
+    test_expect(views[0] == 0 && views[1] == 0,"and none of them, nor its answer, draws a window")
+    rest()
+    used(id,input_id)
+    paints("an answer that nobody waits for")
+    point(w,30,0); tick(); hub()
+    used(id,input_id); film.title = "Moved"[..]; tell(id)
+    paints("a title beside an answer")
+    film.title = "Still"[..]; tell(id)
+    rest()
+    point(w,31,0); browser.wake(play.b); tick()
+    test_expect(views[0] > 0,"a move takes back nothing that was asked for before")
+    rest()
+}
 fn question() {
     wire.put_wide(play.say("view_request_alert",1),"Wait"[..]); end()
     paints("a question")
@@ -211,6 +261,7 @@ fn second() {
     for i in 0..20 { shot(id); shot(1); read(); tick() }
     test_expect(views[0] == 0 && views[1] == 0,"two videos in two windows")
     rest()
+    motion(f.w,id)
     film.title = "Other"[..]; tell(id)
     both("a title there")
     block(id)
@@ -246,6 +297,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     start(argc,argv)
     pictures()
     news()
+    motion(w(),1)
     question()
     blocked()
     second()

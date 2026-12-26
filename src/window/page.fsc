@@ -267,7 +267,8 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
     let g = p.seat.e
     match e.kind {
         stages.StageKind.Size => { fit(p,Box { w:e.width,h:e.height },e.percent) }
-        stages.StageKind.Move => { mouse(p,w,e,ev.Press.Move) }
+        // What a move changes in the window asks for its picture itself: over_link, and `mouse` for the place of the link.
+        stages.StageKind.Move => { mouse(p,w,e,ev.Press.Move); browser.arm(b); return true }
         stages.StageKind.Down => {
             // Back and forward on the mouse.
             if e.button == 8 { join.act(p,view.Act.Back); return true }
@@ -291,6 +292,8 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
             m.fine = e.last || time < p.fine_until
             if e.last { m.glide = ev.Glide.Ended; p.fine_until = 0 } else if m.fine { m.glide = ev.Glide.Going }
             input.wheel(g,p.view,&m)
+            browser.arm(b)
+            return true
         }
         stages.StageKind.KeyDown,stages.StageKind.KeyUp => {
             // A page that ended says nothing back, so its keys belong to the window.

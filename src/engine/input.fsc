@@ -231,6 +231,7 @@ fn place(x_code: i64) -> t.KeyCode {
 }
 
 // ---- What the page did not use ----
+// The end of an input that nobody here hears of changes nothing, like a finished picture: engine.only_pictures.
 fn hear(h: *from_hub.Heard) {
     h.view_finish_handling_key_event = on_key
     h.view_finish_handling_mouse_event = on_mouse
@@ -256,9 +257,12 @@ fn on_key(to: *void, rd: *wire.Reader, m: *const from_hub.ViewFinishHandlingKeyE
 fn on_mouse(to: *void, rd: *wire.Reader, m: *const from_hub.ViewFinishHandlingMouseEvent) {
     let e = to as *engine.Engine
     let s = take(e,m.view_id,m.input_id)
-    if s == null || s.what != What.Wheel || e.on.unused_wheel == null { return }
-    if m.result == t.EventResult.Handled || m.result == t.EventResult.Cancelled { return }
+    if s == null || s.what == What.Key { return }
+    if s.what == What.Nothing || e.on.unused_wheel == null || m.result == t.EventResult.Handled || m.result == t.EventResult.Cancelled { e.steady += 1; return }
     let w = s.wheel
     e.on.unused_wheel(e.on.to,s.view,&w)
 }
-fn on_used(to: *void, rd: *wire.Reader, m: *const from_hub.ViewReleaseInput) { take(to as *engine.Engine,m.view_id,m.input_id) }
+fn on_used(to: *void, rd: *wire.Reader, m: *const from_hub.ViewReleaseInput) {
+    let e = to as *engine.Engine
+    if take(e,m.view_id,m.input_id) != null { e.steady += 1 }
+}

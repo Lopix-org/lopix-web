@@ -172,8 +172,8 @@ struct Browser {
     // `opened`: the first window is on the screen. `armed`: the timer for the engines runs.
     // `read`: the files are open. A start that another copy took over never gets there.
     read: bool, opened: bool, armed: bool, ending: bool,
-    // Since the last pump something happened that may change the window around a page. Only the next picture
-    // of a page in its place and a buffer that goes back do not say so. See pump.
+    // Since the last pump something happened that may change the window around a page. Only the next picture of a page in
+    // its place, a buffer that goes back, and a move or scrolling with its answer do not say so. See pump.
     loud: bool,
     // Tabs or windows are others now, which the extensions have to hear.
     report: bool, asked: i64,
@@ -366,7 +366,7 @@ fn follow(b: *Browser) {
 }
 // The engines get what was written for them at the end of this round of the window.
 fn wake(b: *Browser) { b.loud = true; arm(b) }
-// The same for what changes nothing in the window: a buffer that goes back.
+// The same for what changes nothing in the window: a buffer that goes back, a move or scrolling in a page.
 fn arm(b: *Browser) {
     if b.armed { return }
     let f = any(b)
@@ -381,8 +381,8 @@ fn waits(b: *const Browser) -> bool {
     while d != null { if d.place == loads.Place.Want { return true }; d = d.next }
     return false
 }
-// True when all that happened, with every engine and since the last time, were pictures of pages in their place and
-// buffers that went back. Then the window around the page is still right and needs no new picture. Everything else,
+// True when all that happened, with every engine and since the last time, were pictures of pages in their place,
+// buffers that went back, and moves and scrolling in a page. Then the window around the page is still right and needs no new picture. Everything else,
 // known or not, is false. What another window shows has to ask for its picture itself, as always.
 fn pump(b: *Browser) -> bool {
     // Whoever asks for another round meanwhile means this one. Else the rounds would never end.
