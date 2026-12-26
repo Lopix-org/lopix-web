@@ -11,6 +11,7 @@ import engine.events as ev
 import engine.extensions as extensions
 import engine.questions as questions
 import extensions.shelf as shelf
+import extensions.store_button as store_button
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
 import lopix.draw.canvas
@@ -28,6 +29,7 @@ import window.buttons as buttons
 import window.custom as custom
 import window.certificate as certificate
 import window.frame as frame
+import window.in_page as in_page
 import window.install as install
 import window.join as join
 import window.page_store as page_store
@@ -68,7 +70,7 @@ struct Addons {
     // One list of buttons for each engine.
     shelves: [browser.SEATS]shelf.Shelf,
     open: [install.OPEN]install.Asked, lines: buttons.Lines,
-    language: [16]u8, language_size: i64,
+    language: [16]u8, language_size: i64, page: in_page.InPage,
 }
 
 fn all(b: *browser.Browser) -> *Addons { return &b.addons }
@@ -90,6 +92,8 @@ fn open(b: *browser.Browser) {
     b.worker.ledger = a.ledger.file
     a.on = store.join(&a.folder,data,"store"[..]) && store.folder(a.folder.text[..a.folder.len])
     queue.begin(&a.queue,&a.ledger,browser.now())
+    // Without it the button beside the address does the same.
+    if a.on { let _ = store_button.open(&a.page.button,data) }
     a.fetch.program = &b.fetch[0]
     a.fetch.folder = &a.folder.text[0]
     a.fetch.heard = heard
@@ -124,6 +128,7 @@ fn round(b: *browser.Browser) {
     // An action may bring the next one at once.
     for i in 0..queue.ACTIONS*4 { if !queue.next(&a.queue,&x) { break }; do_one(a,&x) }
     a.busy = false
+    in_page.round(b)
     watch(b)
 }
 // The window that heard the helper may be gone, and each helper has another socket.
@@ -305,6 +310,7 @@ fn on_message(s: *browser.Seat, title: []const u8) -> bool {
 fn engine_ended(s: *browser.Seat) {
     let a = &s.of.addons
     shelf.empty(&a.shelves[place_of(s)])
+    in_page.engine_ended(s)
     for &q in a.open { if q.request != 0 && (q.request>>56) as i64 == place_of(s) && q.item == 0 { install.forget(q) } }
     if a.on && s.number == 0 { queue.engine_gone(&a.queue,browser.now()); round(s.of) }
 }
@@ -333,11 +339,14 @@ fn item_of(b: *browser.Browser, id: []const u8, slug: []const u8) -> *queue.Item
     return null
 }
 // The engine's list is the truth, but it has only those with a button. The ledger has the rest.
-fn installed(b: *browser.Browser, id: []const u8) -> bool {
+fn installed(b: *browser.Browser, id: []const u8) -> bool { return id_of(b,id).len > 0 }
+// Its ID, or "" when it is not installed.
+fn id_of(b: *browser.Browser, id: []const u8) -> []const u8 {
     let l = &b.addons.ledger
     // An address of the store may have its other name.
-    for i in 0..l.count { if id.len > 0 && room.same(line.show(&l.rows[i].slug),id) { return true } }
-    return id.len > 0 && (ledger.find(&b.addons.ledger,id) != null || shelf.find(&b.addons.shelves[0],id) != null)
+    for i in 0..l.count { if id.len > 0 && room.same(line.show(&l.rows[i].slug),id) { return line.show(&l.rows[i].id) } }
+    if id.len > 0 && (ledger.find(l,id) != null || shelf.find(&b.addons.shelves[0],id) != null) { return id }
+    return ""[..]
 }
 // Something waits for an answer, so the button of the extensions gets a mark.
 fn waiting(b: *const browser.Browser) -> bool {

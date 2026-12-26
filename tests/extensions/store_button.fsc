@@ -1,0 +1,47 @@
+// The files of the button in the pages of Mozilla's store, its secret, and which addresses are from it.
+import std.mem
+import std.os
+import data.check as check
+import data.room as room
+import extensions.store_button as store_button
+import store.shop as shop
+
+const DATA = "/tmp/home/data"
+var b: store_button.Button
+
+fn says(id: *const u8, secret: []const u8, rest: *const u8, path: *const u8) -> store_button.Word {
+    var a: room.Bytes
+    defer room.drop(&a)
+    room.add(&a,id[..str_len(id)]); room.add(&a,secret); room.add(&a,rest[..str_len(rest)])
+    var got: []const u8
+    let word = store_button.read(&b,room.all(&a),&got)
+    if !room.same(got,path[..str_len(path)]) { return store_button.Word.None }
+    return word
+}
+fn main() -> i64 {
+    let data = DATA[..]
+    let good = "moz-extension://0b/"
+    check.ok(says(good,b.secret[..],"/add/x","") == store_button.Word.None,"nothing before there is a secret")
+    check.ok(store_button.open(&b,data),"it writes its files")
+    let first = b.secret
+    let home = b.folder.text[..b.folder.len] as []const u8
+    check.ok(store_button.holds(home,"manifest.json",store_button.MANIFEST) && !store_button.holds(home,"window.js",store_button.WINDOW),"the manifest as it is, the script with a secret")
+    check.ok(room.find(store_button.MANIFEST,store_button.ID[..str_len(store_button.ID)]) > 0,"the ID is that of the manifest")
+    check.ok(says(good,first[..],"/add/de/firefox/addon/one/","de/firefox/addon/one/") == store_button.Word.Add,"add")
+    check.ok(says(good,first[..],"/look/en-US/firefox/addon/one/","en-US/firefox/addon/one/") == store_button.Word.Look && says(good,first[..],"/wait/x","x") == store_button.Word.Wait && says(good,first[..],"/gone/x","x") == store_button.Word.Gone,"look, wait and gone")
+    // What another one could send.
+    var other = first
+    other[31] = other[31]^1
+    check.ok(says(good,other[..],"/add/x","") == store_button.Word.None && says(good,first[..31],"/add/x","") == store_button.Word.None && says(good,""[..],"","") == store_button.Word.None,"another secret")
+    check.ok(says("https://addons.mozilla.org/",first[..],"/add/x","") == store_button.Word.None && says("moz-extension://",first[..],"/add/x","") == store_button.Word.None,"another kind of address")
+    check.ok(says(good,first[..],"","") == store_button.Word.None && says(good,first[..],"/remove/x","") == store_button.Word.None,"no word that it knows")
+    // The engine is told once per folder.
+    check.ok(store_button.moved(&b,0),"a new folder")
+    store_button.started(&b,0)
+    check.ok(!store_button.moved(&b,0) && store_button.moved(&b,3),"known to one engine and not to the other")
+    check.ok(store_button.open(&b,data) && !room.same(first[..],b.secret[..]),"another secret at each start")
+    check.ok(!store_button.moved(&b,0) && says(good,first[..],"/add/x","") == store_button.Word.None,"the old one is worth nothing")
+    check.ok(@syscall(82,DATA,"/tmp/home/other") == 0 && store_button.open(&b,"/tmp/home/other"[..]) && store_button.moved(&b,0),"a profile that was moved")
+    check.ok(!store_button.open(&b,"/proc"[..]) && says(good,b.secret[..],"/add/x","") == store_button.Word.None,"no place to write: no button")
+    return check.end()
+}

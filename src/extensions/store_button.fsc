@@ -1,0 +1,86 @@
+// The small extension of our own that puts "Install in Lopix Web" into the pages of Mozilla's store,
+// and what it asks the window. Its files are in helper/. Without a window.
+import std.fs
+import std.mem
+import std.os
+import data.room as room
+import data.store as store
+
+const ID = "store-button@lopix-web"
+const FOLDER = "store-button"
+const MARK = "@SECRET@"
+const SECRET = 32
+const MANIFEST = @embed_bytes("../../helper/manifest.json")
+const STYLE = @embed_bytes("../../helper/page.css")
+const PAGE = @embed_bytes("../../helper/page.js")
+const WINDOW = @embed_bytes("../../helper/window.js")
+
+struct Button { secret: [SECRET]u8, folder: store.Path, on: bool }
+// Look: which word belongs on the button. Add: install it. Wait: tell when the install has ended.
+// Gone: the engine does not have it any more.
+enum Word { None, Look, Add, Wait, Gone }
+
+// Writes the files. False: there is no such button, and everything else works.
+fn open(b: *Button, data: []const u8) -> bool {
+    b.on = false
+    if !store.secret(b.secret[..]) || !store.join(&b.folder,data,FOLDER[..str_len(FOLDER)]) { return false }
+    let home = b.folder.text[..b.folder.len] as []const u8
+    if !store.folder(home) { return false }
+    var code: room.Bytes
+    defer room.drop(&code)
+    let at = room.find(WINDOW,MARK[..str_len(MARK)])
+    if at < 0 { return false }
+    room.add(&code,WINDOW[..at]); room.add(&code,b.secret[..]); room.add(&code,WINDOW[at+str_len(MARK)..])
+    if code.bad { return false }
+    let names = ["manifest.json","page.css","page.js","window.js"]
+    let texts = [MANIFEST,STYLE,PAGE,room.all(&code)]
+    for i, name in names { if !keep(home,name,texts[i]) { return false } }
+    b.on = true
+    return true
+}
+// An engine binds the extension to its folder and refuses it in another one. So a file for each engine says
+// where the folder was when that engine started last: a profile may have been moved or copied.
+fn moved(b: *const Button, engine: i64) -> bool { return !place(b,engine,holds) }
+fn started(b: *const Button, engine: i64) { if b.on { let _ = place(b,engine,keep) } }
+fn place(b: *const Button, engine: i64, act: fn([]const u8, *const u8, []const u8) -> bool) -> bool {
+    let home = b.folder.text[..b.folder.len]
+    var name: room.Bytes
+    defer room.drop(&name)
+    room.add(&name,"place-"[..]); room.add_number(&name,engine); room.add_byte(&name,0)
+    return !name.bad && act(home,name.data,home)
+}
+fn keep(home: []const u8, name: *const u8, text: []const u8) -> bool {
+    if holds(home,name,text) { return true }
+    var path: store.Path
+    return store.join(&path,home,name[..str_len(name)]) && store.put(&path,text)
+}
+fn holds(home: []const u8, name: *const u8, text: []const u8) -> bool {
+    var path: store.Path
+    if !store.join(&path,home,name[..str_len(name)]) { return false }
+    let fd = os_open(&path.text[0],0xA0800,0) // read only, NOFOLLOW, NONBLOCK, CLOEXEC
+    if fd < 0 { return false }
+    defer os_close(fd)
+    let there = room.grab(text.len+1)
+    if there == null { return false }
+    let n = store.all_of(fd,there,text.len+1)
+    let same = n == text.len && room.same(there[..text.len],text)
+    room.give(there)
+    return same
+}
+// "moz-extension://NUMBER/SECRET/look/de/firefox/addon/NAME/", and the path of the page out of it. The engine
+// lets an extension name only addresses of its own, and nobody else knows the secret.
+fn read(b: *const Button, address: []const u8, path: *[]const u8) -> Word {
+    *path = ""[..]
+    let head = "moz-extension://"[..]
+    if !b.on || !room.starts(address,head) { return Word.None }
+    let n = room.find_byte(address[head.len..],'/')
+    if n < 1 { return Word.None }
+    var rest = address[head.len+n+1..]
+    if rest.len <= SECRET || rest[SECRET] != '/' || !room.same(rest[..SECRET],b.secret[..]) { return Word.None }
+    rest = rest[SECRET+1..]
+    for i, word in ["look/","add/","wait/","gone/"] {
+        let w = word[..str_len(word)]
+        if room.starts(rest,w) { *path = rest[w.len..]; return (i+1) as Word }
+    }
+    return Word.None
+}

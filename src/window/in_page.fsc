@@ -1,0 +1,93 @@
+// "Install in Lopix Web" inside a page of Mozilla's store. The extension in helper/ asks for a window with an
+// address that only it knows. No window opens: the answer is the word for its button.
+import std.mem
+import core.model as model
+import core.text as words
+import data.room as room
+import engine.events as ev
+import engine.windows as windows
+import extensions.store_button as store_button
+import store.ledger as ledger
+import store.queue as queue
+import store.shop as shop
+import window.addons as addons
+import window.browser as browser
+import window.join as join
+
+const MOST = 16
+// Pages that want to hear when the install of `name` has ended.
+struct Waits { seat: *browser.Seat, number: u64, name: [256]u8, len: i64 }
+struct InPage { button: store_button.Button, waits: [MOST]Waits }
+
+// True when it was for us.
+fn wish(s: *browser.Seat, w: *const ev.WindowWish) -> bool {
+    let b = s.of
+    if w.wish != ev.Wish.NewWindow || w.addresses.len != 1 { return false }
+    var path: []const u8
+    let word = store_button.read(&b.addons.page.button,w.addresses[0],&path)
+    if word == store_button.Word.None { return false }
+    var whole: room.Bytes
+    defer room.drop(&whole)
+    room.add(&whole,shop.SITE[..]); room.add(&whole,path)
+    let name = shop.on_page(room.all(&whole))
+    if name.len == 0 || name.len > 256 || !b.addons.on { say(s,w.number,""[..],"no"); return true }
+    let busy = str_equal(state(b,name),"busy")
+    // The same as the button beside the address, and only for a page that a person sees.
+    if word == store_button.Word.Add && !busy && seen(b,name) { addons.add(b,name,""[..]) }
+    if word == store_button.Word.Gone && !busy && s.number == 0 { queue.forget(&b.addons.queue,addons.id_of(b,name)); addons.round(b); browser.refresh(b) }
+    let now = state(b,name)
+    if word == store_button.Word.Wait && str_equal(now,"busy") {
+        for &q in b.addons.page.waits {
+            if q.number != 0 { continue }
+            q.seat = s; q.number = w.number; q.len = name.len
+            mem_copy_bytes(&q.name[0],name.ptr,name.len)
+            return true
+        }
+        say(s,w.number,""[..],"no")
+        return true
+    }
+    say(s,w.number,name,now)
+    return true
+}
+fn state(b: *browser.Browser, name: []const u8) -> *const u8 {
+    if addons.item_of(b,""[..],name) != null { return "busy" }
+    if addons.installed(b,name) { return "added" }
+    return "add"
+}
+// Is this extension's page in front, in a window that is not private?
+fn seen(b: *browser.Browser, name: []const u8) -> bool {
+    for f in b.frames[..b.frame_count] {
+        let w = browser.window_of(f)
+        if w == null || w.private || f.closed { continue }
+        for p in w.panes {
+            let t = model.tab(&b.m,p.tab)
+            if t != null && room.same(shop.on_page(words.read(&t.face.address)),name) { return true }
+        }
+    }
+    return false
+}
+// With "added" goes the ID, for the helper to compare with the engine's list. The engines of spaces with logins of
+// their own do not have the installed ones.
+fn say(s: *browser.Seat, number: u64, name: []const u8, word: *const u8) {
+    if !join.runs(s) { return }
+    var text: room.Bytes
+    defer room.drop(&text)
+    room.add(&text,word[..str_len(word)])
+    let id = addons.id_of(s.of,name)
+    if str_equal(word,"added") && s.number == 0 && ledger.is_id(id) { room.add_byte(&text,' '); room.add(&text,id) }
+    windows.done(s.e,number,room.all(&text),0)
+    browser.wake(s.of)
+}
+// After every round of the installs.
+fn round(b: *browser.Browser) {
+    for &q in b.addons.page.waits {
+        if q.number == 0 { continue }
+        let word = state(b,q.name[..q.len])
+        if str_equal(word,"busy") { continue }
+        let number = q.number
+        q.number = 0
+        say(q.seat,number,q.name[..q.len],word)
+    }
+}
+// The next engine counts its requests from the start again.
+fn engine_ended(s: *const browser.Seat) { for &q in s.of.addons.page.waits { if q.seat == s { q.number = 0 } } }

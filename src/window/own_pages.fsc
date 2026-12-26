@@ -116,10 +116,7 @@ fn open(b: *browser.Browser, keep: bool) {
         for c in k.text { if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { k.there = false } }
     }
     if k.there { return }
-    var bytes: [SECRET/2]u8
-    if @syscall(318,&bytes[0],SECRET/2,0) != SECRET/2 { return }
-    let hexes = "0123456789abcdef"[..]
-    for i, c in bytes { k.text[i*2] = hexes[(c>>4) as i64]; k.text[i*2+1] = hexes[(c&15) as i64] }
+    if !store.secret(k.text[..]) { return }
     k.there = true
     if keep { let _ = store.put(&path,(&k.text[0] as *const u8)[..SECRET]) }
 }

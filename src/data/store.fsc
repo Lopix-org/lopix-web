@@ -34,6 +34,15 @@ fn join(p: *Path, folder: []const u8, name: []const u8) -> bool {
     p.text[p.len] = 0
     return true
 }
+// Something that nobody can guess, in the letters 0 to 9 and a to f.
+fn secret(out: []u8) -> bool {
+    var bytes: [32]u8
+    let n = out.len/2
+    if n > 32 || @syscall(318,&bytes[0],n,0) != n { return false }
+    let hexes = "0123456789abcdef"[..]
+    for i in 0..n { out[i*2] = hexes[(bytes[i]>>4) as i64]; out[i*2+1] = hexes[(bytes[i]&15) as i64] }
+    return true
+}
 // Only for us. Folders that are there already get private rights too.
 fn folder(path: []const u8) -> bool {
     var p: Path
