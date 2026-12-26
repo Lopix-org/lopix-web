@@ -15,7 +15,7 @@ struct Part {
     muted: bool, zoom: i64, opener: u64, used: i64,
     icon: i64, // of a tab or space
     // Folder and space
-    name: []const u8, open: bool, engine: u64, chosen: u64,
+    name: []const u8, open: bool, engine: u64, chosen: u64, accent: i64, plain: bool,
     // Window: the space that it shows
     space: u64,
 }
@@ -67,6 +67,8 @@ fn describe(n: *const Node, out: *Part) {
             out.icon = s.icon
             out.engine = s.engine
             out.chosen = s.chosen
+            out.accent = s.accent
+            out.plain = s.plain
         }
         Kind.Window => { out.space = (n as *const Window).space }
         Kind.Page => {}
@@ -128,6 +130,8 @@ fn add_part(m: *Model, p: *const Part) -> bool {
             text.set(&s.name,p.name,text.NAME_LIMIT)
             s.icon = p.icon
             s.chosen = p.chosen
+            if p.accent > 0 && p.accent <= ACCENTS { s.accent = p.accent }
+            s.plain = p.plain
             s.engine = engine_for(m,p.engine,l.place == Where.Own)
             set_space(m,s,number_for(m,p.id))
             link(l,&s.node,null)

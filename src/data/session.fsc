@@ -21,8 +21,9 @@ const NUMBER = 1<<53
 
 enum Sidebar { Shown, Hidden }
 struct Window { id: i64, space: i64, x: i64, y: i64, width: i64, height: i64, maximized: bool, sidebar: Sidebar, sidebar_width: i64 }
+// `accent` is 0 for the colour of the desktop, `plain` keeps it off the bars.
 // `engine` is 0 for the common logins. `window` is the only window that has this space, or 0.
-struct Space { id: i64, name: []const u8, icon: i64, engine: i64, window: i64, chosen: i64 }
+struct Space { id: i64, name: []const u8, icon: i64, engine: i64, window: i64, chosen: i64, accent: i64, plain: bool }
 struct Folder { id: i64, space: i64, name: []const u8, place: i64, open: bool }
 // `saved` is where a pinned tab returns to. `folder` 0 is none. `zoom` is in percent.
 // `history` is the engine's own, which we neither read nor change.
@@ -120,6 +121,8 @@ fn write(k: *const Keeper, s: *const Session, b: *room.Bytes) {
         if p.engine != 0 { json.put_number(b,"engine"[..],p.engine) }
         if p.window != 0 { json.put_number(b,"window"[..],p.window) }
         json.put_number(b,"chosen"[..],p.chosen)
+        if p.accent != 0 { json.put_number(b,"accent"[..],p.accent) }
+        if p.plain { json.put_flag(b,"plain"[..],true) }
         json.close(b,'}')
     }
     json.close(b,']')
@@ -198,7 +201,8 @@ fn read(root: *json.Node, r: *room.Room, s: *Session) {
         let id = json.number(n,"id"[..],0,1,NUMBER)
         if id > 0 && !has_space(spaces[..used],id) {
             spaces[used] = Space { id:id,name:line(r,json.text(n,"name"[..])),icon:json.number(n,"icon"[..],0,0,NUMBER),
-                engine:json.number(n,"engine"[..],0,0,NUMBER),window:json.number(n,"window"[..],0,0,NUMBER),chosen:json.number(n,"chosen"[..],0,0,NUMBER) }
+                engine:json.number(n,"engine"[..],0,0,NUMBER),window:json.number(n,"window"[..],0,0,NUMBER),chosen:json.number(n,"chosen"[..],0,0,NUMBER),
+                accent:json.number(n,"accent"[..],0,0,100),plain:json.flag(n,"plain"[..],false) }
             used += 1
         }
         n = n.next
