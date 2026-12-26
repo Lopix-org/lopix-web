@@ -12,6 +12,7 @@ import data.settings as settings
 import data.suggest as suggest
 import lopix.app.drops as drops
 import lopix.app.kit as kit
+import lopix.app.layouts as layouts
 import lopix.draw.icons as icons
 import lopix.ui.drop_rows
 import window.browser as browser
@@ -34,22 +35,25 @@ fn ask(f: *browser.Frame, text: []const u8, longer: bool) {
     let b = f.of
     let a = &f.ask
     stop(f)
-    if text.len == 0 { return }
+    if text.len == 0 && !f.only_tabs { return }
     let s = heap_alloc_zeroed(sizeof(suggest.Search)) as *suggest.Search
     if s == null { return }
     var r: room.Room
     defer room.empty(&r)
-    let how = suggest.Ask { number:a.number,text:text,complete:longer,now:browser.now(),home:browser.zero_ended(&b.home[0]),template:settings.text(&b.settings,settings.Key.SearchAddress) }
-    suggest.start(s,&how,tabs(f,&r),&b.bookmarks)
+    let how = suggest.Ask { number:a.number,text:text,complete:longer,now:browser.now(),home:browser.zero_ended(&b.home[0]),template:settings.text(&b.settings,settings.Key.SearchAddress),only_tabs:f.only_tabs }
+    let open = tabs(f,&r)
+    suggest.start(s,&how,open,&b.bookmarks)
     a.search = s
     suggest.finish(s,&a.answer)
+    if f.only_tabs { return }
     // The thread gets one of its own, because this one shows the first answer meanwhile.
     let t = heap_alloc_zeroed(sizeof(suggest.Search)) as *suggest.Search
     if t == null { return }
-    suggest.start(t,&how,tabs(f,&r),&b.bookmarks)
+    suggest.start(t,&how,open,&b.bookmarks)
     if !worker.look(&b.worker,t,a.number) { suggest.clear(t); heap_free(t as *u8) }
 }
-// Open tabs that this window may show, without the one that is shown.
+// Open tabs of all spaces and windows, also those that sleep, without the one that is shown. A private window
+// knows only its own, and nobody else knows those.
 fn tabs(f: *browser.Frame, r: *room.Room) -> []const suggest.Tab {
     let m = &f.of.m
     let out = room.many[suggest.Tab](r,TABS)
@@ -57,19 +61,25 @@ fn tabs(f: *browser.Frame, r: *room.Room) -> []const suggest.Tab {
     let w = browser.window_of(f)
     if w == null { return out[..0] }
     var s = m.spaces.first
-    if w.private { s = w.own.first }
-    while s != null {
-        var t = model.first_tab(s)
-        while t != null && n < out.len {
-            if t.node.id != w.panes[0].tab && t.face.address.len > 0 && t.face.node.id != 0 {
-                out[n] = suggest.Tab { id:t.node.id as i64,address:words.read(&t.face.address),title:words.read(&t.face.title) }
-                n += 1
-            }
-            t = model.next_tab(t,s)
-        }
-        s = s.next
-    }
+    if w.private { tabs_in(w.own.first,w,out,&n); return out[..n] }
+    while s != null { tabs_in(s,w,out,&n); s = s.next }
+    var o = m.windows.first
+    while o != null { let x = o as *model.Window; if !x.private { tabs_in(x.own.first,w,out,&n) }; o = o.next }
     return out[..n]
+}
+fn tabs_in(s: *model.Node, w: *const model.Window, out: []suggest.Tab, n: *i64) {
+    if s == null { return }
+    // The space that a window has for itself has no name.
+    var place = words.read(&(s as *model.Space).name)
+    if place.len == 0 && !w.private { place = "Another window"[..]; if s == w.own.first { place = "This window"[..] } }
+    var t = model.first_tab(s)
+    while t != null && *n < out.len {
+        if t.node.id != w.panes[0].tab && t.face.address.len > 0 {
+            out[*n] = suggest.Tab { id:t.node.id as i64,address:words.read(&t.face.address),title:top.title_of(t),place:place,used:t.used }
+            *n += 1
+        }
+        t = model.next_tab(t,s)
+    }
 }
 // An answer of the thread, for whichever window asked.
 fn came(b: *browser.Browser, j: *worker.Job) {
@@ -94,6 +104,7 @@ fn choose(f: *browser.Frame) {
     let a = &f.ask
     var some: [COMMANDS]DropRow
     a.lead = 0
+    if f.only_tabs { f.list.chosen = 0; if a.answer.chosen { f.list.chosen = 1 }; return }
     // What Enter does stays the first row: the address or the search, unless a command was meant.
     if by_name(f) || !a.answer.chosen { a.lead = found(f,room.all(&f.typed),some[..],0) }
     f.list.chosen = 0
@@ -139,7 +150,9 @@ fn row(f: *browser.Frame, at: i64) -> *suggest.Result {
 fn place(f: *browser.Frame) {
     let w = f.w
     let a = &f.ask
-    let typed = room.all(&f.typed)
+    var typed = room.all(&f.typed)
+    // No command is meant here, and nothing of the page.
+    if f.only_tabs { typed = ""[..] }
     var out: [ROWS]DropRow
     var n: i64
     if about_page(f) { n = page_rows(f,out[..]); for i in 0..n { a.rows[i] = -1 } }
@@ -156,12 +169,18 @@ fn place(f: *browser.Frame) {
                 last = x.kind
             }
             if n == ROWS { break }
-            out[n] = one(f,x,typed)
-            if i == 0 && a.answer.chosen { out[n].end = "Enter" }
+            out[n] = one(f,x,room.all(&f.typed))
+            if i == 0 && a.answer.chosen && !f.only_tabs { out[n].end = "Enter" }
             a.rows[n] = i
             n += 1
             if i == 0 && a.lead == 0 { n = found(f,typed,out[..],n) }
         }
+    }
+    if f.editing && f.only_tabs && n == 0 {
+        out[0] = DropRow { heading:true,name:"No other tab is open" }
+        if f.typed.len > 0 { out[0].name = "No open tab has these words" }
+        a.rows[0] = -1
+        n = 1
     }
     a.count = n
     let list = drops.DropSpec { name:"Suggestions",rows:out[..n] }
@@ -228,7 +247,10 @@ fn one(f: *browser.Frame, x: *const suggest.Result, typed: []const u8) -> DropRo
     if x.title.len == 0 || x.kind == suggest.Kind.Open { d.name = d.note; d.note = kit.text(w,x.title) }
     if d.picture.dots != null { d.icon = 0 }
     d.strong = kit.matches(w,d.name,typed)
-    if x.kind == suggest.Kind.Tab { d.end = "Switch" }
+    if x.kind == suggest.Kind.Tab {
+        d.end = "Switch to tab"
+        if x.place.len > 0 { d.end = layouts.join(w,kit.text(w,x.place)," · Switch to tab") }
+    }
     else if x.bookmark != 0 { d.end = "Bookmark" }
     else if x.time > 0 { d.end = frame.day(w,x.time,browser.now()) }
     return d
@@ -250,7 +272,7 @@ fn pick(f: *browser.Frame, at: i64, mods: u32) {
     }
     let x = row(f,at)
     if x == null { return }
-    if x.kind == suggest.Kind.Tab && mods == 0 {
+    if x.kind == suggest.Kind.Tab && (mods == 0 || f.only_tabs) {
         browser.begin(f.of)
         let _ = edit.choose(&f.of.m,f.window,x.tab as u64)
         frame.leave_address(f)

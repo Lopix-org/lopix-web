@@ -13,7 +13,8 @@ const ROWS = 10
 const MOST = 32
 const TABS = 3
 
-struct Tab { id: i64, address: []const u8, title: []const u8 }
+// `place` is the name of its space, `used` when it was looked at last.
+struct Tab { id: i64, address: []const u8, title: []const u8, place: []const u8, used: i64 }
 struct Ask {
     number: i64,           // counts up with every change of the text
     text: []const u8,
@@ -21,11 +22,12 @@ struct Ask {
     now: i64,
     home: []const u8,      // the user's folder, for "~/"
     template: []const u8,  // the search address with "%s"
+    only_tabs: bool,       // nothing else is searched, and Enter goes to the first one
 }
 enum Kind { Open, Search, Tab, Page }
 struct Result {
     kind: Kind, address: []const u8, title: []const u8, tab: i64, bookmark: i64,
-    time: i64, icon: i64, score: f64, key: []const u8,
+    time: i64, icon: i64, score: f64, key: []const u8, place: []const u8,
 }
 // With `chosen` the first row is what Enter does. `completion` goes behind the text, marked.
 struct Answer { number: i64, rows: [ROWS]Result, count: i64, chosen: bool, completion: []const u8 }
@@ -47,7 +49,7 @@ fn start(s: *Search, ask: *const Ask, open: []const Tab, b: *const bookmarks.Boo
     if ask.text.len > address.LONGEST || !letters.valid(ask.text) { s.ask.text = ""[..] }
     s.ask.home = ""[..]
     s.ask.template = ""[..]
-    s.typed = address.decide(r,s.ask.text,ask.home,ask.template)
+    if !ask.only_tabs { s.typed = address.decide(r,s.ask.text,ask.home,ask.template) }
     var t: room.Bytes
     defer room.drop(&t)
     if s.typed.meaning == address.Meaning.Address && address.search(&t,address.trim(s.ask.text),ask.template) { s.other = room.copy(r,room.all(&t)) }
@@ -61,7 +63,11 @@ fn start(s: *Search, ask: *const Ask, open: []const Tab, b: *const bookmarks.Boo
     if s.key.len > 0 && address.split(address.trim(text)).site { text = s.key }
     history.split_words(&t,text,&w)
     s.words = room.copy(r,room.all(&t))
-    if w.count == 0 { return }
+    if w.count == 0 {
+        // Nothing to look for yet: the tabs that were used last.
+        if ask.only_tabs && s.ask.text.len == ask.text.len { for o in open { keep(s.tabs[..],&s.tab_count,found(o,o.used as f64)) }; own_texts(s) }
+        return
+    }
     var all: room.Bytes
     defer room.drop(&all)
     for o in open {
@@ -72,12 +78,18 @@ fn start(s: *Search, ask: *const Ask, open: []const Tab, b: *const bookmarks.Boo
         var small: room.Bytes
         letters.fold(&small,room.all(&all))
         if history.has_words(room.all(&small),s.words,&w) {
-            keep(s.tabs[..],&s.tab_count,Result { kind:Kind.Tab,tab:o.id,address:room.copy(r,o.address),title:room.copy(r,o.title),
-                score:fit(room.all(&small),s.words,&w,s.key) })
+            keep(s.tabs[..],&s.tab_count,found(o,fit(room.all(&small),s.words,&w,s.key)))
         }
         room.drop(&small)
     }
-    look_in(s,b.root,&w)
+    own_texts(s)
+    if !ask.only_tabs { look_in(s,b.root,&w) }
+}
+fn found(o: Tab, score: f64) -> Result { return Result { kind:Kind.Tab,tab:o.id,address:o.address,title:o.title,place:o.place,score:score } }
+// Only what is kept is copied, not every tab that fits.
+fn own_texts(s: *Search) {
+    let r = &s.room
+    for &x in s.tabs[..s.tab_count] { x.address = room.copy(r,x.address); x.title = room.copy(r,x.title); x.place = room.copy(r,x.place) }
 }
 fn look_in(s: *Search, folder: *const bookmarks.Node, w: *const history.Words) {
     if folder == null { return }
@@ -154,6 +166,8 @@ fn finish(s: *Search, out: *Answer) {
         for h in s.hits[..s.hit_count] { if room.same(b.address,h.address) { known = true; break } }
         if !known { keep(pages[..],&count,b) }
     }
+    // Whoever asked for a tab gets the best one with Enter. Nobody else goes to a tab without choosing it.
+    if s.ask.only_tabs { for x in s.tabs[..s.tab_count] { out.chosen = true; if !put(out,x) { break } }; return }
     choose(s,out,pages[..count])
     var tabs: i64
     for x in s.tabs[..s.tab_count] { if tabs < TABS && put(out,x) { tabs += 1 } }

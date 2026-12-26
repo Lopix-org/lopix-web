@@ -25,6 +25,7 @@ import window.own_pages as own_pages
 import window.page as page
 import window.page_settings as page_settings
 import window.size as size
+import window.sleep as sleep
 import window.top as top
 import window.waiting as waiting
 
@@ -64,7 +65,7 @@ fn before_page(act: commands.Do) -> bool {
         // Who cannot see the bars has to get out in every page.
         commands.Do.FullScreen => { return true }
         commands.Do.NewTab,commands.Do.NewWindow,commands.Do.NewPrivate,commands.Do.CloseWindow,commands.Do.CloseTab,
-        commands.Do.Reopen,commands.Do.NextTab,commands.Do.PreviousTab,commands.Do.NextSpace,commands.Do.PreviousSpace,commands.Do.Address => { return true }
+        commands.Do.Reopen,commands.Do.NextTab,commands.Do.PreviousTab,commands.Do.NextSpace,commands.Do.PreviousSpace,commands.Do.Address,commands.Do.FindTab => { return true }
         _ => { return act as i64 >= commands.Do.Tab1 as i64 && act as i64 <= commands.Do.TabLast as i64 }
     }
 }
@@ -101,6 +102,7 @@ fn refusal(f: *browser.Frame, act: commands.Do, target: u64) -> *const u8 {
     var t = browser.tab_of(f)
     if target != 0 { t = model.tab(&f.of.m,target) }
     if join.is_source(t) && (act == commands.Do.Source || act == commands.Do.Duplicate || act == commands.Do.Bookmark) { return "Not for the source of a page" }
+    if act == commands.Do.Unload { return sleep.why(f.of,t) }
     if !of_website(act) { return null }
     let p = of(f,target)
     if p == null || p.blank || !join.runs(p.seat) { return "There is no page yet" }
@@ -174,6 +176,8 @@ fn outside(f: *browser.Frame, act: commands.Do, target: u64) {
     if own != own_pages.Kind.None { own_pages.show(f,own); return }
     match act {
         commands.Do.Address => { frame.to_address(f) }
+        commands.Do.FindTab => { frame.to_tabs(f) }
+        commands.Do.Unload => { if t != null { sleep.unload(b,t.node.id) } }
         commands.Do.CopyAddress => { if t != null { let _ = kit.copy(w,words.read(&t.face.address)) } }
         commands.Do.Back => { join.act(p,view.Act.Back) }
         commands.Do.Forward => { join.act(p,view.Act.Forward) }

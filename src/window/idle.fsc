@@ -1,0 +1,80 @@
+// Which tabs may be unloaded, without a window: the rules, and whether the computer runs short of memory.
+// The engine counts how long a page was hidden and knows of text that was typed. It proposes, and this decides.
+
+// The setting: never, after one hour, or after four hours when memory is short.
+const NEVER = 0
+const HOUR = 1
+const SHORT = 2
+const HOUR_MS = 3600000
+// The engine counts with another clock.
+const SLACK_MS = 60000
+
+fn minutes(choice: i64) -> i64 {
+    match choice { HOUR => { return 60 } SHORT => { return 240 } _ => { return 0 } }
+}
+
+// What is known about a tab. Whatever is true keeps it.
+struct Facts {
+    asleep: bool, blank: bool, own: bool, private: bool, source: bool, front: bool, loading: bool, crashed: bool,
+    sound: bool, muted: bool, camera: bool, microphone: bool, place: bool, full: bool, awake: bool,
+    asked: bool, typed: bool, downloads: bool, closing: bool,
+}
+// Why it stays, for the menu, or null when it may go.
+fn kept(f: *const Facts) -> *const u8 {
+    if f.own { return "Only for websites" }
+    if f.asleep { return "It is unloaded already" }
+    if f.blank { return "There is no page yet" }
+    if f.private { return "Not in private windows" }
+    if f.source { return "Not for the source of a page" }
+    if f.front || f.full { return "It is in front" }
+    if f.crashed { return "This page stopped working" }
+    if f.loading { return "It is loading" }
+    if f.sound { return "It plays sound" }
+    // Nobody can hear whether it plays, so it counts as if it does.
+    if f.muted { return "It is muted and may be playing" }
+    if f.camera { return "It uses the camera" }
+    if f.microphone { return "It uses the microphone" }
+    if f.place { return "It uses your location" }
+    if f.awake { return "It keeps the screen on" }
+    if f.asked { return "It has a question for you" }
+    if f.typed { return "Something was typed in it" }
+    if f.downloads { return "A download is running" }
+    if f.closing { return "It is closing" }
+    return null
+}
+// By itself: long enough out of sight, and with the usual setting only when memory is short.
+fn due(choice: i64, used: i64, now: i64, short: bool) -> bool {
+    let m = minutes(choice)
+    return m > 0 && now-used >= m*60000-SLACK_MS && (choice != SHORT || short)
+}
+
+// ---- Memory ----
+
+// Below this share of the memory, in percent, programs begin to be slowed down.
+const LEAST = 15
+// In so many percent of the last minute some program had to wait for memory.
+const WAITS = 5
+
+// The text of /proc/meminfo and /proc/pressure/memory. A kernel without the second one gives nothing for it.
+fn short(info: []const u8, pressure: []const u8) -> bool {
+    let all = number_after(info,"MemTotal:"[..])
+    let free = number_after(info,"MemAvailable:"[..])
+    if all > 0 && free >= 0 && free < all/100*LEAST { return true }
+    return number_after(pressure,"avg60="[..]) >= WAITS
+}
+// The whole number behind the first place of these words, or -1.
+fn number_after(s: []const u8, words: []const u8) -> i64 {
+    for i in 0..s.len-words.len+1 {
+        var n: i64
+        while n < words.len && s[i+n] == words[n] { n += 1 }
+        if n < words.len { continue }
+        var at = i+n
+        while at < s.len && s[at] == ' ' { at += 1 }
+        let from = at
+        var v: i64
+        while at < s.len && at-from < 15 && s[at] >= '0' && s[at] <= '9' { v = v*10+(s[at]-'0') as i64; at += 1 }
+        if at == from { return -1 }
+        return v
+    }
+    return -1
+}

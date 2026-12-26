@@ -1,0 +1,31 @@
+// Which tabs may be unloaded, and what counts as short of memory.
+import std.testing
+import window.idle as idle
+
+const HOUR = 3600000
+fn main() -> i64 {
+    var f = idle.Facts { front:false }
+    test_expect(idle.kept(&f) == null,"a tab that does nothing may go")
+    // Each of these alone keeps it.
+    let all = [idle.Facts { own:true },idle.Facts { asleep:true },idle.Facts { blank:true },idle.Facts { private:true },idle.Facts { source:true },idle.Facts { front:true },
+        idle.Facts { full:true },idle.Facts { crashed:true },idle.Facts { loading:true },idle.Facts { sound:true },idle.Facts { muted:true },idle.Facts { camera:true },
+        idle.Facts { microphone:true },idle.Facts { place:true },idle.Facts { awake:true },idle.Facts { asked:true },idle.Facts { typed:true },idle.Facts { downloads:true },idle.Facts { closing:true }]
+    for &x in all { test_expect(idle.kept(x) != null,"each of these alone keeps it") }
+
+    let now = 100*HOUR
+    test_expect(!idle.due(idle.NEVER,0,now,true),"never is never")
+    test_expect(idle.due(idle.HOUR,now-HOUR,now,false) && !idle.due(idle.HOUR,now-HOUR/2,now,true),"after an hour, whatever the memory")
+    test_expect(idle.due(idle.SHORT,now-4*HOUR,now,true) && !idle.due(idle.SHORT,now-4*HOUR,now,false),"after four hours only when memory is short")
+    test_expect(!idle.due(idle.SHORT,now-3*HOUR,now,true),"and not earlier")
+    test_expect(!idle.due(idle.HOUR,now+HOUR,now,true),"a clock that was set back unloads nothing")
+    test_expect(idle.minutes(idle.NEVER) == 0 && idle.minutes(idle.HOUR) == 60 && idle.minutes(idle.SHORT) == 240,"what the engine is told")
+
+    let much = "MemTotal:       32768000 kB\nMemFree:          300000 kB\nMemAvailable:   20000000 kB\n"[..]
+    let little = "MemTotal:       32768000 kB\nMemFree:          300000 kB\nMemAvailable:    3000000 kB\n"[..]
+    let calm = "some avg10=0.00 avg60=0.12 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\n"[..]
+    let busy = "some avg10=30.00 avg60=12.40 avg300=3.00 total=1\nfull avg10=9.00 avg60=8.00 avg300=0.00 total=1\n"[..]
+    test_expect(!idle.short(much,calm) && idle.short(little,calm) && idle.short(much,busy),"little left, or programs that wait")
+    test_expect(!idle.short(much,""[..]) && idle.short(little,""[..]),"a kernel without the second file")
+    test_expect(!idle.short(""[..],""[..]) && !idle.short("MemTotal:"[..],"some avg60="[..]) && !idle.short("MemAvailable: 1"[..],"x"[..]),"nothing known is not short")
+    return test_finish()
+}

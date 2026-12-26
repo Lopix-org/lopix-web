@@ -1,4 +1,6 @@
 // The address bar: order, choice and completion.
+import std.io
+import std.os
 import data.bookmarks as bookmarks
 import data.history as history
 import data.room as room
@@ -96,12 +98,48 @@ fn test(b: *Bar) {
     type_in(b,"\xff\xfe"[..])
     check.ok(!b.answer.chosen && b.answer.count < suggest.ROWS,"damaged text")
 }
+fn enter_tabs(b: *Bar, text: []const u8) {
+    g_newest += 1
+    let ask = suggest.Ask { number:g_newest,text:text,complete:true,now:NOW,template:"https://s.example/?q=%s"[..],only_tabs:true }
+    let tabs = [suggest.Tab { id:41,address:"https://huts.example/"[..],title:"Lookout hut"[..],place:"Work"[..],used:5 },suggest.Tab { id:42,address:"https://other.example/"[..],title:"Other"[..],used:9 }]
+    suggest.start(&b.search,&ask,tabs[..],&b.bookmarks)
+    suggest.finish(&b.search,&b.answer)
+}
+// The command that looks for an open tab.
+fn only_tabs(b: *Bar) {
+    enter_tabs(b,""[..])
+    check.ok(b.answer.count == 2 && b.answer.chosen && b.answer.rows[0].tab == 42,"nothing typed: the tab that was used last")
+    enter_tabs(b,"hut"[..])
+    check.ok(b.answer.count == 1 && b.answer.chosen && b.answer.rows[0].kind == suggest.Kind.Tab && b.answer.rows[0].tab == 41,"only tabs, no page, no search")
+    check.same(b.answer.rows[0].place,"Work","with its space")
+    check.ok(b.answer.completion.len == 0,"nothing is completed")
+    enter_tabs(b,"forest"[..])
+    check.ok(b.answer.count == 0 && !b.answer.chosen,"Enter does nothing when no tab fits")
+}
+// A keystroke with many tabs, all of which fit. Generous, because other work runs beside it.
+fn many(b: *Bar) {
+    let count = 2000
+    var r: room.Room
+    defer room.empty(&r)
+    let tabs = room.many[suggest.Tab](&r,count)
+    for i in 0..tabs.len { tabs[i] = suggest.Tab { id:i+1,address:"https://northridge.example/huts/a-long-address-of-some-page?with=words"[..],title:"The hut above the long lake, opening hours and prices"[..],place:"Work"[..] } }
+    let ask = suggest.Ask { number:1,text:"hut lake"[..],complete:true,now:NOW,template:"https://s.example/?q=%s"[..] }
+    let from = os_clock_ns()
+    for i in 0..10 { suggest.start(&b.search,&ask,tabs,&b.bookmarks); suggest.finish(&b.search,&b.answer) }
+    let each = (os_clock_ns()-from)/10000
+    io_print("2000 tabs, one search in microseconds: "); io_print_i64(each); io_println("")
+    check.ok(tabs.len == count && each < 16000,"a keystroke with 2000 tabs")
+    // Three at most, below what Enter does.
+    check.ok(b.answer.count == 1+suggest.TABS && b.answer.rows[0].kind == suggest.Kind.Search,"tabs do not fill the list")
+}
 fn main() -> i64 {
     check.ok(store.folder(check.HOME[..]),"folder")
     var b: Bar
     check.ok(history.open(&b.history,check.HOME[..]) == history.Opened.New,"history")
     check.ok(bookmarks.open(&b.bookmarks,check.HOME[..]) == store.State.Missing,"bookmarks")
     test(&b)
+    only_tabs(&b)
+    many(&b)
     suggest.clear(&b.search)
     bookmarks.close(&b.bookmarks)
     history.close(&b.history)

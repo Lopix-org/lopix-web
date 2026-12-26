@@ -1,0 +1,106 @@
+// Unloading a tab: its page in the engine ends, the row stays and is pale, and the page comes back when the tab
+// is chosen. The engine proposes pages that were hidden for long, and is asked for one by hand. idle.fsc decides.
+import core.commands as commands
+import core.model as model
+import core.pages as pages
+import core.text as words
+import data.settings as settings
+import engine.engine as engine
+import engine.events as ev
+import engine.view as view
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import window.browser as browser
+import window.frame as frame
+import window.idle as idle
+import window.join as join
+import window.keep as keep
+import window.loads as loads
+import window.own_pages as own_pages
+import window.top as top
+import window.waiting as waiting
+
+fn facts(b: *browser.Browser, t: *model.Tab) -> idle.Facts {
+    var f = idle.Facts { own:own_pages.of_tab(t) != own_pages.Kind.None,source:join.is_source(t),muted:t.muted,sound:t.face.sound,loading:t.face.loading,crashed:t.face.crashed }
+    let s = model.space_of(&t.node)
+    f.private = s != null && s.private
+    f.front = commands.in_front(&b.m,t)
+    f.asleep = t.face.node.id == 0 && t.face.address.len > 0
+    let p = join.find(b,t.face.node.id)
+    if p == null || !join.runs(p.seat) { f.blank = !f.asleep; return f }
+    let a = &p.about
+    f.blank = p.blank || p.refused || !p.arrived
+    f.loading = f.loading || a.loading
+    f.crashed = f.crashed || a.crashed
+    f.sound = f.sound || a.sound
+    f.muted = f.muted || a.muted
+    f.camera = a.camera; f.microphone = a.microphone; f.place = a.place; f.full = a.full; f.awake = a.awake
+    // What can be undone was typed. The engine knows more than that and has the last word.
+    f.typed = a.undo
+    f.closing = p.closing != 0
+    f.asked = waiting.front(&b.asks.waiting,p.seat.number,p.view) != null
+    // The engine does not say which page a download came from.
+    var d = b.loads.first
+    while d != null { if d.seat == p.seat.number && d.private == p.private && d.state == ev.Load.Running { f.downloads = true }; d = d.next }
+    return f
+}
+// Why it cannot be unloaded by hand, or null.
+fn why(b: *browser.Browser, t: *model.Tab) -> *const u8 {
+    if t == null { return "Not possible now" }
+    let f = facts(b,t)
+    return idle.kept(&f)
+}
+// By hand. The engine writes down where the person was in the page and then proposes it.
+fn unload(b: *browser.Browser, id: u64) {
+    let t = model.tab(&b.m,id)
+    if why(b,t) != null { return }
+    let p = join.find(b,t.face.node.id)
+    p.unloading = true
+    view.unload(p.seat.e,p.view)
+    browser.wake(b)
+}
+// The engine would give up this page now.
+fn proposed(p: *browser.Page) {
+    let b = p.seat.of
+    let t = model.tab(&b.m,p.tab)
+    var yes = t != null && t.face.node.id == p.id && why(b,t) == null
+    if yes && !p.unloading { yes = idle.due(settings.number(&b.settings,settings.Key.UnloadTabs),t.used,browser.now(),short()) }
+    if yes { view.give_up(p.seat.e,p.view); return }
+    view.decline(p.seat.e,p.view)
+    stays(p)
+}
+// The engine keeps it: something was typed there, or its process has to stay for another tab.
+fn stays(p: *browser.Page) {
+    if !p.unloading { return }
+    p.unloading = false
+    let b = p.seat.of
+    let t = model.tab(&b.m,p.tab)
+    let f = browser.front(b)
+    if t == null || f == null { return }
+    let name = top.shortened(f.w,top.title_of(t))
+    let _ = kit.notice(f.w,frame.Id.Message as i64,layouts.join(f.w,"“",layouts.join(f.w,name,"” stays loaded. Something was typed in it, or another open tab of this website needs it")),null)
+}
+// Its state is kept under this number until the tab is chosen again.
+fn done(p: *browser.Page, number: u64) {
+    let b = p.seat.of
+    p.unloading = false
+    let t = model.tab(&b.m,p.tab)
+    // It was chosen in this very moment.
+    if t == null || t.face.node.id != p.id || why(b,t) != null { view.forget(p.seat.e,number); return }
+    keep.state(b,p.tab,p.seat.number,number)
+    let _ = pages.unload(&b.m,p.tab)
+    keep.changed(b)
+}
+fn short() -> bool {
+    var a: [2048]u8
+    var c: [256]u8
+    return idle.short(a[..read("/proc/meminfo",a[..])],c[..read("/proc/pressure/memory",c[..])])
+}
+fn read(path: *const u8, out: []u8) -> i64 {
+    let file = @syscall(2,path,0x80000)
+    if file < 0 { return 0 }
+    let n = @syscall(0,file,out.ptr,out.len)
+    @syscall(3,file)
+    if n < 0 { return 0 }
+    return n
+}

@@ -13,9 +13,11 @@ import data.room as room
 import data.session as session
 import data.settings as settings
 import data.store as store
+import engine.view as view
 import lopix.app.kit as kit
 import window.browser as browser
 import window.frame as frame
+import window.join as join
 import window.loads as loads
 import window.own_pages as own_pages
 import window.page_settings as page_settings
@@ -28,7 +30,8 @@ const BUCKETS = 1024
 const LOCK_MS = 7000
 
 // The engine's own history of a tab, so that Back works after a restart.
-struct Past { next: *Past, tab: u64, bytes: room.Bytes }
+// `state`: what the engine `seat` keeps of an unloaded tab under this number, 0 for nothing.
+struct Past { next: *Past, tab: u64, bytes: room.Bytes, seat: u64, state: u64 }
 struct Keep {
     lock: i64, keeper: session.Keeper, start: session.Start, room: room.Room, last: session.Session,
     past: [BUCKETS]*Past,
@@ -152,17 +155,47 @@ fn place(b: *browser.Browser, f: *browser.Frame) {
 
 fn past(b: *browser.Browser, tab: u64, bytes: []const u8) {
     if bytes.len == 0 || bytes.len > session.HISTORY { return }
-    var p = find(b,tab)
-    if p == null {
-        p = heap_alloc_zeroed(sizeof(Past)) as *Past
-        if p == null { return }
-        let first = &b.keep.past[tab as i64&(BUCKETS-1)]
-        *p = Past { next:*first,tab:tab }
-        *first = p
-    }
+    let p = make(b,tab)
+    if p == null { return }
     p.bytes.len = 0
     room.add(&p.bytes,bytes)
     if p.bytes.bad { room.drop(&p.bytes) }
+}
+fn make(b: *browser.Browser, tab: u64) -> *Past {
+    var p = find(b,tab)
+    if p != null { return p }
+    p = heap_alloc_zeroed(sizeof(Past)) as *Past
+    if p == null { return null }
+    let first = &b.keep.past[tab as i64&(BUCKETS-1)]
+    *p = Past { next:*first,tab:tab }
+    *first = p
+    return p
+}
+fn state(b: *browser.Browser, tab: u64, seat: u64, number: u64) {
+    drop_state(b,find(b,tab))
+    let p = make(b,tab)
+    if p == null { let s = join.seat(b,seat); if join.runs(s) { view.forget(s.e,number) }; return }
+    p.seat = seat
+    p.state = number
+}
+// Once, for the engine that has it. 0 is nothing.
+fn take_state(b: *browser.Browser, tab: u64, seat: u64) -> u64 {
+    let p = find(b,tab)
+    if p == null { return 0 }
+    if p.seat != seat { drop_state(b,p) }
+    let n = p.state
+    p.state = 0
+    return n
+}
+fn drop_state(b: *browser.Browser, p: *Past) {
+    if p == null || p.state == 0 { return }
+    let s = join.seat(b,p.seat)
+    if join.runs(s) { view.forget(s.e,p.state) }
+    p.state = 0
+}
+// The next engine counts from one again, and would give a tab what belongs to another.
+fn drop_states(b: *browser.Browser, seat: u64) {
+    for first in b.keep.past { var p = first; while p != null { if p.seat == seat { p.state = 0 }; p = p.next } }
 }
 fn find(b: *browser.Browser, tab: u64) -> *Past {
     var p = b.keep.past[tab as i64&(BUCKETS-1)]
@@ -177,6 +210,7 @@ fn past_of(b: *browser.Browser, tab: u64) -> []const u8 {
 fn forget_tab(b: *browser.Browser, tab: u64) {
     let p = find(b,tab)
     if p == null { return }
+    drop_state(b,p)
     let first = &b.keep.past[tab as i64&(BUCKETS-1)]
     if *first == p { *first = p.next } else { var q = *first; while q.next != p { q = q.next }; q.next = p.next }
     room.drop(&p.bytes)

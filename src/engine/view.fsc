@@ -48,6 +48,8 @@ fn open(e: *engine.Engine, o: *const Open) -> u64 {
 }
 fn begin(e: *engine.Engine, v: *engine.View) {
     if !e.card { to_hub.view_set_presents_from_cpu_memory(engine.out(e,v),v.id,true) }
+    // Without this the engine gives up no page. Nothing of a private one is written down, so it stays.
+    if v.kind == engine.Kind.Tab && !v.page.private { to_hub.view_set_reports_session_history(engine.out(e,v),v.id,true) }
 }
 // A view that the engine made for a page, or null when there is no room for it.
 fn adopt(e: *engine.Engine, id: u64, kind: engine.Kind, private: bool) -> *engine.View {
@@ -199,13 +201,29 @@ fn restore(e: *engine.Engine, view: u64, bytes: []const u8) -> bool {
     engine.ask(e,v,to_hub.VIEW_RESTORE_SESSION_HISTORY_FROM_SNAPSHOT_ANSWER,0)
     return true
 }
+// ---- Giving up a hidden page ----
+// By hand, whatever its age. Ends with Proposed or Kept. Other tabs in its process may be proposed as well.
+fn unload(e: *engine.Engine, view: u64) {
+    let v = engine.find(e,view)
+    if v != null && v.early == null && to_hub.view_unload_by_user_check(engine.out(e,v),v.id) { engine.ask(e,v,to_hub.VIEW_UNLOAD_BY_USER_CHECK_ANSWER,0) }
+}
+// After Proposed: yes. Its history comes first, as `history`, then Given or Kept.
+fn give_up(e: *engine.Engine, view: u64) {
+    save(e,view)
+    let v = engine.find(e,view)
+    if v != null && to_hub.view_keep_state_for_discarding(engine.out(e,v),v.id) { engine.ask(e,v,to_hub.VIEW_KEEP_STATE_FOR_DISCARDING_ANSWER,0) }
+}
+fn decline(e: *engine.Engine, view: u64) { let v = engine.find(e,view); if v != null { to_hub.view_decline_discard(engine.out(e,v),v.id) } }
+// Into a new view, before it loads anything. The engine keeps it in memory: it is gone when the engine ends.
+fn remember(e: *engine.Engine, view: u64, kept: u64) { let v = engine.find(e,view); if v != null { to_hub.view_restore_state_of_discarded_tab(engine.out(e,v),v.id,kept) } }
+fn forget(e: *engine.Engine, kept: u64) { if engine.fd(e) >= 0 { to_hub.forget_state_of_discarded_tab(&e.h.link.out,kept) } }
 // The engine would end over a damaged one. This is no protection against a person: the file is ours.
 fn history_mark(raw: []const u8) -> u64 { return text.sum(text.sum(0,stamp.FINGERPRINT[..str_len(stamp.FINGERPRINT)]),raw) }
 
 // ---- Answers ----
 fn has_answer(number: i32) -> bool {
     return number == to_hub.VIEW_SESSION_HISTORY_TRAVERSAL_ITEMS_ANSWER || number == to_hub.VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER || number == to_hub.VIEW_RESTORE_SESSION_HISTORY_FROM_SNAPSHOT_ANSWER
-        || number == to_hub.EXTENSION_BUTTON_MENU_ITEMS_ANSWER
+        || number == to_hub.EXTENSION_BUTTON_MENU_ITEMS_ANSWER || number == to_hub.VIEW_KEEP_STATE_FOR_DISCARDING_ANSWER
 }
 fn answer(e: *engine.Engine, rd: *wire.Reader, w: *const engine.Waiting) -> bool {
     let v = engine.find(e,w.view)
@@ -234,6 +252,20 @@ fn answer(e: *engine.Engine, rd: *wire.Reader, w: *const engine.Waiting) -> bool
     to_hub.VIEW_RESTORE_SESSION_HISTORY_FROM_SNAPSHOT_ANSWER => {
         var a: to_hub.ViewRestoreSessionHistoryFromSnapshotAnswer
         return to_hub.read_view_restore_session_history_from_snapshot_answer(rd,&a)
+    }
+    to_hub.VIEW_UNLOAD_BY_USER_CHECK_ANSWER => {
+        var a: to_hub.ViewUnloadByUserCheckAnswer
+        if !to_hub.read_view_unload_by_user_check_answer(rd,&a) { return false }
+        if v == null { return true }
+        if a.other_view_ids.has { to_hub.view_unload_by_user(engine.out(e,v),v.id) } else { engine.tell(e,v,ev.Change.Kept,""[..]) }
+    }
+    to_hub.VIEW_KEEP_STATE_FOR_DISCARDING_ANSWER => {
+        var a: to_hub.ViewKeepStateForDiscardingAnswer
+        if !to_hub.read_view_keep_state_for_discarding_answer(rd,&a) { return false }
+        if v == null { if a.discarded_tab_state_id.has { forget(e,a.discarded_tab_state_id.value) }; return true }
+        if !a.discarded_tab_state_id.has { engine.tell(e,v,ev.Change.Kept,""[..]); return true }
+        v.page.kept = a.discarded_tab_state_id.value
+        engine.tell(e,v,ev.Change.Given,""[..])
     }
     _ => { return false }
     }
@@ -442,7 +474,11 @@ fn on_may_close(to: *void, rd: *wire.Reader, m: *const from_hub.ViewClosePreflig
     if m.may_close { say(to,rd,m.view_id,ev.Change.MayClose,""[..]) } else { say(to,rd,m.view_id,ev.Change.Stays,""[..]) }
 }
 // The engine may give up hidden pages to save memory. Which page sleeps is for the window to say.
-fn on_discard(to: *void, rd: *wire.Reader, m: *const from_hub.ViewDiscard) { to_hub.view_decline_discard(&(to as *engine.Engine).h.link.out,m.view_id) }
+fn on_discard(to: *void, rd: *wire.Reader, m: *const from_hub.ViewDiscard) {
+    let v = engine.seen(to as *engine.Engine,m.view_id)
+    if v == null || v.kind != engine.Kind.Tab { to_hub.view_decline_discard(&(to as *engine.Engine).h.link.out,m.view_id); return }
+    say(to,rd,m.view_id,ev.Change.Proposed,""[..])
+}
 fn on_raise(to: *void, rd: *wire.Reader, m: *const from_hub.ViewActivateTab) { say(to,rd,m.view_id,ev.Change.Raise,""[..]) }
 fn on_raise_window(to: *void, rd: *wire.Reader, m: *const from_hub.ViewActivateTabAndWindow) { say(to,rd,m.view_id,ev.Change.Raise,""[..]) }
 fn on_raise_notice(to: *void, rd: *wire.Reader, m: *const from_hub.AppFocusViewFromNotification) { say(to,rd,m.view_id,ev.Change.Called,""[..]) }

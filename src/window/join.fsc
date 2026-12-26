@@ -34,6 +34,7 @@ import window.own_pages as own_pages
 import window.page_settings as page_settings
 import window.page as page
 import window.popup as popup
+import window.sleep as sleep
 import window.trouble as trouble
 import window.waiting as waiting
 import window.wishes as wishes
@@ -144,6 +145,7 @@ fn tidy(s: *browser.Seat) {
     }
 }
 fn drop_pages(s: *browser.Seat) {
+    keep.drop_states(s.of,s.number)
     var p = s.of.pages
     while p != null { let next = p.next; if p.seat == s { drop(p) }; p = next }
 }
@@ -272,6 +274,8 @@ fn open(b: *browser.Browser, tab: u64, made: u64, by: *browser.Seat) -> *browser
     b.pages = p
     if made == 0 && by == null && address.len > 0 {
         let old = keep.past_of(b,tab)
+        let state = keep.take_state(b,tab,s.number)
+        if state != 0 { view.remember(s.e,p.view,state) }
         // The engine cannot load a source, only make it from the page. So the page itself comes back.
         let page_of = source_of(address)
         var space_for: [96]u8
@@ -361,6 +365,9 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
         ev.Change.Committed => { if !p.private && !on_source(p) { view.save(own.e,p.view) } }
         ev.Change.MayClose => { asks.closed(p) }
         ev.Change.Stays => { p.closing = 0 }
+        ev.Change.Proposed => { sleep.proposed(p) }
+        ev.Change.Kept => { sleep.stays(p) }
+        ev.Change.Given => { sleep.done(p,about.kept) }
         ev.Change.Close => { let t = model.tab(m,p.tab); if t != null && t.face.node.id == p.id { let _ = edit.close_tab(m,p.tab) } }
         ev.Change.Link => { page.over_link(p,s) }
         _ => { page.heard(p,what) }

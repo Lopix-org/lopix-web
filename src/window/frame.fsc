@@ -462,6 +462,7 @@ fn to_address(f: *browser.Frame) {
     suggestions.stop(f)
     f.list = drops.DropState {}
     f.editing = true
+    f.only_tabs = false
     f.of.turn += 1
     f.entered = false
     f.edited = 0
@@ -474,6 +475,16 @@ fn to_address(f: *browser.Frame) {
     if all.len > 0 { f.list.open = true; f.list.chosen = 1 }
     let _ = edits.edit_select_all(&f.address.edit)
     if f.w != null { kit.focus(f.w,Id.Address as i64); kit.refresh(f.w) }
+}
+// An empty field that looks only through the open tabs.
+fn to_tabs(f: *browser.Frame) {
+    to_address(f)
+    f.only_tabs = true
+    put(&f.address,""[..])
+    f.shown.len = 0
+    f.list = drops.DropState { open:true }
+    suggestions.ask(f,""[..],false)
+    suggestions.choose(f)
 }
 fn to_page(f: *browser.Frame) {
     if f.w == null { return }
@@ -493,7 +504,7 @@ fn leave_address(f: *browser.Frame) {
 // Escape: first the text as it was, then the page.
 fn back_to_page(f: *browser.Frame) {
     let same = words.same(field_text(&f.address),room.all(&f.shown))
-    if !same { to_address(f); return }
+    if !same || f.only_tabs { let tabs = f.only_tabs && f.placed != null && !f.placed.blank; if tabs { leave_address(f) } else { to_address(f) }; return }
     if f.placed != null && !f.placed.blank { leave_address(f) }
 }
 fn typed(f: *browser.Frame) {
@@ -514,6 +525,7 @@ fn chosen(f: *browser.Frame, row: i64) {
     let _ = kit.complete(&f.address,s,s.len)
 }
 fn submit(f: *browser.Frame, mods: u32) {
+    if f.only_tabs { return }
     let text = field_text(&f.address)
     let t = browser.tab_of(f)
     // The field may hold less than the whole address.

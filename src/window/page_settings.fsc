@@ -31,6 +31,7 @@ import window.browser as browser
 import window.buttons as buttons
 import window.commands as own_commands
 import window.frame as frame
+import window.idle as idle
 import window.join as join
 import window.keep as keep
 import window.looks as looks
@@ -41,7 +42,7 @@ import window.worker as worker
 enum Part { General, Search, Privacy, Shortcuts, About }
 const PARTS = 5
 enum Id { Part = 2500, Scroll = 2510, Restore, NewTab, Zoom, Looks, Engine, Address, Signal, Days, History, Data, Sure, Said, More,
-    Seek, Keys, Catch, Back, Take, Leave, All }
+    Seek, Keys, Catch, Back, Take, Leave, All, Unload }
 const SIDE = 210
 // In a narrow page only the pictures of the parts are left.
 const SLIM = 56
@@ -105,11 +106,12 @@ fn number(f: *browser.Frame, k: settings.Key) -> i64 { return settings.number(&f
 fn tell(b: *browser.Browser, s: *browser.Seat) {
     if !join.runs(s) { return }
     engine.set_zoom(s.e,settings.number(&b.settings,settings.Key.Zoom))
+    engine.set_unload(s.e,idle.minutes(settings.number(&b.settings,settings.Key.UnloadTabs)))
     engine.set(s.e,engine.Switch.PrivacySignal,settings.flag(&b.settings,settings.Key.PrivacySignal))
 }
 fn put(b: *browser.Browser, k: settings.Key, value: i64) {
     settings.set_number(&b.settings,k,value)
-    if k == settings.Key.Zoom || k == settings.Key.PrivacySignal { for &s in b.seats { tell(b,s) }; browser.wake(b) }
+    if k == settings.Key.Zoom || k == settings.Key.PrivacySignal || k == settings.Key.UnloadTabs { for &s in b.seats { tell(b,s) }; browser.wake(b) }
     keep.changed(b)
     browser.refresh(b)
 }
@@ -239,6 +241,10 @@ fn general(f: *browser.Frame, r: *Box) {
     // Somebody wrote another one into the file.
     if !there { l[n] = CollectionItem { name:frame.number(w,now," %"),checked:true }; n += 1 }
     kit.dropdown(w,Id.Zoom as i64,row(f,r,Id.Zoom as i64,"Size of websites","For those where you did not choose another size.",control(r)),"Size of websites",l[..n])
+    let rest = number(f,settings.Key.UnloadTabs)
+    var u: [3]CollectionItem
+    for i, name in ["Never","After 1 hour","After 4 hours, if memory is short"] { u[i] = CollectionItem { name:name,checked:i == rest } }
+    kit.dropdown(w,Id.Unload as i64,row(f,r,Id.Unload as i64,"Unload tabs you do not use","They stay in the list and load again when you choose them. Tabs that play, record or hold text you typed stay.",control(r)),"Unload tabs you do not use",u[..])
     button(f,r,Id.Looks,"Buttons, colors and layout","The order of the buttons, tabs, bookmarks bar and animations.","Customize")
 }
 fn search(f: *browser.Frame, r: *Box) {
@@ -605,6 +611,7 @@ fn act(f: *browser.Frame, a: *const kit.Action) {
         Id.Restore => { put(b,settings.Key.RestoreSession,a.value) }
         Id.Signal => { put(b,settings.Key.PrivacySignal,a.value) }
         Id.Zoom => { let v = chosen_zoom(a.value); if v > 0 { put(b,settings.Key.Zoom,v) } }
+        Id.Unload => { if a.value >= 1 && a.value <= 3 { put(b,settings.Key.UnloadTabs,a.value-1) } }
         Id.Days => { if a.value >= 1 && a.value <= CHOICES { days(f,span(a.value-1).days) } }
         Id.Engine => { engine_chosen(f,a.value-1) }
         Id.NewTab => { new_tab(f) }

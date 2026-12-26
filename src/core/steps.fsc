@@ -311,7 +311,10 @@ fn leave_behind(s: *Space, gone: *const Node) {
         t = next_tab(t,gone)
     }
 }
+// A tab that is not in front any more was used until now.
+fn left(m: *Model, old: u64, now: u64) { if old != now { let t = tab(m,old); if t != null { t.used = m.now } } }
 fn hide(m: *Model, w: *Window) {
+    left(m,w.panes[0].tab,0)
     if w.panes[0].page != 0 { tell(m,Change { what:What.Shown,kind:Kind.Window,id:w.node.id,old:w.panes[0].page }) }
     w.panes[0] = Pane { tab:0 }
 }
@@ -353,6 +356,7 @@ fn settle(m: *Model) {
             now = Pane { tab:t.node.id,page:t.face.node.id }
         }
         let old = w.panes[0].page
+        left(m,w.panes[0].tab,now.tab)
         w.panes[0] = now
         if old != now.page { tell(m,Change { what:What.Shown,kind:Kind.Window,id:w.node.id,space:w.space,page:now.page,old:old }) }
     }

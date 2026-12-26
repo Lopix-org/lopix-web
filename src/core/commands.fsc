@@ -12,10 +12,10 @@ enum Do: u8 {
     NextSpace, PreviousSpace, RemoveSpace, FolderToggle, FolderRemove, FolderDissolve, ZoomIn, ZoomOut, ZoomNormal,
     // From here on the window does it, often because it has to ask for something first.
     ToSpace, ToFolder, NewSpace, RenameSpace, SpaceIcon, NewFolder, RenameFolder,
-    Address, CopyAddress, Back, Forward, Reload, ReloadAll, Find, Print, Source, Picture, PictureAll, Bookmark, Sidebar, BookmarksBar, FullScreen,
+    Address, FindTab, Unload, CopyAddress, Back, Forward, Reload, ReloadAll, Find, Print, Source, Picture, PictureAll, Bookmark, Sidebar, BookmarksBar, FullScreen,
     History, Bookmarks, Downloads, Extensions, Settings, About, Customize,
 }
-const COMMAND_COUNT = 67
+const COMMAND_COUNT = 69
 // `name` never changes, because settings store it. `keys` is the default and may be empty.
 struct Command { act: Do, name: *const u8, title: *const u8, keys: *const u8 }
 // All of them: for i in 0..COMMAND_COUNT { let c = command(i as Do) ... }
@@ -67,6 +67,8 @@ fn command(act: Do) -> Command {
         Do.NewFolder => { return Command { act:act,name:"folder.new",title:"New folder",keys:"" } }
         Do.RenameFolder => { return Command { act:act,name:"folder.rename",title:"Rename folder",keys:"" } }
         Do.Address => { return Command { act:act,name:"address.edit",title:"Change address",keys:"Ctrl+L" } }
+        Do.FindTab => { return Command { act:act,name:"tab.find",title:"Find an open tab",keys:"Ctrl+Shift+F" } }
+        Do.Unload => { return Command { act:act,name:"tab.unload",title:"Unload",keys:"" } }
         Do.CopyAddress => { return Command { act:act,name:"address.copy",title:"Copy address",keys:"Ctrl+Shift+C" } }
         Do.Back => { return Command { act:act,name:"page.back",title:"Back",keys:"Alt+Left" } }
         Do.Forward => { return Command { act:act,name:"page.forward",title:"Forward",keys:"Alt+Right" } }
@@ -118,11 +120,12 @@ fn possible(m: *Model, act: Do, window_id: u64, target: u64) -> bool {
     if a.window == null || a.space == null { return false }
     let t = a.tab
     match act {
-        Do.NewTab, Do.Address, Do.Sidebar, Do.BookmarksBar, Do.FullScreen, Do.History, Do.Bookmarks, Do.Downloads, Do.Extensions, Do.Settings, Do.About, Do.Customize => { return true }
+        Do.NewTab, Do.Address, Do.FindTab, Do.Sidebar, Do.BookmarksBar, Do.FullScreen, Do.History, Do.Bookmarks, Do.Downloads, Do.Extensions, Do.Settings, Do.About, Do.Customize => { return true }
         Do.NewWindow, Do.NewPrivate => { return m.windows.count < WINDOWS }
         Do.CloseWindow => { return m.windows.count > 1 }
         Do.CloseTab => { return t != null && (!pinned(t) || !at_home(t)) }
         Do.RemoveTab, Do.Duplicate, Do.Mute, Do.Find, Do.Print, Do.Bookmark, Do.CopyAddress, Do.Reload, Do.ReloadAll, Do.Source, Do.Picture, Do.PictureAll => { return t != null }
+        Do.Unload => { return t != null && t.face.node.id != 0 && !a.space.private && !in_front(m,t) }
         Do.Reopen => { return last_closing(m,window_id) != null }
         Do.Undo => { return undoable(m,a.window) != null }
         Do.NextTab, Do.PreviousTab => { return tab_beside(a.space,true) != null }
@@ -153,6 +156,10 @@ fn possible(m: *Model, act: Do, window_id: u64, target: u64) -> bool {
         Do.Back => { return t != null && t.face.back }
         Do.Forward => { return t != null && t.face.forward }
     }
+}
+fn in_front(m: *const Model, t: *const Tab) -> bool {
+    let w = window_of(m,space_id(&t.node))
+    return w != null && w.panes[0].tab == t.node.id
 }
 fn place_of(act: Do) -> i64 {
     if act == Do.TabLast { return -1 }

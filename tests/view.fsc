@@ -66,7 +66,7 @@ fn name(v: u64) -> i64 {
 }
 fn on_stage(to: *void, s: ev.Stage) { word(&told,"stage"); num(&told,s as i64); done(&told) }
 fn on_page(to: *void, v: u64, what: ev.Change, p: *const ev.Page, s: []const u8) {
-    let words = ["address","title","loading","moves","edits","sound","uses","zoom","background","crashed","typing","full","awake","pointer","link","tooltip","hint","committed","raise","called","close","grants","may-close","stays"]
+    let words = ["address","title","loading","moves","edits","sound","uses","zoom","background","crashed","typing","full","awake","pointer","link","tooltip","hint","committed","raise","called","close","grants","may-close","stays","proposed","kept","given"]
     word(&told,words[what as i64]); num(&told,name(v))
     if what == ev.Change.Loading { num(&told,p.progress as i64) }
     if s.len > 0 { put(&told,s); put(&told," "[..]) }
@@ -201,7 +201,7 @@ fn early() {
     sent.len = 0
     created(7)
     pump()
-    is(&sent,"view_set_presents_from_cpu_memory 7; view_set_viewport 7 100; view_set_system_visibility_state 7; view_set_current_tab_of_window 7; view_load 7 4865; view_traverse_the_history_by_delta 7 -1; view_load 7 25600001; view_session_history_traversal_items 7 -1; ","then all, with the right number")
+    is(&sent,"view_set_presents_from_cpu_memory 7; view_set_reports_session_history 7; view_set_viewport 7 100; view_set_system_visibility_state 7; view_set_current_tab_of_window 7; view_load 7 4865; view_traverse_the_history_by_delta 7 -1; view_load 7 25600001; view_session_history_traversal_items 7 -1; ","then all, with the right number")
     told.len = 0
     let w = reply(to_hub.VIEW_SESSION_HISTORY_TRAVERSAL_ITEMS_ANSWER)
     wire.put(w,1u32); wire.put(w,3i32); wire.put_text(w,"https://b.example/"[..]); wire.put_bool(w,false)
@@ -486,6 +486,61 @@ fn histories() {
     test_expect(!view.restore(&e,v,saved[..saved_len]) && !view.restore(&e,v,saved[..5]),"one changed bit, or cut off")
     stop()
 }
+// The engine proposes a page, and it goes only when the window and the engine both agree.
+fn giving_up() {
+    let v = one()
+    simple("view_discard",7)
+    pump()
+    is(&told,"proposed 1; ","the window decides")
+    is(&sent,"","and nothing happens before")
+    view.decline(&e,v)
+    pump()
+    is(&sent,"view_decline_discard 7; ","no")
+    view.give_up(&e,v)
+    pump()
+    is(&sent,"view_session_history_snapshot 7; view_keep_state_for_discarding 7; ","yes, its history first")
+    wire.put_bool(reply(to_hub.VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER),false); end()
+    var w = reply(to_hub.VIEW_KEEP_STATE_FOR_DISCARDING_ANSWER)
+    wire.put_bool(w,false); end()
+    pump()
+    is(&told,"history 0; kept 1; ","the engine keeps it after all")
+    view.give_up(&e,v)
+    pump()
+    sent.len = 0
+    wire.put_bool(reply(to_hub.VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER),false); end()
+    w = reply(to_hub.VIEW_KEEP_STATE_FOR_DISCARDING_ANSWER)
+    wire.put_bool(w,true); wire.put(w,9u64); end()
+    pump()
+    is(&told,"history 0; given 1; ","it can go")
+    // Closed before the answer: the state is of no use to anybody.
+    view.give_up(&e,v)
+    view.close(&e,v)
+    pump()
+    sent.len = 0
+    wire.put_bool(reply(to_hub.VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER),false); end()
+    w = reply(to_hub.VIEW_KEEP_STATE_FOR_DISCARDING_ANSWER)
+    wire.put_bool(w,true); wire.put(w,10u64); end()
+    pump()
+    is(&sent,"forget_state_of_discarded_tab 10; ","forgotten")
+    stop()
+    // By hand
+    let x = one()
+    view.unload(&e,x)
+    pump()
+    is(&sent,"view_unload_by_user_check 7; ","asked first")
+    wire.put_bool(reply(to_hub.VIEW_UNLOAD_BY_USER_CHECK_ANSWER),false); end()
+    pump()
+    is(&told,"kept 1; ","something was typed there")
+    is(&sent,"","so nothing is unloaded")
+    view.unload(&e,x)
+    pump()
+    sent.len = 0
+    w = reply(to_hub.VIEW_UNLOAD_BY_USER_CHECK_ANSWER)
+    wire.put_bool(w,true); wire.put(w,0u32); end()
+    pump()
+    is(&sent,"view_unload_by_user 7; ","else it begins")
+    stop()
+}
 // A page may be closed, and the engine stopped, inside an event.
 fn inside() {
     one()
@@ -627,6 +682,7 @@ fn main() -> i64 {
     choices()
     inputs()
     histories()
+    giving_up()
     inside()
     tabs()
     origins()

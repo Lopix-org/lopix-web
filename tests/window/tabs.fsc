@@ -1,0 +1,322 @@
+// Finding, unloading and choosing tabs in the window of tests/window/window.fsc, without a display and
+// against the same played Hub. With arguments it writes pictures, too: make look-tabs
+import std.io
+import std.mem
+import std.os
+import std.testing
+import core.commands as commands
+import core.edit as edit
+import core.model as model
+import core.pages as pages
+import core.text as words
+import data.room as room
+import data.settings as settings
+import data.suggest as suggest
+import engine.events as ev
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import protocol.to_hub as to_hub
+import protocol.types as t
+import window.browser as browser
+import window.commands as own_commands
+import window.frame as frame
+import window.idle as idle
+import window.join as join
+import window.loads as loads
+import window.menus as menus
+import window.side as side
+import window.sleep as sleep
+import window.suggestions as suggestions
+import window.window as play
+import wire.wire as wire
+
+const ESCAPE = 0xff1bu32
+const CTRL = 4u32
+const SHIFT = 1u32
+fn f() -> *browser.Frame { return play.front() }
+fn w() -> *kit.Window { return play.front().w }
+fn m() -> *model.Model { return &play.b.m }
+fn whole(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+fn settle() { browser.settle(play.b); play.pump() }
+
+// ---- The Hub ----
+
+fn answers(name: *const u8, rd: *wire.Reader) -> bool {
+    for want in ["view_unload_by_user_check","view_unload_by_user","view_decline_discard","view_keep_state_for_discarding","view_restore_state_of_discarded_tab","forget_state_of_discarded_tab","destroy_view"] {
+        if !str_equal(want,name) { continue }
+        play.word(name); play.word(" "); play.num(wire.get[u64](rd))
+        if str_equal(name,"view_restore_state_of_discarded_tab") { play.word(" "); play.num(wire.get[u64](rd)) }
+        play.word("; ")
+        return true
+    }
+    // Each is answered at once, as the engine does. No history in this test.
+    if str_equal(name,"view_session_history_snapshot") { wire.put_bool(reply(to_hub.VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER),false); let _ = wire.end(&play.fake.out); return true }
+    return str_equal(name,"update_settings")
+}
+fn reply(number: i32) -> *wire.Writer { wire.begin(&play.fake.out,to_hub.SIDE,number); return &play.fake.out }
+fn may_unload(yes: bool) {
+    wire.put_bool(reply(to_hub.VIEW_UNLOAD_BY_USER_CHECK_ANSWER),yes)
+    if yes { wire.put(&play.fake.out,0u32) }
+    let _ = wire.end(&play.fake.out)
+}
+fn state_kept(number: u64) {
+    wire.put_bool(reply(to_hub.VIEW_KEEP_STATE_FOR_DISCARDING_ANSWER),number != 0)
+    if number != 0 { wire.put(&play.fake.out,number) }
+    let _ = wire.end(&play.fake.out)
+}
+fn propose(view: u64) { let _ = play.say("view_discard",view); let _ = wire.end(&play.fake.out) }
+
+// ---- Tabs ----
+
+// The page of this tab, by the number that the Hub gave its view.
+fn view_of(tab: u64) -> u64 {
+    let p = join.find(play.b,model.tab(m(),tab).face.node.id)
+    if p == null { return 0 }
+    for v in p.seat.e.views { if v != null && v.number == p.view { return v.id } }
+    return 0
+}
+fn asleep(tab: u64) -> bool { return model.tab(m(),tab).face.node.id == 0 }
+fn page_in(space: u64, address: *const u8, title: *const u8) -> u64 {
+    let id = edit.open_tab(m(),edit.Open { window:f().window,space:space,address:whole(address),background:true })
+    settle()
+    play.state(view_of(id),address,title,false,false)
+    play.pump()
+    return id
+}
+fn type_in(what: *const u8) { trial.type_text(w(),whole(what)); play.pump() }
+fn find_tabs() { own_commands.run(f(),commands.Do.FindTab,0); play.pump() }
+// The row of this tab in the list below the address, 0 for none.
+fn row_of(tab: u64) -> i64 {
+    for i in 1..f().ask.count+1 { let x = suggestions.row(f(),i); if x != null && x.kind == suggest.Kind.Tab && x.tab as u64 == tab { return i } }
+    return 0
+}
+
+// ---- Finding ----
+
+var work: u64
+var hut: u64
+var map: u64
+var far: u64
+var secret: u64
+fn finding() {
+    let home = browser.space_of(f()).node.id
+    frame.go(f(),"https://northridge.example/"[..],0)
+    play.pump()
+    play.state(1,"https://northridge.example/","North Ridge Trails",false,false)
+    hut = page_in(home,"https://huts.example/lookout","Lookout hut")
+    work = edit.new_space(m(),0,"Work"[..],0,false)
+    map = page_in(work,"https://maps.example/ridge","Map of the ridge and its huts")
+    // Another window, and a private one. Without a display the kit opens none.
+    play.b.opened = false
+    let second = edit.new_window(m(),false)
+    far = edit.open_tab(m(),edit.Open { window:second,address:"https://weather.example/huts"[..] })
+    let hidden = edit.new_window(m(),true)
+    secret = edit.open_tab(m(),edit.Open { window:hidden,address:"https://secret.example/huts"[..] })
+    settle()
+    let _ = pages.unload(m(),map)
+    settle()
+    test_expect(asleep(map),"one that sleeps")
+
+    trial.key(w(),'l',CTRL)
+    type_in("huts")
+    test_expect(f().list.chosen == 1 && suggestions.row(f(),1).kind != suggest.Kind.Tab,"Enter searches as always")
+    test_expect(row_of(hut) > 1 && row_of(map) > 1 && row_of(far) > 1,"tabs of all spaces and windows, also those that sleep")
+    test_expect(row_of(secret) == 0,"but not of a private window")
+    play.same(suggestions.row(f(),row_of(map)).place,"Work","with their space")
+    play.same(suggestions.row(f(),row_of(far)).place,"Another window","which a second window has no name for")
+    play.picture("tabs-suggestions")
+    play.act(kit.ActionKind.Pick,frame.Id.Address,row_of(map))
+    play.pump()
+    test_expect(browser.space_of(f()).node.id == work && browser.tab_of(f()).node.id == map && !asleep(map) && !f().editing,"one goes there, and it loads")
+
+    // The command: only tabs, and Enter goes to the first.
+    find_tabs()
+    test_expect(f().only_tabs && f().list.open && f().list.chosen == 1 && row_of(map) == 0 && row_of(hut) > 0,"without a word: the others")
+    type_in("lookout")
+    test_expect(f().ask.count == 1 && row_of(hut) == 1 && f().list.chosen == 1,"only the tab, no search and no history")
+    play.picture("tabs-find")
+    let _ = trial.submit(w(),false)
+    play.pump()
+    test_expect(browser.tab_of(f()).node.id == hut && browser.space_of(f()).node.id == home && !f().editing,"Enter goes there")
+    find_tabs()
+    type_in("nothing like it")
+    let before = play.count()
+    test_expect(row_of(hut) == 0 && f().list.chosen == 0,"nothing fits")
+    play.picture("tabs-find-none")
+    let _ = trial.submit(w(),false)
+    play.pump()
+    test_expect(play.count() == before && browser.tab_of(f()).node.id == hut,"so Enter does nothing")
+    let _ = trial.key(w(),ESCAPE,0)
+    play.pump()
+    trial.key(w(),'l',CTRL)
+    play.pump()
+    test_expect(!f().only_tabs,"and the address is as always again")
+    frame.leave_address(f())
+
+    // The other way round: from the private window only its own.
+    let n = f().window
+    f().window = hidden
+    var r: room.Room
+    let own = suggestions.tabs(f(),&r)
+    test_expect(own.len == 0,"a private window has only the one that it shows")
+    let more = edit.open_tab(m(),edit.Open { window:hidden,address:"https://secret.example/2"[..],background:true })
+    let two = suggestions.tabs(f(),&r)
+    test_expect(two.len == 1 && two[0].id as u64 == more,"and finds its own")
+    room.empty(&r)
+    f().window = n
+    let _ = edit.close_window(m(),hidden)
+    // In the other window, which comes to the front.
+    let at = m().change_count
+    test_expect(edit.choose(m(),f().window,far) && browser.tab_of(f()).node.id == hut,"a tab in another window stays there")
+    var raised = false
+    var c: model.Change
+    var from = at
+    while model.next_change(m(),&from,&c) == model.News.Change { if c.what == model.What.Raised && c.id == second { raised = true } }
+    test_expect(raised,"and that window comes to the front")
+    let _ = edit.close_window(m(),second)
+    settle()
+    play.b.opened = true
+}
+
+// ---- Unloading ----
+
+fn unloading() {
+    let b = play.b
+    play.log_len = 0
+    let v = view_of(map)
+    test_expect(own_commands.why(f(),commands.Do.Unload,hut) != null,"not the one in front")
+    test_expect(own_commands.why(f(),commands.Do.Unload,map) != null,"nor one that still loads")
+    play.state(v,"https://maps.example/ridge","Map of the ridge and its huts",false,false)
+    play.pump()
+    let because = own_commands.why(f(),commands.Do.Unload,map)
+    if because != null { io_println(because) }
+    test_expect(because == null,"any other one")
+    // By hand
+    own_commands.run(f(),commands.Do.Unload,map)
+    play.pump()
+    play.told(num("view_unload_by_user_check ",v),"the engine is asked")
+    may_unload(false)
+    play.pump()
+    test_expect(!asleep(map) && trial.message(w()) != null,"it says no, and the person hears of it")
+    own_commands.run(f(),commands.Do.Unload,map)
+    play.pump()
+    may_unload(true)
+    play.pump()
+    propose(v)
+    play.pump()
+    state_kept(7)
+    play.pump()
+    test_expect(asleep(map),"its page is gone")
+    play.same(words.read(&model.tab(m(),map).face.address),"https://maps.example/ridge","the address is not")
+    test_expect(own_commands.why(f(),commands.Do.Unload,map) != null,"once is enough")
+    play.log_len = 0
+    let _ = edit.choose(m(),f().window,map)
+    settle()
+    let back = view_of(map)
+    test_expect(back != 0 && back != v,"it comes back when it is chosen")
+    test_expect(says("view_restore_state_of_discarded_tab ",back),"with what the engine kept")
+    play.state(back,"https://maps.example/ridge","Map of the ridge and its huts",false,false)
+    let _ = edit.choose(m(),f().window,hut)
+    settle()
+
+    // By itself. The usual setting needs little memory, so the other one here.
+    settings.set_number(&b.settings,settings.Key.UnloadTabs,idle.HOUR)
+    proposed_stays(back,"a tab that was just used stays")
+    old(map)
+    settings.set_number(&b.settings,settings.Key.UnloadTabs,idle.NEVER)
+    proposed_stays(back,"never is never")
+    settings.set_number(&b.settings,settings.Key.UnloadTabs,idle.HOUR)
+    now(back,true,false,false)
+    proposed_stays(back,"a call goes on")
+    now(back,false,true,false)
+    proposed_stays(back,"what plays goes on")
+    now(back,false,false,true)
+    proposed_stays(back,"typed text stays")
+    now(back,false,false,false)
+    let load = ev.Download { number:3,state:ev.Load.Running,address:"https://maps.example/all.zip"[..],file:"/tmp/all.zip"[..],error:""[..],total:-1,time:browser.now() }
+    let _ = loads.note(&b.loads,0,&load)
+    proposed_stays(back,"and so does everything while a download runs")
+    var gone = load
+    gone.state = ev.Load.Gone
+    let _ = loads.note(&b.loads,0,&gone)
+    propose(back)
+    play.pump()
+    test_expect(says("view_keep_state_for_discarding ",back),"now it may go")
+    // It is chosen before the engine has answered.
+    let _ = edit.choose(m(),f().window,map)
+    settle()
+    state_kept(8)
+    play.pump()
+    test_expect(!asleep(map) && says("forget_state_of_discarded_tab ",8),"but not when it was chosen in between")
+    let _ = edit.choose(m(),f().window,hut)
+    settle()
+    old(map)
+    play.log_len = 0
+    propose(back)
+    play.pump()
+    state_kept(9)
+    play.pump()
+    test_expect(asleep(map),"else it sleeps")
+    let _ = edit.move(m(),map,edit.Place { into:browser.space_of(f()).node.id,before:edit.LAST })
+    settle()
+    trial.right_click(w(),frame.Id.Tabs as i64,hut as i64)
+    play.picture("tabs-unloaded")
+    let _ = trial.key(w(),ESCAPE,0)
+}
+fn proposed_stays(view: u64, what: *const u8) {
+    play.log_len = 0
+    propose(view)
+    play.pump()
+    test_expect(says("view_decline_discard ",view) && !says("view_keep_state_for_discarding ",view),what)
+}
+// What the engine says of the page now.
+fn now(view: u64, camera: bool, sound: bool, typed: bool) {
+    let a = t.URL { text:"https://maps.example/ridge"[..] }
+    let s = t.ViewState { url:a,displayed_url:a,title:"Map of the ridge and its huts"[..],zoom_level:1.0,page_mute_state:t.MuteState.Unmuted,uses_camera_indicator_visible:camera,plays_audio_indicator_visible:sound,can_undo:typed }
+    t.write_ViewState(play.say("view_state_changed",view),&s)
+    let _ = wire.end(&play.fake.out)
+    play.pump()
+}
+fn old(tab: u64) { model.tab(m(),tab).used = browser.now()-5*3600000 }
+var said: [128]u8
+fn num(before: *const u8, n: u64) -> *const u8 {
+    let k = str_len(before)
+    mem_copy_bytes(&said[0],before,k)
+    let d = frame.digits(&said[k],n as i64)
+    mem_copy_bytes(&said[k+d],"; ",3)
+    return &said[0]
+}
+// Among all that the Hub heard since the log was emptied.
+fn says(before: *const u8, n: u64) -> bool {
+    let want = whole(num(before,n))
+    // The restored one has a second number.
+    let head = want[..want.len-2]
+    return room.find((&play.log[0] as *const u8)[..play.log_len],head) >= 0
+}
+
+// ---- Two thousand tabs ----
+
+fn many() {
+    for i in 0..2000 { let id = edit.open_tab(m(),edit.Open { window:f().window,space:work,address:"https://many.example/a-page-with-a-long-name?of=words"[..],background:true }); let _ = pages.set_title(m(),model.tab(m(),id).face.node.id,"One of the many pages about huts"[..]); let _ = pages.unload(m(),id) }
+    settle()
+    frame.to_address(f())
+    f().typed.len = 0
+    room.add(&f().typed,"huts pages"[..])
+    let from = os_clock_ns()
+    for i in 0..10 { suggestions.ask(f(),"huts pages"[..],true) }
+    let each = (os_clock_ns()-from)/10000
+    io_print("  2000 tabs, a keystroke in the window in microseconds: "); io_print_i64(each); io_println("")
+    test_expect(each < 32000,"a keystroke stays quick")
+    frame.leave_address(f())
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    play.look_of(argc,argv)
+    play.open()
+    play.pump()
+    play.more = answers
+    finding()
+    unloading()
+    many()
+    play.close()
+    return test_finish()
+}
