@@ -1,6 +1,7 @@
 // The marker of a run with video on the graphics card: when it is written, what a run that did not end leaves behind,
 // and that every doubt means off. No engine and no card.
 import std.fs
+import std.mem
 import data.card_trial as card_trial
 import data.check as check
 import data.settings as settings
@@ -21,6 +22,29 @@ fn stopped(what: *const u8) {
     check.ok(begin() == card_trial.Way.Stopped && !settings.flag(&s,KEY),what)
     again()
     check.ok(!settings.flag(&s,KEY) && s.file.state == store.State.Good,"and the file says off, too")
+}
+const CARD = "00112233-4455-6677-8899-aabbccddeeff 0F0E0D0C0B0A09080706050403020100"
+fn name(text: *const u8) { check.ok(settings.set_text(&s,settings.Key.PicturesOnCard,text[..str_len(text)]) && settings.save(&s),"the card is saved") }
+fn named(text: *const u8) -> bool { var out: [card_trial.NAME_BYTES]u8; name(text); return card_trial.card(&s,&out[0]) }
+// Pictures that stay on the card are the same kind of trial, under the same marker.
+fn pictures() {
+    var out: [card_trial.NAME_BYTES]u8
+    name(CARD)
+    check.ok(card_trial.card(&s,&out[0]) && out[0] == 0 && out[1] == 0x11 && out[15] == 0xff && out[16] == 0x0f && out[31] == 0,"both numbers of the card")
+    for bad in ["","0011","00112233-4455-6677-8899-aabbccddeeff 0f0e0d0c-0b0a-0908-0706-0504030201","00112233-4455-6677-8899-aabbccddeeff 0f0e0d0c-0b0a-0908-0706-05040302010000","0x112233-4455-6677-8899-aabbccddeeff 0f0e0d0c-0b0a-0908-0706-050403020100","yes"] {
+        check.ok(!named(bad) && begin() == card_trial.Way.Off && !marked(),"no card, no trial")
+    }
+    name(CARD)
+    check.ok(begin() == card_trial.Way.On && marked(),"the marker is there before anything starts")
+    card_trial.end(DATA[..])
+    check.ok(!marked() && begin() == card_trial.Way.On,"after an orderly end it goes on")
+    stopped("a run that did not end turns it off")
+    check.ok(settings.text(&s,settings.Key.PicturesOnCard).len == 0 && !marked() && begin() == card_trial.Way.Off,"and it stays off")
+    // Nobody knows which of the two it was.
+    name(CARD); choose(1)
+    check.ok(begin() == card_trial.Way.On,"both at once")
+    stopped("both go off")
+    check.ok(settings.text(&s,settings.Key.PicturesOnCard).len == 0,"the pictures, too")
 }
 fn main() -> i64 {
     sandbox.only()
@@ -72,6 +96,10 @@ fn main() -> i64 {
     check.ok(begin() == card_trial.Way.On,"on")
     check.write("settings.json"[..],"{\"format\":2,\"video_on_card\":true}"[..])
     check.ok(begin() == card_trial.Way.Off && marked(),"the marker waits for them")
+    check.ok(fs_unlink(MARKER) == 0,"away with it")
+    check.write("settings.json"[..],"{\"format\":1}"[..])
+    again()
+    pictures()
     settings.close(&s)
     return check.end()
 }

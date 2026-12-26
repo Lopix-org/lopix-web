@@ -1,5 +1,5 @@
-// Video on the graphics card is a trial that may freeze the computer. A marker on the disk says that a run with it has
-// not ended yet. Whoever finds one at the start turns the trial off, or restored tabs could freeze it again and again.
+// Video and finished pictures on the graphics card are trials that may freeze the computer. One marker on the disk says that a run with
+// either has not ended yet. Whoever finds it at the start turns both off, or restored tabs could freeze it again and again.
 // Only for the program that has the lock of the profile.
 import std.fs
 import data.room as room
@@ -9,17 +9,35 @@ import data.store as store
 const NAME = "video-on-card"
 // Stopped: the last run with it did not end properly, and the setting is off now.
 enum Way { Off, On, Stopped }
+// Pictures: the setting names the card with the 64 hexadecimal digits of deviceUUID and driverUUID, as `vulkaninfo` prints them. The engine
+// gives out memory that a screen may show only for a card it was told so, and X11 does not know these numbers.
+const NAME_BYTES = 32
 
-// Before the first engine starts. Only On lets the card decode.
+// `out` has NAME_BYTES. False when no card is named, and then there is no trial with pictures.
+fn card(s: *const settings.Settings, out: *u8) -> bool {
+    var n: i64
+    for c in settings.text(s,settings.Key.PicturesOnCard) {
+        var v: u8
+        if c >= '0' && c <= '9' { v = c-'0' } else if (c|32) >= 'a' && (c|32) <= 'f' { v = (c|32)-'a'+10 } else if c == '-' || c == ' ' { continue } else { return false }
+        if n == 2*NAME_BYTES { return false }
+        out[n/2] = out[n/2]*16+v
+        n += 1
+    }
+    return n == 2*NAME_BYTES
+}
+
+// Before the first engine starts. Only On lets the card do anything of it.
 fn begin(s: *settings.Settings, folder: []const u8) -> Way {
     var p: store.Path
     if !store.join(&p,folder,NAME[..]) { return Way.Off }
-    let wanted = settings.flag(s,settings.Key.VideoOnCard)
+    var name: [NAME_BYTES]u8
+    let wanted = settings.flag(s,settings.Key.VideoOnCard) || card(s,&name[0])
     if left(&p) {
         // Off already. Settings that could not be read may say something else the next time, so then it stays.
         if !wanted { if store.may_save(&s.file) { fs_unlink(&p.text[0]) }; return Way.Off }
         // First the setting is safe on the disk, and only then the marker goes: cut off in between, the next start does it again.
         settings.set_number(s,settings.Key.VideoOnCard,0)
+        let _ = settings.set_text(s,settings.Key.PicturesOnCard,""[..])
         if settings.save(s) && store.sync_folder(&s.file.path) { fs_unlink(&p.text[0]) }
         return Way.Stopped
     }
