@@ -1,0 +1,196 @@
+// What websites stored with an engine that does not run: cookies, logins, their databases and files, and
+// the cache. The engine offers this only on a page of its own, and that takes the data of extensions too. So
+// the rows go here, in its own database, and only when every table has the version that we know. Whoever
+// calls this has stopped the engine.
+import std.fs
+import std.math
+import std.mem
+import std.os
+import data.room as room
+import data.sqlite as sqlite
+import data.store as store
+
+// Unknown: another engine wrote this, and nothing was changed.
+enum End { Done, Unknown, Failed }
+// `since` in milliseconds since 1970: what was used or written from then on. 0 is everything. The cache has
+// no times that can be trusted, so it always goes whole.
+struct Wish { since: i64, stored: bool, cache: bool }
+
+const KNOWN = "SELECT group_concat(n,' ') FROM (SELECT store||'='||version n FROM SchemaVersions ORDER BY store)"
+const KNOWN_FILES = "FileSystem=1"
+const KNOWN_DATA = "Cookies=3 Downloads=4 HSTSPolicies=1 IndexedDB=1 ServiceWorkers=1 WebStorage=2"
+// Deeper than any cache of the engine.
+const DEEP = 8
+
+fn forget(profile: []const u8, w: *const Wish) -> End {
+    var root: store.Path
+    // Only a whole path to a folder that is there, and no way out of it.
+    if profile.len < 2 || profile[0] != '/' || room.find(profile,"/.."[..]) >= 0 || !store.join(&root,profile,""[..]) { return End.Failed }
+    let kind = kind_of(&root.text[0])
+    if kind == GONE { return End.Done }
+    if kind != FS_KIND_DIR as i64 { return End.Failed }
+    if w.stored {
+        let e = stored(profile,w.since)
+        if e != End.Done { return e }
+    }
+    if w.cache {
+        for name in ["cache/Cache","cache/RequestServer/Sites"] {
+            var p: store.Path
+            if !plain(profile,name) || !store.join(&p,profile,name[..str_len(name)]) || !remove(&p,DEEP) { return End.Failed }
+        }
+    }
+    return End.Done
+}
+const GONE = -1
+fn kind_of(path: *const u8) -> i64 {
+    var st: FsStat
+    let e = fs_lstat(path,&st)
+    if e == -2 { return GONE }
+    if e != 0 { return FS_KIND_OTHER as i64 }
+    return st.kind as i64
+}
+// No folder on the way to this one is a link. One that is missing is fine.
+fn plain(profile: []const u8, name: *const u8) -> bool {
+    var p: store.Path
+    for i in 1..str_len(name)+1 {
+        if name[i] != '/' && name[i] != 0 { continue }
+        if !store.join(&p,profile,name[..i]) { return false }
+        let kind = kind_of(&p.text[0])
+        if kind == GONE { return true }
+        if kind != FS_KIND_DIR as i64 && (name[i] != 0 || kind != FS_KIND_FILE as i64) { return false }
+    }
+    return true
+}
+
+// ---- Rows ----
+
+fn known(d: *sqlite.Database, want: *const u8) -> bool {
+    var q = sqlite.ask(d,KNOWN)
+    let good = sqlite.row(&q) && room.same(sqlite.bytes(&q,0),want[..str_len(want)])
+    sqlite.done(&q)
+    return good && d.fault == 0
+}
+// Opens a database of the profile. Done with `d.db` null: there is none.
+fn open(d: *sqlite.Database, profile: []const u8, name: *const u8, want: *const u8) -> End {
+    *d = sqlite.Database { fault:0 }
+    var p: store.Path
+    if !plain(profile,name) || !store.join(&p,profile,name[..str_len(name)]) { return End.Failed }
+    if kind_of(&p.text[0]) == GONE { return End.Done }
+    if !sqlite.open(d,&p.text[0]) { sqlite.close(d); return End.Failed }
+    // Exclusive: whoever still has it open ends this here.
+    if !sqlite.run(d,"PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON; BEGIN EXCLUSIVE") { sqlite.close(d); return End.Failed }
+    if known(d,want) { return End.Done }
+    let _ = sqlite.run(d,"ROLLBACK")
+    sqlite.close(d)
+    return End.Unknown
+}
+// Every ? is the time.
+fn change(d: *sqlite.Database, sql: *const u8, since: i64) -> bool {
+    var q = sqlite.ask(d,sql)
+    for c in sql[..str_len(sql)] { if c == '?' { sqlite.bind(&q,since) } }
+    return sqlite.finish(&q)
+}
+fn stored(profile: []const u8, since: i64) -> End {
+    var files: sqlite.Database
+    var e = open(&files,profile,"data/FileSystem/Index.db",KNOWN_FILES)
+    if e != End.Done { return e }
+    defer sqlite.close(&files)
+    var d: sqlite.Database
+    e = open(&d,profile,"data/Ladybird.db",KNOWN_DATA)
+    if e != End.Done { return e }
+    defer sqlite.close(&d)
+    if d.db != null {
+        for sql in [
+            "DELETE FROM Cookies WHERE last_access_time>=? OR creation_time>=?",
+            "DELETE FROM HSTSPolicies WHERE last_observed_time>=?",
+            "DELETE FROM WebStorage WHERE last_access_time>=? AND storage_key NOT LIKE 'moz-extension:%'",
+            "DELETE FROM IndexedDBRecords WHERE storage_key NOT LIKE 'moz-extension:%' AND storage_key IN (SELECT storage_key FROM IndexedDBDatabases WHERE last_write>=?)",
+            "DELETE FROM IndexedDBDatabases WHERE storage_key NOT LIKE 'moz-extension:%' AND storage_key IN (SELECT storage_key FROM IndexedDBDatabases WHERE last_write>=?)",
+            "DELETE FROM ServiceWorkerCaches WHERE last_write>=? AND storage_key NOT LIKE 'moz-extension:%'",
+            "DELETE FROM ServiceWorkerCacheItems WHERE cache_id NOT IN (SELECT id FROM ServiceWorkerCaches)",
+            "DELETE FROM ServiceWorkerRegistrations WHERE last_write>=? AND storage_key NOT LIKE 'moz-extension:%'",
+            "DELETE FROM ServiceWorkers WHERE registration_id NOT IN (SELECT id FROM ServiceWorkerRegistrations)",
+            "DELETE FROM ServiceWorkerScriptResources WHERE worker_id NOT IN (SELECT id FROM ServiceWorkers)",
+        ] { if !change(&d,sql,since) { return End.Failed } }
+        if !sqlite.run(&d,"COMMIT") { return End.Failed }
+        // Files without a row, as the engine itself does it at its next start.
+        if !sweep(&d,profile,"data/ServiceWorkers/Caches","SELECT 1 FROM ServiceWorkerCacheItems WHERE id=?") ||
+            !sweep(&d,profile,"data/ServiceWorkers/Scripts","SELECT 1 FROM ServiceWorkerScriptResources WHERE body_file=?") { return End.Failed }
+    }
+    if files.db != null {
+        // These rows have no time, so the files say when. One new file takes all of its website, as in the engine.
+        if !sqlite.run(&files,"CREATE TEMP TABLE fresh(storage_key TEXT)") || !newer(&files,profile,since) { return End.Failed }
+        for sql in ["DELETE FROM FileSystemEntries WHERE storage_key NOT LIKE 'moz-extension:%' AND storage_key IN (SELECT storage_key FROM fresh)"] {
+            if !change(&files,sql,since) { return End.Failed }
+        }
+        if !sqlite.run(&files,"COMMIT") || !sweep(&files,profile,"data/FileSystem/files","SELECT 1 FROM FileSystemEntries WHERE id=? AND kind=0") { return End.Failed }
+    }
+    return End.Done
+}
+// The websites with a file from this time on, or with folders alone.
+fn newer(d: *sqlite.Database, profile: []const u8, since: i64) -> bool {
+    var folder: store.Path
+    if !plain(profile,"data/FileSystem/files") || !store.join(&folder,profile,"data/FileSystem/files"[..]) { return false }
+    if !sqlite.run(d,"INSERT INTO fresh SELECT storage_key FROM FileSystemEntries GROUP BY storage_key HAVING min(kind)>0") { return false }
+    var q = sqlite.ask(d,"SELECT id,storage_key FROM FileSystemEntries WHERE kind=0")
+    defer sqlite.done(&q)
+    var put = sqlite.ask(d,"INSERT INTO fresh VALUES(?)")
+    defer sqlite.done(&put)
+    while sqlite.row(&q) {
+        var name: room.Bytes
+        defer room.drop(&name)
+        room.add_number(&name,sqlite.number(&q,0))
+        var p: store.Path
+        var st: FsStat
+        if name.bad || !store.join(&p,folder.text[..folder.len],room.all(&name)) { return false }
+        if since > 0 && fs_lstat(&p.text[0],&st) == 0 && st.mtime_ns/1000000 < since { continue }
+        sqlite.bind_text(&put,sqlite.bytes(&q,1))
+        while sqlite.row(&put) {}
+        sqlite.again(&put)
+    }
+    return d.fault == 0
+}
+
+// ---- Files ----
+
+// Deletes the files in this folder that `sql` does not know by their number. Other names stay.
+fn sweep(d: *sqlite.Database, profile: []const u8, folder: *const u8, sql: *const u8) -> bool {
+    var at: store.Path
+    if !plain(profile,folder) || !store.join(&at,profile,folder[..str_len(folder)]) { return false }
+    let dir = fs_dir_open(&at.text[0])
+    if dir == null { return kind_of(&at.text[0]) == GONE }
+    defer fs_dir_close(dir)
+    var q = sqlite.ask(d,sql)
+    defer sqlite.done(&q)
+    var good = true
+    var e: FsDirEntry
+    while fs_dir_next(dir,&e) {
+        let name = e.name[..e.name_len]
+        let id = room.number(name)
+        if id < 0 { continue }
+        sqlite.bind(&q,id)
+        let used = sqlite.row(&q)
+        sqlite.again(&q)
+        if d.fault != 0 { return false }
+        var p: store.Path
+        if !used && (!store.join(&p,at.text[..at.len],name) || fs_unlink(&p.text[0]) != 0) { good = false }
+    }
+    return good
+}
+// The folder and what is in it. A link is deleted, never followed.
+fn remove(p: *const store.Path, deep: i64) -> bool {
+    let kind = kind_of(&p.text[0])
+    if kind == GONE { return true }
+    if kind != FS_KIND_DIR as i64 { return fs_unlink(&p.text[0]) == 0 }
+    if deep == 0 { return false }
+    let dir = fs_dir_open(&p.text[0])
+    if dir == null { return false }
+    var good = true
+    var e: FsDirEntry
+    while fs_dir_next(dir,&e) {
+        var inside: store.Path
+        if !store.join(&inside,p.text[..p.len],e.name[..e.name_len]) || !remove(&inside,deep-1) { good = false }
+    }
+    fs_dir_close(dir)
+    return good && fs_rmdir(&p.text[0]) == 0
+}

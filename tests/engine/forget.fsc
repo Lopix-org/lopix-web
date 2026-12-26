@@ -1,0 +1,68 @@
+// What websites stored, in a profile that the real engine wrote: it goes from the disk, a page finds nothing
+// of it afterwards, and what belongs to extensions and to the engine stays. make forget
+import std.fs
+import std.io
+import std.mem
+import std.os
+import std.testing
+import data.sqlite as sqlite
+import data.website_data as website_data
+import engine.client as client
+import engine.events as ev
+import sandbox
+
+const PROFILE = "/tmp/home/web/engine"
+const DATA = "/tmp/home/web/engine/data/Ladybird.db"
+const FILES = "/tmp/home/web/engine/data/FileSystem/Index.db"
+const ALL = "cookie local database cache worker file"
+const PAGE = "http://127.0.0.1:8080/stored.html"
+var c: client.Client
+fn wall() -> i64 { var t: [2]i64; @syscall(228,0,&t); return t[0]*1000 }
+
+fn check(ok: bool, what: *const u8) -> bool { test_expect(ok,what); if ok { io_print("ok    "); io_println(what) }; return ok }
+fn run(file: *const u8, sql: *const u8) {
+    var d: sqlite.Database
+    check(sqlite.open(&d,file) && sqlite.run(&d,sql),sql)
+    sqlite.close(&d)
+}
+fn count(file: *const u8, sql: *const u8) -> i64 {
+    var d: sqlite.Database
+    if !sqlite.open(&d,file) { return -1 }
+    let n = sqlite.value(&d,sql,-1)
+    sqlite.close(&d)
+    return n
+}
+fn forget(since: i64, cache: bool) -> website_data.End {
+    let w = website_data.Wish { since:since,stored:true,cache:cache }
+    return website_data.forget(PROFILE[..],&w)
+}
+fn begin(what: *const u8) { check(client.begin(&c,"/opt/ladybird",PROFILE) == ev.Stage.Ready && client.open_view(&c),what) }
+fn main(argc: i64, argv: **u8) -> i64 {
+    sandbox.only()
+    @syscall(83,"/tmp/home/web",0x1C0)
+    @syscall(83,PROFILE,0x1C0)
+    if !client.serve() { return 1 }
+    begin("an engine")
+    check(client.title_is(&c,"http://127.0.0.1:8080/stored.html#put",ALL,8000),"a page stores in every way")
+    client.stop(&c)
+    // As the engine names what an extension keeps.
+    run(DATA,"INSERT INTO WebStorage SELECT storage_endpoint,'moz-extension://a',bottle_key,bottle_value,last_access_time FROM WebStorage")
+    run(DATA,"INSERT INTO IndexedDBDatabases SELECT 'moz-extension://a',name,metadata,last_write FROM IndexedDBDatabases")
+    run(DATA,"INSERT INTO IndexedDBRecords SELECT 'moz-extension://a',database_name,store,key,value,index_keys FROM IndexedDBRecords")
+    check(forget(wall()+60000,false) == website_data.End.Done,"nothing is so new")
+    begin("the engine again")
+    check(client.title_is(&c,PAGE,ALL,8000),"everything is still there")
+    client.stop(&c)
+    check(fs_exists("/tmp/home/web/engine/cache/RequestServer/Sites"),"a cache")
+    check(forget(0,true) == website_data.End.Done,"delete")
+    check(!fs_exists("/tmp/home/web/engine/cache/RequestServer/Sites") && !fs_exists("/tmp/home/web/engine/data/FileSystem/files/1") &&
+        !fs_exists("/tmp/home/web/engine/data/ServiceWorkers/Caches/1") && !fs_exists("/tmp/home/web/engine/data/ServiceWorkers/Scripts/1"),"no files")
+    check(count(DATA,"SELECT (SELECT count(*) FROM Cookies)+(SELECT count(*) FROM ServiceWorkerCaches)+(SELECT count(*) FROM ServiceWorkerCacheItems)+(SELECT count(*) FROM ServiceWorkerRegistrations)+(SELECT count(*) FROM ServiceWorkerScriptResources)") == 0,"no rows")
+    check(count(FILES,"SELECT count(*) FROM FileSystemEntries") == 0,"no names of files")
+    begin("the engine takes the profile")
+    check(client.title_is(&c,PAGE,"nothing",8000),"the page finds nothing")
+    check(client.title_is(&c,"http://127.0.0.1:8080/stored.html?again#put",ALL,8000),"and can store again")
+    client.stop(&c)
+    check(count(DATA,"SELECT (SELECT count(*) FROM WebStorage WHERE storage_key='moz-extension://a')+(SELECT count(*) FROM IndexedDBDatabases WHERE storage_key='moz-extension://a')+(SELECT count(*) FROM IndexedDBRecords WHERE storage_key='moz-extension://a')") == 3,"extensions keep theirs")
+    return test_finish()
+}

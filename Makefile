@@ -352,3 +352,7 @@ window-installed: $(BUILD)/tests/window/installed $(BUILD)/lopix-web
 window-installed: SUITE = --ro-bind $(abspath $(BUILD))/tests/window/installed /installed
 clean:
 	rm -rf $(BUILD) build/tools build/out
+# What websites stored, deleted from the profile of an engine that does not run, and asked for by a page again.
+forget: $(BUILD)/tests/engine/forget
+	$(ISOLATE) $(WITH_ENGINE) /usr/bin/timeout -k 3 60 /suite/tests/engine/forget
+.PHONY: forget

@@ -1,0 +1,30 @@
+<!doctype html><meta charset=utf-8><title>Wait</title><script>
+// tests/engine/forget.fsc: with #put it stores something in every way a website can. The title names what is there.
+const open = () => new Promise((yes, no) => {
+    const r = indexedDB.open('shop', 1)
+    r.onupgradeneeded = () => r.result.createObjectStore('cart')
+    r.onsuccess = () => yes(r.result); r.onerror = no
+})
+const done = r => new Promise((yes, no) => { r.onsuccess = () => yes(r.result); r.onerror = no })
+async function put() {
+    document.cookie = 'login=anna; max-age=100000'
+    localStorage.setItem('login', 'anna')
+    await done((await open()).transaction('cart', 'readwrite').objectStore('cart').put('ridge', 1))
+    await (await caches.open('pages')).put('/kept', new Response('ridge'))
+    await navigator.serviceWorker.register('stored.js')
+    await navigator.serviceWorker.ready
+    const f = await (await navigator.storage.getDirectory()).getFileHandle('map', { create: true })
+    const w = await f.createWritable(); await w.write('ridge'); await w.close()
+}
+async function there() {
+    const l = []
+    if (document.cookie) l.push('cookie')
+    if (localStorage.length) l.push('local')
+    if ((await indexedDB.databases()).length) l.push('database')
+    if ((await caches.keys()).length) l.push('cache')
+    if ((await navigator.serviceWorker.getRegistrations()).length) l.push('worker')
+    for await (const n of (await navigator.storage.getDirectory()).keys()) l.push('file')
+    return l.join(' ') || 'nothing'
+}
+(async () => { if (location.hash) await put(); document.title = await there() })().catch(e => document.title = 'fault ' + e)
+</script>

@@ -1,0 +1,80 @@
+// Deleting what websites stored, without an engine: tables with the names that ours has, times, extensions,
+// a newer engine, and paths that lead elsewhere. With the real engine: make forget
+import std.fs
+import std.os
+import data.sqlite as sqlite
+import data.website_data as website_data
+import check as check
+import sandbox
+
+const ROOT = "/tmp/home/web/engine"
+const DATA = "/tmp/home/web/engine/data/Ladybird.db"
+const INDEX = "/tmp/home/web/engine/data/FileSystem/Index.db"
+const MADE = "CREATE TABLE SchemaVersions(store TEXT, version INTEGER);
+INSERT INTO SchemaVersions VALUES('Cookies',3),('HSTSPolicies',1),('WebStorage',2),('Downloads',4),('IndexedDB',1),('ServiceWorkers',1);
+CREATE TABLE Cookies(name, creation_time, last_access_time); CREATE TABLE HSTSPolicies(domain, last_observed_time);
+CREATE TABLE WebStorage(storage_key TEXT, last_access_time); CREATE TABLE IndexedDBDatabases(storage_key TEXT, last_write);
+CREATE TABLE IndexedDBRecords(storage_key TEXT); CREATE TABLE Downloads(id);
+CREATE TABLE ServiceWorkerRegistrations(id, storage_key TEXT, last_write); CREATE TABLE ServiceWorkers(id, registration_id);
+CREATE TABLE ServiceWorkerScriptResources(worker_id, body_file); CREATE TABLE ServiceWorkerCaches(id, storage_key TEXT, last_write);
+CREATE TABLE ServiceWorkerCacheItems(id, cache_id);
+INSERT INTO Cookies VALUES('old',10,10),('new',10,900),('newer',900,900); INSERT INTO Downloads VALUES(1);
+INSERT INTO WebStorage VALUES('https://a.example',10),('https://b.example',900),('moz-extension://x',900);
+INSERT INTO IndexedDBDatabases VALUES('https://a.example',10),('https://b.example',900),('moz-extension://x',900);
+INSERT INTO IndexedDBRecords VALUES('https://a.example'),('https://b.example'),('moz-extension://x');
+INSERT INTO ServiceWorkerCaches VALUES(1,'https://a.example',10),(2,'https://b.example',900),(3,'moz-extension://x',900);
+INSERT INTO ServiceWorkerCacheItems VALUES(1,1),(2,2),(3,3);"
+const NAMED = "CREATE TABLE SchemaVersions(store TEXT, version INTEGER); INSERT INTO SchemaVersions VALUES('FileSystem',1);
+CREATE TABLE FileSystemEntries(id INTEGER, storage_key TEXT, kind INTEGER);
+INSERT INTO FileSystemEntries VALUES(1,'https://a.example',0),(2,'moz-extension://x',0),(3,'https://c.example',1);"
+
+fn run(file: *const u8, sql: *const u8) { var d: sqlite.Database; check.ok(sqlite.open(&d,file) && sqlite.run(&d,sql),sql); sqlite.close(&d) }
+fn count(file: *const u8, table: *const u8) -> i64 {
+    var d: sqlite.Database
+    if !sqlite.open(&d,file) { return -1 }
+    let n = sqlite.value(&d,table,-1)
+    sqlite.close(&d)
+    return n
+}
+fn there(path: *const u8) -> bool { var st: FsStat; return fs_lstat(path,&st) == 0 }
+fn make() {
+    for f in ["/tmp/home/web/engine/data/FileSystem/files","/tmp/home/web/engine/data/ServiceWorkers/Caches","/tmp/home/web/engine/data/ServiceWorkers/Scripts",
+        "/tmp/home/web/engine/cache/Cache/ab","/tmp/home/web/engine/cache/RequestServer/Sites","/tmp/home/web/theirs"] { check.ok(fs_mkdir_p(f,0x1C0) == 0,f) }
+    run(DATA,MADE)
+    run(INDEX,NAMED)
+    for f in ["engine/data/FileSystem/files/1","engine/data/FileSystem/files/2","engine/data/ServiceWorkers/Caches/1","engine/data/ServiceWorkers/Caches/2",
+        "engine/data/ServiceWorkers/Caches/note","engine/cache/Cache/ab/x","engine/cache/SystemFacts.json","theirs/kept"] {
+        var n: i64
+        while f[n] != 0 { n += 1 }
+        check.write(f[..n],"x"[..])
+    }
+}
+fn forget(path: []const u8, since: i64) -> website_data.End { let w = website_data.Wish { since:since,stored:true,cache:true }; return website_data.forget(path,&w) }
+fn main() -> i64 {
+    sandbox.only()
+    make()
+    // A link in the cache goes, and what it leads to stays.
+    @syscall(88,"/tmp/home/web/theirs","/tmp/home/web/engine/cache/Cache/link")
+    // Files are from now, and these times are from 1970.
+    check.ok(forget(ROOT[..],500) == website_data.End.Done,"a time")
+    check.ok(count(DATA,"SELECT count(*) FROM Cookies") == 1 && count(DATA,"SELECT count(*) FROM WebStorage") == 2,"older ones stay")
+    check.ok(count(DATA,"SELECT count(*) FROM IndexedDBRecords") == 2 && count(DATA,"SELECT count(*) FROM IndexedDBDatabases") == 2,"databases")
+    check.ok(count(DATA,"SELECT count(*) FROM ServiceWorkerCacheItems") == 2 && there("/tmp/home/web/engine/data/ServiceWorkers/Caches/1") && !there("/tmp/home/web/engine/data/ServiceWorkers/Caches/2"),"files of a cache")
+    check.ok(there("/tmp/home/web/engine/data/ServiceWorkers/Caches/note"),"no number, not ours to delete")
+    check.ok(!there("/tmp/home/web/engine/data/FileSystem/files/1") && there("/tmp/home/web/engine/data/FileSystem/files/2") && count(INDEX,"SELECT count(*) FROM FileSystemEntries") == 1,"files of websites")
+    check.ok(!there("/tmp/home/web/engine/cache/Cache") && there("/tmp/home/web/engine/cache/SystemFacts.json") && there("/tmp/home/web/theirs/kept"),"the cache, and nothing behind a link")
+    check.ok(forget(ROOT[..],0) == website_data.End.Done && count(DATA,"SELECT count(*) FROM Cookies") == 0,"everything")
+    check.ok(count(DATA,"SELECT (SELECT count(*) FROM WebStorage)+(SELECT count(*) FROM IndexedDBRecords)+(SELECT count(*) FROM IndexedDBDatabases)+(SELECT count(*) FROM ServiceWorkerCaches)") == 4,"extensions keep theirs")
+    check.ok(count(DATA,"SELECT count(*) FROM Downloads") == 1,"and so do downloads that go on")
+    run(DATA,"UPDATE SchemaVersions SET version=4 WHERE store='Cookies'; INSERT INTO Cookies VALUES('a',1,1)")
+    check.ok(forget(ROOT[..],0) == website_data.End.Unknown && count(DATA,"SELECT count(*) FROM Cookies") == 1,"a newer engine: nothing")
+    check.ok(forget("/tmp/home/web/engine/../engine"[..],0) == website_data.End.Failed && forget("web/engine"[..],0) == website_data.End.Failed,"no way out")
+    check.ok(forget("/tmp/home/web/nobody"[..],0) == website_data.End.Done,"no profile, no data")
+    // The profile, and a folder in it, are links.
+    @syscall(88,ROOT,"/tmp/home/web/linked")
+    check.ok(forget("/tmp/home/web/linked"[..],0) == website_data.End.Failed,"a link is no profile")
+    check.ok(fs_mkdir_p("/tmp/home/web/second",0x1C0) == 0,"another")
+    @syscall(88,"/tmp/home/web/engine/data","/tmp/home/web/second/data")
+    check.ok(forget("/tmp/home/web/second"[..],0) == website_data.End.Failed && count(DATA,"SELECT count(*) FROM Cookies") == 1,"nor is a link inside")
+    return check.end()
+}
