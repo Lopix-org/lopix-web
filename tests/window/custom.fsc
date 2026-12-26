@@ -212,6 +212,97 @@ fn bookmarks_bar() {
     test_expect(choose(frame.id_of(commands.Do.Customize),menus.SHOWN),"the right button on a button leads to the page")
     test_expect(own_pages.shown(f) == own_pages.Kind.Customize,"there it is")
 }
+// How often the page gets another size until nothing moves.
+fn changes_until_rest() -> i64 {
+    let f = front()
+    var n: i64
+    var last = f.page_view
+    trial.settle(f.w)
+    for i in 0..12 {
+        if f.page_view.w != last.w || f.page_view.h != last.h { n += 1; last = f.page_view }
+        trial.pass(f.w,30)
+    }
+    test_expect(!trial.moving(f.w),"it rests")
+    return n
+}
+fn tabs_looks() {
+    let f = front()
+    let w = f.w
+    let m = &play.b.m
+    let s = browser.space_of(f)
+    let folder = edit.new_folder(m,s.node.id,"Planning"[..])
+    browser.settle(play.b)
+    custom.set(f,settings.Key.Animations,2)
+    play.pump()
+    let wide = f.page_view
+    custom.set(f,settings.Key.Tabs,choices.ICONS)
+    test_expect(changes_until_rest() == 1 && f.page_view.w > wide.w+150,"icons: one new size")
+    let narrow_page = f.page_view
+    // A column at the foot: from the bar, and one place further with the keyboard.
+    for o in [order.Own.Home,order.Own.Settings] { let q = f.custom.foot; pull(tile(o),q.x+q.w/2,q.y+q.h-10,true) }
+    test_expect(f.custom.tall && stands(order.Own.Settings) == order.Place.Foot && spot(order.Own.Settings).y > spot(order.Own.Home).y,"dropped below each other")
+    kit.focus(w,frame.id_of(commands.Do.Settings))
+    trial.settle(w)
+    trial.key(w,MENU_KEY,0)
+    test_expect(choose(frame.Id.Arrange as i64,custom.Do.Left as i64) && spot(order.Own.Settings).y < spot(order.Own.Home).y,"up, with the keyboard")
+    // The space has its menu at its icon.
+    trial.click(w,frame.Id.TitleMenu as i64,1)
+    test_expect(choose(frame.Id.ColourMenu as i64,1) && choose(frame.Id.Colour as i64,WindowAccent.Orchid as i64+1) && s.accent == WindowAccent.Orchid as i64,"the menu of the space")
+    let _ = changes_until_rest()
+    play.picture("web-tabs-icons")
+    // More spaces than fit.
+    let first = s.node.id
+    let had = m.spaces.count
+    var last: u64
+    for i in 0..20 { last = edit.new_space(m,f.window,"Attic"[..],icons.Icon.Star as i64,false) }
+    let _ = edit.switch_space(m,f.window,first)
+    browser.settle(play.b)
+    let _ = changes_until_rest()
+    test_expect(f.custom.shown < had+20 && kit.has(w,frame.Id.MoreSpaces as i64) && kit.has(w,frame.Id.NewSpace as i64),"not all spaces have a button")
+    trial.click(w,frame.Id.MoreSpaces as i64,1)
+    test_expect(choose(frame.Id.Space as i64,last as i64) && browser.space_of(f).node.id == last,"the others are in a menu")
+    let _ = edit.switch_space(m,f.window,first)
+    var n = m.spaces.last
+    while m.spaces.count > had { let before = n.prev; let _ = edit.remove_space(m,n.id); n = before }
+    browser.settle(play.b)
+    let _ = changes_until_rest()
+    // At the other side everything is the other way round.
+    custom.set(f,settings.Key.TabsSide,1)
+    test_expect(changes_until_rest() <= 1 && f.page_view.w == narrow_page.w && f.page_view.x < 20,"at the right")
+    own_commands.run(f,commands.Do.Sidebar,0)
+    test_expect(changes_until_rest() == 1 && !kit.has(w,frame.Id.Tabs as i64),"away: one new size")
+    let e = trial.spot(w,frame.Id.Edge as i64,1)
+    test_expect(e.x+e.w == w.native.client.w,"they come out at the right edge")
+    own_commands.run(f,commands.Do.Sidebar,0)
+    test_expect(changes_until_rest() == 1,"back: one new size")
+    custom.set(f,settings.Key.Tabs,choices.FULL)
+    test_expect(changes_until_rest() == 1 && f.page_view.w == wide.w,"with names: one new size")
+    let foot = f.custom.foot
+    pull(spot(order.Own.Home),spot(order.Own.Settings).x+3,foot.y+10,true)
+    test_expect(!f.custom.tall && spot(order.Own.Home).x < spot(order.Own.Settings).x,"the foot at the right is a row")
+    play.picture("web-tabs-right")
+    // A folder gets its name at its row.
+    own_commands.run(f,commands.Do.RenameFolder,folder)
+    play.pump()
+    test_expect(kit.panel_open(w,frame.Id.NamePanel as i64) && kit.has(w,frame.Id.Name as i64) && !kit.has(w,frame.Id.Cancel as i64),"a panel at the row")
+    play.picture("web-folder-name")
+    trial.type_text(w,"Trips"[..])
+    trial.submit(w,false)
+    play.pump()
+    test_expect(!kit.panel_open(w,frame.Id.NamePanel as i64),"and it closes")
+    let high = f.tabs.view.row
+    custom.set(f,settings.Key.RowHeight,0)
+    play.pump()
+    test_expect(f.tabs.view.row < high,"lower rows")
+    play.picture("web-tabs-compact")
+    custom.set(f,settings.Key.RowHeight,2)
+    play.pump()
+    test_expect(f.tabs.view.row > high,"higher rows")
+    play.picture("web-tabs-large")
+    custom.restore(f)
+    custom.set(f,settings.Key.Animations,0)
+    play.pump()
+}
 fn narrow() {
     let f = front()
     let w = f.w
@@ -284,6 +375,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     go("about:customize")
     sizes()
     bookmarks_bar()
+    tabs_looks()
     narrow()
     two_and_again()
     return test_finish()

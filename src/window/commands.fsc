@@ -23,6 +23,8 @@ import window.join as join
 import window.keep as keep
 import window.own_pages as own_pages
 import window.page as page
+import window.page_settings as page_settings
+import window.size as size
 import window.top as top
 import window.waiting as waiting
 
@@ -107,7 +109,15 @@ fn refusal(f: *browser.Frame, act: commands.Do, target: u64) -> *const u8 {
 }
 fn why(f: *browser.Frame, act: commands.Do, target: u64) -> *const u8 {
     let s = refusal(f,act,target)
-    if s != null || act == commands.Do.CloseWindow || commands.possible(&f.of.m,act,f.window,target) { return s }
+    if s != null || act == commands.Do.CloseWindow { return s }
+    var can = commands.possible(&f.of.m,act,f.window,target)
+    // Core does not know the usual size of the settings.
+    if act == commands.Do.ZoomNormal {
+        var t = browser.tab_of(f)
+        if target != 0 { t = model.tab(&f.of.m,target) }
+        can = t != null && t.zoom != size.usual(f)
+    }
+    if can { return null }
     return "Not possible now"
 }
 fn possible(f: *browser.Frame, act: commands.Do, target: u64) -> bool { return why(f,act,target) == null }
@@ -120,8 +130,8 @@ fn run(f: *browser.Frame, act: commands.Do, target: u64) {
     browser.begin(b)
     // The engine counts the zoom, for each website, and tells it to core.
     if act == commands.Do.ZoomIn || act == commands.Do.ZoomOut || act == commands.Do.ZoomNormal {
-        var way = view.Act.ZoomReset
-        if act == commands.Do.ZoomIn { way = view.Act.ZoomIn }
+        if act == commands.Do.ZoomNormal { size.normal(f,of(f,target)); return }
+        var way = view.Act.ZoomIn
         if act == commands.Do.ZoomOut { way = view.Act.ZoomOut }
         join.act(of(f,target),way)
         return

@@ -151,9 +151,10 @@ fn save_file(w: *Worker, file: *store.File, bytes: *room.Bytes) {
 }
 // A file that a person chose. Answer: the same.
 fn read_file(w: *Worker, path: []const u8) { give(w,job(What.ReadFile,path,""[..])) }
-fn write_file(w: *Worker, path: []const u8, bytes: *room.Bytes) {
+enum Whose { Bookmarks, Certificate }
+fn write_file(w: *Worker, path: []const u8, bytes: *room.Bytes, whose: Whose) {
     let j = job(What.WriteFile,path,""[..])
-    if j != null { j.more = *bytes; *bytes = room.Bytes {} }
+    if j != null { j.number = whose as i64; j.more = *bytes; *bytes = room.Bytes {} }
     give(w,j)
 }
 // The bytes go to the thread, and `bytes` is empty after it.

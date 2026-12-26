@@ -3,6 +3,7 @@
 import std.math
 import core.commands as commands
 import core.model as model
+import data.choices as choices
 import data.layout as order
 import data.room as room
 import extensions.shelf as shelf
@@ -42,7 +43,11 @@ const HANDLE = 6000
 struct Look { id: i64, name: *const u8, icon: icons.Icon, reason: *const u8 }
 fn look(f: *browser.Frame, t: *const model.Tab, o: order.Own) -> Look {
     match o {
-        order.Own.Tabs => { return Look { id:frame.id_of(commands.Do.Sidebar),name:"Tabs at the side",icon:icons.Icon.EdgeLeft } }
+        order.Own.Tabs => {
+            var l = Look { id:frame.id_of(commands.Do.Sidebar),name:"Tabs at the side",icon:icons.Icon.EdgeLeft }
+            if choices.at_end(&f.of.settings) != f.w.view.rtl { l.icon = icons.Icon.EdgeRight }
+            return l
+        }
         order.Own.Back => { var l = Look { id:frame.id_of(commands.Do.Back),name:"Back",icon:icons.Icon.Back }; if t == null || !t.face.back { l.reason = "Nothing to go back to" }; return l }
         order.Own.Forward => { var l = Look { id:frame.id_of(commands.Do.Forward),name:"Forward",icon:icons.Icon.Forward }; if t == null || !t.face.forward { l.reason = "Nothing to go forward to" }; return l }
         order.Own.Reload => {
@@ -150,13 +155,32 @@ fn from_end(f: *browser.Frame, t: *const model.Tab, box: *Box, p: order.Place, h
         one(f,t,i,Box { x:b.x,y:b.y+down,w:wide-2,h:SIDE })
     }
 }
-// `spaces` is how much the buttons of the spaces keep.
+// `spaces` is how much the buttons of the spaces keep. Under icons the buttons stand below each other.
 fn foot(f: *browser.Frame, box: *Box, spaces: i64) {
     let l = custom.buttons_of(f.of)
     var hidden: [order.MOST]bool
     absent(f,hidden[..])
-    order.fit(l,true,max_i64(0,box.w-spaces),3,hidden[..])
-    from_end(f,browser.tab_of(f),box,order.Place.Foot,hidden[..],0)
+    if !f.custom.tall {
+        order.fit(l,true,max_i64(0,box.w+2-spaces),3,hidden[..])
+        from_end(f,browser.tab_of(f),box,order.Place.Foot,hidden[..],0)
+        return
+    }
+    order.fit(l,true,max_i64(0,box.h+2-spaces),3,hidden[..])
+    for i in 0..l.count rev {
+        if hidden[i] || l.items[i].place != order.Place.Foot { continue }
+        let b = kit.cut_bottom(f.w,box,order.wide(&l.items[i])-2)
+        kit.cut_bottom(f.w,box,2)
+        one(f,browser.tab_of(f),i,b)
+    }
+}
+// How long all buttons at the foot are.
+fn foot_long(f: *browser.Frame) -> i64 {
+    let l = custom.buttons_of(f.of)
+    var away: [order.MOST]bool
+    absent(f,away[..])
+    var n: i64
+    for i, &x in l.items[..l.count] { if x.place == order.Place.Foot && !away[i] { n += order.wide(x) } }
+    return n
 }
 fn one(f: *browser.Frame, t: *const model.Tab, i: i64, b: Box) {
     let w = f.w

@@ -122,19 +122,16 @@ fn looks(f: *browser.Frame, r: *Box) {
 fn row(f: *browser.Frame, r: *Box, i: i64) {
     let w = f.w
     let c = choices.choice(i)
-    let n = choices.many(&c)
-    if n < 2 { return }
     var now = settings.number(&f.of.settings,c.key)
     // What this window shows, also when only Ctrl+B has changed it.
-    if c.key == settings.Key.Tabs { now = choices.FULL; if !f.beside { now = choices.HIDDEN } }
+    if c.key == settings.Key.Tabs { if !f.beside { now = choices.HIDDEN } else if now == choices.HIDDEN { now = choices.FULL } }
     var l: [3]Choice
     var wide: i64
-    for k in 0..n {
-        let v = choices.value_at(&c,k)
-        l[k] = Choice { key:kit.key(Id.Row+i,v+1),name:c.values[v],value:v,checked:v == now }
+    for v in 0..c.many {
+        l[v] = Choice { key:kit.key(Id.Row+i,v+1),name:c.values[v],value:v,checked:v == now }
         wide += layouts.measure(w,c.values[v],TypeRole.Body,200).w+44
     }
-    kit.options(w,rows.row(f,r,Id.Row+i,c.name,c.note,min_i64(wide,r.w*2/3)),ChoiceRole.Radio,c.name,l[..n])
+    kit.options(w,rows.row(f,r,Id.Row+i,c.name,c.note,min_i64(wide,r.w*2/3)),ChoiceRole.Radio,c.name,l[..c.many])
 }
 fn ends(f: *browser.Frame, b: Box) {
     let w = f.w

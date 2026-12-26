@@ -21,6 +21,8 @@ struct Job {
     number: i64, easy: *void, address: [parcel.ADDRESS_LIMIT]u8, redirects: i64, end: i64,
     // An answer collects in `body`, a file goes to the disk at once.
     save: bool, most: i64, got: i64, body: room.Bytes, sum: sha256.Sum, want: [32]u8,
+    // Of a chain: what is wrong with it. When something is, it is fetched again without the check.
+    chain: bool, flaw: parcel.Flaw,
     file: i64, name: [64]u8, told: i64, status: i64, stop: parcel.Reason, stopped: bool,
     // What is left to say when it is over.
     over: bool, said: i64, last: parcel.Head,
@@ -104,7 +106,7 @@ fn hear() -> bool {
     match heard.head.word as parcel.Word {
         parcel.Word.Proxy => { set_proxy(text) }
         parcel.Word.Cancel => { for &j in h.jobs { if j.number == heard.head.number && j.number != 0 { drop(j) } } }
-        parcel.Word.Get, parcel.Word.Save => { begin(&heard.head,text) }
+        parcel.Word.Get, parcel.Word.Save, parcel.Word.Chain => { begin(&heard.head,text) }
         _ => { h.gone = true }
     }
     return true
@@ -128,14 +130,24 @@ fn begin(q: *const parcel.Head, address: []const u8) {
     for &o in h.jobs { if o.number == 0 { j = o; break } }
     // The other side knows how many there may be.
     if j == null || q.number <= 0 { h.gone = true; return }
-    *j = Job { number:q.number,file:-1,save:q.word == parcel.Word.Save,most:q.a,want:q.sum }
+    *j = Job { number:q.number,file:-1,save:q.word == parcel.Word.Save,chain:q.word == parcel.Word.Chain,most:q.a,want:q.sum }
     h.count += 1
     j.end = os_clock_ns()+clamp(q.b,1,PATIENCE_MOST)*1000000
     sha256.begin(&j.sum)
     var limit = parcel.BODY_LIMIT
     if j.save { limit = parcel.FILE_LIMIT }
+    if j.chain { limit = parcel.CHAIN_LIMIT }
     if j.most < 1 || j.most > limit { finish(j,parcel.Reason.Large); return }
     if !h.proxied { finish(j,parcel.Reason.Proxy); return }
+    if j.chain {
+        if !parcel.is_place(address) { finish(j,parcel.Reason.Address); return }
+        let start = "https://"[..]
+        mem_copy_bytes(&j.address[0],start.ptr,start.len)
+        mem_copy_bytes(&j.address[start.len],address.ptr,address.len)
+        j.address[start.len+address.len] = '/'
+        go(j)
+        return
+    }
     if !allowed(h.place,address) { finish(j,parcel.Reason.Address); return }
     if j.save && !open_file(j) { finish(j,parcel.Reason.Disk); return }
     mem_copy_bytes(&j.address[0],address.ptr,address.len)
@@ -174,12 +186,21 @@ fn go(j: *Job) {
     if j.easy == null { finish(j,parcel.Reason.Network); return }
     let e = j.easy
     let write: extern fn(*const u8, i64, i64, *void) -> i64 = arrived
-    var bad = curl.curl_easy_setopt(e,curl.PROTOCOLS_STR,h.place.protocols)
+    var protocols = h.place.protocols
+    if j.chain { protocols = "https" }
+    var bad = curl.curl_easy_setopt(e,curl.PROTOCOLS_STR,protocols)
     bad |= curl.curl_easy_setopt(e,curl.URL,&j.address[0])
     // An empty text also turns off what the environment says.
     bad |= curl.curl_easy_setopt(e,curl.PROXY,&h.proxy[0])
     bad |= curl.curl_easy_setopt(e,curl.NOPROXY,"")
-    bad |= curl.curl_easy_setopt(e,curl.USERAGENT,"extension-fetch")
+    // The end of the greeting is the end of it: libcurl never sends a request then, and never says our name.
+    // ALPN stays off, because HTTP/2 would begin to talk by itself.
+    if j.chain {
+        bad |= curl.curl_easy_setopt(e,curl.CONNECT_ONLY,1)
+        bad |= curl.curl_easy_setopt(e,curl.CERTINFO,1)
+        bad |= curl.curl_easy_setopt(e,curl.SSL_ENABLE_ALPN,0)
+        if j.flaw != parcel.Flaw.None { bad |= curl.curl_easy_setopt(e,curl.SSL_VERIFYPEER,0)|curl.curl_easy_setopt(e,curl.SSL_VERIFYHOST,0) }
+    } else { bad |= curl.curl_easy_setopt(e,curl.USERAGENT,"extension-fetch") }
     bad |= curl.curl_easy_setopt(e,curl.WRITEFUNCTION,write)
     bad |= curl.curl_easy_setopt(e,curl.WRITEDATA,j as *void)
     bad |= curl.curl_easy_setopt(e,curl.NOSIGNAL,1)
@@ -188,7 +209,7 @@ fn go(j: *Job) {
     bad |= curl.curl_easy_setopt(e,curl.LOW_SPEED_LIMIT,100)
     bad |= curl.curl_easy_setopt(e,curl.LOW_SPEED_TIME,30)
     // The size of a file is that of its bytes on the way. Answers may be packed: we count them unpacked.
-    if !j.save { bad |= curl.curl_easy_setopt(e,curl.ACCEPT_ENCODING,"gzip") }
+    if !j.save && !j.chain { bad |= curl.curl_easy_setopt(e,curl.ACCEPT_ENCODING,"gzip") }
     if bad != 0 || curl.curl_multi_add_handle(h.multi,e) != 0 { finish(j,parcel.Reason.Network) }
 }
 // Called by libcurl. Any other number than `count` ends the transfer.
@@ -238,8 +259,16 @@ fn ended(j: *Job, result: i32) {
     curl.curl_multi_remove_handle(h.multi,j.easy)
     curl.curl_easy_getinfo(j.easy,curl.RESPONSE_CODE,&j.status)
     if j.stopped { finish(j,j.stop); return }
+    // Once more to see it all the same. The check of a proxy stays, so this fails when that was the bad one.
+    if j.chain && result == curl.NOT_VERIFIED && j.flaw == parcel.Flaw.None { j.flaw = flaw_of(j); go(j); return }
     if result == curl.TIMED_OUT { finish(j,parcel.Reason.Time); return }
     if result != 0 { finish(j,parcel.Reason.Network); return }
+    if j.chain {
+        if !collect(j) { finish(j,parcel.Reason.Wrong); return }
+        j.last = parcel.Head { word:parcel.Word.Done,a:j.flaw }
+        j.over = true
+        return
+    }
     if j.status >= 300 && j.status < 400 {
         var to: *const u8
         curl.curl_easy_getinfo(j.easy,curl.REDIRECT_URL,&to)
@@ -267,6 +296,37 @@ fn ended(j: *Job, result: i32) {
     }
     j.last = parcel.Head { word:parcel.Word.Done,a:max_age(j) }
     j.over = true
+}
+// The numbers of X509_V_ERR in OpenSSL. libcurl compares the name by itself and leaves its own 1 then.
+fn flaw_of(j: *Job) -> parcel.Flaw {
+    var n: i64
+    curl.curl_easy_getinfo(j.easy,curl.SSL_VERIFYRESULT,&n)
+    match n {
+        0,1,62,64 => { return parcel.Flaw.Name }
+        9 => { return parcel.Flaw.Early }
+        10 => { return parcel.Flaw.Expired }
+        18,19 => { return parcel.Flaw.Self }
+        2,20,21,27 => { return parcel.Flaw.Unknown }
+        23 => { return parcel.Flaw.Revoked }
+        _ => { return parcel.Flaw.Other }
+    }
+}
+fn collect(j: *Job) -> bool {
+    var c: *curl.Chain
+    if curl.curl_easy_getinfo(j.easy,curl.CERTINFO_OF,&c) != 0 || c == null || c.lists == null { return false }
+    let mark = "Cert:"[..]
+    for i in 0..min_i64(parcel.CHAIN_MOST,c.count as i64) {
+        var l = c.lists[i]
+        while l != null {
+            let text = l.data[..str_len(l.data)]
+            l = l.next
+            if !room.starts(text,mark) { continue }
+            if text.len > j.most-j.body.len { return false }
+            room.add(&j.body,text[mark.len..])
+            room.add_byte(&j.body,'\n')
+        }
+    }
+    return j.body.len > 0 && !j.body.bad
 }
 fn max_age(j: *Job) -> i64 {
     var c: *curl.Header

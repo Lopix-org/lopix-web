@@ -1,0 +1,387 @@
+// The certificate of a website, in the place of the panel behind the lock. The engine does not hand out
+// the one it used, so our helper connects once more, only after a click, and asks the website for nothing.
+// It is kept while it is on the screen. What the engine says decides the lock, never this second look.
+import std.math
+import std.mem
+import core.model as model
+import core.text as words
+import data.address as address
+import data.room as room
+import engine.events as ev
+import lopix.access.bridge as at
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.app.panel_rows as rows
+import lopix.app.panels as panels
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.draw.text as drawn
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.theme.roles
+import lopix.theme.terminal as terminal
+import lopix.ui.layout
+import lopix.ui.paint
+import lopix.ui.push_button
+import store.certificate as reader
+import store.fetch as fetch
+import store.line as line
+import store.parcel as parcel
+import store.sha256 as sha256
+import window.addons as addons
+import window.browser as browser
+import window.frame as frame
+import window.page_history as page_history
+import window.worker as worker
+
+const WIDE = 430
+const PAD = 16
+const NAMES_AT = 132
+const HEAD = 65
+const BUTTON = 34
+const STEP = 16
+
+enum Stage { Closed, Reading, Failed, Ready }
+struct State {
+    stage: Stage, place: line.Line[262], text: room.Bytes, chain: *reader.Chain, flaw: parcel.Flaw, why: parcel.Reason,
+    chosen: i64, offset: i64,
+    // What Save writes. It outlives the panel, because the question for the file closes that.
+    file: room.Bytes,
+}
+
+// ---- Open and close ----
+
+fn of_page(f: *browser.Frame, to: *line.Line[262]) -> bool {
+    let t = browser.tab_of(f)
+    to.len = 0
+    if t == null { return false }
+    let a = address.split(words.read(&t.face.address))
+    if !address.like(a.scheme,"https"[..]) || !a.site { return false }
+    var port = a.port
+    if port.len == 0 { port = "443"[..] }
+    return line.add(to,a.host) && line.add(to,":"[..]) && line.add(to,port) && parcel.is_place(line.show(to))
+}
+fn open(f: *browser.Frame) {
+    let s = &f.certificate
+    close(f)
+    if !of_page(f,&s.place) { return }
+    s.stage = Stage.Reading
+    if !addons.chain(f,line.show(&s.place)) { s.stage = Stage.Failed; s.why = parcel.Reason.Missing }
+    kit.open_panel(f.w,frame.Id.SitePanel as i64,frame.Id.Site as i64,frame.Id.CertificateBack as i64)
+    kit.refresh(f.w)
+}
+fn close(f: *browser.Frame) {
+    let s = &f.certificate
+    if s.stage == Stage.Closed { return }
+    if s.stage == Stage.Reading { addons.stop(f.of,f,addons.Want.Chain) }
+    room.drop(&s.text)
+    if s.chain != null { heap_free(s.chain as *u8); s.chain = null }
+    s.stage = Stage.Closed
+    s.offset = 0
+    s.chosen = 0
+}
+fn leave(f: *browser.Frame) { close(f); room.drop(&f.certificate.file) }
+fn came(f: *browser.Frame, good: bool, e: *const fetch.Event) {
+    let s = &f.certificate
+    if s.stage != Stage.Reading { return }
+    s.stage = Stage.Failed
+    s.why = e.reason
+    if good {
+        s.why = parcel.Reason.Wrong
+        s.flaw = e.flaw
+        s.chain = heap_alloc_zeroed(sizeof(reader.Chain)) as *reader.Chain
+        room.add(&s.text,e.body)
+        if s.chain != null && !s.text.bad && reader.read(s.chain,room.all(&s.text)) { s.stage = Stage.Ready }
+    }
+    kit.refresh(f.w)
+}
+fn press(f: *browser.Frame, a: *const kit.Action) -> bool {
+    let s = &f.certificate
+    match a.id {
+        frame.Id.SiteCertificate => { open(f) }
+        frame.Id.CertificateBack => {
+            close(f)
+            kit.open_panel(f.w,frame.Id.SitePanel as i64,frame.Id.Site as i64,frame.Id.SiteCertificate as i64)
+        }
+        frame.Id.CertificateRow => { if s.chain != null && a.row >= 1 && a.row <= s.chain.count { s.chosen = a.row-1 } }
+        frame.Id.CertificateCopy => { if s.stage == Stage.Ready { let _ = kit.copy(f.w,pem(s)) } }
+        frame.Id.CertificateSave => { save(f) }
+        _ => { return false }
+    }
+    kit.refresh(f.w)
+    return true
+}
+fn pem(s: *const State) -> []const u8 { let x = &s.chain.list[s.chosen]; return room.all(&s.text)[x.at..x.at+x.size] }
+fn save(f: *browser.Frame) {
+    let s = &f.certificate
+    if s.stage != Stage.Ready { return }
+    s.file.len = 0
+    room.add(&s.file,pem(s))
+    room.add_byte(&s.file,'\n')
+    // Its name comes from a stranger.
+    var name: [72]u8
+    var n: i64
+    for c in line.show(&s.chain.list[s.chosen].name) {
+        if n == 60 { break }
+        if address.letter(c) || address.digit(c) || (c == '.' && n > 0) { name[n] = c; n += 1 } else if n > 0 && name[n-1] != '-' { name[n] = '-'; n += 1 }
+    }
+    if n == 0 { let plain = "certificate"[..]; mem_copy_bytes(&name[0],plain.ptr,plain.len); n = plain.len }
+    let ask = kit.FileAsk { title:"Save the certificate",name:layouts.join(f.w,kit.text(f.w,name[..n]),".pem") }
+    let _ = kit.save_file(f.w,frame.Id.CertificateSave as i64,&ask)
+}
+// The person has chosen a place.
+fn file(f: *browser.Frame, a: *const kit.Action) {
+    let s = &f.certificate
+    if a.value == kit.FileEnd.Picked && a.files.len > 0 && !s.file.bad && s.file.len > 0 {
+        let path = a.files[0]
+        worker.write_file(&f.of.worker,path[..str_len(path)],&s.file,worker.Whose.Certificate)
+    } else if a.value != kit.FileEnd.Cancelled { let _ = kit.notice(f.w,frame.Id.Message as i64,kit.text(f.w,a.text),null) }
+    room.drop(&s.file)
+}
+fn saved(b: *browser.Browser, j: *const worker.Job) {
+    let f = browser.any(b)
+    var said = "The certificate is saved"
+    if !j.good { said = "The certificate could not be written there" }
+    if f != null { let _ = kit.notice(f.w,frame.Id.Message as i64,said,null) }
+}
+
+// ---- What it says ----
+
+fn failed(why: parcel.Reason) -> *const u8 {
+    match why {
+        parcel.Reason.Missing,parcel.Reason.Gone => { return "Our helper program does not run, so the certificate could not be read." }
+        parcel.Reason.Proxy => { return "The proxy cannot be used, and we never go around it." }
+        parcel.Reason.Time => { return "The website did not answer in time." }
+        parcel.Reason.Network => { return "The website could not be reached for a second look." }
+        _ => { return "The website sent something that is no certificate." }
+    }
+}
+fn left(w: *kit.Window, until: i64, now: i64) -> *const u8 {
+    let days = (until-now)/86400
+    if days <= 0 { return "Valid for this website, but only until today" }
+    if days == 1 { return "Valid for this website, for 1 more day" }
+    return layouts.join(w,"Valid for this website, for ",frame.number(w,days," more days"))
+}
+fn verdict(w: *kit.Window, s: *const State, now: i64) -> *const u8 {
+    let x = &s.chain.list[0]
+    match s.flaw {
+        parcel.Flaw.None => { return left(w,x.until,now) }
+        parcel.Flaw.Expired => {
+            // It may be the one above that is too old.
+            let days = (now-x.until)/86400
+            if days < 0 { return "Not valid: one in its chain has expired" }
+            if days == 0 { return "Not valid: expired today" }
+            if days == 1 { return "Not valid: expired yesterday" }
+            return layouts.join(w,"Not valid: expired ",frame.number(w,days," days ago"))
+        }
+        parcel.Flaw.Early => { return "Not valid yet" }
+        parcel.Flaw.Self => { return "Not verified: signed by itself or by an unknown root" }
+        parcel.Flaw.Unknown => { return "Not verified: this computer does not know who issued it" }
+        parcel.Flaw.Name => { return "Not valid: it is for another website" }
+        parcel.Flaw.Revoked => { return "Not valid: its issuer has withdrawn it" }
+        _ => { return "Not valid" }
+    }
+}
+fn differs(s: *const State, says: ev.Safety) -> *const u8 {
+    if s.flaw == parcel.Flaw.None && (says == ev.Safety.Broken || says == ev.Safety.Doubted) {
+        return "The engine did not accept the certificate that it got for this page. The lock follows the engine."
+    }
+    if s.flaw != parcel.Flaw.None && says == ev.Safety.Safe {
+        return "The engine accepted the certificate that it got for this page. The lock follows the engine."
+    }
+    return null
+}
+fn dates(w: *kit.Window, x: *const reader.Certificate) -> *const u8 { return layouts.join(w,date(w,x.from),layouts.join(w," to ",date(w,x.until))) }
+fn date(w: *kit.Window, seconds: i64) -> *const u8 {
+    var days = seconds/86400
+    if seconds%86400 < 0 { days -= 1 }
+    let d = page_history.date(days)
+    let months = [" Jan "," Feb "," Mar "," Apr "," May "," Jun "," Jul "," Aug "," Sep "," Oct "," Nov "," Dec "]
+    return layouts.join(w,frame.number(w,d.day,months[d.month-1]),frame.number(w,d.year,""))
+}
+fn key(w: *kit.Window, x: *const reader.Certificate) -> *const u8 {
+    match x.key {
+        reader.Key.Rsa => { return layouts.join(w,"RSA, ",frame.number(w,x.bits," bits")) }
+        reader.Key.Ec => { if x.bits == 0 { return "ECDSA" }; return layouts.join(w,"ECDSA, ",frame.number(w,x.bits," bits")) }
+        reader.Key.Ed25519 => { return "Ed25519, 256 bits" }
+        reader.Key.Ed448 => { return "Ed448, 456 bits" }
+        reader.Key.Other => { return "Of a kind that we do not know" }
+    }
+}
+// "3F:A2", with so many in a line.
+fn pairs(w: *kit.Window, s: []const u8, in_line: i64) -> *const u8 {
+    let hexes = "0123456789ABCDEF"[..]
+    var out: [200]u8
+    var n: i64
+    for i, c in s {
+        if n > 190 { break }
+        if i > 0 { if i%in_line == 0 { out[n] = '\n' } else { out[n] = ':' }; n += 1 }
+        out[n] = hexes[(c>>4) as i64]; out[n+1] = hexes[(c&15) as i64]
+        n += 2
+    }
+    return kit.text(w,out[..n])
+}
+fn sites(w: *kit.Window, x: *const reader.Certificate) -> *const u8 {
+    if x.count == 0 { return kit.text(w,line.show(&x.owner)) }
+    var out = kit.text(w,line.show(&x.sites[0]))
+    for i in 1..min_i64(x.count,reader.NAMES) { out = layouts.join(w,out,layouts.join(w,"\n",kit.text(w,line.show(&x.sites[i])))) }
+    if x.count > reader.NAMES { out = layouts.join(w,out,layouts.join(w,"\nand ",frame.number(w,x.count-reader.NAMES," more"))) }
+    return out
+}
+
+// ---- The panel ----
+
+// Goes down the panel twice: first to know how high it gets, then to place it.
+struct Pen { w: *kit.Window, box: Box, y: i64, put: bool, id: i64 }
+
+fn say(p: *Pen, text: *const u8, start: i64, style: TypeRole, ink: layouts.Ink) {
+    let wide = p.box.w-start-PAD
+    let high = layouts.measure(p.w,text,style,wide).h
+    if p.put {
+        let b = leading_part(p.w.view,p.box,start,p.box.y+p.y,wide,high).logical
+        layouts.mark(p.w,b,layouts.Mark { name:text,style:style,ink:ink,tone:layouts.Tone.Base,wrap:true })
+        p.id += 1
+        layouts.speak(p.w,frame.Id.CertificateRow as i64,p.id,at.NativeRole.Label,text,b)
+    }
+    p.y += high
+}
+fn fact(p: *Pen, name: *const u8, value: *const u8) {
+    if value == null || value[0] == 0 { return }
+    let from = p.y
+    say(p,name,PAD,TypeRole.Body,layouts.Ink.Sub)
+    p.y = from
+    say(p,value,NAMES_AT,TypeRole.Body,layouts.Ink.Main)
+    p.y += 7
+}
+// Numbers under each other, so that people can compare them.
+fn code(p: *Pen, name: *const u8, value: *const u8) {
+    let from = p.y
+    say(p,name,PAD,TypeRole.Body,layouts.Ink.Sub)
+    let least = p.y
+    let wide = p.box.w-NAMES_AT-PAD
+    let high = drawn.measure_text(p.w.canvas,value,code_style(&p.w.theme),drawn.TextOptions { width:wide,wrap:true }).logical.h
+    if p.put {
+        let b = leading_part(p.w.view,p.box,NAMES_AT,p.box.y+from+2,wide,high).logical
+        kit.drawing(p.w,b,draw_code,value as *void)
+        p.id += 1
+        layouts.speak(p.w,frame.Id.CertificateRow as i64,p.id,at.NativeRole.Label,value,b)
+    }
+    p.y = max_i64(least,from+2+high)+7
+}
+fn code_style(t: *const Theme) -> TextStyle {
+    var s = text_style(t,TypeRole.Auxiliary)
+    s.family = terminal.FIXED_FONT
+    return s
+}
+fn draw_code(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    drawn.paint_text_centered(c,v.box,v.box.x,v.data as *const u8,code_style(v.theme),drawn.TextOptions { width:v.box.w,wrap:true },readable_ink(v.theme.base,v.theme.ink))
+}
+// The first line: a sign, and in the colour of the answer.
+struct Verdict { text: *const u8, good: bool }
+fn draw_verdict(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let d = v.data as *const Verdict
+    let t = v.theme
+    var ink = t.error
+    var icon = icons.Icon.Warning
+    if d.good { ink = t.ok; icon = icons.Icon.Check }
+    let mark = leading_part(w.view,v.box,0,v.box.y+1,16,16).logical
+    icons.paint_icon(c,icon as i64,icons.measure_icon(mark.x,mark.y,16,v.percent),indicator_ink(t.base,ink),w.view.rtl)
+    let b = leading_part(w.view,v.box,25,v.box.y,v.box.w-25,v.box.h).logical
+    drawn.paint_text_centered(c,b,b.x,d.text,text_style(t,TypeRole.Body),drawn.TextOptions { width:b.w,wrap:true,rtl:w.view.rtl },readable_ink(t.base,ink))
+}
+fn answer(p: *Pen, text: *const u8, good: bool) {
+    let wide = p.box.w-2*PAD
+    let high = layouts.measure(p.w,text,TypeRole.Body,wide-25).h
+    if p.put {
+        let d = kit.take[Verdict](p.w)
+        if d == null { return }
+        *d = Verdict { text:text,good:good }
+        let b = leading_part(p.w.view,p.box,PAD,p.box.y+p.y,wide,high).logical
+        kit.drawing(p.w,b,draw_verdict,d as *void)
+        p.id += 1
+        layouts.speak(p.w,frame.Id.CertificateRow as i64,p.id,at.NativeRole.Label,text,b)
+    }
+    p.y += high+10
+}
+fn draw_chosen(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    device_round(c,snapped(v.box,v.percent),v.percent,v.theme.radius,wash(v.theme,v.theme.base,Wash.Tint))
+}
+// Rows of the kit: they have the keyboard and the pointer. It has no chosen one, so its ground is ours.
+fn chain(p: *Pen, s: *const State) {
+    let w = p.w
+    say(p,"Chain",PAD,TypeRole.Heading,layouts.Ink.Sub)
+    p.y += 4
+    for i in 0..s.chain.count {
+        var one = [rows.PanelRow { id:frame.Id.CertificateRow as i64,row:i+1,name:kit.text(w,line.show(&s.chain.list[i].name)) }]
+        if one[0].name[0] == 0 { one[0].name = "Without a name" }
+        let high = rows.height(w,p.box.w,one[..])-2*rows.BODY
+        if p.put {
+            let deep = i*STEP
+            var room = Box { x:p.box.x+deep,y:p.box.y+p.y-rows.BODY,w:p.box.w-deep,h:high+2*rows.BODY }
+            if w.view.rtl { room.x -= deep }
+            if i == s.chosen { kit.drawing(w,Box { x:room.x+rows.BODY,y:p.box.y+p.y,w:room.w-2*rows.BODY,h:high },draw_chosen,null) }
+            rows.place(w,room,one[..])
+        }
+        p.y += high
+    }
+    p.y += 10
+}
+fn body(p: *Pen, f: *browser.Frame, says: ev.Safety) {
+    let w = p.w
+    let s = &f.certificate
+    p.y = 14
+    if s.stage == Stage.Reading { say(p,"Reading the certificate…",PAD,TypeRole.Body,layouts.Ink.Sub); p.y += 14; return }
+    if s.stage == Stage.Failed { say(p,failed(s.why),PAD,TypeRole.Body,layouts.Ink.Main); p.y += 14; return }
+    let x = &s.chain.list[s.chosen]
+    answer(p,verdict(w,s,browser.now()/1000),s.flaw == parcel.Flaw.None)
+    let other = differs(s,says)
+    if other != null { say(p,other,PAD,TypeRole.Auxiliary,layouts.Ink.Main); p.y += 10 }
+    chain(p,s)
+    fact(p,"Issued to",sites(w,x))
+    fact(p,"Issued by",kit.text(w,line.show(&x.issuer)))
+    fact(p,"Valid",dates(w,x))
+    fact(p,"Key",key(w,x))
+    code(p,"Serial number",pairs(w,x.serial[..x.serial_size],11))
+    code(p,"SHA-256",pairs(w,x.sum[..],11))
+    p.y += 5
+    say(p,"Read a moment ago over a connection of its own. The engine does not hand out the one it used.",PAD,TypeRole.Auxiliary,layouts.Ink.Sub)
+    p.y += 14
+}
+fn place(f: *browser.Frame, host: *const u8, says: ev.Safety) {
+    let w = f.w
+    let s = &f.certificate
+    let wide = min_i64(WIDE,w.area.w-16)
+    var pen = Pen { w:w,box:Box { w:wide } }
+    body(&pen,f,says)
+    let whole = pen.y
+    var foot: i64
+    if s.stage == Stage.Ready { foot = BUTTON+PAD }
+    let hang = panels.PanelAt { id:frame.Id.SitePanel as i64,name:"Certificate",at:frame.Id.Address as i64,width:wide,height:HEAD+whole+foot }
+    var box: Box
+    if !kit.hanging_panel(w,&hang,&box) { return }
+    let top = [rows.PanelRow { kind:rows.PanelKind.Head,name:"Certificate",note:host,side:BUTTON }]
+    // The words of the head begin beside a picture, and there the button stands.
+    var beside = Box { x:box.x+48,y:box.y,w:box.w-48,h:HEAD }
+    if w.view.rtl { beside.x = box.x }
+    rows.place(w,beside,top[..])
+    let line_at = Box { x:box.x,y:box.y+HEAD-1,w:box.w,h:1 }
+    kit.drawing(w,line_at,draw_line,null)
+    kit.button(w,frame.Id.CertificateBack as i64,leading_part(w.view,box,PAD,box.y+15,BUTTON,BUTTON).logical,PushButton { name:"Back",icon:icons.Icon.Back as i64,plain:true,symbol:true },null)
+    var inside = Box { x:box.x,y:box.y+HEAD,w:box.w,h:max_i64(0,box.h-HEAD-foot) }
+    let scrolls = inside.h < whole
+    if scrolls && foot > 0 { inside.h = max_i64(0,inside.h-12) }
+    if scrolls { inside = kit.begin_scroll(w,frame.Id.CertificateScroll as i64,inside,"Certificate",whole,&s.offset) }
+    pen = Pen { w:w,box:inside,put:true }
+    body(&pen,f,says)
+    if scrolls { kit.end_scroll(w) }
+    if foot > 0 {
+        var b = Box { x:box.x+PAD,y:box.y+box.h-foot,w:box.w-2*PAD,h:BUTTON }
+        let copy = PushButton { name:"Copy" }
+        let keep = PushButton { name:"Save…" }
+        kit.button(w,frame.Id.CertificateCopy as i64,kit.cut_start(w,&b,kit.button_width(w,copy)),copy,null)
+        kit.cut_start(w,&b,8)
+        kit.button(w,frame.Id.CertificateSave as i64,kit.cut_start(w,&b,kit.button_width(w,keep)),keep,null)
+    }
+    kit.end_panel(w)
+}
+fn draw_line(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) { device_fill(c,snapped(v.box,v.percent),v.percent,wash(v.theme,v.theme.base,Wash.Line)) }

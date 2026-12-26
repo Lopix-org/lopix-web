@@ -6,11 +6,15 @@ import core.commands as commands
 import core.edit as edit
 import core.model as model
 import core.text as words
+import data.choices as choices
+import data.settings as settings
 import lopix.app.kit as kit
 import lopix.app.side as kit_side
 import lopix.app.tab_list
 import lopix.draw.canvas
+import lopix.access.bridge as at
 import lopix.draw.icons as icons
+import lopix.ui.paint
 import lopix.ui.push_button
 import lopix.ui.layout
 import lopix.ui.tab_rows
@@ -32,6 +36,10 @@ const MOST = 420
 const LINE = 1152921504606846977
 const NEW = 1152921504606846978
 
+fn wide(f: *browser.Frame) -> i64 {
+    if choices.icons(&f.of.settings) { return kit.narrow_tabs(f.w,row_height(f)) }
+    return f.side_width
+}
 fn place(f: *browser.Frame, box: Box) {
     let w = f.w
     let s = browser.space_of(f)
@@ -40,39 +48,84 @@ fn place(f: *browser.Frame, box: Box) {
     var name = kit.text(w,words.read(&s.name))
     var icon = s.icon
     if s.private { name = "Private window"; icon = icons.Icon.Mask as i64 }
+    let only_icons = choices.icons(&f.of.settings)
     let more = kit_side.title(w,frame.Id.Title as i64,&room,icon,name)
-    // Nothing in this menu is for a private window.
-    if !s.private { kit.button(w,frame.Id.TitleMenu as i64,more,PushButton { name:"More for these tabs",icon:icons.Icon.Dots as i64,plain:true,symbol:true,quiet:true },null) }
-    if s.private { kit.cut_bottom(w,&room,8) } else { spaces(f,s,kit_side.foot(w,&room)) }
+    // Nothing in this menu is for a private window. Above icons there is no room for its button, so the
+    // icon of the space is one.
+    if !s.private && only_icons {
+        let a = kit.Area { name:"More for these tabs",input:use_title,draw:draw_title,keys:kit.Keys.Some,role:at.NativeRole.Command }
+        kit.area(w,frame.Id.TitleMenu as i64,Box { x:box.x+(box.w-34)/2,y:box.y+2,w:34,h:room.y-box.y-2 },&a)
+    } else if !s.private { kit.button(w,frame.Id.TitleMenu as i64,more,PushButton { name:"More for these tabs",icon:icons.Icon.Dots as i64,plain:true,symbol:true,quiet:true },null) }
+    if s.private { kit.cut_bottom(w,&room,8) } else { spaces(f,s,&room) }
     if f.side_set != s.node.id {
         f.side_way = 1
         if after(s,f.side_set) { f.side_way = -1 }
         f.side_set = s.node.id
     }
-    let spec = TabSpec { name:"Tabs",rows:rows_of(f,s),chosen:s.chosen as i64,set:s.node.id as i64,way:f.side_way }
+    let spec = TabSpec { name:"Tabs",rows:rows_of(f,s),chosen:s.chosen as i64,set:s.node.id as i64,way:f.side_way,
+        icons:only_icons,end:choices.at_end(&f.of.settings),height:row_height(f) }
     kit.tab_list(w,frame.Id.Tabs as i64,room,&spec,&f.tabs)
     drag.on_links(w,frame.Id.Tabs)
 }
-fn spaces(f: *browser.Frame, now: *const model.Space, box: Box) {
+fn row_height(f: *browser.Frame) -> TabHeight {
+    match settings.number(&f.of.settings,settings.Key.RowHeight) { 0 => { return TabHeight.Compact } 2 => { return TabHeight.Large } _ => { return TabHeight.Normal } }
+}
+fn use_title(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
+    let f = w.data as *browser.Frame
+    if e.kind == kit.AreaKind.Up || (e.kind == kit.AreaKind.Key && (e.sym == 0xff0d || e.sym == ' ' || e.sym == 0xff67)) { menus.space(f,frame.Id.TitleMenu as i64); return true }
+    return e.kind != kit.AreaKind.Key && e.kind != kit.AreaKind.Text
+}
+fn draw_title(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    if v.focused { focus_outline(c,v.theme,inset(v.box,2),v.theme.radius,v.theme.base) }
+}
+// The foot: spaces, buttons of the person, and the one for a new space. Beside each other, or below under icons.
+fn spaces(f: *browser.Frame, now: *const model.Space, room: *Box) {
     let w = f.w
-    var foot = box
-    let last = kit.cut_end(w,&foot,34)
+    let q = &f.custom
+    let all = f.of.m.spaces.count
+    q.tall = choices.icons(&f.of.settings)
+    if q.tall {
+        // Four tabs stay in sight, but three buttons go first.
+        let most = min_i64((room.h-16)/STEP,max_i64(3,(room.h-4*kit.narrow_tabs(w,row_height(f)))/STEP))
+        q.foot = kit_side.tall_foot(w,room,max_i64(1,min_i64(most,all+1+(bar.foot_long(f)+STEP-1)/STEP)))
+    } else { q.foot = kit_side.foot(w,room) }
+    var foot = q.foot
+    let last = from_end(f,&foot)
     kit.button(w,frame.Id.NewSpace as i64,last,PushButton { name:"New space",icon:icons.Icon.Plus as i64,plain:true,symbol:true,quiet:true },null)
     let framed = bar.customizing(f)
     if framed { bar.dashes(w,last) }
-    kit.cut_end(w,&foot,2)
-    f.custom.foot = box
-    bar.foot(f,&foot,min_i64(3,f.of.m.spaces.count)*36)
+    bar.foot(f,&foot,min_i64(3,all)*STEP)
+    var places = (foot.w+2)/STEP
+    if q.tall { places = (foot.h+2)/STEP }
+    // Those without room are behind the last button.
+    let shown = shown_spaces(places,all)
     var n = f.of.m.spaces.first
-    // The rest is in the menu of a tab and on the shortcuts for spaces.
-    while n != null && foot.w >= 36 {
+    for i in 0..shown {
         let s = n as *model.Space
-        let b = kit.cut_start(w,&foot,34)
-        kit.cut_start(w,&foot,2)
+        let b = from_start(f,&foot)
         kit.place_button(w,kit.key(frame.Id.Space as i64,n.id as i64),b,PushButton { name:kit.text(w,words.read(&s.name)),icon:s.icon,plain:true,symbol:true,quiet:true,on:s == now },null)
         if framed { bar.dashes(w,b) }
         n = n.next
     }
+    q.shown = shown
+    if shown < all && places > 0 { kit.button(w,frame.Id.MoreSpaces as i64,from_start(f,&foot),PushButton { name:"More spaces",icon:icons.Icon.Layers as i64,plain:true,symbol:true,quiet:true },null) }
+}
+fn shown_spaces(places: i64, all: i64) -> i64 {
+    if all <= places { return all }
+    return max_i64(0,places-1)
+}
+const STEP = 36
+fn from_end(f: *browser.Frame, foot: *Box) -> Box {
+    if f.custom.tall { let b = kit.cut_bottom(f.w,foot,STEP-2); kit.cut_bottom(f.w,foot,2); return b }
+    let b = kit.cut_end(f.w,foot,STEP-2)
+    kit.cut_end(f.w,foot,2)
+    return b
+}
+fn from_start(f: *browser.Frame, foot: *Box) -> Box {
+    if f.custom.tall { let b = kit.cut_top(f.w,foot,STEP-2); kit.cut_top(f.w,foot,2); return b }
+    let b = kit.cut_start(f.w,foot,STEP-2)
+    kit.cut_start(f.w,foot,2)
+    return b
 }
 // Does the other space stand behind this one?
 fn after(s: *const model.Space, other: u64) -> bool {
@@ -132,6 +185,8 @@ fn press(f: *browser.Frame, row: i64) {
     f.peek = false
 }
 fn context(f: *browser.Frame, row: i64) {
+    // Beside all rows.
+    if row == 0 { if !browser.private(f) { menus.space(f,0) }; return }
     if model.tab(&f.of.m,row as u64) != null { menus.tab(f,row as u64) }
     else if model.folder(&f.of.m,row as u64) != null { menus.folder(f,row as u64) }
 }

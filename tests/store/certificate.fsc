@@ -1,0 +1,125 @@
+// Certificates as the real helper gets them from a server of the test, and what we read in them.
+// `heard` of the server stays empty: the helper connects and asks for nothing.
+import std.mem
+import std.os
+import data.check as check
+import data.room as room
+import sandbox
+import store.certificate as certificate
+import store.fetch as fetch
+import store.line as line
+import store.parcel as parcel
+import store.secure as secure
+
+var f: fetch.Fetch
+var c: certificate.Chain
+var over: i64
+var what: fetch.What
+var why: parcel.Reason
+var flaw: parcel.Flaw
+var text: room.Bytes
+var der: [certificate.DER_LIMIT]u8
+
+fn hear(to: *void, e: *const fetch.Event) { over = e.number; what = e.what; why = e.reason; flaw = e.flaw; text.len = 0; room.add(&text,e.body) }
+struct Poll { fd: i32, events: i16, back: i16 }
+fn chain(place: *const u8) -> bool {
+    let n = fetch.chain(&f,place[..str_len(place)],10000)
+    if n == 0 { return false }
+    let end = os_clock_ns()+10000000000
+    while over != n && os_clock_ns() < end {
+        if fetch.round(&f) { continue }
+        var p = Poll { fd:fetch.fd(&f) as i32,events:1 }
+        if p.fd > 0 { @syscall(7,&p,1,20) }
+    }
+    return over == n && what == fetch.What.Body && certificate.read(&c,room.all(&text))
+}
+fn file(name: *const u8, ending: *const u8, to: *room.Bytes) {
+    var path: [128]u8
+    let from = os_open(secure.path(name,ending,path[..]),0,0)
+    to.len = 0
+    var b: [4096]u8
+    loop { let n = os_read(from,&b[0],4096); if n <= 0 { break }; room.add(to,b[..n]) }
+    os_close(from)
+}
+fn hidden(s: []const u8) -> bool { for i in 0..s.len { if s[i] < ' ' || (i+2 < s.len && s[i] == 0xE2 && s[i+1] == 0x80 && s[i+2] >= 0xA8 && s[i+2] <= 0xAE) { return true } }; return false }
+
+fn asked() {
+    check.ok(chain("localhost:8441") && flaw == parcel.Flaw.None && c.count == 2,"a good one, with the one above it")
+    let x = &c.list[0]
+    check.same(line.show(&x.name),"localhost","its name")
+    check.same(line.show(&x.issuer),"Fernwood R12, Fernwood Trust","who gave it")
+    check.same(line.show(&c.list[1].issuer),"Fernwood Root X1, Fernwood Trust","and who gave that one")
+    check.ok(x.count == 4 && x.key == certificate.Key.Ec && x.bits == 256 && x.until-x.from == 62*86400,"names, key and time")
+    check.same(line.show(&x.sites[2]),"127.0.0.1","a number is a name, too")
+    check.same(line.show(&x.sites[3]),"0:0:0:0:0:0:0:1","also a long one")
+    check.ok(chain("127.0.0.1:8441") && flaw == parcel.Flaw.None,"a website without a name")
+    check.ok(chain("localhost:8442") && flaw == parcel.Flaw.Self && c.count == 1 && c.list[0].key == certificate.Key.Rsa && c.list[0].bits == 2048,"signed by itself")
+    check.ok(chain("localhost:8443") && flaw == parcel.Flaw.Expired && c.count == 2 && c.list[0].until == 1772323200,"too old")
+    check.ok(chain("localhost:8444") && flaw == parcel.Flaw.Name,"for another name")
+    check.same(line.show(&c.list[0].name),"elsewhere.example","and which")
+    check.ok(!chain("localhost:1") && why == parcel.Reason.Network,"nobody there")
+    for bad in ["localhost","localhost:","localhost:0","localhost:65536",":443","a/b:443","a@b:443","a b:443","a?b:443","a#b:443","[::1:443","[::1/]:443","-a:443","a:80:443"] {
+        check.ok(!parcel.is_place(bad[..str_len(bad)]),bad)
+    }
+    for good in ["a.example:443","[::1]:8443","xn--bcher-kva.example:1"] { check.ok(parcel.is_place(good[..str_len(good)]),good) }
+    // A proxy is never passed by.
+    fetch.set_proxy(&f,"http://127.0.0.1:1"[..])
+    check.ok(!chain("localhost:8441") && why == parcel.Reason.Network,"through the proxy or not at all")
+    fetch.set_proxy(&f,""[..])
+    var said: room.Bytes
+    file("heard","",&said)
+    check.ok(said.len == 0,"no website heard a word")
+    room.drop(&said)
+}
+fn read() {
+    var b: room.Bytes
+    file("many",".pem",&b)
+    check.ok(certificate.read(&c,room.all(&b)) && c.list[0].count == 701 && c.count == 2,"very many names: we count them and keep a few")
+    file("odd",".pem",&b)
+    check.ok(certificate.read(&c,room.all(&b)) && c.list[0].key == certificate.Key.Ed25519,"another kind of key")
+    let odd = line.show(&c.list[0].name)
+    check.ok(room.starts(odd,"localhost"[..]) && !hidden(odd),"no hidden letters in a name")
+    // Broken: every byte of the short one changed in turn, and every length of it.
+    file("good",".pem",&b)
+    let whole = room.all(&b)
+    let from = str_len(certificate.BEGIN)
+    let n = certificate.plain(whole[from..room.find(whole,"-----END"[..])],der[..])
+    var x: certificate.Certificate
+    check.ok(n > 300 && certificate.one(&x,der[0..n]),"the whole one")
+    var refused: i64
+    for i in 0..n {
+        x = certificate.Certificate { at:0 }
+        if certificate.one(&x,der[0..i]) { check.ok(false,"a piece of a certificate") }
+        for v in [0u8,0x7F,0x80,0x84,0xFF] {
+            let old = der[i]
+            der[i] = v
+            x = certificate.Certificate { at:0 }
+            if !certificate.one(&x,der[0..n]) { refused += 1 }
+            if hidden(line.show(&x.name)) || hidden(line.show(&x.issuer)) || hidden(line.show(&x.sites[0])) { check.ok(false,"a hidden letter came through") }
+            der[i] = old
+        }
+    }
+    check.ok(refused > 200,"wrong lengths are refused")
+    for bad in ["","-----BEGIN CERTIFICATE-----","-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----","-----BEGIN CERTIFICATE-----\nMI*B\n-----END CERTIFICATE-----"] {
+        check.ok(!certificate.read(&c,bad[..str_len(bad)]) && c.count == 0,"no certificate")
+    }
+    check.ok(certificate.days(1970,1,1) == 0 && certificate.days(2000,2,29) == 11016 && certificate.days(2026,12,25) == 20812,"days")
+    // More than anybody needs.
+    var many: room.Bytes
+    for i in 0..12 { room.add(&many,whole[..room.find(whole,"-----END"[..])]); room.add(&many,"-----END CERTIFICATE-----\n"[..]) }
+    check.ok(certificate.read(&c,room.all(&many)) && c.count == parcel.CHAIN_MOST,"a chain has an end")
+    room.drop(&many)
+    room.drop(&b)
+}
+fn main() -> i64 {
+    sandbox.only()
+    @syscall(83,"/tmp/home/store",448)
+    if !secure.make() { check.ok(false,"certificates"); return check.end() }
+    check.ok(secure.serve(8441,"good") && secure.serve(8442,"self") && secure.serve(8443,"expired") && secure.serve(8444,"other"),"servers")
+    f = fetch.Fetch { program:"/suite/fetch/lopix-web-fetch",folder:"/tmp/home/store",heard:hear }
+    asked()
+    read()
+    fetch.stop(&f)
+    room.drop(&text)
+    return check.end()
+}

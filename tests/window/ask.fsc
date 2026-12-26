@@ -9,6 +9,7 @@ import std.testing
 import engine.client as client
 import lopix.x11.windows as win
 import sandbox
+import store.secure as secure
 import window.desk as desk
 
 const PLAY = "http://127.0.0.1:8080/play.html"
@@ -129,6 +130,44 @@ fn again() {
     desk.key(desk.ESCAPE)
     desk.publish("lopix-theme 1 1\nlight=0\nscale=200\n"); os_sleep_ms(900); desk.shot("login-200")
     end(p)
+}
+// Bytes that the websites with a certificate have heard inside of the encryption.
+fn heard() -> i64 { var st: FsStat; if fs_lstat(secure.HEARD,&st) != 0 { return -1 }; return st.size }
+fn certificate(name: *const u8) {
+    desk.click(left+178,top+24,1); os_sleep_ms(400)
+    let before = heard()
+    desk.click(left+300,top+135,1); os_sleep_ms(1200); desk.shot(name)
+    check(before > 0 && heard() == before,"our second look asks the website for nothing")
+    desk.key(desk.ESCAPE); os_sleep_ms(200)
+}
+fn secured() {
+    if !secure.make() || !secure.serve(8441,"good") || !secure.serve(8442,"self") || !desk.open() { io_eprintln("no websites with certificates"); os_exit(1) }
+    let p = start("https://localhost:8441/")
+    title("Secure","a website with a certificate")
+    os_sleep_ms(500)
+    certificate("certificate")
+    desk.with(desk.CTRL,'='); os_sleep_ms(200); desk.with(desk.CTRL,'='); os_sleep_ms(400); desk.shot("size")
+    desk.click(left+1469,top+22,1); os_sleep_ms(400); desk.shot("zoom")
+    // Reset, then the number goes with its panel.
+    desk.click(left+1453,top+66,1); os_sleep_ms(400); desk.shot("zoom-reset")
+    desk.key(desk.ESCAPE); os_sleep_ms(300); desk.shot("size-usual")
+    address("https://localhost:8442/"); os_sleep_ms(1500); desk.shot("not-secure")
+    desk.click(left+178,top+24,1); os_sleep_ms(400); desk.shot("not-secure-site")
+    desk.click(left+300,top+135,1); os_sleep_ms(1200); desk.shot("certificate-self")
+    desk.key(desk.ESCAPE); os_sleep_ms(200)
+    address("https://localhost:8441/"); title("Secure","back")
+    desk.publish("lopix-theme 1 1\nlight=1\n"); os_sleep_ms(700)
+    certificate("certificate-light")
+    desk.with(desk.CTRL,'-'); os_sleep_ms(400)
+    desk.click(left+1469,top+22,1); os_sleep_ms(400); desk.shot("zoom-light")
+    desk.key(desk.ESCAPE)
+    // Higher than the screen: the middle scrolls, and the buttons stay.
+    desk.publish("lopix-theme 1 1\nlight=0\nscale=200\n"); os_sleep_ms(900)
+    desk.click(left+356,top+48,1); os_sleep_ms(400)
+    desk.click(left+600,top+270,1); os_sleep_ms(1200); desk.shot("certificate-200")
+    desk.key(desk.ESCAPE)
+    end(p)
+    desk.close()
 }
 // ---- What every browser has: make window-essentials ----
 
@@ -260,6 +299,7 @@ fn full_light() {
 }
 fn main(argc: i64, argv: **u8) -> i64 {
     sandbox.only()
+    if argc > 1 && str_equal(argv[1],"--secure") { secured(); return test_finish() }
     let _ = fs_mkdir_p("/tmp/home/.local/share/applications",0x1C0)
     put("/tmp/home/.local/share/applications/test-call.desktop","[Desktop Entry]\nType=Application\nName=Telephone\nExec=/usr/bin/touch /tmp/home/called %u\nMimeType=x-scheme-handler/tel;\n")
     put("/tmp/home/mimeapps.list","[Default Applications]\nx-scheme-handler/tel=test-call.desktop\n[Added Associations]\nx-scheme-handler/tel=test-call.desktop\n")

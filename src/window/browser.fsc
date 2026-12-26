@@ -32,6 +32,7 @@ import window.icons as pictures
 import window.waiting as waiting
 import window.join as join
 import window.keep as keep
+import window.certificate as certificate
 import window.frame as frame
 import window.loads as loads
 import window.looks as looks
@@ -115,7 +116,9 @@ struct Frame {
     dragged: bool,
     // The step that the message on the screen can undo.
     undo: u64,
-    asks: asks.Shown, extras: menus.Extras,
+    asks: asks.Shown, extras: menus.Extras, certificate: certificate.State,
+    // The panel with the size of the website was open.
+    sizing: bool,
 }
 struct Browser {
     m: model.Model, app: *kit.App,
@@ -210,6 +213,7 @@ fn drop_frame(b: *Browser, f: *Frame) {
     addons.leave_frame(f)
     suggestions.stop(f)
     asks.leave(&f.asks)
+    certificate.leave(f)
     notices.leave(f)
     menus.forget(&f.extras)
     room.drop(&f.typed); room.drop(&f.shown); room.drop(&f.link); room.drop(&f.hover)
@@ -310,9 +314,11 @@ fn wake(b: *Browser) {
     if f != null { b.armed = kit.after(f.w,frame.Id.Pump as i64,0) }
 }
 fn pump(b: *Browser) {
-    b.armed = false
+    // Settle asks for another round, which is this one. Else the rounds would never end.
+    b.armed = true
     var more = false
     var write = false
+    var news = false
     for &s in b.seats {
         if !s.used { continue }
         // Bounded, so that a loud page does not stop the window.
@@ -321,10 +327,13 @@ fn pump(b: *Browser) {
         join.tidy(s)
     }
     settle(b)
-    if more { return }
     b.armed = false
+    for &s in b.seats { if s.used && engine.wants_write(s.e) { news = true } }
+    if more || (news && !write) { wake(b) }
+    if more { return }
     let f = any(b)
     if f == null { return }
+    // The engine does not read now.
     if write { b.armed = kit.after(f.w,frame.Id.Pump as i64,4) }
     let due = steps.due(&b.m)
     if due > 0 { let _ = kit.after(f.w,frame.Id.Due as i64,max_i64(1,due-now())) }

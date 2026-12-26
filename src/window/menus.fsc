@@ -25,7 +25,9 @@ import window.commands as own
 import window.frame as frame
 import window.icons as pictures
 import window.join as join
+import window.own_pages as own_pages
 import window.page_new as page_new
+import window.size as size
 import window.top as top
 
 const MOST = 40
@@ -70,7 +72,7 @@ fn program(f: *browser.Frame) {
     command(f,&l,commands.Do.Extensions,null,icons.Icon.Puzzle,false)
     line(&l)
     command(f,&l,commands.Do.Find,"Find in page…",icons.Icon.Search,false)
-    add(&l,items.MenuItem { target:kit.key(frame.Id.ZoomMenu as i64,1),role:items.MenuRole.Submenu,name:"Zoom",icon:icons.Icon.Maximize as i64 })
+    add(&l,items.MenuItem { target:kit.key(frame.Id.ZoomMenu as i64,1),role:items.MenuRole.Submenu,name:"Zoom",shortcut:size_now(f),icon:icons.Icon.Maximize as i64 })
     command(f,&l,commands.Do.FullScreen,null,icons.Icon.Maximize,false)
     add(&l,items.MenuItem { target:kit.key(frame.Id.MoreMenu as i64,1),role:items.MenuRole.Submenu,name:"More tools",icon:icons.Icon.Code as i64 })
     line(&l)
@@ -114,6 +116,11 @@ fn tools(f: *browser.Frame) {
     command(f,&l,commands.Do.PictureAll,null,icons.Icon.Camera,false)
     command(f,&l,commands.Do.ReloadAll,null,icons.Icon.Restart,false)
     kit.submenu(f.w,frame.Id.MoreMenu as i64,1,l.items[..l.count])
+}
+fn size_now(f: *browser.Frame) -> *const u8 {
+    let p = browser.page_of(f)
+    if p == null || p.blank || own_pages.shown(f) != own_pages.Kind.None { return null }
+    return size.words(f,p)
 }
 // The kit wants the rows of a submenu together with its menu.
 fn zoom(f: *browser.Frame) {
@@ -186,7 +193,21 @@ fn folder(f: *browser.Frame, id: u64) {
     command(f,&l,commands.Do.FolderRemove,null,icons.Icon.Trash,true)
     kit.menu(f.w,0,l.items[..l.count])
 }
-fn space(f: *browser.Frame) {
+// The spaces that have no button at the foot of the tabs.
+fn more_spaces(f: *browser.Frame) {
+    var l: List
+    var n = f.of.m.spaces.first
+    var i: i64
+    while n != null {
+        let s = n as *model.Space
+        if i >= f.custom.shown { add(&l,items.MenuItem { target:kit.key(frame.Id.Space as i64,n.id as i64),name:kit.text(f.w,words.read(&s.name)),icon:s.icon }) }
+        i += 1
+        n = n.next
+    }
+    kit.menu(f.w,frame.Id.MoreSpaces as i64,l.items[..l.count])
+}
+// `anchor` is the control that it hangs from, 0 for the place of the pointer.
+fn space(f: *browser.Frame, anchor: i64) {
     let s = browser.space_of(f)
     if s == null { return }
     f.about = s.node.id
@@ -199,7 +220,7 @@ fn space(f: *browser.Frame) {
     }
     command(f,&l,commands.Do.Clear,null,icons.Icon.Close,true)
     if !s.private { command(f,&l,commands.Do.RemoveSpace,null,icons.Icon.Trash,true) }
-    kit.menu(f.w,frame.Id.TitleMenu as i64,l.items[..l.count])
+    kit.menu(f.w,anchor,l.items[..l.count])
     if !s.private { colours(f,s) }
 }
 fn colours(f: *browser.Frame, s: *const model.Space) {

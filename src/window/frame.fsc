@@ -43,6 +43,7 @@ import window.bar as bar
 import window.browser as browser
 import window.buttons as buttons
 import window.capture as capture
+import window.certificate as certificate
 import window.commands as own_commands
 import window.custom as custom
 import window.downloads as downloads
@@ -66,6 +67,7 @@ import window.page_settings as page_settings
 import window.popup as popup
 import window.side as side
 import window.site as site
+import window.size as size
 import window.suggestions as suggestions
 import window.top as top
 import window.trouble as trouble
@@ -79,9 +81,10 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Bar, Mark, Find
     AskPanel, AskNo, AskYes, AskAlways, AskQuiet, AskName, AskSecret, AskHex, AskColour, AskText, AskScroll, AskSpot, AskList, AskFile, AskTurn, AskClose,
     Site, SitePanel, SiteCamera, SitePlace, SiteMicrophone, SiteNotices, SiteChoice,
     LoadsPanel, LoadsFolder, Load, LoadShow, LoadStop, LoadGo, LoadForget,
+    SiteCertificate, CertificateBack, CertificateRow, CertificateScroll, CertificateCopy, CertificateSave, Size, SizePanel,
     FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Drag, Outside,
     TopEdge, TopPeek, MoreMenu, ClosedMenu, Closed, Captured,
-    Arrange, Home, Zoom, ColourMenu, Colour, Tint, Fade, Engine }
+    Arrange, Home, Zoom, ColourMenu, Colour, Tint, Fade, MoreSpaces, Engine }
 const COMMANDS = 1000
 const WIDTH = 1280
 const HEIGHT = 800
@@ -133,6 +136,7 @@ fn view(data: *void, w: *kit.Window) {
     if !asks.place(f) { top.find_bar(f,room) }
     downloads.place(f)
     site.place(f)
+    size.panel(f)
     top.name_panel(f)
     buttons.list_panel(f)
     popup.place(f)
@@ -162,11 +166,14 @@ fn bars(f: *browser.Frame, t: *model.Tab, area: *Box) {
     let line_top = room
     var air: i64
     if f.round { air = looks.MARGIN }
-    kit.cut_end(w,&room,air)
+    let end = choices.at_end(&f.of.settings)
+    if end { kit.cut_start(w,&room,air) } else { kit.cut_end(w,&room,air) }
     kit.cut_bottom(w,&room,air)
     // The line between them is the edge of the page, and the side goes on below it.
     var fits: bool
-    var pane = kit.split_beside(w,Id.Split as i64,&room,"Width of the tabs",SplitLimits { minimum:side.LEAST,maximum:side.MOST,initial:side.WIDTH,content_min:200 },&f.side_width,f.beside,&fits)
+    var pane: Box
+    if choices.icons(&f.of.settings) { pane = kit.beside_at(w,Id.Split as i64,&room,side.wide(f),f.beside,&fits,end) }
+    else { pane = kit.split_beside_at(w,Id.Split as i64,&room,"Width of the tabs",SplitLimits { minimum:side.LEAST,maximum:side.MOST,initial:side.WIDTH,content_min:200 },&f.side_width,f.beside,&fits,end) }
     pane.h += air
     if pane.w > 0 { side.place(f,pane) }
     if f.side_width != f.kept_width { f.kept_width = f.side_width; keep.changed(f.of) }
@@ -179,9 +186,10 @@ fn bars(f: *browser.Frame, t: *model.Tab, area: *Box) {
 }
 fn tabs_at_edge(f: *browser.Frame, page: Box) {
     let w = f.w
-    kit_side.edge(w,Id.Edge as i64,page)
+    let end = choices.at_end(&f.of.settings)
+    kit_side.edge_at(w,Id.Edge as i64,page,end)
     var sheet: Box
-    if f.peek && kit_side.peek(w,Id.Peek as i64,"Tabs",page,f.side_width,&sheet) {
+    if f.peek && kit_side.peek_at(w,Id.Peek as i64,"Tabs",page,side.wide(f)+2,&sheet,end) {
         side.place(f,sheet)
         kit_side.end_peek(w)
     }
@@ -318,7 +326,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         kit.ActionKind.Drop => { drag.dropped(f,a) }
         kit.ActionKind.Open => { top.open_word(f,a.text) }
         kit.ActionKind.Paste => { if a.id == Id.Clipboard { pasted(b,a.text) }; if a.id == Id.AskSecret { secret.pasted(w,a.id,a.text) } }
-        kit.ActionKind.File => { if a.id == Id.AskFile { asks.file_chosen(b,a) }; if a.id == Id.LoadShow { downloads.say(f,kit.text(w,a.text)) } }
+        kit.ActionKind.File => { if a.id == Id.AskFile { asks.file_chosen(b,a) }; if a.id == Id.CertificateSave { certificate.file(f,a) }; if a.id == Id.LoadShow { downloads.say(f,kit.text(w,a.text)) } }
         kit.ActionKind.Notified => { notices.act(f,a) }
         kit.ActionKind.Ready => { if a.id == Id.Outside { outside.round(b) }; if a.id >= Id.Engine { browser.pump(b); return } }
         kit.ActionKind.Timer => { timer(f,a.id); return }
@@ -376,6 +384,7 @@ fn found(b: *browser.Browser) {
         if j == null { break }
         if j.what == worker.What.List { page_history.came(b,j); continue }
         if j.what == worker.What.Often { page_new.came(b,j); continue }
+        if j.what == worker.What.WriteFile && j.number == worker.Whose.Certificate as i64 { certificate.saved(b,j); worker.free_job(j); continue }
         if j.what == worker.What.ReadFile || j.what == worker.What.WriteFile { page_bookmarks.came(b,j); worker.free_job(j); continue }
         if j.what == worker.What.Forget { page_history.changed(b); page_new.ask(b) }
         else if j.what == worker.What.Look { suggestions.came(b,j) }
@@ -403,12 +412,13 @@ fn press(f: *browser.Frame, a: *const kit.Action) {
         own_commands.run(f,what,target)
         return
     }
-    if downloads.press(f,a) || site.press(f,a) { return }
+    if downloads.press(f,a) || site.press(f,a) || certificate.press(f,a) { return }
     match a.id {
         Id.Address => { to_address(f) }
         Id.More => { menus.program(f) }
         Id.ToSpace => { menus.to_space(f,a.row as u64) }
-        Id.TitleMenu => { menus.space(f) }
+        Id.TitleMenu => { menus.space(f,a.id) }
+        Id.MoreSpaces => { menus.more_spaces(f) }
         Id.PageMenu => { menus.act(f,a.row as menus.Do) }
         Id.Arrange => { custom.chosen(f,a.row as custom.Do) }
         Id.Home => { own_commands.home(f) }

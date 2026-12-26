@@ -106,17 +106,14 @@ fn narrow() {
 fn looks() {
     for i in 0..choices.COUNT {
         let c = choices.choice(i)
-        for k in 0..choices.many(&c) { check.ok(c.values[choices.value_at(&c,k)][0] != 0,"a value with a name") }
-        check.ok((choices.many(&c) == 0) == (c.key == settings.Key.TabsSide || c.key == settings.Key.RowHeight),"rows that would do nothing do not show")
+        for v in 0..c.many { check.ok(c.values[v] != null && c.values[v][0] != 0,"a value with a name") }
     }
-    let tabs = choices.choice(1)
-    check.ok(choices.many(&tabs) == 2 && choices.value_at(&tabs,1) == choices.HIDDEN && choices.value_at(&tabs,2) < 0,"tabs are full or hidden")
 }
 fn undo() {
     var s: settings.Settings
     check.write("settings.json"[..],"{\"format\":1,\"bookmarks_bar\":false,\"row_height\":2,\"tabs\":1,\"tabs_side\":1}"[..])
     check.ok(settings.open(&s,check.HOME[..]) == store.State.Good && settings.number(&s,settings.Key.BookmarksBar) == choices.NEVER,"the switch of before means never")
-    check.ok(settings.number(&s,settings.Key.RowHeight) == 2 && settings.number(&s,settings.Key.TabsSide) == 1 && !choices.hidden(&s),"values for later are kept")
+    check.ok(settings.number(&s,settings.Key.RowHeight) == 2 && settings.number(&s,settings.Key.TabsSide) == 1 && choices.at_end(&s) && choices.icons(&s) && !choices.hidden(&s),"the looks of the tabs")
     var past: choices.Past
     var was: choices.Before
     for i in 0..choices.STEPS+3 {

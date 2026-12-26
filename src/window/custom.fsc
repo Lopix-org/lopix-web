@@ -25,6 +25,10 @@ import window.menus as menus
 // than the item under the pressed button of the mouse. The three rooms take what is dropped.
 struct State {
     spots: [order.MOST]Box, bar: Box, address: Box, foot: Box, box: Box,
+    // The foot is a column, under tabs that are only icons.
+    tall: bool,
+    // So many spaces have a button there. The others are behind one.
+    shown: i64,
     held: i64, moving: bool, x0: i64, y0: i64, x: i64, y: i64,
     // The button whose menu is open. The order may change below it, in another window.
     about: order.Item, offset: i64, high: i64,
@@ -142,6 +146,9 @@ fn str_of(a: *const order.Item, b: *const order.Item) -> bool {
     for i in 0..a.len { if a.text[i] != b.text[i] { return false } }
     return true
 }
+fn column(f: *browser.Frame, i: *const order.Item) -> bool { return i.place == order.Place.Foot && choices.icons(&f.of.settings) }
+// Left or up is towards the start, unless the window is read from the right.
+fn back(f: *browser.Frame, i: *const order.Item, left: bool) -> bool { return left != (f.w.view.rtl && !column(f,i)) }
 fn add_lines(f: *browser.Frame, l: *menus.List, at: i64) {
     let all = buttons_of(f.of)
     let i = &all.items[at]
@@ -149,8 +156,15 @@ fn add_lines(f: *browser.Frame, l: *menus.List, at: i64) {
     var away: [order.MOST]bool
     bar.absent(f,away[..])
     if i.place != order.Place.Unused {
-        line(l,Do.Left,"Move left",icons.Icon.Back,order.step(all,at,!f.w.view.rtl,away[..],false) < 0,"It is the first one")
-        line(l,Do.Right,"Move right",icons.Icon.Forward,order.step(all,at,f.w.view.rtl,away[..],false) < 0,"It is the last one")
+        let first = order.step(all,at,back(f,i,true),away[..],false) < 0
+        let last = order.step(all,at,back(f,i,false),away[..],false) < 0
+        if column(f,i) {
+            line(l,Do.Left,"Move up",icons.Icon.Up,first,"It is the first one")
+            line(l,Do.Right,"Move down",icons.Icon.Dropdown,last,"It is the last one")
+        } else {
+            line(l,Do.Left,"Move left",icons.Icon.Back,first,"It is the first one")
+            line(l,Do.Right,"Move right",icons.Icon.Forward,last,"It is the last one")
+        }
     }
     let fixed = !order.may_stand(i,order.Place.Foot)
     if i.place != order.Place.Foot { line(l,Do.Foot,"To the foot of the tabs",icons.Icon.EdgeBottom,fixed,"This one stays in the bar") }
@@ -181,8 +195,8 @@ fn chosen(f: *browser.Frame, what: Do) {
     now(b,null,&was)
     var there = -1
     match what {
-        Do.Left => { there = order.step(l,at,!f.w.view.rtl,away[..],true) }
-        Do.Right => { there = order.step(l,at,f.w.view.rtl,away[..],true) }
+        Do.Left => { there = order.step(l,at,back(f,&l.items[at],true),away[..],true) }
+        Do.Right => { there = order.step(l,at,back(f,&l.items[at],false),away[..],true) }
         Do.Foot => { there = order.move(l,at,order.Place.Foot,-1) }
         Do.Bar => { order.to_bar(l,at) }
         Do.Remove => { there = order.move(l,at,order.Place.Unused,-1) }
@@ -236,6 +250,7 @@ fn landing(f: *browser.Frame) -> Landing {
         room = s.bar
     } else { return out }
     if !order.may_stand(i,out.to) { return out }
+    if out.to == order.Place.Foot && s.tall { return in_column(f,room) }
     var last: Box
     for k in 0..l.count {
         let b = s.spots[k]
@@ -251,6 +266,21 @@ fn landing(f: *browser.Frame) -> Landing {
     else if out.to == order.Place.Foot { x = f.custom.foot.x+f.custom.foot.w-38; if rtl { x = f.custom.foot.x+36 } }
     out.mark = Box { x:x,y:room.y+2,w:2,h:room.h-4 }
     out.ok = true
+    return out
+}
+fn in_column(f: *browser.Frame, room: Box) -> Landing {
+    let s = &f.custom
+    let l = buttons_of(f.of)
+    var out = Landing { ok:true,to:order.Place.Foot,before:-1 }
+    // Without any other one it comes right above the button for a new space.
+    var y = room.y+room.h-37
+    for k in 0..l.count {
+        let b = s.spots[k]
+        if l.items[k].place != out.to || b.h == 0 { continue }
+        if s.y < b.y+b.h/2 { out.before = k; y = b.y-2; break }
+        y = b.y+b.h
+    }
+    out.mark = Box { x:room.x+2,y:y,w:room.w-4,h:2 }
     return out
 }
 fn hold(f: *browser.Frame, at: i64, x: i64, y: i64) { let s = &f.custom; s.held = at+1; s.moving = false; s.x0 = x; s.y0 = y; s.x = x; s.y = y }

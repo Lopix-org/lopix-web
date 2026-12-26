@@ -4,9 +4,8 @@ import std.mem
 import data.layout as layout
 import data.settings as settings
 
-// Values are in the order of their numbers in settings. A value shows as soon as the window can
-// do it: `ready` has one letter for each, "1" or "0". A row with less than two of them does not show.
-struct Row { key: settings.Key, name: *const u8, note: *const u8, values: [3]*const u8, ready: *const u8 }
+// Values are in the order of their numbers in settings. `many` of them are in use.
+struct Row { key: settings.Key, name: *const u8, note: *const u8, values: [3]*const u8, many: i64 }
 const ALWAYS = 0
 const NEW_TAB = 1
 const NEVER = 2
@@ -16,29 +15,17 @@ const HIDDEN = 2
 const COUNT = 5
 fn choice(i: i64) -> Row {
     match i {
-        0 => { return Row { key:settings.Key.Animations,name:"Animations",note:"Off, when the desktop reduces motion",values:["Off","Short","Normal"],ready:"111" } }
-        // Waiting for : a narrow list, the other side, and other heights. Set the letters here
-        // and use the numbers in frame.bars and side.place.
-        1 => { return Row { key:settings.Key.Tabs,name:"Tabs",values:["Full","Icons","Hidden"],ready:"101" } }
-        2 => { return Row { key:settings.Key.TabsSide,name:"Side of the tabs",values:["Left","Right",""],ready:"00" } }
-        3 => { return Row { key:settings.Key.RowHeight,name:"Height of rows",values:["Compact","Normal","Large"],ready:"000" } }
-        _ => { return Row { key:settings.Key.BookmarksBar,name:"Bookmarks bar",values:["Always","New tab","Never"],ready:"111" } }
+        0 => { return Row { key:settings.Key.Animations,name:"Animations",note:"Off, when the desktop reduces motion",values:["Off","Short","Normal"],many:3 } }
+        1 => { return Row { key:settings.Key.Tabs,name:"Tabs",values:["Full","Icons","Hidden"],many:3 } }
+        2 => { return Row { key:settings.Key.TabsSide,name:"Side of the tabs",values:["Left","Right",""],many:2 } }
+        3 => { return Row { key:settings.Key.RowHeight,name:"Height of rows",values:["Compact","Normal","Large"],many:3 } }
+        _ => { return Row { key:settings.Key.BookmarksBar,name:"Bookmarks bar",values:["Always","New tab","Never"],many:3 } }
     }
-}
-// The number of the value that stands at this place of the row, or -1.
-fn value_at(c: *const Row, place: i64) -> i64 {
-    var left = place
-    for v in 0..str_len(c.ready) { if c.ready[v] == '1' { if left == 0 { return v }; left -= 1 } }
-    return -1
-}
-fn many(c: *const Row) -> i64 {
-    var n: i64
-    while value_at(c,n) >= 0 { n += 1 }
-    return n
 }
 // Percent of the usual length, for the kit.
 fn motion(s: *const settings.Settings) -> i64 { return 50*settings.number(s,settings.Key.Animations) }
-// The value of a file for something that this version cannot do yet counts as full.
+fn icons(s: *const settings.Settings) -> bool { return settings.number(s,settings.Key.Tabs) == ICONS }
+fn at_end(s: *const settings.Settings) -> bool { return settings.number(s,settings.Key.TabsSide) == 1 }
 fn hidden(s: *const settings.Settings) -> bool { return settings.number(s,settings.Key.Tabs) == HIDDEN }
 fn marks_show(s: *const settings.Settings, empty_tab: bool) -> bool {
     let v = settings.number(s,settings.Key.BookmarksBar)

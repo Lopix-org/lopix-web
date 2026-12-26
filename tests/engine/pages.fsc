@@ -12,6 +12,7 @@ import engine.menu as menu
 import engine.questions as questions
 import engine.view as view
 import sandbox
+import store.secure as secure
 
 const PLAY = "http://127.0.0.1:8080/play.html"
 const OTHER = "http://127.0.0.1:8080/a.html"
@@ -60,9 +61,46 @@ fn fetched(x: *client.Client) -> bool { return x.download == ev.Load.Done }
 fn can_back(x: *client.Client) -> bool { return x.page.back && x.loaded > 0 }
 fn quiet(x: *client.Client) -> bool { return x.e.updates_off }
 
+fn size_is(x: *client.Client) -> bool { return (x.page.zoom*100.0+0.5) as i64 == wanted }
+var wanted: i64
+fn size(n: i64) -> bool { wanted = n; return client.until(&c,size_is,WAIT) }
+// Back to a usual size that is not 100 %, as window/size.fsc does it.
+fn sizes() {
+    engine.set_zoom(&c.e,150)
+    check(size(150),"another usual size")
+    view.act(&c.e,c.view,view.Act.ZoomIn)
+    check(size(160),"larger than that")
+    engine.set_zoom(&c.e,100)
+    view.act(&c.e,c.view,view.Act.ZoomReset)
+    engine.set_zoom(&c.e,150)
+    check(size(150),"back to it")
+    engine.set_zoom(&c.e,100)
+    check(size(100),"and the website has no size of its own any more")
+}
+fn is_safe(x: *client.Client) -> bool { return x.page.safety == ev.Safety.Safe }
+fn is_broken(x: *client.Client) -> bool { return x.page.safety == ev.Safety.Broken }
+// What the messages do not say, and view.safety sees in them. Another engine may use other words.
+fn certificates() {
+    check(client.title_is(&c,"https://localhost:8441/","Secure",WAIT) && is_safe(&c),"a good certificate")
+    client.load(&c,"https://localhost:8442/")
+    check(client.until(&c,is_broken,WAIT) && client.has(&c.title.data[0],"connect securely to localhost"),"a bad one is not encrypted")
+    engine.change(&c.e,"{\"configVariables\":{\"security.certificates.offer_to_trust_self_signed\":true}}"[..])
+    check(client.title_is(&c,"https://localhost:8442/","Untrusted Certificate",WAIT) && is_broken(&c),"the engine asks a person")
+    // Tab goes from the no to the yes. The page listens only when it is painted.
+    client.until(&c,client.never,300)
+    key(0xff09,23,""[..])
+    key(0xff0d,36,"\r"[..])
+    check(title("Secure") && c.page.safety == ev.Safety.Doubted,"accepted is not verified")
+    check(client.title_is(&c,"https://localhost:8441/","Secure",WAIT) && is_safe(&c),"the good one is as before")
+    check(client.title_is(&c,"https://localhost:8442/again","Secure",WAIT) && c.page.safety == ev.Safety.Doubted,"and the other, too")
+    check(client.title_is(&c,PLAY,"Play",WAIT),"the page of before")
+}
+
 fn main(argc: i64, argv: **u8) -> i64 {
     sandbox.only()
     if argc < 2 { return 2 }
+    // Before any thread, because each is a process of its own.
+    if !secure.make() || !secure.serve(8441,"good") || !secure.serve(8442,"self") { io_println("no websites with certificates"); return 1 }
     if !client.serve() { io_println("no web server"); return 1 }
     defer client.stop(&c)
     let from = os_clock_ns()
@@ -120,6 +158,8 @@ fn main(argc: i64, argv: **u8) -> i64 {
     check(client.until(&c,zoomed,WAIT),"larger")
     view.act(&c.e,c.view,view.Act.ZoomReset)
     check(client.until(&c,not_zoomed,WAIT),"normal again")
+    sizes()
+    certificates()
 
     // Full screen, new tabs, menus, downloads
     thing(10)
