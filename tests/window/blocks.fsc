@@ -132,18 +132,22 @@ fn main(argc: i64, argv: **u8) -> i64 {
 fn real(off: bool) -> i64 {
     if !desk.open() { return 1 }
     if off { let make = ["/usr/bin/bash","-c","mkdir -p /tmp/home/lopix-web; echo '{\"format\":1,\"blocking\":false}' > /tmp/home/lopix-web/settings.json"]; let m = proc_spawn(make[..],null); let _ = proc_wait(m,null) }
-    // The first two also show the files and the memory, the others only the time.
-    for round in 0..8 {
+    // The first start fetches the lists, the second has them.
+    for round in 0..2 {
         let from = os_clock_ns()
         let p = start("file:///pages/a.html")
         title("Local page","a page")
         io_print("until the page is there, ms: "); io_print_i64((os_clock_ns()-from)/1000000); io_println("")
         if round == 0 && !off { if lists_there(60000) { io_print("both lists are there, ms: ") } else { io_print("the lists did not come, ms: ") }; io_print_i64((os_clock_ns()-from)/1000000); io_println("") }
-        if round < 2 {
+        os_sleep_ms(6000)
+        let look = ["/usr/bin/bash","-c","ls -l /tmp/home/.local/share/lopix-web/engine/data/ContentBlocking/Lists 2>&1; for p in /proc/[0-9]*; do n=$(tr '\\0' ' ' <$p/cmdline 2>/dev/null | cut -c1-60); m=$(awk '/^Pss:/{print $2}' $p/smaps_rollup 2>/dev/null); case \"$n\" in *lopix-web*|*ladybird*) echo \"$m KiB $n\";; esac; done"]
+        let l = proc_spawn(look[..],null)
+        let _ = proc_wait(l,null)
+        if round == 0 {
+            // Real addresses of adverts and trackers, for the eye.
+            go("file:///pages/adverts.html")
             os_sleep_ms(6000)
-            let look = ["/usr/bin/bash","-c","ls -l /tmp/home/.local/share/lopix-web/engine/data/ContentBlocking/Lists 2>&1; for p in /proc/[0-9]*; do n=$(tr '\\0' ' ' <$p/cmdline 2>/dev/null | cut -c1-60); m=$(awk '/^Pss:/{print $2}' $p/smaps_rollup 2>/dev/null); case \"$n\" in *lopix-web*|*ladybird*) echo \"$m KiB $n\";; esac; done"]
-            let l = proc_spawn(look[..],null)
-            let _ = proc_wait(l,null)
+            if off { desk.shot("real-off") } else { desk.shot("real-on") }
         }
         desk.ask_to_close(id)
         let _ = desk.ended(p)
