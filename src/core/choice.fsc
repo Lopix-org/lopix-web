@@ -1,0 +1,149 @@
+// Several tabs of one space at once: which ones, and what is done with all of them. Each of the commands is
+// one step of Undo. The tab that is shown belongs to them, as in other browsers.
+import std.mem
+import core.edit
+import core.model
+import core.steps
+
+fn begin_picks(s: *Space) {
+    if s.anchor != 0 { return }
+    // Closed tabs that came back may have an old mark.
+    var t = first_tab(&s.node)
+    while t != null { t.picked = t.node.id == s.chosen; t = next_tab(t,&s.node) }
+}
+fn count(s: *const Space) -> i64 {
+    if s.anchor == 0 { return 0 }
+    var n: i64
+    var t = first_tab(&s.node)
+    while t != null { if t.picked { n += 1 }; t = next_tab(t,&s.node) }
+    return n
+}
+// Ctrl and a click: one more or one less. One alone is no choice any more.
+fn toggle(m: *Model, s: *Space, id: u64) -> bool {
+    let t = tab(m,id)
+    if t == null || space_of(&t.node) != s { return false }
+    begin_picks(s)
+    t.picked = !t.picked
+    s.anchor = id
+    let n = count(s)
+    if n == 0 || (n == 1 && (tab(m,s.chosen) == null || tab(m,s.chosen).picked)) { let _ = end_picks(m,s) }
+    else { tell_of(m,What.Changed,&s.node,CHOSEN) }
+    return true
+}
+// Shift and a click: all in sight from where it began up to this one, and no others.
+fn up_to(m: *Model, s: *Space, id: u64) -> bool {
+    let t = tab(m,id)
+    if t == null || space_of(&t.node) != s { return false }
+    begin_picks(s)
+    var from = s.anchor
+    let a = tab(m,from)
+    if a == null || space_of(&a.node) != s { from = s.chosen }
+    if tab(m,from) == null { from = id }
+    var on = false
+    var x = first_tab(&s.node)
+    while x != null {
+        let end = x.node.id == from || x.node.id == id
+        x.picked = visible(s,x) && (on || end)
+        if end && from != id { on = !on }
+        x = next_tab(x,&s.node)
+    }
+    s.anchor = from
+    tell_of(m,What.Changed,&s.node,CHOSEN)
+    return true
+}
+// Their numbers in the order of the sidebar, for heap_free. Empty when there is no memory.
+fn numbers(s: *const Space) -> []u64 {
+    let n = count(s)
+    var none: []u64
+    if n < 1 || n > TABS { return none }
+    let out = heap_alloc_zeroed(n*sizeof(u64)) as *u64
+    if out == null { return none }
+    var at: i64
+    var t = first_tab(&s.node)
+    while t != null && at < n { if t.picked { out[at] = t.node.id; at += 1 }; t = next_tab(t,&s.node) }
+    return out[0..n]
+}
+// Who is shown when the picked ones leave: the nearest that stays, below before above. Closing shall not load
+// a pinned tab.
+fn heir(m: *const Model, s: *const Space) -> u64 {
+    let c = tab(m,s.chosen)
+    for same in [true,false] {
+        var before: u64
+        var passed = false
+        var t = first_tab(&s.node)
+        while t != null {
+            if t == c { passed = true }
+            else if !t.picked && (pinned(t) == pinned(c)) == same && (!pinned(t) || t.face.node.id != 0) { if passed { return t.node.id }; before = t.node.id }
+            t = next_tab(t,&s.node)
+        }
+        if before != 0 { return before }
+    }
+    return 0
+}
+fn hand_over(m: *Model, step: *Step, s: *Space) {
+    let c = tab(m,s.chosen)
+    if c != null && c.picked { hand_on(m,step,s,heir(m,s)) }
+}
+// Pinned ones give up their page and go back to their address, as with one tab.
+fn close_all(m: *Model, s: *Space) -> u64 {
+    let ids = numbers(s)
+    if ids.len == 0 { return 0 }
+    defer heap_free(ids.ptr as *u8)
+    var n: i64
+    for id in ids { let t = tab(m,id); if !pinned(t) || !at_home(t) { n += 1 } }
+    if n == 0 || !prepare(m,ids.len+1,0) { return 0 }
+    let step = begin(m,Act.Close,&s.node,n)
+    hand_over(m,step,s)
+    for id in ids {
+        let t = tab(m,id)
+        if !pinned(t) { step.id = id; take_out(m,step,&t.node); continue }
+        if at_home(t) { continue }
+        let f = home_face(t)
+        if f != null { step.id = id; keep_face(m,step,t,f) }
+    }
+    let _ = end_picks(m,s)
+    settle(m)
+    return step.number
+}
+// Into a space or a folder, in their order.
+fn move_all(m: *Model, s: *Space, to: Place) -> u64 {
+    let into = space(m,to.into)
+    let f = folder(m,to.into)
+    var l: *List
+    if f != null { l = &f.tabs } else if into != null && to.pinned { l = &into.pinned } else if into != null { l = &into.open }
+    if l == null || space_of(l.owner).private != s.private { return 0 }
+    let ids = numbers(s)
+    if ids.len == 0 { return 0 }
+    defer heap_free(ids.ptr as *u8)
+    if !prepare(m,ids.len*3+1,0) { return 0 }
+    var at = find(m,to.before)
+    if to.before == FIRST { at = l.first }
+    if at != null && at.list != l { at = null }
+    // Their neighbour must be one that stays.
+    while at != null && at.kind == Kind.Tab && (at as *Tab).picked && space_of(at) == s { at = at.next }
+    let step = begin(m,Act.Move,find(m,ids[0]),ids.len)
+    if space_of(l.owner) != s { hand_over(m,step,s) }
+    for id in ids { move_in(m,step,find(m,id),l,at) }
+    let _ = end_picks(m,s)
+    settle(m)
+    return step.number
+}
+fn all_to_new_window(m: *Model, s: *Space) -> u64 {
+    let ids = numbers(s)
+    if ids.len == 0 { return 0 }
+    defer heap_free(ids.ptr as *u8)
+    var front = ids[0]
+    for id in ids { if id == s.chosen { front = id } }
+    return to_new_window(m,s,ids,front)
+}
+// Sound comes back only when all of them are muted.
+fn all_muted(s: *const Space) -> bool {
+    var t = first_tab(&s.node)
+    while t != null { if t.picked && !t.muted { return false }; t = next_tab(t,&s.node) }
+    return true
+}
+fn mute_all(m: *Model, s: *Space) {
+    let on = !all_muted(s)
+    var t = first_tab(&s.node)
+    while t != null { if t.picked { let _ = set_muted(m,t.node.id,on) }; t = next_tab(t,&s.node) }
+}

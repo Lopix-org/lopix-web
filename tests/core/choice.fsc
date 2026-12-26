@@ -1,0 +1,142 @@
+// Several tabs at once: which ones a click picks, and that each command is one step of Undo.
+import core.choice
+import core.commands
+import core.edit
+import core.help
+import core.model
+import core.pages
+import core.saved
+import core.steps
+
+struct Six { w: u64, s: *Space, ids: [6]u64 }
+// f is at the top, a is shown.
+fn six(m: *Model) -> Six {
+    var x = Six { w:first_window(m) }
+    x.s = space(m,window(m,x.w).space)
+    for i, name in ["a","b","c","d","e","f"] { x.ids[i] = open_from(m,0,name,i > 0) }
+    choose(m,x.w,x.ids[0])
+    return x
+}
+fn picked(m: *Model, x: *const Six, want: *const u8) -> bool {
+    var n: i64
+    for i in 0..6 { let t = tab(m,x.ids[i]); if t != null && t.picked && x.s.anchor != 0 { if want[n] != 'a'+i as u8 { return false }; n += 1 } }
+    return want[n] == 0 && count(x.s) == n
+}
+fn clicks(m: *Model) {
+    let x = six(m)
+    expect(m,row(x.s,"fedcba") && picked(m,&x,""),"nothing is picked")
+    toggle(m,x.s,x.ids[2])
+    expect(m,picked(m,&x,"ac") && shown(m,x.w) == x.ids[0],"Ctrl adds to the one that is shown")
+    toggle(m,x.s,x.ids[4])
+    toggle(m,x.s,x.ids[2])
+    expect(m,picked(m,&x,"ae"),"and takes away")
+    toggle(m,x.s,x.ids[4])
+    expect(m,picked(m,&x,"") && x.s.anchor == 0,"the shown one alone is no choice")
+    up_to(m,x.s,x.ids[2])
+    expect(m,picked(m,&x,"abc"),"Shift takes a row from the shown one")
+    up_to(m,x.s,x.ids[1])
+    expect(m,picked(m,&x,"ab"),"and another row from the same place")
+    toggle(m,x.s,x.ids[4])
+    up_to(m,x.s,x.ids[5])
+    expect(m,picked(m,&x,"ef"),"or from the last one with Ctrl")
+    choose(m,x.w,x.ids[3])
+    expect(m,picked(m,&x,""),"another tab ends it")
+    up_to(m,x.s,x.ids[5])
+    expect(m,picked(m,&x,"def") && end_picks(m,x.s) && picked(m,&x,"") && !end_picks(m,x.s),"and so does Escape")
+    // What a closed folder hides is not picked by accident.
+    let d = new_folder(m,x.s.node.id,"Folder"[..])
+    move(m,x.ids[5],Place { into:d })
+    move(m,x.ids[4],Place { pinned:true })
+    set_folder_open(m,d,false)
+    choose(m,x.w,x.ids[4])
+    up_to(m,x.s,x.ids[3])
+    expect(m,!tab(m,x.ids[5]).picked,"not what cannot be seen")
+}
+fn closing_them(m: *Model) {
+    let x = six(m)
+    choose(m,x.w,x.ids[3])
+    toggle(m,x.s,x.ids[2])
+    toggle(m,x.s,x.ids[5])
+    let steps = m.step_count
+    close_all(m,x.s)
+    expect(m,row(x.s,"eba") && shown(m,x.w) == x.ids[1],"three are closed, the nearest one below is shown")
+    expect(m,m.step_count == steps+1 && last_step(m).count == 3 && picked(m,&x,""),"in one step")
+    undo(m,0)
+    expect(m,row(x.s,"fedcba") && shown(m,x.w) == x.ids[3] && tab(m,x.ids[2]).face.node.id != 0,"Undo brings all of them back, with their pages")
+    // Pinned ones stay and give up their page.
+    pin(m,x.ids[0])
+    choose(m,x.w,x.ids[1])
+    toggle(m,x.s,x.ids[0])
+    close_all(m,x.s)
+    expect(m,tab(m,x.ids[0]) != null && tab(m,x.ids[0]).face.node.id == 0 && tab(m,x.ids[1]) == null,"a pinned one only sleeps")
+    undo(m,0)
+    expect(m,tab(m,x.ids[0]).face.node.id != 0 && tab(m,x.ids[1]) != null,"and wakes with Undo")
+    up_to(m,x.s,x.ids[5])
+    toggle(m,x.s,x.ids[0])
+    close_all(m,x.s)
+    expect(m,row(x.s,"") && shown(m,x.w) == 0,"all of them")
+}
+fn moving_them(m: *Model) {
+    let x = six(m)
+    let other = new_space(m,0,"Other"[..],0,false)
+    let o = space(m,other)
+    let first = open_tab(m,Open { window:x.w,space:other,address:"z"[..],background:true })
+    toggle(m,x.s,x.ids[4])
+    toggle(m,x.s,x.ids[2])
+    move_all(m,x.s,Place { into:other,before:FIRST })
+    expect(m,row(x.s,"fdb") && row(o,"ecaz") && shown(m,x.w) == x.ids[1],"in their order to the top of the other space")
+    undo(m,0)
+    expect(m,row(x.s,"fedcba") && row(o,"z") && shown(m,x.w) == x.ids[0],"and back")
+    let d = new_folder(m,x.s.node.id,"Folder"[..])
+    toggle(m,x.s,x.ids[3])
+    move_all(m,x.s,Place { into:d })
+    expect(m,folder(m,d).tabs.count == 2 && row(x.s,"fecb") && shown(m,x.w) == x.ids[0],"into a folder")
+    undo(m,0)
+    expect(m,folder(m,d).tabs.count == 0 && row(x.s,"fedcba"),"and out of it")
+    // Before one of themselves
+    up_to(m,x.s,x.ids[1])
+    toggle(m,x.s,x.ids[5])
+    move_all(m,x.s,Place { into:x.s.node.id,before:x.ids[5] })
+    expect(m,row(x.s,"fbaedc"),"beside the next one that stays")
+    undo(m,0)
+    toggle(m,x.s,x.ids[1])
+    all_to_new_window(m,x.s)
+    let w = m.windows.last as *Window
+    expect(m,m.windows.count == 2 && row(space(m,w.space),"ba") && w.panes[0].tab == x.ids[0] && shown(m,x.w) == x.ids[2],"a window of their own")
+    undo(m,0)
+    expect(m,m.windows.count == 1 && row(x.s,"fedcba"),"which goes with Undo")
+    toggle(m,x.s,x.ids[1])
+    set_muted(m,x.ids[1],true)
+    mute_all(m,x.s)
+    expect(m,all_muted(x.s) && tab(m,x.ids[0]).muted && !tab(m,x.ids[2]).muted,"all are muted when one was not")
+    mute_all(m,x.s)
+    expect(m,!tab(m,x.ids[0]).muted && !tab(m,x.ids[1]).muted,"and then none")
+    let hidden = new_window(m,true)
+    expect(m,move_all(m,x.s,Place { into:window(m,hidden).space }) == 0 && row(x.s,"fedcba"),"never into a private window")
+}
+// Unloading goes by when somebody last looked, also when only the space was changed.
+fn looked_at(m: *Model) {
+    let x = six(m)
+    let other = new_space(m,0,"Other"[..],0,false)
+    tick(m,1000000)
+    switch_space(m,x.w,other)
+    expect(m,tab(m,x.ids[0]).used == 1000000,"another space")
+    let w = new_window(m,false)
+    switch_space(m,w,x.s.node.id)
+    tick(m,2000000)
+    close_window(m,w)
+    expect(m,tab(m,x.ids[0]).used == 2000000,"a closed window")
+}
+fn each(test: fn(*Model)) {
+    var m: Model
+    if !begin_model(&m) { failures += 1; return }
+    test(&m)
+    stop(&m)
+}
+fn main() -> i64 {
+    each(clicks)
+    each(closing_them)
+    each(moving_them)
+    each(looked_at)
+    return failures
+}

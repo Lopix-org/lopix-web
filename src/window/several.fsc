@@ -1,0 +1,137 @@
+// The menu for several tabs that were picked in the sidebar. What it does with them is in core/choice.
+import std.mem
+import core.choice as choice
+import core.edit as edit
+import core.model as model
+import core.text as words
+import data.bookmarks as bookmarks
+import engine.view as view
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.draw.icons as icons
+import lopix.ui.menu as items
+import lopix.ui.state
+import window.browser as browser
+import window.commands as own_commands
+import window.frame as frame
+import window.join as join
+import window.keep as keep
+import window.menus as menus
+import window.own_pages as own_pages
+import window.sleep as sleep
+import window.top as top
+
+enum Do { Close = 1, Window, Mute, Unload, Reload, Bookmark, NewSpace, NewFolder }
+
+fn line(l: *menus.List, what: Do, name: *const u8, icon: icons.Icon, reason: *const u8) {
+    menus.add(l,items.MenuItem { target:kit.key(frame.Id.Several as i64,what as i64),name:name,icon:icon as i64,reason:reason })
+}
+// "Close 3 tabs"
+fn counted(f: *browser.Frame, before: *const u8, n: i64) -> *const u8 { return layouts.join(f.w,before,frame.number(f.w,n," tabs")) }
+fn menu(f: *browser.Frame, s: *model.Space) {
+    f.about = s.node.id
+    let n = choice.count(s)
+    // What can be done with at least one of them can be done.
+    var sleepy = "None of them can be unloaded now"
+    var loaded = "None of them is loaded"
+    var sites = "Only for websites"
+    var t = model.first_tab(&s.node)
+    while t != null {
+        if t.picked {
+            if sleep.why(f.of,t) == null { sleepy = null }
+            if t.face.node.id != 0 && own_pages.of_tab(t) == own_pages.Kind.None { loaded = null }
+            if may_mark(t) { sites = null }
+        }
+        t = model.next_tab(t,&s.node)
+    }
+    var l: menus.List
+    line(&l,Do.Bookmark,counted(f,"Bookmark ",n),icons.Icon.Star,sites)
+    if !s.private { menus.add(&l,items.MenuItem { target:kit.key(frame.Id.SeveralSpaces as i64,1),role:items.MenuRole.Submenu,name:counted(f,"Move ",n),icon:icons.Icon.Layers as i64 }) }
+    menus.add(&l,items.MenuItem { target:kit.key(frame.Id.SeveralFolders as i64,1),role:items.MenuRole.Submenu,name:"Into a folder",icon:icons.Icon.Files as i64 })
+    if !s.private {
+        var full: *const u8
+        if f.of.m.windows.count >= model.WINDOWS { full = "Not possible now" }
+        line(&l,Do.Window,"Move to new window",icons.Icon.Windows,full)
+    }
+    menus.line(&l)
+    line(&l,Do.Reload,counted(f,"Reload ",n),icons.Icon.Restart,loaded)
+    if choice.all_muted(s) { line(&l,Do.Mute,counted(f,"Unmute ",n),icons.Icon.VolumeMuted,null) } else { line(&l,Do.Mute,counted(f,"Mute ",n),icons.Icon.Volume,null) }
+    line(&l,Do.Unload,counted(f,"Unload ",n),icons.Icon.Sleep,sleepy)
+    menus.line(&l)
+    line(&l,Do.Close,counted(f,"Close ",n),icons.Icon.Close,null)
+    f.of.turn += 1
+    kit.menu(f.w,0,l.items[..l.count])
+    if !s.private { spaces(f,s) }
+    folders(f,s)
+}
+fn spaces(f: *browser.Frame, s: *const model.Space) {
+    var l: menus.List
+    var n = f.of.m.spaces.first
+    while n != null && l.count < menus.MOST-3 {
+        let x = n as *model.Space
+        if x != s { menus.add(&l,items.MenuItem { target:kit.key(frame.Id.SeveralSpace as i64,n.id as i64),name:kit.text(f.w,words.read(&x.name)),icon:x.icon }) }
+        n = n.next
+    }
+    if l.count > 0 { menus.line(&l) }
+    line(&l,Do.NewSpace,"New space…",icons.Icon.Plus,null)
+    kit.submenu(f.w,frame.Id.SeveralSpaces as i64,1,l.items[..l.count])
+}
+fn folders(f: *browser.Frame, s: *const model.Space) {
+    var l: menus.List
+    var n = s.pinned.first
+    while n != null && l.count < menus.MOST-3 {
+        if n.kind == model.Kind.Folder { menus.add(&l,items.MenuItem { target:kit.key(frame.Id.SeveralFolder as i64,n.id as i64),name:kit.text(f.w,words.read(&(n as *model.Folder).name)),icon:icons.Icon.OpenFolder as i64 }) }
+        n = n.next
+    }
+    if l.count > 0 { menus.line(&l) }
+    line(&l,Do.NewFolder,"New folder with these tabs…",icons.Icon.Plus,null)
+    kit.submenu(f.w,frame.Id.SeveralFolders as i64,1,l.items[..l.count])
+}
+fn may_mark(t: *const model.Tab) -> bool { return t.face.address.len > 0 && own_pages.of_tab(t) == own_pages.Kind.None && !join.is_source(t) }
+
+// The space that the menu was about. The choice may be gone by now.
+fn about(f: *browser.Frame) -> *model.Space {
+    let s = model.space(&f.of.m,f.about)
+    if s == null || choice.count(s) == 0 { return null }
+    return s
+}
+fn act(f: *browser.Frame, what: Do) {
+    let b = f.of
+    let m = &b.m
+    let s = about(f)
+    if s == null { return }
+    match what {
+        Do.Close => { let _ = choice.close_all(m,s) }
+        Do.Window => { let _ = choice.all_to_new_window(m,s) }
+        Do.Mute => { choice.mute_all(m,s) }
+        // The choice stays until there is a name.
+        Do.NewSpace => { own_commands.ask(f,browser.Panel.NewSpace,s.node.id,""); return }
+        Do.NewFolder => { own_commands.ask(f,browser.Panel.NewFolder,s.node.id,""); return }
+        _ => { each(f,s,what) }
+    }
+    let _ = edit.end_picks(m,s)
+}
+// What is done with one after the other, and changes nothing in the list.
+fn each(f: *browser.Frame, s: *model.Space, what: Do) {
+    let b = f.of
+    let ids = choice.numbers(s)
+    if ids.len == 0 { return }
+    defer heap_free(ids.ptr as *u8)
+    for id in ids {
+        let t = model.tab(&b.m,id)
+        if t == null { continue }
+        if what == Do.Unload { sleep.unload(b,id) }
+        if what == Do.Reload && own_pages.of_tab(t) == own_pages.Kind.None { own_commands.again(f,t,join.find(b,t.face.node.id),view.Act.Reload) }
+        if what == Do.Bookmark && may_mark(t) && bookmarks.has(&b.bookmarks,words.read(&t.face.address)) == null {
+            let _ = bookmarks.add(&b.bookmarks,bookmarks.BAR,0,top.title_of(t),words.read(&t.face.address),browser.now())
+        }
+    }
+    if what == Do.Bookmark { keep.save_marks(b); browser.refresh(b) }
+}
+fn move(f: *browser.Frame, to: u64, into_folder: bool) {
+    let s = about(f)
+    if s == null { return }
+    var p = edit.Place { into:to,before:edit.FIRST }
+    if into_folder { p.before = edit.LAST }
+    let _ = choice.move_all(&f.of.m,s,p)
+}

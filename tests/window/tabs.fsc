@@ -4,11 +4,13 @@ import std.io
 import std.mem
 import std.os
 import std.testing
+import core.choice as choice
 import core.commands as commands
 import core.edit as edit
 import core.model as model
 import core.pages as pages
 import core.text as words
+import data.bookmarks as bookmarks
 import data.room as room
 import data.settings as settings
 import data.suggest as suggest
@@ -24,7 +26,7 @@ import window.idle as idle
 import window.join as join
 import window.loads as loads
 import window.menus as menus
-import window.side as side
+import window.several as several
 import window.sleep as sleep
 import window.suggestions as suggestions
 import window.window as play
@@ -259,7 +261,7 @@ fn unloading() {
     test_expect(asleep(map),"else it sleeps")
     let _ = edit.move(m(),map,edit.Place { into:browser.space_of(f()).node.id,before:edit.LAST })
     settle()
-    trial.right_click(w(),frame.Id.Tabs as i64,hut as i64)
+    menu_of(hut)
     play.picture("tabs-unloaded")
     let _ = trial.key(w(),ESCAPE,0)
 }
@@ -294,6 +296,86 @@ fn says(before: *const u8, n: u64) -> bool {
     return room.find((&play.log[0] as *const u8)[..play.log_len],head) >= 0
 }
 
+// ---- Several at once ----
+
+// A click as the kit's list will tell it, once it says which keys were down:
+fn click(tab: u64, mods: u32) {
+    let a = kit.Action { kind:kit.ActionKind.Press,id:frame.Id.Tabs as i64,row:tab as i64,mods:mods,key:kit.key(frame.Id.Tabs as i64,tab as i64) }
+    frame.act(f() as *void,w(),&a)
+    play.pump()
+}
+fn menu_of(tab: u64) { play.act(kit.ActionKind.Context,frame.Id.Tabs as i64,tab as i64); play.pump() }
+fn take(what: several.Do) { test_expect(trial.choose(w(),frame.Id.Several as i64,what as i64),"in the menu"); play.pump() }
+fn several_tabs() {
+    let s = browser.space_of(f())
+    let one = page_in(s.node.id,"https://chat.harbour.example/","Harbour Chat")
+    let two = page_in(s.node.id,"https://weather.example/","Weather on the ridge")
+    let three = page_in(s.node.id,"https://outpost.example/","Outpost shop")
+    let _ = edit.new_folder(m(),s.node.id,"Trip"[..])
+    settle()
+    click(two,CTRL)
+    click(three,CTRL)
+    test_expect(choice.count(s) == 3 && browser.tab_of(f()).node.id == hut,"two more, and nothing else is shown")
+    menu_of(one)
+    test_expect(choice.count(s) == 0 && f().about == one,"the menu of another tab is only about that one")
+    let _ = trial.key(w(),ESCAPE,0)
+    click(two,CTRL)
+    click(three,CTRL)
+    menu_of(two)
+    play.picture("tabs-several-menu")
+    let before = play.count()
+    take(several.Do.Close)
+    test_expect(play.count() == before-3 && choice.count(s) == 0,"all three are closed")
+    let line = trial.message(w())
+    test_expect(line != null && str_equal(line,"3 tabs closed"),"with one message")
+    test_expect(trial.undo(w()),"Undo")
+    play.pump()
+    test_expect(play.count() == before && browser.tab_of(f()).node.id == hut,"brings all of them back at once")
+    click(two,CTRL)
+    let e = kit.Action { kind:kit.ActionKind.Escape,id:frame.Id.Tabs as i64,row:1,key:kit.key(frame.Id.Tabs as i64,1) }
+    frame.act(f() as *void,w(),&e)
+    test_expect(choice.count(s) == 0,"Escape ends it")
+    click(two,CTRL)
+    click(hut,0)
+    test_expect(choice.count(s) == 0 && browser.tab_of(f()).node.id == hut,"and so does a plain click")
+    // Bookmarks, once each
+    click(two,CTRL)
+    menu_of(two)
+    take(several.Do.Bookmark)
+    click(two,CTRL)
+    menu_of(two)
+    take(several.Do.Bookmark)
+    test_expect(bookmarks.has(&play.b.bookmarks,"https://weather.example/"[..]) != null && bookmarks.has(&play.b.bookmarks,"https://huts.example/lookout"[..]) != null,"all are bookmarks, also the second time")
+    // Unload: the one in front stays, the others are asked for.
+    click(two,CTRL)
+    click(three,CTRL)
+    play.log_len = 0
+    menu_of(two)
+    take(several.Do.Unload)
+    test_expect(says("view_unload_by_user_check ",view_of(two)) && says("view_unload_by_user_check ",view_of(three)) && !says("view_unload_by_user_check ",view_of(hut)),"all but the one in front")
+    may_unload(false); may_unload(false)
+    play.pump()
+    // Into a new folder, which wants a name first.
+    click(two,CTRL)
+    menu_of(two)
+    test_expect(trial.choose(w(),frame.Id.SeveralFolders as i64,1),"the folders")
+    take(several.Do.NewFolder)
+    test_expect(f().panel == browser.Panel.NewFolder && choice.count(s) == 2,"a name is asked for")
+    trial.type_text(w(),"Weather"[..])
+    let _ = trial.submit(w(),false)
+    play.pump()
+    let d = model.tab(m(),two).node.list.owner
+    test_expect(d.kind == model.Kind.Folder && model.tab(m(),hut).node.list.owner == d,"and both are in it")
+    // To another space
+    click(one,0)
+    click(three,CTRL)
+    menu_of(three)
+    test_expect(trial.choose(w(),frame.Id.SeveralSpaces as i64,1),"the spaces")
+    test_expect(trial.choose(w(),frame.Id.SeveralSpace as i64,work as i64),"another space")
+    play.pump()
+    test_expect(model.space_id(&model.tab(m(),one).node) == work && model.space_id(&model.tab(m(),three).node) == work,"has them now")
+}
+
 // ---- Two thousand tabs ----
 
 fn many() {
@@ -316,6 +398,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     play.more = answers
     finding()
     unloading()
+    several_tabs()
     many()
     play.close()
     return test_finish()

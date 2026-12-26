@@ -197,6 +197,11 @@ look-custom: $(LOOKS:%=look-custom/%)
 look-custom/%: $(BUILD)/tests/window/custom
 	mkdir -p build/look-custom/$*
 	$(ISOLATE) --bind $(abspath build/look-custom) /look /suite/tests/window/custom /look/$* $(subst -, ,$*)
+# Finding, unloading and the menu for several tabs. In build/look-tabs.
+look-tabs: $(LOOKS:%=look-tabs/%)
+look-tabs/%: $(BUILD)/tests/window/tabs
+	mkdir -p build/look-tabs/$*
+	$(ISOLATE) --bind $(abspath build/look-tabs) /look /suite/tests/window/tabs /look/$* $(subst -, ,$*)
 # The browser as a person uses it, on an isolated software server with a window manager:
 SERVER ?= $(SIBLINGS)lopix-server/build/lopix-server
 WM ?= $(SIBLINGS)lopix-desktop/build/lopix-wm

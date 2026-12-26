@@ -1,5 +1,6 @@
 // Every action by its name in core/commands: shortcuts, and what core leaves to the window.
 import std.mem
+import core.choice as choice
 import core.commands as commands
 import core.edit as edit
 import core.model as model
@@ -267,7 +268,7 @@ fn named(f: *browser.Frame) {
         browser.Panel.NewSpace => {
             let id = edit.new_space(m,f.window,name,f.icon,f.separate)
             // From the menu of a tab: it goes along.
-            if id != 0 && f.panel_about != 0 { let _ = edit.move(m,f.panel_about,edit.Place { into:id,before:edit.LAST }) }
+            if id != 0 { take_along(f,id) }
         }
         browser.Panel.RenameSpace => { let _ = edit.rename(m,f.panel_about,name); let _ = edit.set_space_icon(m,f.panel_about,f.icon) }
         browser.Panel.RenameFolder => { let _ = edit.rename(m,f.panel_about,name) }
@@ -275,13 +276,20 @@ fn named(f: *browser.Frame) {
             let s = browser.space_of(f)
             if s != null {
                 let id = edit.new_folder(m,s.node.id,name)
-                if id != 0 && f.panel_about != 0 { let _ = edit.move(m,f.panel_about,edit.Place { into:id,before:edit.LAST }) }
+                if id != 0 { take_along(f,id) }
             }
         }
         browser.Panel.None => {}
     }
     close_name(f)
     browser.settle(f.of)
+}
+// One tab, or those that were picked in a space.
+fn take_along(f: *browser.Frame, into: u64) {
+    let m = &f.of.m
+    let from = model.space(m,f.panel_about)
+    if from != null { let _ = choice.move_all(m,from,edit.Place { into:into,before:edit.LAST }) }
+    else if f.panel_about != 0 { let _ = edit.move(m,f.panel_about,edit.Place { into:into,before:edit.LAST }) }
 }
 fn close_name(f: *browser.Frame) { f.panel = browser.Panel.None; kit.close_panel(f.w) }
 

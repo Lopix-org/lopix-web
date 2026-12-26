@@ -12,6 +12,7 @@ const FIRST = 0xFFFFFFFFFFFFFFFFu64
 // ---- Choosing ----
 fn pick(m: *Model, s: *Space, id: u64) {
     if s.chosen == id { return }
+    end_picks(m,s)
     let old = tab(m,s.chosen)
     let t = tab(m,id)
     s.back = 0
@@ -23,6 +24,15 @@ fn pick(m: *Model, s: *Space, id: u64) {
     }
     s.chosen = id
     tell_of(m,What.Changed,&s.node,CHOSEN)
+}
+// Several tabs were picked, see choice.fsc, and are not any more. False when none were.
+fn end_picks(m: *Model, s: *Space) -> bool {
+    if s.anchor == 0 { return false }
+    s.anchor = 0
+    var t = first_tab(&s.node)
+    while t != null { t.picked = false; t = next_tab(t,&s.node) }
+    tell_of(m,What.Changed,&s.node,CHOSEN)
+    return true
 }
 // Shows a tab wherever it is: in the window that has its space, otherwise in `window`.
 fn choose(m: *Model, window_id: u64, id: u64) -> bool {
@@ -221,18 +231,23 @@ fn close_tab(m: *Model, id: u64) -> u64 {
     if t == null { return 0 }
     if !pinned(t) { return remove_tab(m,id) }
     if at_home(t) || !prepare(m,2,0) { return 0 }
-    let f = make[Face]()
+    let f = home_face(t)
     if f == null { return 0 }
-    f.node.kind = Kind.Page
-    f.tab = id
-    f.icon = t.home.icon
-    text.set(&f.address,text.read(&t.home.address),text.ADDRESS_LIMIT)
-    text.set(&f.title,text.read(&t.home.title),text.TITLE_LIMIT)
     let step = begin(m,Act.Close,&t.node,1)
     leave(m,step,space_of(&t.node),&t.node)
     keep_face(m,step,t,f)
     settle(m)
     return step.number
+}
+fn home_face(t: *const Tab) -> *Face {
+    let f = make[Face]()
+    if f == null { return null }
+    f.node.kind = Kind.Page
+    f.tab = t.node.id
+    f.icon = t.home.icon
+    text.set(&f.address,text.read(&t.home.address),text.ADDRESS_LIMIT)
+    text.set(&f.title,text.read(&t.home.title),text.TITLE_LIMIT)
+    return f
 }
 fn keep_face(m: *Model, step: *Step, t: *Tab, f: *Face) {
     record(m,step,Did.Faced,t.node.id).face = t.face
@@ -434,9 +449,13 @@ fn move_to_window(m: *Model, id: u64, window_id: u64) -> u64 {
 }
 fn move_to_new_window(m: *Model, id: u64) -> u64 {
     let t = tab(m,id)
-    if t == null || m.windows.count >= WINDOWS || !prepare(m,4,2) { return 0 }
-    let from = space_of(&t.node)
-    if from.private { return 0 }
+    if t == null { return 0 }
+    var one = [id]
+    return to_new_window(m,space_of(&t.node),one[..],id)
+}
+// Tabs of the space `from`, in this order. `front` is the one that is shown there.
+fn to_new_window(m: *Model, from: *Space, ids: []const u64, front: u64) -> u64 {
+    if ids.len == 0 || from.private || m.windows.count >= WINDOWS || !prepare(m,ids.len*3+2,2) { return 0 }
     let w = make_window(m,fresh(m))
     if w == null { return 0 }
     link(&m.windows,&w.node,null)
@@ -444,10 +463,10 @@ fn move_to_new_window(m: *Model, id: u64) -> u64 {
     let s = own_space(m,w)
     s.engine = from.engine
     w.space = s.node.id
-    let step = begin(m,Act.Move,&t.node,1)
+    let step = begin(m,Act.Move,find(m,ids[0]),ids.len)
     record(m,step,Did.Opened,w.node.id)
-    move_in(m,step,&t.node,&s.open,null)
-    pick(m,s,id)
+    for id in ids { move_in(m,step,find(m,id),&s.open,null) }
+    pick(m,s,front)
     settle(m)
     return step.number
 }

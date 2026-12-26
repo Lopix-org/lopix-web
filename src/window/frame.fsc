@@ -65,6 +65,7 @@ import window.page_history as page_history
 import window.page_new as page_new
 import window.page_settings as page_settings
 import window.popup as popup
+import window.several as several
 import window.side as side
 import window.site as site
 import window.size as size
@@ -84,7 +85,7 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Bar, Mark, Find
     SiteCertificate, CertificateBack, CertificateRow, CertificateScroll, CertificateCopy, CertificateSave, Size, SizePanel,
     FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Drag, Outside,
     TopEdge, TopPeek, MoreMenu, ClosedMenu, Closed, Captured,
-    Arrange, Home, Zoom, ColourMenu, Colour, Tint, Fade, MoreSpaces, Engine }
+    Arrange, Home, Zoom, ColourMenu, Colour, Tint, Fade, MoreSpaces, Several, SeveralSpaces, SeveralSpace, SeveralFolders, SeveralFolder, Engine }
 const COMMANDS = 1000
 const WIDTH = 1280
 const HEIGHT = 800
@@ -310,6 +311,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         kit.ActionKind.Escape => {
             // The kit closes what lies above the page when the pointer is elsewhere. The link stays until the page says so.
             if a.id == Id.Link { return }
+            if a.id == Id.Tabs { let s = browser.space_of(f); if s != null && edit.end_picks(m,s) { browser.settle(b); return } }
             if a.id == Id.Peek { f.peek = false }
             else if a.id == Id.TopPeek { f.over = false }
             else if f.finding && kit.focused(w) != Id.Address { own_commands.end_find(f) }
@@ -427,7 +429,10 @@ fn press(f: *browser.Frame, a: *const kit.Action) {
         Id.Tint => { let s = model.space(m,f.about); if s != null { custom.colour(f,f.about,s.accent,!s.plain) } }
         Id.Links => { top.press_link(f,a.row,a.mods) }
         Id.Mark => { top.press_mark(f,a.row,a.mods) }
-        Id.Tabs => { side.press(f,a.row) }
+        Id.Tabs => { side.press(f,a.row,a.mods) }
+        Id.Several => { several.act(f,a.row as several.Do) }
+        Id.SeveralSpace => { several.move(f,a.row as u64,false) }
+        Id.SeveralFolder => { several.move(f,a.row as u64,true) }
         Id.Space => { let _ = edit.switch_space(m,f.window,a.row as u64) }
         Id.NewSpace => { f.about = 0; own_commands.run(f,commands.Do.NewSpace,0) }
         Id.Edge => { f.peek = true; f.over = false; b.turn += 1 }

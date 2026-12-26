@@ -2,6 +2,7 @@
 // The list itself is a control of the kit, and the order is core's.
 import std.math
 import std.mem
+import core.choice as choice
 import core.commands as commands
 import core.edit as edit
 import core.model as model
@@ -14,6 +15,7 @@ import lopix.app.tab_list
 import lopix.draw.canvas
 import lopix.access.bridge as at
 import lopix.draw.icons as icons
+import lopix.ui.commands as strip
 import lopix.ui.paint
 import lopix.ui.push_button
 import lopix.ui.layout
@@ -26,6 +28,7 @@ import window.frame as frame
 import window.icons as pictures
 import window.menus as menus
 import window.own_pages as own_pages
+import window.several as several
 import window.top as top
 
 const WIDTH = 268
@@ -175,19 +178,30 @@ fn row(f: *browser.Frame, t: *model.Tab, inside: bool) -> SideRow {
     return r
 }
 
-fn press(f: *browser.Frame, row: i64) {
+// With Ctrl one tab more, with Shift all up to this one. The kit's list neither says which keys were down nor
+// shows what was picked, so nobody gets there yet:
+fn press(f: *browser.Frame, row: i64, mods: u32) {
     let b = f.of
     if row == NEW { own_commands.run(f,commands.Do.NewTab,0); f.peek = false; return }
     if row == LINE { own_commands.run(f,commands.Do.Clear,0); return }
     let t = model.tab(&b.m,row as u64)
     if t == null { return }
+    let s = model.space_of(&t.node)
+    if (mods&strip.COMMAND_CTRL) != 0 { let _ = choice.toggle(&b.m,s,row as u64); return }
+    if (mods&strip.COMMAND_SHIFT) != 0 { let _ = choice.up_to(&b.m,s,row as u64); return }
+    let _ = edit.end_picks(&b.m,s)
     if edit.choose(&b.m,f.window,row as u64) && t.face.address.len > 0 { frame.stop_editing(f); if f.placed != null && f.placed.tab == t.node.id { frame.to_page(f) } }
     f.peek = false
 }
 fn context(f: *browser.Frame, row: i64) {
     // Beside all rows.
     if row == 0 { if !browser.private(f) { menus.space(f,0) }; return }
-    if model.tab(&f.of.m,row as u64) != null { menus.tab(f,row as u64) }
+    let t = model.tab(&f.of.m,row as u64)
+    if t != null {
+        let s = model.space_of(&t.node)
+        // Beside the picked ones it is about this one alone.
+        if t.picked && choice.count(s) > 1 { several.menu(f,s) } else { let _ = edit.end_picks(&f.of.m,s); menus.tab(f,row as u64) }
+    }
     else if model.folder(&f.of.m,row as u64) != null { menus.folder(f,row as u64) }
 }
 fn move(f: *browser.Frame, to: *const TabMove) {
