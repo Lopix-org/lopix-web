@@ -248,7 +248,8 @@ fn follow(b: *browser.Browser) {
     loop {
         match model.next_change(&b.m,&b.join_at,&c) {
             model.News.Nothing => { break }
-            model.News.Late => { all(b); cards.sweep(b) }
+            // What was forgotten meanwhile stands in no list any more. Undo may still bring back the rest.
+            model.News.Late => { sweep_engines(b); keep.sweep(b); all(b); cards.sweep(b) }
             model.News.Change => { apply(b,&c) }
         }
     }
@@ -291,6 +292,7 @@ fn all_in(b: *browser.Browser, top: *model.Node) {
     var t = model.first_tab(top)
     while t != null { open(b,t.node.id,0,null); t = model.next_tab(t,top) }
 }
+fn sweep_engines(b: *browser.Browser) { for &s in b.seats { if s.used && s.number != 0 && !model.engine_used(&b.m,s.number,null) { leave_engine(b,s.number) } } }
 fn leave_engine(b: *browser.Browser, number: u64) {
     let s = seat(b,number)
     if s == null { return }
@@ -298,6 +300,7 @@ fn leave_engine(b: *browser.Browser, number: u64) {
     if s.e.inside { s.over = true; return }
     leave(s)
     for &l in b.leaving { if l.number == number { l.again = false } }
+    for &n in b.clearing.again { if *n == number+1 { *n = 0 } }
     drop_pages(s)
     notices.drop_seat(s)
     waiting.drop_seat(&b.asks.waiting,number)

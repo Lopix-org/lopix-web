@@ -5,6 +5,10 @@ import std.mem
 import std.os
 import std.process
 import std.testing
+import core.edit as edit
+import core.model as model
+import core.pages as pages
+import core.steps as steps
 import data.store as store
 import engine.engine as engine
 import engine.events as ev
@@ -16,6 +20,7 @@ import window.browser as browser
 import window.clearing as clearing
 import window.frame as frame
 import window.join as join
+import window.keep as keep
 import window.window as play
 
 const CACHE = "/tmp/home/.local/share/lopix-web/engine/cache/Cache/x"
@@ -111,11 +116,48 @@ fn promised() {
     os_close(theirs)
     test_expect(!there(),"and is done before the end")
 }
+fn kept() -> i64 { var n: i64; for first in play.b.keep.past { var p = first; while p != null { n += 1; p = p.next } }; return n }
+fn seats() -> i64 { var n: i64; for &s in play.b.seats { if s.used { n += 1 } }; return n }
+fn settle() { browser.begin(play.b); browser.settle(play.b); play.pump() }
+// A space with more tabs than core has room for news goes, and nobody can follow each of them.
+fn many() {
+    let b = play.b
+    let m = &b.m
+    browser.begin(b)
+    let id = edit.new_space(m,0,"Large"[..],0,true)
+    let s = model.space(m,id)
+    test_expect(s != null && s.engine != 0,"a space with logins of its own")
+    if s == null { return }
+    let number = s.engine
+    let before = kept()
+    for i in 0..model.CHANGES+1 {
+        let tab = edit.open_tab(m,edit.Open { window:play.front().window,space:id,address:"https://a.example/"[..],background:true })
+        let _ = pages.unload(m,tab)
+        keep.past(b,tab,"a history"[..])
+    }
+    settle()
+    b.seats[2] = browser.Seat { of:b,used:true,number:number,e:heap_alloc_zeroed(sizeof(engine.Engine)) as *engine.Engine }
+    let running = seats()
+    test_eq_i64(kept(),before+model.CHANGES+1,"each tab has a history")
+    let step = edit.remove_space(m,id)
+    settle()
+    test_expect(step != 0 && kept() == before+model.CHANGES+1 && seats() == running,"nothing is lost while Undo can bring the space back")
+    test_expect(steps.undo(m,step),"which it does")
+    settle()
+    test_expect(model.space(m,id) != null && kept() == before+model.CHANGES+1 && seats() == running,"with everything")
+    let _ = edit.remove_space(m,id)
+    settle()
+    while m.step_count > 0 { steps.drop_step(m,0) }
+    settle()
+    test_expect(model.find(m,id) == null && kept() == before,"later the histories go")
+    test_expect(seats() == running-1 && join.seat(b,number) == null && b.seats[0].used,"and the engine of this space, but no other")
+}
 fn main() -> i64 {
     sandbox.only()
     play.scale = 100
     let _ = play.open()
     play.pump()
+    many()
     deletion()
     restart()
     reason()
