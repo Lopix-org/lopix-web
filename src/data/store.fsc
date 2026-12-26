@@ -165,14 +165,17 @@ fn put_as(path: *const Path, fresh: *const Path, data: []const u8, mode: i64) ->
     let synced = at == data.len && fs_fsync(fd) == 0
     let closed = os_close(fd) == 0
     if !synced || !closed || fs_rename(&fresh.text[0],&path.text[0]) != 0 { fs_unlink(&fresh.text[0]); return false }
-    sync_folder(path)
+    let _ = sync_folder(path)
     return true
 }
-// Without this a power cut may bring the old name back.
-fn sync_folder(path: *const Path) {
+// Without this a power cut may bring the old name back. False when that is not sure.
+fn sync_folder(path: *const Path) -> bool {
     var p = *path
     while p.len > 0 && p.text[p.len] != '/' { p.len -= 1 }
     p.text[p.len+1] = 0
     let fd = os_open(&p.text[0],0x90000,0)
-    if fd >= 0 { let _ = fs_fsync(fd); let _ = os_close(fd) }
+    if fd < 0 { return false }
+    let good = fs_fsync(fd) == 0
+    let _ = os_close(fd)
+    return good
 }

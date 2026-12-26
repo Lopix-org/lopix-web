@@ -394,7 +394,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         kit.ActionKind.Paste => { if a.id == Id.Clipboard { pasted(b,a.text) }; if a.id == Id.AskSecret { secret.pasted(w,a.id,a.text) } }
         kit.ActionKind.File => { if a.id == Id.AskFile { asks.file_chosen(b,a) }; if a.id == Id.LoadPlace { saving.chosen(f,a) }; if a.id == Id.CertificateSave { certificate.file(f,a) }; if a.id == Id.LoadShow { downloads.say(f,kit.text(w,a.text)) } }
         kit.ActionKind.Notified => { notices.act(f,a) }
-        kit.ActionKind.Ready => { if a.id == Id.Outside { outside.round(b) }; if a.id >= Id.Engine { browser.pump(b); return } }
+        kit.ActionKind.Ready => { if a.id == Id.Outside { outside.round(b) }; if a.id >= Id.Engine { pump(f); return } }
         kit.ActionKind.Timer => { timer(f,a.id); return }
         kit.ActionKind.Message => { if a.id == Id.Found { found(b) }; return }
         kit.ActionKind.Undo => { if a.id == Id.Captured { capture.show(f) } else { own_commands.undo(f) } }
@@ -429,11 +429,17 @@ fn stopped(f: *browser.Frame) {
     browser.drop_frame(b,f)
     browser.watch(b)
 }
+// `still` comes last: an action inside of the round, such as a key that a page did not use, takes it back.
+// It leaves alone what somebody asked for with refresh.
+fn pump(f: *browser.Frame) {
+    let w = f.w
+    if browser.pump(f.of) { kit.still(w) }
+}
 fn timer(f: *browser.Frame, id: i64) {
     let b = f.of
     match id {
         Id.Begin => { browser.start(b) }
-        Id.Pump => { browser.pump(b) }
+        Id.Pump => { pump(f) }
         Id.Due => { browser.settle(b) }
         // Core has no news then, so settle alone would not look.
         Id.Hold => { page.follow(f); kit.refresh(f.w); browser.settle(b) }

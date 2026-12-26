@@ -25,7 +25,8 @@ struct Link {
     broken: *const u8,
     // What `ask` waits for, the oldest question first.
     asked: [NESTED]Question, asking: i64,
-    trace: bool, unheard: i64, damaged: i64,
+    // `messages`: all that came whole, also unknown ones. Not those that engine/messages.tsv ignores: they never reach us.
+    trace: bool, messages: u64, unheard: i64, damaged: i64,
 }
 // A function that hears a message may ask too, so one question can wait inside another.
 struct Question { number: i32, read: fn(*void, *wire.Reader) -> bool, to: *void, done: bool, good: bool }
@@ -166,6 +167,7 @@ fn read_shared(file: i64, to: *u8, size: i64) -> bool {
     return true
 }
 fn hand_over(l: *Link, data: []const u8, files: []i64, room: *wire.Room) {
+    l.messages += 1
     var rd = wire.Reader { data:data,files:files,room:room }
     let side = wire.get[u32](&rd)
     let number = wire.get[i32](&rd)
@@ -186,6 +188,7 @@ fn hand_over(l: *Link, data: []const u8, files: []i64, room: *wire.Room) {
     if side != from_hub.SIDE { fail(l,"a message of somebody else"); return }
     if l.trace { note("from",from_hub.name_of(number),data.len) }
     let end = from_hub.deliver(&rd,&l.out,number,&l.heard,l.to)
+    if end == from_hub.Outcome.Ignored { l.messages -= 1 }
     if end == from_hub.Outcome.Damaged || end == from_hub.Outcome.Unknown {
         l.damaged += 1
         note("NOT UNDERSTOOD",from_hub.name_of(number),data.len)

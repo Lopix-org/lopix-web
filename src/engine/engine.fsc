@@ -60,6 +60,8 @@ struct Engine {
     asked: [questions.MOST]questions.Asked, programs: i64,
     menu: menu.Last,
     sent: [input.SENT]input.Sent, inputs: u64, pictures: u64,
+    // How many messages only brought a finished picture. See only_pictures.
+    steady: u64,
     reports: [windows.MOST]windows.Report, pastes: [desktop.PASTES]desktop.Paste, paste: u64,
 }
 
@@ -164,6 +166,15 @@ fn round(e: *Engine) -> bool {
     if e.ending { stop(e); return false }
     link.flush(l)
     return more
+}
+// Whether everything that came since the last call only brought finished pictures. Those say so themselves
+// (`steady`), so a message that nobody thought of is never one of them. With each picture the engine also tells the
+// colour of the page, which engine/messages.tsv ignores: another one comes with the state of the view.
+fn only_pictures(e: *Engine) -> bool {
+    let all = e.h.link.messages
+    let only = e.steady == all
+    e.steady = all
+    return only
 }
 fn ended(e: *Engine) {
     var s = ev.Stage.Ended

@@ -137,8 +137,15 @@ fn on_buffer_gone(to: *void, number: u64, buffer: u64) {
     let p = join.of_view(to as *browser.Seat,number)
     if p != null && p.frame != null { let _ = kit.stage_drop_buffer(&p.stage,buffer as i64) }
 }
+// The page stands in its window and has been seen there, and its card would show nothing else than before.
+fn in_place(p: *const browser.Page) -> bool {
+    let f = p.frame
+    if f == null || f.w == null || !p.painted || p.changes { return false }
+    return (p == f.placed && p == browser.page_of(f)) || (p == f.split.other && p == browser.pane_page(f,1))
+}
 fn on_picture(to: *void, number: u64, i: *const ev.Picture) {
     let p = join.of_view(to as *browser.Seat,number)
+    if p == null || !in_place(p) { (to as *browser.Seat).of.loud = true }
     if p == null { return }
     cards.painted(p)
     let d = i.damage
@@ -146,7 +153,7 @@ fn on_picture(to: *void, number: u64, i: *const ev.Picture) {
     var list = damage[..]
     if d.width < 1 || d.height < 1 || !p.painted { list = damage[..0] }
     // A picture that cannot be shown goes back at once, or the engine waits for ever.
-    if p.frame == null || !kit.stage_present(&p.stage,i.number as i64,i.width as i64,i.height as i64,list) { give_back(p,i.number); return }
+    if p.frame == null || !kit.stage_present(&p.stage,i.number as i64,i.width as i64,i.height as i64,list) { give_back(p,i.number); p.seat.of.loud = true; return }
     if !p.painted { p.painted = true; follow(p.frame); kit.refresh(p.frame.w) }
 }
 fn heard(p: *browser.Page, what: ev.Change) {
@@ -246,7 +253,7 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
     let f = p.frame
     if f == null { return false }
     let b = f.of
-    if e.kind == stages.StageKind.Released { give_back(p,e.number as u64); browser.wake(b); return true }
+    if e.kind == stages.StageKind.Released { give_back(p,e.number as u64); browser.arm(b); return true }
     if !join.runs(p.seat) { return false }
     let g = p.seat.e
     match e.kind {

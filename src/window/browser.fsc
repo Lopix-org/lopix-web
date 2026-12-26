@@ -161,6 +161,9 @@ struct Browser {
     // `opened`: the first window is on the screen. `armed`: the timer for the engines runs.
     // `read`: the files are open. A start that another copy took over never gets there.
     read: bool, opened: bool, armed: bool, ending: bool,
+    // Since the last pump something happened that may change the window around a page. Only the next picture
+    // of a page in its place and a buffer that goes back do not say so. See pump.
+    loud: bool,
     // Tabs or windows are others now, which the extensions have to hear.
     report: bool, asked: i64,
     // Grows when something begins that a key pressed before must not end or change: the page lost
@@ -323,6 +326,10 @@ fn begin(b: *Browser) { steps.tick(&b.m,now()) }
 // After whatever a person or the engine did: everybody hears what is new.
 fn settle(b: *Browser) {
     if b.ending { return }
+    follow(b)
+    wake(b)
+}
+fn follow(b: *Browser) {
     // Opening a window may change core again.
     for i in 0..8 {
         if b.join_at == b.m.change_count && b.frame_at == b.m.change_count { break }
@@ -341,17 +348,32 @@ fn settle(b: *Browser) {
     saving.next(b)
     saving.tell_gone(b)
     outside.round(b)
-    wake(b)
 }
 // The engines get what was written for them at the end of this round of the window.
-fn wake(b: *Browser) {
+fn wake(b: *Browser) { b.loud = true; arm(b) }
+// The same for what changes nothing in the window: a buffer that goes back.
+fn arm(b: *Browser) {
     if b.armed { return }
     let f = any(b)
     if f != null { b.armed = kit.after(f.w,frame.Id.Pump as i64,0) }
 }
-fn pump(b: *Browser) {
-    // Settle asks for another round, which is this one. Else the rounds would never end.
+// Whether something new was in the model, or something waits that is tried again in every round. A question
+// or a download that wants its place then makes words in the memory of the kit's picture, which only the next one empties.
+fn waits(b: *const Browser) -> bool {
+    if b.join_at != b.m.change_count || b.frame_at != b.m.change_count { return true }
+    if b.asks.waiting.first != null || b.asks.choosing || b.saving.asked != 0 || b.saving.gone || b.popup.view != 0 { return true }
+    var d = b.loads.first
+    while d != null { if d.place == loads.Place.Want { return true }; d = d.next }
+    return false
+}
+// True when all that happened, with every engine and since the last time, were pictures of pages in their place and
+// buffers that went back. Then the window around the page is still right and needs no new picture. Everything else,
+// known or not, is false. What another window shows has to ask for its picture itself, as always.
+fn pump(b: *Browser) -> bool {
+    // Whoever asks for another round meanwhile means this one. Else the rounds would never end.
     b.armed = true
+    let changes = b.m.change_count
+    if waits(b) { b.loud = true }
     var more = false
     var write = false
     var news = false
@@ -359,20 +381,26 @@ fn pump(b: *Browser) {
         if !s.used { continue }
         // Bounded, so that a loud page does not stop the window.
         for i in 0..64 { if !engine.round(s.e) { break }; if i == 63 { more = true } }
+        if !engine.only_pictures(s.e) { b.loud = true }
         if engine.wants_write(s.e) { write = true }
         join.tidy(s)
     }
-    settle(b)
+    if !b.ending { follow(b) }
+    let quiet = !b.loud && !waits(b) && b.m.change_count == changes
+    b.loud = false
     b.armed = false
     for &s in b.seats { if s.used && engine.wants_write(s.e) { news = true } }
-    if more || (news && !write) { wake(b) }
-    if more { return }
+    if more || (news && !write) { arm(b) }
+    // The desktop can choose a tab at the very end, after everybody has heard what is new.
+    if !b.ending && (b.join_at != b.m.change_count || b.frame_at != b.m.change_count) { wake(b) }
+    if more { return quiet }
     let f = any(b)
-    if f == null { return }
+    if f == null { return quiet }
     // The engine does not read now.
     if write { b.armed = kit.after(f.w,frame.Id.Pump as i64,4) }
     let due = steps.due(&b.m)
     if due > 0 { let _ = kit.after(f.w,frame.Id.Due as i64,max_i64(1,due-now())) }
+    return quiet
 }
 // The window that heard the engines may be gone.
 fn watch(b: *Browser) {

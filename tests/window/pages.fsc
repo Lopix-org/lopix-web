@@ -1158,6 +1158,23 @@ fn settings_page() {
     test_expect(first > 0 && first < room_of.find(room_of.all(&play.update),"defaultZoom"[..]),"an engine that starts hears of the DNS server before all else")
     test_expect(settings.number(&b.settings,settings.Key.Zoom) == 150 && settings.number(&b.settings,settings.Key.HistoryDays) == 91,"they stay")
     test_expect(settings.flag(&b.settings,settings.Key.VideoOnCard) && on_card(b),"the graphics card decodes after a new start")
+    test_expect(play.marked,"with a marker on the disk before the engine starts")
+    play.close()
+    test_expect(!fs_exists(play.MARKER),"which goes at an orderly end")
+    let _ = play.open()
+    test_expect(play.marked && fs_rename(play.MARKER,"/tmp/home/kept") == 0,"one more run")
+    play.close()
+    // A run that is killed leaves the marker behind.
+    test_expect(fs_rename("/tmp/home/kept",play.MARKER) == 0,"as if it was killed")
+    let _ = play.open()
+    b = play.b
+    test_expect(!on_card(b) && !settings.flag(&b.settings,settings.Key.VideoOnCard) && !fs_exists(play.MARKER),"the processor decodes again, and the setting is off")
+    play.pump()
+    play.picture("web-video-off")
+    play.close()
+    let _ = play.open()
+    b = play.b
+    test_expect(!on_card(b) && !settings.flag(&b.settings,settings.Key.VideoOnCard) && !play.marked,"it stays off, without a marker")
     for i in 0..settings.COUNT { settings.reset(&b.settings,i as settings.Key) }
     play.close()
 }
