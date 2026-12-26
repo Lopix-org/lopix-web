@@ -305,29 +305,34 @@ fn set_title(h: *History, a: []const u8, title: []const u8) -> bool {
     var clean: room.Bytes
     defer room.drop(&clean)
     letters.clean(&clean,title,TITLE)
-    let page = page_of(h,a)
+    let page = page_of(h,a,null)
     if page == 0 || clean.len == 0 { return false }
     let good = retitle(h,page,a,room.all(&clean))
     forgive(h)
     return good
 }
-fn page_of(h: *History, a: []const u8) -> i64 {
+fn page_of(h: *History, a: []const u8, previous_icon: *i64) -> i64 {
     if h.data.db == null || a.len > address.LONGEST { return 0 }
     var safe: room.Bytes
     defer room.drop(&safe)
     add_safe(&safe,a)
-    var q = sqlite.ask(&h.data,"SELECT id FROM pages WHERE address=?")
+    if safe.bad { return 0 }
+    var q = sqlite.ask(&h.data,"SELECT id,icon FROM pages WHERE address=?")
     sqlite.bind_text(&q,room.all(&safe))
     var page: i64
-    if sqlite.row(&q) { page = sqlite.number(&q,0) }
+    if sqlite.row(&q) {
+        page = sqlite.number(&q,0)
+        if previous_icon != null { *previous_icon = sqlite.number(&q,1) }
+    }
     sqlite.done(&q)
     return page
 }
 // The picture as the engine gave it. The same picture is stored once for all pages.
 fn set_icon(h: *History, a: []const u8, picture: []const u8) -> bool {
-    if picture.len < 1 || picture.len > ICON { return false }
-    let page = page_of(h,a)
-    if page == 0 || !sqlite.run(&h.data,"BEGIN IMMEDIATE") { return false }
+    if picture.len < 1 || picture.len > ICON || a.len > address.LONGEST || !sqlite.run(&h.data,"BEGIN IMMEDIATE") { return false }
+    var old: i64
+    let page = page_of(h,a,&old)
+    if page == 0 { return end(h,false) }
     let hash = hash_fnv1a(picture.ptr,picture.len) as i64
     // Only equal bytes are the same picture: a site could make two with one hash.
     var q = sqlite.ask(&h.data,"SELECT id FROM icons WHERE hash=? AND picture=?")
@@ -343,10 +348,16 @@ fn set_icon(h: *History, a: []const u8, picture: []const u8) -> bool {
         if !sqlite.finish(&q) { return end(h,false) }
         icon = sqlite.last(&h.data)
     }
-    q = sqlite.ask(&h.data,"UPDATE pages SET icon=?1 WHERE id=?2 AND icon IS NOT ?1")
+    if icon == old { return end(h,h.data.fault == 0) }
+    q = sqlite.ask(&h.data,"UPDATE pages SET icon=?1 WHERE id=?2")
     sqlite.bind(&q,icon)
     sqlite.bind(&q,page)
-    return end(h,sqlite.finish(&q) && drop_icons(h))
+    if !sqlite.finish(&q) { return end(h,false) }
+    // Only this one reference could have disappeared. The old picture may still be shared.
+    if old == 0 { return end(h,true) }
+    q = sqlite.ask(&h.data,"DELETE FROM icons WHERE id=?1 AND NOT EXISTS (SELECT 1 FROM pages WHERE icon=?1)")
+    sqlite.bind(&q,old)
+    return end(h,sqlite.finish(&q))
 }
 fn drop_icons(h: *History) -> bool {
     return sqlite.run(&h.data,"DELETE FROM icons WHERE NOT EXISTS (SELECT 1 FROM pages WHERE pages.icon=icons.id)")
@@ -566,7 +577,7 @@ fn forget_row(h: *History, visit: i64) -> bool {
     return forget(h,"INSERT INTO gone SELECT v.id FROM visits v JOIN visits o ON o.id=?1 AND v.page=o.page AND v.day=o.day WHERE ?2=0 AND ?3=''",visit,0,""[..])
 }
 fn forget_page(h: *History, a: []const u8) -> bool {
-    return forget(h,"INSERT INTO gone SELECT id FROM visits WHERE page=?1 AND ?2=0 AND ?3=''",page_of(h,a),0,""[..])
+    return forget(h,"INSERT INTO gone SELECT id FROM visits WHERE page=?1 AND ?2=0 AND ?3=''",page_of(h,a,null),0,""[..])
 }
 // The host of the address and every host below it.
 fn forget_site(h: *History, a: []const u8) -> bool {
