@@ -6,6 +6,7 @@ import core.saved as saved
 import data.room as room
 import data.session as session
 import data.store as store
+import lopix.app.kit as kit
 import sandbox
 import window.browser as browser
 import window.keep as keep
@@ -42,6 +43,56 @@ fn restored(crash: bool) {
         test_expect(model.tab(&b.m,3) != null && model.tab(&b.m,3).face.title.len == 4,"the model owns the title")
     }
 }
+// As if the worker were blocked: the test chooses when the next job can run.
+var app: kit.App
+fn slow() {
+    let b = heap_alloc_zeroed(sizeof(browser.Browser)) as *browser.Browser
+    if b == null { test_expect(false,"browser"); return }
+    let k = &b.keep
+    let w = &b.worker
+    let r = &k.saved
+    var room_for_start: room.Room
+    var last: session.Session
+    k.start = session.open(&k.keeper,DATA[..],&room_for_start,&last)
+    test_expect(keep.restore(b,&last),"a model for the writer")
+    room.empty(&room_for_start)
+    w.app = &app
+    w.keeper = &k.keeper
+    w.runs = true
+    r.enabled = true
+    for i in 0..4 { keep.changed(b); keep.save(b) }
+    test_expect(w.count == 1 && w.first == w.last && w.first.number == 4,"only the last of four snapshots waits")
+    for what in [worker.What.Clear,worker.What.Foreign,worker.What.Steady] {
+        test_expect(worker.give(w,worker.job(what,""[..],""[..])),"ordered operation")
+        keep.changed(b); keep.save(b)
+    }
+    test_eq_i64(w.count,7,"a snapshot stays on each side of clear, import and marker")
+    while w.count > 1 {
+        let j = w.first
+        w.first = j.next
+        w.count -= 1
+        worker.free_job(j)
+    }
+    let path = k.keeper.now.path
+    k.keeper.now.path.len = 0
+    k.keeper.kept = true
+    test_expect(worker.one(w,false) && keep.failed(r),"failed disk write reached the window")
+    keep.retry(b)
+    test_expect(k.dirty && k.due > kit.now() && w.count == 0,"retry waits")
+    k.keeper.now.path = path
+    w.count = worker.WAITING
+    keep.save(b)
+    test_expect(k.dirty && r.sent == 7,"rejection leaves this generation dirty")
+    w.count = 0
+    keep.save(b)
+    keep.retry(b)
+    test_expect(!k.dirty && worker.one(w,false) && r.done == r.sent,"a late failure does not retry the next generation")
+    keep.leave(b)
+    keep.changed(b); keep.save(b)
+    test_expect(!k.dirty && w.count == 0,"no disabled save")
+    w.runs = false
+    finish(b)
+}
 fn main() -> i64 {
     sandbox.only()
     put(CONFIG[..],"settings.json"[..],"{\"format\":1,\"restore_session\":false}"[..])
@@ -50,5 +101,6 @@ fn main() -> i64 {
     put(DATA[..],"session.before.json"[..],"{\"format\":1,\"windows\":[{\"id\":1,\"space\":2,\"width\":805,\"sidebar\":false,\"sidebar_width\":255}],\"spaces\":[{\"id\":2,\"name\":\"Home\"}],\"tabs\":[{\"id\":3,\"space\":2,\"title\":\"Test\",\"address\":\"https://example.org/\",\"history\":\"aGlzdG9yeQ==\"}]}"[..])
     restored(true)
     restored(false)
+    slow()
     return test_finish()
 }

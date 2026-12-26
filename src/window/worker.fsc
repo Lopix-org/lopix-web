@@ -23,6 +23,9 @@ const FILE_LIMIT = 67108864
 enum What { Visit, Title, Icon, WantIcon, Look, Save, Steady, List, Forget, File, ReadFile, WriteFile, Often, Manifest, Ledger, Profiles, Foreign, Move, Clear }
 // What to forget: one line of the list, a page, a website, or a time.
 enum Gone { Row, Page, Site, Time }
+// The window owns sent. The worker publishes the last finished number, negative on failure.
+// A receipt lives until after stop, even if the window that made the change goes away.
+struct Receipt { sent: i64, done: i64, enabled: bool }
 struct Job {
     next: *Job, what: What, text: room.Bytes, more: room.Bytes, time: i64, search: *suggest.Search,
     // Of List: the question with its words in `text`, and the answer in `room`. `again`: from the newest on.
@@ -32,7 +35,7 @@ struct Job {
     // Of Forget. Of a time from `time` up to but without `until`.
     gone: Gone, until: i64,
     // Of File. Nobody else uses it while the thread runs.
-    file: *store.File,
+    file: *store.File, receipt: *Receipt,
     // Of Manifest, which also uses `good`.
     about: *manifest.Info,
     // Of Profiles and Foreign. It belongs to whoever asked, and nobody else uses it until the answer, except as
@@ -97,19 +100,47 @@ fn free_job(@consume j: *Job) {
     if j.about != null { heap_free(j.about as *u8) }
     heap_free(j as *u8)
 }
+// Under the lock. A running job has already left the list. Only supersede an older
+// snapshot on this side of a clear, import, marker or other ordered operation.
+fn displace(w: *Worker, receipt: *Receipt) -> *Job {
+    if receipt == null { return null }
+    var old: *Job
+    var before: *Job
+    var prev: *Job
+    var p = w.first
+    while p != null {
+        match p.what {
+            What.Visit,What.Title,What.Icon,What.WantIcon,What.Look,What.List,What.Often,What.Save,What.File => {
+                if p.receipt == receipt { old = p; before = prev }
+            }
+            _ => { old = null }
+        }
+        prev = p
+        p = p.next
+    }
+    if old != null {
+        if before == null { w.first = old.next } else { before.next = old.next }
+        if w.last == old { w.last = before }
+        w.count -= 1
+    }
+    return old
+}
 // False when nobody will do it.
 fn give(w: *Worker, @consume j: *Job) -> bool {
     if j == null { return false }
     if !w.runs { free_job(j); return false }
     mutex_lock(&w.lock)
+    let old = displace(w,j.receipt)
     let full = w.count >= WAITING
     if !full {
+        if j.receipt != null { j.receipt.sent += 1; j.number = j.receipt.sent }
         if w.last != null { w.last.next = j } else { w.first = j }
         w.last = j
         w.count += 1
         cond_notify_one(&w.wake)
     }
     mutex_unlock(&w.lock)
+    if old != null { free_job(old) }
     if full { free_job(j) }
     return !full
 }
@@ -175,10 +206,10 @@ fn write_file(w: *Worker, path: []const u8, bytes: *room.Bytes, whose: Whose) ->
     return give(w,j)
 }
 // The bytes go to the thread, and `bytes` is empty after it.
-fn save(w: *Worker, bytes: *room.Bytes) {
+fn save(w: *Worker, bytes: *room.Bytes, receipt: *Receipt) -> bool {
     let j = job(What.Save,""[..],""[..])
-    if j != null { j.text = *bytes; *bytes = room.Bytes {} }
-    let _ = give(w,j)
+    if j != null { j.receipt = receipt; j.text = *bytes; *bytes = room.Bytes {} }
+    return give(w,j)
 }
 // The bytes of extensions.json, as save.
 fn ledger(w: *Worker, bytes: *room.Bytes) {
@@ -224,7 +255,7 @@ fn clear(w: *Worker, folder: []const u8, past: bool, wish: *const website_data.W
     if j != null { j.again = past; j.wish = *wish }
     return give(w,j)
 }
-fn steady(w: *Worker) { let _ = give(w,job(What.Steady,""[..],""[..])) }
+fn steady(w: *Worker) -> bool { return give(w,job(What.Steady,""[..],""[..])) }
 
 // ---- The thread ----
 
@@ -318,7 +349,7 @@ fn run(w: *Worker, j: *Job) -> bool {
             tell(w,j)
             return true
         }
-        What.Save => { let _ = session.save(w.keeper,&j.text) }
+        What.Save => { j.good = session.save(w.keeper,&j.text) }
         What.Steady => { session.steady(w.keeper) }
         What.Ledger => { let _ = store.save(&w.ledger,&j.text) }
         What.Profiles => { foreign.profiles(j.other); tell(w,j); return true }
@@ -359,6 +390,14 @@ fn run(w: *Worker, j: *Job) -> bool {
             j.good = manifest.read(&j.text.data[0],room.all(&j.more),j.about)
             tell(w,j)
             return true
+        }
+    }
+    if j.receipt != null {
+        if j.good { @atomic_store(&j.receipt.done,j.number,release) }
+        else {
+            @atomic_store(&j.receipt.done,-j.number,release)
+            let m = kit.Message { id:frame.Id.Save as i64 }
+            let _ = kit.post(w.app,&m)
         }
     }
     return false

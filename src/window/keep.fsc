@@ -1,6 +1,7 @@
 // What stays when the program ends: folders, settings, bookmarks and the session. The session
 // file is made here out of core's parts and written by the worker thread.
 import std.env
+import std.math
 import std.mem
 import std.os
 import core.edit as edit
@@ -41,7 +42,7 @@ struct Keep {
     room: room.Room, windows: []session.Window, had_tabs: bool,
     past: [BUCKETS]*Past,
     // Something is not saved, and the timer runs.
-    dirty: bool,
+    dirty: bool, due: i64, steady_at: i64, saved: worker.Receipt,
     // Another copy has the profile, or the files cannot be used: nothing is written.
     off: bool,
     // There was never a session here, and no history either.
@@ -90,6 +91,8 @@ fn open(b: *browser.Browser) -> bool {
     if !k.off {
         k.start = session.open(&k.keeper,data,&r,&last)
         if r.bad { return false }
+        k.saved.enabled = store.may_save(&k.keeper.now)
+        if k.keeper.crashes > 0 { k.steady_at = kit.now()+STEADY_MS }
         worker.start(&b.worker,data,&k.keeper,b.app)
         page_settings.forget_old(b)
         k.first = last.spaces.len == 0 && b.worker.opened == history.Opened.New
@@ -257,21 +260,44 @@ fn sweep(b: *browser.Browser) {
 
 // ---- Saving ----
 
-fn changed(b: *browser.Browser) { if !b.keep.dirty { b.keep.dirty = true; again(b) } }
+fn changed(b: *browser.Browser) {
+    let k = &b.keep
+    if k.off || !b.worker.runs || k.dirty { return }
+    k.dirty = true
+    k.due = kit.now()+SAVE_MS
+    again(b)
+}
 // Also when the window that had the timer is gone.
 fn again(b: *browser.Browser) {
+    let k = &b.keep
+    if k.off || !b.worker.runs { return }
     let f = browser.any(b)
     if f == null { return }
-    if b.keep.dirty { let _ = kit.after(f.w,frame.Id.Save as i64,SAVE_MS) }
-    let _ = kit.after(f.w,frame.Id.Steady as i64,STEADY_MS)
+    if k.dirty { let _ = kit.after(f.w,frame.Id.Save as i64,max_i64(0,k.due-kit.now())) }
+    if k.steady_at != 0 { let _ = kit.after(f.w,frame.Id.Steady as i64,max_i64(0,k.steady_at-kit.now())) }
+}
+fn steady(b: *browser.Browser) {
+    let k = &b.keep
+    if k.off || k.steady_at == 0 { return }
+    if worker.steady(&b.worker) { k.steady_at = 0 }
+    else { k.steady_at = kit.now()+SAVE_MS; again(b) }
+}
+fn failed(r: *worker.Receipt) -> bool {
+    return r.sent > 0 && @atomic_load(&r.done,acquire) == -r.sent
+}
+fn retry(b: *browser.Browser) {
+    if failed(&b.keep.saved) { changed(b) }
 }
 fn save(b: *browser.Browser) {
-    if !b.keep.dirty { return }
-    b.keep.dirty = false
+    let k = &b.keep
+    if k.off || !b.worker.runs || !k.dirty { return }
+    k.dirty = false
     var bytes: room.Bytes
-    write(b,&bytes)
-    if !b.keep.off && !bytes.bad { worker.save(&b.worker,&bytes) }
-    room.drop(&bytes)
+    if k.saved.enabled {
+        write(b,&bytes)
+        if bytes.bad || !worker.save(&b.worker,&bytes,&k.saved) { changed(b) }
+        room.drop(&bytes)
+    }
     if !b.keep.off && b.loads.changed { let _ = loads.save(&b.loads) }
     if b.keep.off || !b.settings.changed { return }
     settings.write(&b.settings,&bytes)
