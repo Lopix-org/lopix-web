@@ -47,6 +47,8 @@ struct Keep {
     // What the start made of the setting for video on the graphics card. An engine that starts later, for a space or after a crash,
     // gets the same, so a change waits for the next start of the browser as the settings say.
     card: card_trial.Way,
+    // The display went away under the browser. A graphics card that hangs can look like this, so the marker stays.
+    lost: bool,
 }
 
 // ---- Folders ----
@@ -102,7 +104,7 @@ fn lock(k: *Keep, data: []const u8) -> bool {
 }
 // The last thing, when all engines have ended.
 fn unlock(b: *browser.Browser) {
-    if b.keep.card == card_trial.Way.On { card_trial.end(browser.folder_of(b)) }
+    if b.keep.card == card_trial.Way.On && !b.keep.lost { card_trial.end(browser.folder_of(b)) }
     if b.keep.lock >= 0 { @syscall(3,b.keep.lock) }
     b.keep.lock = -1
 }
