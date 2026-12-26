@@ -44,6 +44,7 @@ import window.browser as browser
 import window.buttons as buttons
 import window.capture as capture
 import window.certificate as certificate
+import window.clearing as clearing
 import window.commands as own_commands
 import window.custom as custom
 import window.downloads as downloads
@@ -60,6 +61,7 @@ import window.outside as outside
 import window.own as own
 import window.own_pages as own_pages
 import window.page as page
+import window.saving as saving
 import window.secret as secret
 import window.page_bookmarks as page_bookmarks
 import window.page_history as page_history
@@ -85,7 +87,7 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Bar, Mark, Find
     Page, PageRight, Divider, DividerLine, SplitMenu, SplitWith, Again, Shut, AgainBeside, ShutBeside, Text,
     AskPanel, AskNo, AskYes, AskAlways, AskQuiet, AskName, AskSecret, AskHex, AskColour, AskText, AskScroll, AskSpot, AskList, AskFile, AskTurn, AskClose,
     Site, SitePanel, SiteCamera, SitePlace, SiteMicrophone, SiteNotices, SiteChoice,
-    LoadsPanel, LoadsFolder, Load, LoadShow, LoadStop, LoadGo, LoadForget,
+    LoadsPanel, LoadsFolder, Load, LoadShow, LoadStop, LoadGo, LoadForget, LoadPlace,
     SiteCertificate, CertificateBack, CertificateRow, CertificateScroll, CertificateCopy, CertificateSave, Size, SizePanel,
     FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Drag, Outside,
     TopEdge, TopPeek, MoreMenu, ClosedMenu, Closed, Captured,
@@ -386,7 +388,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         kit.ActionKind.Drop => { drag.dropped(f,a) }
         kit.ActionKind.Open => { top.open_word(f,a.text) }
         kit.ActionKind.Paste => { if a.id == Id.Clipboard { pasted(b,a.text) }; if a.id == Id.AskSecret { secret.pasted(w,a.id,a.text) } }
-        kit.ActionKind.File => { if a.id == Id.AskFile { asks.file_chosen(b,a) }; if a.id == Id.CertificateSave { certificate.file(f,a) }; if a.id == Id.LoadShow { downloads.say(f,kit.text(w,a.text)) } }
+        kit.ActionKind.File => { if a.id == Id.AskFile { asks.file_chosen(b,a) }; if a.id == Id.LoadPlace { saving.chosen(f,a) }; if a.id == Id.CertificateSave { certificate.file(f,a) }; if a.id == Id.LoadShow { downloads.say(f,kit.text(w,a.text)) } }
         kit.ActionKind.Notified => { notices.act(f,a) }
         kit.ActionKind.Ready => { if a.id == Id.Outside { outside.round(b) }; if a.id >= Id.Engine { browser.pump(b); return } }
         kit.ActionKind.Timer => { timer(f,a.id); return }
@@ -446,6 +448,8 @@ fn found(b: *browser.Browser) {
         let j = worker.take(&b.worker)
         if j == null { break }
         if j.what == worker.What.Profiles || j.what == worker.What.Foreign { page_import.came(b,j); worker.free_job(j); continue }
+        if j.what == worker.What.Move { saving.moved(b,j); worker.free_job(j); continue }
+        if j.what == worker.What.Clear { clearing.cleared(b,j); worker.free_job(j); continue }
         if j.what == worker.What.List { page_history.came(b,j); continue }
         if j.what == worker.What.Often { page_new.came(b,j); continue }
         if j.what == worker.What.WriteFile && j.number == worker.Whose.Certificate as i64 { certificate.saved(b,j); worker.free_job(j); continue }

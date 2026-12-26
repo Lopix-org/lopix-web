@@ -4,12 +4,15 @@ import std.math
 import std.mem
 import std.os
 import std.sync
+import data.filename as filename
 import data.foreign as foreign
 import data.history as history
+import data.placing as placing
 import data.room as room
 import data.session as session
 import data.store as store
 import data.suggest as suggest
+import data.website_data as website_data
 import lopix.app.kit as kit
 import store.manifest as manifest
 import window.frame as frame
@@ -17,7 +20,7 @@ import window.frame as frame
 const WAITING = 4096
 const FILE_LIMIT = 67108864
 
-enum What { Visit, Title, Icon, WantIcon, Look, Save, Steady, List, Forget, File, ReadFile, WriteFile, Often, Manifest, Ledger, Profiles, Foreign }
+enum What { Visit, Title, Icon, WantIcon, Look, Save, Steady, List, Forget, File, ReadFile, WriteFile, Often, Manifest, Ledger, Profiles, Foreign, Move, Clear }
 // What to forget: one line of the list, a page, a website, or a time.
 enum Gone { Row, Page, Site, Time }
 struct Job {
@@ -36,7 +39,9 @@ struct Job {
     // it says itself.
     other: *foreign.Take,
     // Of ReadFile and WriteFile: the path in `text`, the bytes in `more`, and whether it worked.
-    good: bool,
+    // Of Move: from `text` to `more`, where it is then, for the download `number`, and `again` to replace.
+    // Of Clear: the history when `again`, and `wish` for all engines in the folder `text`.
+    good: bool, wish: website_data.Wish, end: website_data.End,
 }
 struct Worker {
     history: history.History, opened: history.Opened, keeper: *session.Keeper, app: *kit.App, ledger: store.File,
@@ -207,6 +212,18 @@ fn from_other(w: *Worker, t: *foreign.Take, what: What) -> bool {
     w.other = null
     return false
 }
+// Answer: the same.
+fn move(w: *Worker, from: []const u8, to: []const u8, over: bool, number: i64) -> bool {
+    let j = job(What.Move,from,to)
+    if j != null { j.again = over; j.number = number }
+    return give(w,j)
+}
+// Answer: the same. Engines must not run.
+fn clear(w: *Worker, folder: []const u8, past: bool, wish: *const website_data.Wish) -> bool {
+    let j = job(What.Clear,folder,""[..])
+    if j != null { j.again = past; j.wish = *wish }
+    return give(w,j)
+}
 fn steady(w: *Worker) { let _ = give(w,job(What.Steady,""[..],""[..])) }
 
 // ---- The thread ----
@@ -316,6 +333,25 @@ fn run(w: *Worker, j: *Job) -> bool {
                     if history.damaged(h) { w.opened = history.replace(h) }
                 }
             }
+            tell(w,j)
+            return true
+        }
+        What.Move => {
+            var to: store.Path
+            let way = placing.Way { between:between,with:w as *void }
+            let more = room.all(&j.more)
+            j.good = placing.move(text,placing.folder_of(more),filename.last(more),j.again,&way,&to) == placing.End.Done
+            if j.good { j.more.len = 0; room.add(&j.more,to.text[..to.len]) }
+            tell(w,j)
+            return true
+        }
+        What.Clear => {
+            j.good = true
+            if j.again {
+                if j.wish.since == 0 { j.good = history.forget_all(h) } else { j.good = history.forget_time(h,j.wish.since,1<<62) }
+                if history.damaged(h) { w.opened = history.replace(h) }
+            }
+            j.end = website_data.forget_all(text,&j.wish)
             tell(w,j)
             return true
         }

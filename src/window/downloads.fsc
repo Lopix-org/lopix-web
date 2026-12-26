@@ -6,6 +6,7 @@ import std.mem
 import std.os
 import core.commands as commands
 import data.layout as order
+import data.placing as placing
 import data.room as room
 import data.settings as settings
 import data.store as store
@@ -32,6 +33,7 @@ import window.join as join
 import window.keep as keep
 import window.loads as loads
 import window.programs as programs
+import window.saving as saving
 
 const WIDE = 348
 // More are on the page Downloads.
@@ -48,9 +50,11 @@ fn on_download(to: *void, d: *const ev.Download) {
     let b = s.of
     let news = loads.note(&b.loads,s.number,d)
     let l = loads.find(&b.loads,s.number,d.number)
+    if l != null && news == loads.News.Began { saving.began(s,l) }
+    let later = l != null && news == loads.News.Done && saving.done(s,l)
     if b.loads.changed { keep.changed(b) }
     for f in b.frames[..b.frame_count] { if f.w != null && !f.closed { kit.refresh(f.w) } }
-    if l == null || (news != loads.News.Done && news != loads.News.Failed) { return }
+    if later || l == null || (news != loads.News.Done && news != loads.News.Failed) { return }
     let f = window_for(b,l.private)
     if f == null || kit.panel_open(f.w,frame.Id.LoadsPanel as i64) { return }
     var line = " is downloaded"
@@ -262,11 +266,21 @@ fn say(f: *browser.Frame, s: *const u8) { if s != null { let _ = kit.notice(f.w,
 fn find_folder(b: *browser.Browser) {
     var way: room.Bytes
     defer room.drop(&way)
-    room.add(&way,settings.text(&b.settings,settings.Key.DownloadFolder))
     let home = browser.zero_ended(&b.home[0])
+    let own = settings.text(&b.settings,settings.Key.DownloadFolder)
+    // One that is gone is not made again: it may be on a disk that is not there now.
+    if own.len > 0 && (!placing.whole(&way,own,home) || placing.look(room.all(&way)) != placing.Fault.None) {
+        way.len = 0
+        b.saving.gone = !b.saving.told
+        b.saving.told = true
+    }
     if way.len == 0 || way.data[0] != '/' { way.len = 0; from_desktop(&way,browser.zero_ended(&b.config[0]),home) }
     if way.len == 0 && home.len > 0 { room.add(&way,home); room.add(&way,"/Downloads"[..]) }
     b.downloads[0] = 0
+    // As the engine reads it, so that the two can be compared.
+    var plain: room.Bytes
+    defer room.drop(&plain)
+    if placing.whole(&plain,room.all(&way),home) { way.len = 0; room.add(&way,room.all(&plain)) }
     if way.bad || way.len == 0 || way.len >= browser.PATH || room.find_byte(room.all(&way),0) >= 0 { return }
     mem_copy_bytes(&b.downloads[0],way.data,way.len)
     b.downloads[way.len] = 0

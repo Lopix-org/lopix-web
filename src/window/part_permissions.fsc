@@ -1,17 +1,171 @@
 // A part of the settings: What websites may do when nothing else was chosen for them, and the exceptions.
+import std.math
+import data.room as room
+import data.settings as settings
+import data.store as store
+import engine.engine as engine
+import engine.events as ev
+import engine.sites as sites
 import lopix.app.kit as kit
+import lopix.app.layouts as layouts
 import lopix.draw.canvas
+import lopix.ui.collection
+import lopix.ui.fields
+import lopix.ui.layout
+import lopix.ui.push_button
 import window.browser as browser
+import window.exceptions as exceptions
+import window.frame as frame
+import window.join as join
+import window.page_settings as page_settings
+import window.trouble as trouble
 
-const READY = false
-// Up to 2899.
-enum Id { First = 2850 }
-struct State { none: bool }
+const READY = true
+// Up to 2899. Said is for lines of the list, which have numbers of their own.
+enum Id { Camera = 2850, Microphone, Notices, Play, Site, Choice, Add, Forget }
+const SHOWN = 200
+struct State { site: FieldState, choice: i64, wrong: *const u8 }
 
 // The page Settings was opened.
-fn enter(f: *browser.Frame) {}
-fn place(f: *browser.Frame, r: *Box) {}
+fn enter(f: *browser.Frame) {
+    let s = &f.set.permissions
+    frame.put(&s.site,""[..])
+    s.wrong = null
+    s.choice = 0
+    look(trouble.seat_of(f))
+}
+// What the engine has now. Its file is small, and it writes it with every change.
+fn look(s: *browser.Seat) {
+    if s == null { return }
+    var folder: store.Path
+    var rights: room.Bytes
+    defer room.drop(&rights)
+    let there = join.profile(s.of,s.number,&folder) && exceptions.file(&rights,folder.text[..folder.len])
+    exceptions.read(&s.sites,room.all(&s.told),room.all(&rights))
+    if !there { s.sites.bad = true }
+}
+fn on_settings(to: *void, json: []const u8) {
+    let s = to as *browser.Seat
+    s.told.len = 0
+    if json.len <= exceptions.LIMIT { room.add(&s.told,json) }
+    look(s)
+    browser.refresh(s.of)
+}
+fn close(s: *browser.Seat) { exceptions.empty(&s.sites); room.drop(&s.told) }
+
+fn choose(f: *browser.Frame, r: *Box, id: Id, k: settings.Key, name: *const u8, note: *const u8) {
+    let now = settings.number(&f.of.settings,k)
+    var l: [2]CollectionItem
+    for i, says in ["Ask","Block"] { l[i] = CollectionItem { name:says,checked:i == now } }
+    kit.dropdown(f.w,id as i64,page_settings.row(f,r,id as i64,name,note,page_settings.control(r)),name,l[..])
+}
+fn plays(l: []CollectionItem, now: i64) { for i, says in ["Allow","Not with sound","Never"] { l[i] = CollectionItem { name:says,checked:i == now } } }
+fn says(o: *const exceptions.One) -> *const u8 {
+    match o.what {
+        exceptions.What.Play => { if o.choice == 0 { return "Sound and video play by themselves" }; if o.choice == 1 { return "Nothing plays by itself with sound" }; return "Nothing plays by itself" }
+        exceptions.What.Camera => { if o.choice == 0 { return "The camera is allowed" }; return "The camera is blocked" }
+        exceptions.What.Microphone => { if o.choice == 0 { return "The microphone is allowed" }; return "The microphone is blocked" }
+        exceptions.What.Notices => { if o.choice == 0 { return "Notifications are allowed" }; return "Notifications are blocked" }
+        exceptions.What.Place => { if o.choice == 0 { return "The location is allowed" }; return "The location is blocked" }
+    }
+}
+fn place(f: *browser.Frame, r: *Box) {
+    let w = f.w
+    let q = &f.set.permissions
+    choose(f,r,Id.Camera,settings.Key.Camera,"Camera","Block refuses without a question.")
+    choose(f,r,Id.Microphone,settings.Key.Microphone,"Microphone",null)
+    choose(f,r,Id.Notices,settings.Key.Notices,"Notifications","Private windows never show any.")
+    var l: [3]CollectionItem
+    plays(l[..],settings.number(&f.of.settings,settings.Key.Autoplay))
+    kit.dropdown(w,Id.Play as i64,page_settings.row(f,r,Id.Play as i64,"Play sound and video by themselves","When you have done nothing on the page yet.",page_settings.control(r)),"Play sound and video by themselves",l[..])
+    page_settings.title(w,r,"Exceptions",91)
+    let s = trouble.seat_of(f)
+    if !join.runs(s) { page_settings.fact(f,r,400,"The web engine does not run now","It keeps the exceptions."); return }
+    // Here and not in the panel of the website: that has no room for three answers, and this list shows the result.
+    let wide = min_i64(180,r.w/3)
+    plays(l[..],q.choice)
+    kit.dropdown(w,Id.Choice as i64,page_settings.row(f,r,Id.Choice as i64,"For one website: play by itself","The camera and the like are chosen behind the lock beside its address.",wide),"What a website may play",l[..])
+    let add = PushButton { name:"Add" }
+    let need = kit.button_width(w,add)
+    var b = page_settings.row(f,r,Id.Site as i64,"The website",null,r.w*3/5)
+    var why: *const u8
+    if s.sites.unsure { why = "Its list cannot be read, so it cannot be changed" }
+    kit.button(w,Id.Add as i64,kit.cut_end(w,&b,need),add,why)
+    kit.cut_end(w,&b,8)
+    kit.field_as(w,b,FieldSpec { key:kit.key(Id.Site as i64,1),name:"The website",placeholder:"example.org",error:q.wrong },&q.site)
+    var used: i64
+    for &x in f.of.seats { if join.runs(x) { used += 1 } }
+    if used > 1 { page_settings.fact(f,r,401,"These are the exceptions of this space","Spaces with logins of their own have exceptions of their own.") }
+    if s.sites.bad { page_settings.fact(f,r,402,"Some exceptions cannot be shown","The web engine keeps them in a way that Lopix Web does not know.") }
+    if s.sites.count == 0 && !s.sites.bad { page_settings.fact(f,r,403,"There are none","What you choose for a website appears here.") }
+    let p = PushButton { name:"Forget" }
+    for i in 0..min_i64(SHOWN,s.sites.count) {
+        let o = &s.sites.all[i]
+        kit.place_button(w,kit.key(Id.Forget as i64,i+1),page_settings.row(f,r,410+i,kit.text(w,o.site),says(o),kit.button_width(w,p)),p,null)
+    }
+    if s.sites.count > SHOWN { page_settings.fact(f,r,404,layouts.join(w,frame.number(w,s.sites.count-SHOWN," more")," are not shown"),null) }
+}
 // True when it was about this part.
-fn act(f: *browser.Frame, a: *const kit.Action) -> bool { return false }
+fn act(f: *browser.Frame, a: *const kit.Action) -> bool {
+    if a.id < Id.Camera || a.id > Id.Forget { return false }
+    let b = f.of
+    let q = &f.set.permissions
+    if a.kind == kit.ActionKind.Change && a.value >= 1 {
+        match a.id {
+            Id.Camera => { page_settings.put(b,settings.Key.Camera,a.value-1) }
+            Id.Microphone => { page_settings.put(b,settings.Key.Microphone,a.value-1) }
+            Id.Notices => { page_settings.put(b,settings.Key.Notices,a.value-1) }
+            Id.Play => { page_settings.put(b,settings.Key.Autoplay,a.value-1) }
+            Id.Choice => { q.choice = min_i64(2,a.value-1) }
+            _ => {}
+        }
+    }
+    if a.id == Id.Site && a.kind == kit.ActionKind.Change { q.wrong = null }
+    if (a.id == Id.Add && a.kind == kit.ActionKind.Press) || (a.id == Id.Site && a.kind == kit.ActionKind.Submit) { add(f) }
+    if a.id == Id.Forget && a.kind == kit.ActionKind.Press { forget(f,a.row-1) }
+    kit.refresh(f.w)
+    return true
+}
+fn send(s: *browser.Seat, site: []const u8, choice: i64) -> bool {
+    var out: room.Bytes
+    defer room.drop(&out)
+    if !exceptions.plays(&out,&s.sites,site,choice) { return false }
+    engine.change(s.e,room.all(&out))
+    browser.wake(s.of)
+    return true
+}
+fn add(f: *browser.Frame) {
+    let q = &f.set.permissions
+    let s = trouble.seat_of(f)
+    if !join.runs(s) { return }
+    var site: room.Bytes
+    defer room.drop(&site)
+    if !exceptions.site_of(&site,frame.field_text(&q.site)) { q.wrong = "This is no website"; return }
+    if !send(s,room.all(&site),q.choice) { q.wrong = "The list is full"; return }
+    frame.put(&q.site,""[..])
+    q.wrong = null
+}
+fn forget(f: *browser.Frame, i: i64) {
+    let s = trouble.seat_of(f)
+    if !join.runs(s) || i < 0 || i >= s.sites.count { return }
+    let l = &s.sites
+    let o = l.all[i]
+    if o.what == exceptions.What.Play { let _ = send(s,o.site,-1); return }
+    // Any page of this profile can say it, but not a private one, which has choices of its own.
+    var done = false
+    var p = f.of.pages
+    while p != null && !done { if p.seat == s && !p.private { done = sites.forget(s.e,p.view,o.site,o.what as i64 as ev.Right) }; p = p.next }
+    if !done { let _ = kit.notice(f.w,frame.Id.Message as i64,"This works behind the lock beside the address of that website",null); return }
+    browser.wake(f.of)
+    // The engine tells nothing about it, and writes its file a moment later.
+    for k in i..l.count-1 { l.all[k] = l.all[k+1] }
+    l.count -= 1
+}
 // An engine is ready, or something changed. Private windows have engines of their own.
-fn tell(b: *browser.Browser, s: *browser.Seat) {}
+fn tell(b: *browser.Browser, s: *browser.Seat) {
+    var out: room.Bytes
+    defer room.drop(&out)
+    let o = &b.settings
+    exceptions.usual(&out,settings.flag(o,settings.Key.Camera),settings.flag(o,settings.Key.Microphone),settings.flag(o,settings.Key.Notices),settings.number(o,settings.Key.Autoplay))
+    if !out.bad { engine.change(s.e,room.all(&out)) }
+}

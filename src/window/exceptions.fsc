@@ -1,0 +1,145 @@
+// Websites where a person chose something else than for all others, as the engine tells them, without a window.
+// Playing by itself stands in its settings, the rest in a file of its own beside them. Both may hold anything.
+import std.mem
+import std.os
+import data.address as address
+import data.json as json
+import data.letters as letters
+import data.room as room
+import data.store as store
+
+// Of the settings, and of the file.
+const LIMIT = 4194304
+// More are not shown, and with more nothing is changed: the rest would be lost.
+const MOST = 2000
+const FORMAT = 1
+const SITE = 300
+
+enum What { Camera, Place, Microphone, Notices, Play }
+// Choice: 0 allowed, 1 without sound, 2 refused.
+struct One { site: []const u8, what: What, choice: i64 }
+// `bad`: something could not be read. `unsure`: that was among the first `plays`, which are about playing.
+struct List { room: room.Room, all: []One, count: i64, plays: i64, bad: bool, unsure: bool }
+
+const WAYS = 3
+fn way(i: i64) -> []const u8 {
+    match i {
+        0 => { return "allow-audio-and-video"[..] }
+        1 => { return "block-audio"[..] }
+        _ => { return "block-audio-and-video"[..] }
+    }
+}
+fn way_of(s: []const u8) -> i64 { for i in 0..WAYS { if room.same(s,way(i)) { return i } }; return -1 }
+
+fn empty(l: *List) { room.empty(&l.room); *l = List { count:0 } }
+// `told` are the settings of the engine, `rights` is its file. An empty one is no fault.
+fn read(l: *List, told: []const u8, rights: []const u8) {
+    empty(l)
+    l.all = room.many[One](&l.room,MOST)
+    var r: room.Room
+    defer room.empty(&r)
+    if told.len > LIMIT || rights.len > LIMIT { l.bad = true; l.unsure = true; return }
+    if told.len > 0 {
+        let root = json.read(&r,told)
+        if root == null { l.bad = true }
+        var n: i64
+        var j = json.list(json.get(root,"autoplay"[..]),"siteFilters"[..],&n)
+        while j != null {
+            add(l,json.text(j,"filter"[..]),What.Play,way_of(json.text(j,"policy"[..])))
+            j = j.next
+        }
+        l.plays = l.count
+    }
+    l.unsure = l.bad || l.room.bad
+    if rights.len > 0 {
+        let root = json.read(&r,rights)
+        var n: i64
+        if root == null || json.number(root,"version"[..],0,0,1<<40) != FORMAT { l.bad = true; return }
+        var j = json.list(root,"decisions"[..],&n)
+        while j != null {
+            let name = json.text(j,"permission"[..])
+            let how = json.text(j,"decision"[..])
+            var choice = -1
+            if room.same(how,"allow"[..]) { choice = 0 }
+            if room.same(how,"block"[..]) { choice = 2 }
+            for i, w in ["camera","geolocation","microphone","notifications"] { if room.same(name,w[..str_len(w)]) { add(l,json.text(j,"origin"[..]),i as What,choice) } }
+            j = j.next
+        }
+    }
+    if l.room.bad { l.bad = true }
+}
+fn add(l: *List, site: []const u8, what: What, choice: i64) {
+    if choice < 0 || site.len < 1 || site.len > SITE || !letters.valid(site) || l.count >= l.all.len { l.bad = true; return }
+    l.all[l.count] = One { site:room.copy(&l.room,site),what:what,choice:choice }
+    l.count += 1
+}
+// The file with the choices, in the folder of a profile. True when it was read, or is not there.
+fn file(out: *room.Bytes, profile: []const u8) -> bool {
+    var p: store.Path
+    if !store.join(&p,profile,"config/Permissions.json"[..]) { return false }
+    let fd = os_open(&p.text[0],0xA0800,0) // NOFOLLOW, NONBLOCK, CLOEXEC
+    if fd < 0 { return fd == -2 }
+    defer os_close(fd)
+    let piece = room.grab(65536)
+    if piece == null { return false }
+    defer heap_free(piece)
+    loop {
+        let n = store.all_of(fd,piece,65536)
+        if n < 0 || out.len > LIMIT || out.bad { return false }
+        if n == 0 { return true }
+        room.add(out,piece[0..n])
+    }
+}
+
+// ---- Changes ----
+
+// Playing by itself, for the engine: all websites of before, without this one or with another choice. Below
+// zero forgets it. Its list has no way to change a single line. False: the old list is not known completely.
+fn plays(out: *room.Bytes, l: *const List, site: []const u8, choice: i64) -> bool {
+    if l.unsure || (choice >= 0 && (l.plays >= MOST-1 || site.len < 1 || site.len > SITE)) { return false }
+    json.open(out,""[..],'{')
+    json.open(out,"autoplay"[..],'{')
+    json.open(out,"siteFilters"[..],'[')
+    for &o in l.all[..l.plays] { if !room.same(o.site,site) { line(out,o.site,o.choice) } }
+    if choice >= 0 { line(out,site,choice) }
+    json.close(out,']')
+    json.close(out,'}')
+    json.close(out,'}')
+    return !out.bad
+}
+fn line(out: *room.Bytes, site: []const u8, choice: i64) {
+    json.open(out,""[..],'{')
+    json.put_text(out,"filter"[..],site)
+    json.put_text(out,"policy"[..],way(choice))
+    json.close(out,'}')
+}
+// What counts for all other websites.
+fn usual(out: *room.Bytes, camera: bool, microphone: bool, notices: bool, play: i64) {
+    json.open(out,""[..],'{')
+    for i, name in ["camera","microphone","notifications"] {
+        var says = "ask"
+        if (i == 0 && camera) || (i == 1 && microphone) || (i == 2 && notices) { says = "block" }
+        json.open(out,name[..str_len(name)],'{')
+        json.put_text(out,"policy"[..],says[..str_len(says)])
+        json.close(out,'}')
+    }
+    json.open(out,"autoplay"[..],'{')
+    json.put_text(out,"policy"[..],way(play))
+    json.close(out,'}')
+    json.close(out,'}')
+}
+// "Example.org/page" is the website "https://example.org". False for what is none.
+fn site_of(out: *room.Bytes, typed: []const u8) -> bool {
+    var r: room.Room
+    defer room.empty(&r)
+    let d = address.decide(&r,typed,""[..],"https://a.example/?q=%s"[..])
+    if d.meaning != address.Meaning.Address { return false }
+    let p = address.split(d.address)
+    if !p.web || p.host.len < 1 { return false }
+    room.add(out,p.scheme)
+    room.add(out,"://"[..])
+    room.add(out,p.host)
+    let own = (room.same(p.scheme,"https"[..]) && room.same(p.port,"443"[..])) || (room.same(p.scheme,"http"[..]) && room.same(p.port,"80"[..]))
+    if p.port.len > 0 && !own { room.add_byte(out,':'); room.add(out,p.port) }
+    return !out.bad && out.len <= SITE
+}

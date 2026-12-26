@@ -28,7 +28,9 @@ import window.asks as asks
 import window.capture as capture
 import window.cards as cards
 import window.custom as custom
+import window.clearing as clearing
 import window.downloads as downloads
+import window.exceptions as exceptions
 import window.icons as pictures
 import window.waiting as waiting
 import window.join as join
@@ -50,6 +52,7 @@ import window.page_new as page_new
 import window.page_settings as page_settings
 import window.page_store as page_store
 import window.popup as popup
+import window.saving as saving
 import window.side as side
 import window.split as split
 import window.suggestions as suggestions
@@ -70,6 +73,10 @@ struct Seat {
     ends: i64, ended_at: i64, again: bool,
     // The last tab that made a sound, no private one.
     heard: u64,
+    // The folder that its engine got for downloads.
+    loads: [PATH]u8,
+    // All settings of its engine, and out of them the websites with a choice of their own.
+    told: room.Bytes, sites: exceptions.List,
 }
 // One loaded page: its number in core, its view in the engine, and its place in the window.
 struct Page {
@@ -129,6 +136,7 @@ struct Frame {
     dragged: bool, dragged_on: u64,
     // The step that the message on the screen can undo.
     undo: u64,
+    clear: clearing.State,
     asks: asks.Shown, extras: menus.Extras, certificate: certificate.State,
     // The panel with the size of the website was open.
     sizing: bool,
@@ -144,7 +152,7 @@ struct Browser {
     data: [PATH]u8, config: [PATH]u8, engine: [PATH]u8, home: [PATH]u8, downloads: [PATH]u8,
     past: choices.Past, settings: settings.Settings, bookmarks: bookmarks.Bookmarks, icons: pictures.Icons, worker: worker.Worker,
     keep: keep.Keep, asks: asks.Asks, loads: loads.Loads, notices: notices.Notices, mark: own_pages.Mark, history_asked: i64, fresh: page_new.State, brought: page_import.State,
-    capture: capture.Capture, addons: addons.Addons, popup: popup.Popup, wishes: wishes.Wishes, fetch: [PATH]u8,
+    capture: capture.Capture, saving: saving.State, clearing: clearing.Work, addons: addons.Addons, popup: popup.Popup, wishes: wishes.Wishes, fetch: [PATH]u8,
     // `opened`: the first window is on the screen. `armed`: the timer for the engines runs.
     // `read`: the files are open. A start that another copy took over never gets there.
     read: bool, opened: bool, armed: bool, ending: bool,
@@ -321,6 +329,8 @@ fn settle(b: *Browser) {
     for f in b.frames[..b.frame_count] { own_pages.follow(f); looks.follow(f) }
     for f in b.frames[..b.frame_count] { page.follow_full(f); asks.follow(f) }
     asks.next_file(b)
+    saving.next(b)
+    saving.tell_gone(b)
     outside.round(b)
     wake(b)
 }
@@ -423,6 +433,7 @@ fn start(b: *Browser) {
     }
     // Windows that open later are not the first start any more.
     b.keep.first = false
+    if !clearing.at_end(b) { downloads.say(any(b),"Cookies and stored files of the last time could not be deleted") }
     let _ = join.start(b,0)
     match_windows(b)
     trouble.came_back(b)
@@ -444,6 +455,8 @@ fn stop(b: *Browser) {
     if b.read {
         popup.end(b)
         join.stop(b)
+        // Nobody is there to hear of a fault. The next start tries it again and tells.
+        let _ = clearing.at_end(b)
         addons.close(b)
         keep.unlock(b)
         page_new.close(b)

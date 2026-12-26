@@ -1,0 +1,99 @@
+// Where a finished download goes, with a played engine: the chosen folder, the question for a place, a no.
+import std.fs
+import std.mem
+import std.os
+import std.testing
+import data.settings as settings
+import data.store as store
+import engine.events as ev
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import lopix.theme.index
+import sandbox
+import window.browser as browser
+import window.downloads as downloads
+import window.frame as frame
+import window.loads as loads
+import window.saving as saving
+import window.window as play
+
+fn file(path: *const u8, text: *const u8) { var p: store.Path; test_expect(store.join(&p,path[..str_len(path)],""[..]) && store.put(&p,text[..str_len(text)]),path) }
+// The engine writes a file, from its first word to the last.
+fn begin(number: u64, path: *const u8) {
+    let d = ev.Download { number:number,state:ev.Load.Running,address:"https://a.example/x"[..],file:path[..str_len(path)],time:number as i64 }
+    downloads.on_download(&play.b.seats[0] as *void,&d)
+    play.pump()
+}
+fn finish(number: u64, path: *const u8) {
+    file(path,"bytes")
+    let d = ev.Download { number:number,state:ev.Load.Done,address:"https://a.example/x"[..],file:path[..str_len(path)],done:5,total:5,time:number as i64 }
+    downloads.on_download(&play.b.seats[0] as *void,&d)
+    play.pump()
+}
+fn there(path: *const u8, what: *const u8) {
+    for i in 0..500 { if fs_exists(path) { break }; os_sleep_ms(1) }
+    test_expect(fs_exists(path),what)
+    for i in 0..500 { frame.found(play.b); var busy = false; var d = play.b.loads.first; while d != null { if d.place == loads.Place.Moving { busy = true }; d = d.next }; if !busy { break }; os_sleep_ms(1) }
+    play.pump()
+}
+fn said(want: *const u8) { let s = trial.message(play.front().w); test_expect(s != null && str_equal(s,want),want); kit.close_notice(play.front().w); play.pump() }
+fn main() -> i64 {
+    sandbox.only()
+    play.scale = 100
+    test_expect(resolve(Appearance { scale:100,reduced_motion:true },&play.style.theme) && store.folder("/tmp/home/Maps"[..]),"a folder")
+    let w = play.open()
+    let b = play.b
+    // The engine got this one when it started.
+    b.seats[0].loads = b.downloads
+    begin(1,"/tmp/home/Downloads/a.pdf"); finish(1,"/tmp/home/Downloads/a.pdf")
+    said("a.pdf is downloaded")
+    test_expect(fs_exists("/tmp/home/Downloads/a.pdf"),"it stays where the engine puts it")
+    // Another folder, while the engine runs. A name there is taken.
+    file("/tmp/home/Maps/b.pdf","mine")
+    test_expect(settings.set_text(&b.settings,settings.Key.DownloadFolder,"/tmp/home/Maps"[..]),"another folder")
+    saving.changed(b)
+    begin(2,"/tmp/home/Downloads/b.pdf"); finish(2,"/tmp/home/Downloads/b.pdf")
+    there("/tmp/home/Maps/b (1).pdf","the new folder, and nothing is written over")
+    said("b (1).pdf is downloaded")
+    test_expect(!fs_exists("/tmp/home/Downloads/b.pdf"),"only there")
+    play.same(b.loads.first.file,"/tmp/home/Maps/b (1).pdf","the list knows it")
+    // The engine says it once more, with the place that it knows.
+    finish_again()
+    play.same(b.loads.first.file,"/tmp/home/Maps/b (1).pdf","and keeps it")
+    // Asked while it runs, answered before the end.
+    settings.set_number(&b.settings,settings.Key.AskWhereToSave,1)
+    begin(3,"/tmp/home/Downloads/c.pdf")
+    let own = ["/tmp/home/Maps/mine.pdf"]
+    test_expect(trial.answer_file(w,kit.FileEnd.Picked,own[..]),"the question comes")
+    finish(3,"/tmp/home/Downloads/c.pdf")
+    there("/tmp/home/Maps/mine.pdf","where the person said")
+    said("mine.pdf is downloaded")
+    // Answered after the end, and a second one waits for its turn.
+    begin(4,"/tmp/home/Downloads/d.pdf"); begin(5,"/tmp/home/Downloads/e.pdf")
+    finish(4,"/tmp/home/Downloads/d.pdf")
+    let late = ["/tmp/home/Maps/late.pdf"]
+    test_expect(trial.answer_file(w,kit.FileEnd.Picked,late[..]),"asked for the first")
+    there("/tmp/home/Maps/late.pdf","also later")
+    play.pump(); browser.settle(b)
+    finish(5,"/tmp/home/Downloads/e.pdf")
+    let none = own[..0]
+    test_expect(trial.answer_file(w,kit.FileEnd.Cancelled,none),"then for the second")
+    play.pump()
+    test_expect(!fs_exists("/tmp/home/Downloads/e.pdf"),"no place, no file")
+    // A no while it runs: the engine hears it.
+    begin(6,"/tmp/home/Downloads/f.pdf")
+    play.log_len = 0
+    test_expect(trial.answer_file(w,kit.FileEnd.Cancelled,none),"a question")
+    play.told("cancel_download 6; ","it stops")
+    // "Save as" has its place already.
+    saving.know(b,"/tmp/home/Downloads/g.png"[..])
+    begin(7,"/tmp/home/Downloads/g.png"); finish(7,"/tmp/home/Downloads/g.png")
+    test_expect(b.saving.asked == 0 && fs_exists("/tmp/home/Downloads/g.png"),"nobody is asked twice")
+    play.close()
+    return test_finish()
+}
+fn finish_again() {
+    let d = ev.Download { number:2,state:ev.Load.Done,address:"https://a.example/x"[..],file:"/tmp/home/Downloads/b.pdf"[..],done:5,total:5,time:2 }
+    downloads.on_download(&play.b.seats[0] as *void,&d)
+    play.pump()
+}

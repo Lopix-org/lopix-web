@@ -1,0 +1,54 @@
+// Websites with a choice of their own, out of what the engine has: what is shown, and what a change sends back.
+import data.check as check
+import data.room as room
+import engine.sites as sites
+import window.exceptions as exceptions
+
+const TOLD = "{\"zoom\":1,\"autoplay\":{\"policy\":\"block-audio\",\"siteFilters\":[{\"filter\":\"https://tv.example\",\"policy\":\"allow-audio-and-video\"},{\"filter\":\"https://ads.example\",\"policy\":\"block-audio-and-video\"}]}}"
+const RIGHTS = "{\"version\":1,\"decisions\":[{\"origin\":\"https://meet.example\",\"permission\":\"camera\",\"decision\":\"allow\"},{\"origin\":\"https://news.example\",\"permission\":\"notifications\",\"decision\":\"block\"}],\"embargoes\":[]}"
+fn site(typed: []const u8, want: *const u8) {
+    var b: room.Bytes
+    defer room.drop(&b)
+    if !exceptions.site_of(&b,typed) { b.len = 0 }
+    check.same(room.all(&b),want,want)
+}
+fn sent(l: *const exceptions.List, at: []const u8, choice: i64, want: *const u8) {
+    var b: room.Bytes
+    defer room.drop(&b)
+    if !exceptions.plays(&b,l,at,choice) { b.len = 0 }
+    var plain: room.Bytes
+    defer room.drop(&plain)
+    for c in room.all(&b) { if c != '\n' { room.add_byte(&plain,c) } }
+    check.same(room.all(&plain),want,"what the engine gets")
+}
+fn main() -> i64 {
+    var l: exceptions.List
+    exceptions.read(&l,TOLD[..],RIGHTS[..])
+    check.ok(!l.bad && l.count == 4 && l.plays == 2,"two of each")
+    if l.count == 4 {
+        check.same(l.all[0].site,"https://tv.example","the first")
+        check.ok(l.all[0].choice == 0 && l.all[1].choice == 2 && l.all[2].what == exceptions.What.Camera && l.all[3].what == exceptions.What.Notices && l.all[3].choice == 2,"what was chosen")
+    }
+    sent(&l,"https://tv.example"[..],-1,"{\"autoplay\":{\"siteFilters\":[{\"filter\":\"https://ads.example\",\"policy\":\"block-audio-and-video\"}]}}")
+    sent(&l,"https://ads.example"[..],1,"{\"autoplay\":{\"siteFilters\":[{\"filter\":\"https://tv.example\",\"policy\":\"allow-audio-and-video\"},{\"filter\":\"https://ads.example\",\"policy\":\"block-audio\"}]}}")
+    // One that we do not understand would be lost, so nothing is sent.
+    exceptions.read(&l,"{\"autoplay\":{\"siteFilters\":[{\"filter\":\"https://a.example\",\"policy\":\"new\"}]}}"[..],""[..])
+    check.ok(l.bad && l.count == 0,"another word")
+    sent(&l,"https://b.example"[..],0,"")
+    exceptions.read(&l,TOLD[..],"{\"version\":2,\"decisions\":[]}"[..])
+    check.ok(l.bad && l.count == 2,"a newer file")
+    sent(&l,"https://ads.example"[..],-1,"{\"autoplay\":{\"siteFilters\":[{\"filter\":\"https://tv.example\",\"policy\":\"allow-audio-and-video\"}]}}")
+    exceptions.read(&l,""[..],"nothing"[..])
+    check.ok(l.bad && l.count == 0,"no file of the engine")
+    exceptions.empty(&l)
+    site("Example.org/page"[..],"https://example.org")
+    site("http://127.0.0.1:8080/a"[..],"http://127.0.0.1:8080")
+    site("https://example.org:443"[..],"https://example.org")
+    site("two words"[..],"")
+    site("file:///etc"[..],"")
+    var o: sites.Site
+    check.ok(sites.read(&o,"https://a.example:8443"[..]) && o.which == 2 && o.port == 8443 && o.name_len == 9 && o.scheme_len == 5,"a name")
+    check.ok(sites.read(&o,"http://127.0.0.1"[..]) && o.which == 0 && o.four == 0x7f000001 && !o.has_port,"four numbers")
+    check.ok(!sites.read(&o,"https://a b"[..]) && !sites.read(&o,"https://[::1]"[..]) && !sites.read(&o,"https://a:99999"[..]),"nothing else")
+    return check.end()
+}

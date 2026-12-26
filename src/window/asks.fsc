@@ -43,6 +43,7 @@ import window.kinds as kinds
 import window.page as page
 import window.popup as popup
 import window.programs as programs
+import window.saving as saving
 import window.secret as secret
 import window.waiting as waiting
 
@@ -190,7 +191,7 @@ fn leave(s: *Shown) {
 // One file window at a time. Without a page it is a download that wants its place.
 fn next_file(b: *browser.Browser) {
     let k = &b.asks
-    if k.choosing { return }
+    if k.choosing || b.saving.asked != 0 { return }
     var o: *waiting.Open
     for &s in b.seats { if s.used && o == null { o = waiting.front(&k.waiting,s.number,0) } }
     var f = browser.front(b)
@@ -233,7 +234,7 @@ fn file_chosen(b: *browser.Browser, a: *const kit.Action) {
     var paths: [files.MOST][]const u8
     var n: i64
     for p in a.files { if n < files.MOST { paths[n] = p[..str_len(p)]; n += 1 } }
-    if a.value == kit.FileEnd.Picked as i64 && n > 0 { r.yes = true; r.files = paths[..n]; r.text = paths[0] }
+    if a.value == kit.FileEnd.Picked as i64 && n > 0 { r.yes = true; r.files = paths[..n]; r.text = paths[0]; if o.ask == ev.Ask.SaveAs { saving.know(b,paths[0]) } }
     finish(b,o,&r)
 }
 

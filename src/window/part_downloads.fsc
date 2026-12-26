@@ -1,17 +1,85 @@
-// A part of the settings: Where downloads go.
+// A part of the settings: Where downloads go. How a file gets there: window/saving.
+import data.placing as placing
+import data.room as room
+import data.settings as settings
 import lopix.app.kit as kit
+import lopix.app.layouts as layouts
 import lopix.draw.canvas
+import lopix.ui.fields
 import window.browser as browser
+import window.downloads as downloads
+import window.frame as frame
+import window.keep as keep
+import window.page_settings as page_settings
+import window.saving as saving
+import lopix.ui.push_button
 
-const READY = false
+const READY = true
 // Up to 2999.
-enum Id { First = 2950 }
-struct State { none: bool }
+enum Id { Folder = 2950, Usual, Show, Ask }
+// `wrong` is what was wrong with the path in the field.
+struct State { folder: FieldState, wrong: placing.Fault }
 
 // The page Settings was opened.
-fn enter(f: *browser.Frame) {}
-fn place(f: *browser.Frame, r: *Box) {}
+fn enter(f: *browser.Frame) {
+    let s = &f.set.downloads
+    frame.put(&s.folder,settings.text(&f.of.settings,settings.Key.DownloadFolder))
+    s.wrong = placing.Fault.None
+}
+fn place(f: *browser.Frame, r: *Box) {
+    let w = f.w
+    let b = f.of
+    let s = &f.set.downloads
+    let own = settings.text(&b.settings,settings.Key.DownloadFolder)
+    let now = browser.zero_ended(&b.downloads[0])
+    var note = "A whole path. Empty is the folder of your desktop."
+    if own.len > 0 && !room.same(own,now) { note = layouts.join(w,"This folder is not there now. Files go to ",kit.text(w,now)) }
+    var wrong: *const u8
+    match s.wrong {
+        placing.Fault.None => {}
+        placing.Fault.NoPath => { wrong = "A whole path begins with / or ~/" }
+        placing.Fault.Missing => { wrong = "There is no such folder" }
+        placing.Fault.NoFolder => { wrong = "This is a file" }
+        placing.Fault.Closed => { wrong = "Lopix Web may not write there" }
+    }
+    // The window for files of the kit chooses no folders.
+    let field = page_settings.row(f,r,Id.Folder as i64,"Save files in",note,r.w*3/5)
+    kit.field_as(w,field,FieldSpec { key:kit.key(Id.Folder as i64,1),name:"Save files in",placeholder:kit.text(w,now),error:wrong,clearable:true,clear_name:"Clear" },&s.folder)
+    button(f,r,Id.Show,"The folder now",kit.text(w,now),"Open")
+    if own.len > 0 { button(f,r,Id.Usual,"The folder of your desktop","Where files went before you chose another one","Use it again") }
+    page_settings.toggle(f,r,Id.Ask as i64,"Always ask where to save","A window for files opens with every download, which begins in the meantime.",settings.flag(&b.settings,settings.Key.AskWhereToSave))
+}
+fn button(f: *browser.Frame, r: *Box, id: Id, name: *const u8, note: *const u8, says: *const u8) {
+    let p = PushButton { name:says }
+    kit.button(f.w,id as i64,page_settings.row(f,r,id as i64,name,note,kit.button_width(f.w,p)),p,null)
+}
 // True when it was about this part.
-fn act(f: *browser.Frame, a: *const kit.Action) -> bool { return false }
-// An engine is ready, or something changed. Private windows have engines of their own.
+fn act(f: *browser.Frame, a: *const kit.Action) -> bool {
+    if a.id < Id.Folder || a.id > Id.Ask { return false }
+    let b = f.of
+    let s = &f.set.downloads
+    if a.kind == kit.ActionKind.Press && a.id == Id.Show { downloads.say(f,downloads.open_folder(f,browser.zero_ended(&b.downloads[0]))) }
+    if a.kind == kit.ActionKind.Press && a.id == Id.Usual { frame.put(&s.folder,""[..]); s.wrong = placing.Fault.None; use(b,""[..]) }
+    if a.kind == kit.ActionKind.Toggle && a.id == Id.Ask { page_settings.put(b,settings.Key.AskWhereToSave,a.value) }
+    if a.kind == kit.ActionKind.Change && a.id == Id.Folder {
+        // What is typed so far counts only when it is a folder. Until then the one before stays.
+        var path: room.Bytes
+        defer room.drop(&path)
+        let typed = frame.field_text(&s.folder)
+        s.wrong = placing.Fault.None
+        if typed.len > 0 {
+            if placing.whole(&path,typed,browser.zero_ended(&b.home[0])) { s.wrong = placing.look(room.all(&path)) } else { s.wrong = placing.Fault.NoPath }
+        }
+        if s.wrong == placing.Fault.None { use(b,room.all(&path)) }
+    }
+    kit.refresh(f.w)
+    return true
+}
+fn use(b: *browser.Browser, path: []const u8) {
+    if !settings.set_text(&b.settings,settings.Key.DownloadFolder,path) { return }
+    saving.changed(b)
+    keep.changed(b)
+    browser.refresh(b)
+}
+// An engine is ready, or something changed. It cannot hear of another folder, see window/saving.
 fn tell(b: *browser.Browser, s: *browser.Seat) {}

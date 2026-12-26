@@ -35,6 +35,7 @@ import window.outside as outside
 import window.own_pages as own_pages
 import window.page_settings as page_settings
 import window.page as page
+import window.part_permissions as part_permissions
 import window.popup as popup
 import window.sleep as sleep
 import window.split as split
@@ -82,6 +83,9 @@ fn start(b: *browser.Browser, number: u64) -> bool {
         *s = browser.Seat { of:b,used:true,number:number,e:e }
     }
     if runs(s) { return true }
+    // Its files are being deleted, and then it starts by itself.
+    if b.clearing.busy { return false }
+    s.loads = b.downloads
     var folder: store.Path
     if !profile(b,number,&folder) { s.stage = ev.Stage.Failed; return false }
     var spoken: Spoken
@@ -133,14 +137,7 @@ fn tidy(s: *browser.Seat) {
     let b = s.of
     if !s.used || s.stage == ev.Stage.Off || s.stage == ev.Stage.Starting || s.stage == ev.Stage.Ready { return }
     if s.e.stage == ev.Stage.Off { return }
-    engine.stop(s.e)
-    addons.engine_ended(s)
-    drop_pages(s)
-    notices.drop_seat(s)
-    waiting.drop_seat(&b.asks.waiting,s.number)
-    loads.drop_seat(&b.loads,s.number)
-    extras.gone(&b.extras,s.number)
-    pages.engine_lost(&b.m,s.number)
+    lost(s)
     trouble.count(s)
     browser.watch(b)
     if s.stage == ev.Stage.InUse && s.number == 0 {
@@ -149,6 +146,19 @@ fn tidy(s: *browser.Seat) {
         for f in b.frames[..b.frame_count] { browser.close_frame(b,f) }
     }
 }
+fn lost(s: *browser.Seat) {
+    let b = s.of
+    engine.stop(s.e)
+    addons.engine_ended(s)
+    drop_pages(s)
+    notices.drop_seat(s)
+    waiting.drop_seat(&b.asks.waiting,s.number)
+    loads.drop_seat(&b.loads,s.number)
+    extras.gone(&b.extras,s.number)
+    pages.engine_lost(&b.m,s.number)
+}
+// Stops it for a moment. `start` brings its pages back.
+fn halt(s: *browser.Seat) { lost(s); s.stage = ev.Stage.Off }
 fn drop_pages(s: *browser.Seat) {
     keep.drop_states(s.of,s.number)
     var p = s.of.pages
@@ -160,12 +170,13 @@ fn stop(b: *browser.Browser) {
         if !s.used { continue }
         engine.stop(s.e)
         drop_pages(s)
+        part_permissions.close(s)
         heap_free(s.e as *u8)
         *s = browser.Seat { of:b }
     }
 }
 fn events(s: *browser.Seat) -> ev.Events {
-    return ev.Events { to:s as *void,stage:on_stage,page:on_page,icon:on_icon,opened:on_opened,wanted:on_wanted,found:on_found,
+    return ev.Events { to:s as *void,stage:on_stage,settings:part_permissions.on_settings,page:on_page,icon:on_icon,opened:on_opened,wanted:on_wanted,found:on_found,
         history:on_history,visited:on_visited,buffer:popup.on_buffer,buffer_gone:popup.on_buffer_gone,picture:popup.on_picture,
         unused_key:popup.on_unused_key,buttons:buttons.on_buttons,button_menu:buttons.on_button_menu,shortcuts:buttons.on_shortcuts,popup:popup.on_popup,question:asks.on_question,question_gone:asks.on_question_gone,menu:menus.on_menu,
         download:downloads.on_download,window:wishes.on_window,copied:on_copied,paste:on_paste,notice:notices.on_notice,notice_gone:notices.on_gone,saved:capture.saved,media:outside.on_media,message:on_message,program:asks.on_program }
@@ -231,6 +242,7 @@ fn leave_engine(b: *browser.Browser, number: u64) {
     waiting.drop_seat(&b.asks.waiting,number)
     loads.drop_seat(&b.loads,number)
     extras.gone(&b.extras,number)
+    part_permissions.close(s)
     heap_free(s.e as *u8)
     *s = browser.Seat { of:b }
     browser.watch(b)

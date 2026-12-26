@@ -3,7 +3,6 @@
 import std.math
 import std.mem
 import core.commands as commands
-import core.edit as edit
 import data.address as address
 import data.history as history
 import data.room as room
@@ -30,6 +29,7 @@ import lopix.platform.drag_source as pointer
 import window.browser as browser
 import window.buttons as buttons
 import window.cards as cards
+import window.clearing as clearing
 import window.commands as own_commands
 import window.frame as frame
 import window.idle as idle
@@ -58,7 +58,7 @@ fn ready(p: Part) -> bool {
         _ => { return true }
     }
 }
-enum Id { Part = 2500, Scroll = 2510, Restore, NewTab, Zoom, Looks, Engine, Address, Signal, Days, History, Data, Sure, Said, More,
+enum Id { Part = 2500, Scroll = 2510, Restore, NewTab, Zoom, Looks, Engine, Address, Signal, Days, History, Sure, Said, More,
     Seek, Keys, Catch, Back, Take, Leave, All, Unload, Pictures }
 const SIDE = 210
 // In a narrow page only the pictures of the parts are left.
@@ -67,8 +67,6 @@ const WIDE = 740
 const CONTROL = 250
 const ZOOM_COUNT = 13
 const ZOOMS: [13]i64 = [50,67,75,80,90,100,110,125,150,175,200,250,300]
-// The engine's page for cookies and stored files. Nothing else can delete them.
-const CLEAR = "about:settings#clearBrowsingData"
 
 // `bad`: the field with this number holds what cannot be used. `other`: the person wants to
 // write a search address. `days` waits for the answer to the question.
@@ -143,7 +141,7 @@ fn tell(b: *browser.Browser, s: *browser.Seat) {
 }
 fn put(b: *browser.Browser, k: settings.Key, value: i64) {
     settings.set_number(&b.settings,k,value)
-    if k == settings.Key.Zoom || k == settings.Key.PrivacySignal || k == settings.Key.UnloadTabs { for &s in b.seats { tell(b,s) }; browser.wake(b) }
+    if (k as i64 >= settings.Key.Camera as i64 && k as i64 <= settings.Key.Autoplay as i64) || k == settings.Key.Zoom || k == settings.Key.PrivacySignal || k == settings.Key.UnloadTabs { for &s in b.seats { tell(b,s) }; browser.wake(b) }
     keep.changed(b)
     browser.refresh(b)
 }
@@ -219,6 +217,7 @@ fn place(f: *browser.Frame, box: Box) {
         }
     }
     kit.end_scroll(w)
+    clearing.place(f)
     // The kit brings only the control with the keyboard into sight, not the line below it.
     if s.keys.show && s.keys.end > 0 {
         s.keys.show = false
@@ -321,7 +320,7 @@ fn privacy(f: *browser.Frame, r: *Box) {
     kit.dropdown(w,Id.Days as i64,row(f,r,Id.Days as i64,"Keep history for",null,control(r)),"Keep history for",l[..n])
     title(w,r,"Data on this computer",90)
     button(f,r,Id.History,"History","Pages you visited, by days","Show")
-    button(f,r,Id.Data,"Cookies and stored files","Opens a page of the engine. It does not delete the history above.","Delete…")
+    clearing.rows(f,r)
 }
 const CHOICES = 6
 struct Span { name: *const u8, days: i64 }
@@ -645,7 +644,7 @@ fn beside(p: Part, by: i64) -> i64 {
 fn act(f: *browser.Frame, a: *const kit.Action) {
     let b = f.of
     let s = &f.set
-    if part_blocking.act(f,a) || part_permissions.act(f,a) || part_network.act(f,a) || part_downloads.act(f,a) { return }
+    if part_blocking.act(f,a) || part_permissions.act(f,a) || part_network.act(f,a) || part_downloads.act(f,a) || clearing.act(f,a) { return }
     if a.id >= page_import.Id.Go { page_import.act(f,a); return }
     if act_keys(f,a) { return }
     if a.kind == kit.ActionKind.Answer {
@@ -658,7 +657,6 @@ fn act(f: *browser.Frame, a: *const kit.Action) {
         if a.id == Id.History { own_pages.turn(f,own_pages.Kind.History) }
         if a.id == Id.Looks { own_pages.show(f,own_pages.Kind.Customize) }
         if a.id == Id.More { own_pages.show(f,own_pages.Kind.About) }
-        if a.id == Id.Data { let _ = edit.open_tab(&b.m,edit.Open { window:f.window,address:CLEAR[..str_len(CLEAR)],beside:true }) }
         return
     }
     if a.kind != kit.ActionKind.Change && a.kind != kit.ActionKind.Toggle { return }

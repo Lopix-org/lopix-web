@@ -14,15 +14,19 @@ import core.text as words
 import data.bookmarks as bookmarks
 import data.history as history
 import data.room as room_of
+import data.placing as placing
 import data.settings as settings
 import data.sqlite as sqlite
+import data.store as store
 import engine.events as ev
 import lopix.app.kit as kit
 import lopix.app.trial as trial
 import lopix.theme.index
 import sandbox
 import window.browser as browser
+import window.clearing as clearing
 import window.commands as own_commands
+import window.downloads as downloads
 import window.frame as frame
 import window.icons as pictures
 import window.join as join
@@ -36,6 +40,8 @@ import window.page_history as page_history
 import window.page_import as page_import
 import window.page_new as page_new
 import window.page_settings as page_settings
+import window.part_downloads as part_downloads
+import window.part_permissions as part_permissions
 import window.window as play
 import window.worker as worker
 
@@ -533,6 +539,82 @@ fn downloads_page() {
 }
 fn part(p: page_settings.Part) { trial.click(front().w,page_settings.Id.Part+p as i64,1); play.pump() }
 fn change(id: page_settings.Id, value: i64) { play.act_with(kit.ActionKind.Change,id as i64,value); play.pump() }
+fn forgetting() {
+    let w = front().w
+    trial.click(w,clearing.Id.Open as i64,1)
+    play.pump()
+    play.picture("web-settings-delete")
+    test_expect(front().clear.span == clearing.Span.Hour && front().clear.stored,"the last hour, and all of it")
+    trial.click(w,clearing.Id.Stored as i64,1); trial.click(w,clearing.Id.Cache as i64,1); trial.click(w,clearing.Id.Loads as i64,1)
+    test_expect(!clearing.engines(&front().clear) && !front().clear.loads,"only the history")
+    let n = play.update.len
+    trial.click(w,clearing.Id.Go as i64,1)
+    for i in 0..300 { if trial.message(w) != null { break }; play.pump(); frame.found(play.b); os_sleep_ms(1) }
+    play.same(message(),"The data is deleted","it says so")
+    test_expect(join.runs(&play.b.seats[0]) && play.update.len == n,"no engine has to stop for that")
+    visit(rest(),"https://paper.example/","Morning paper",browser.now()-1000)
+    go_on()
+    kit.close_notice(w)
+    play.pump()
+}
+// What the engine would tell of its settings.
+const TOLD = "{\"autoplay\":{\"policy\":\"block-audio\",\"siteFilters\":[{\"filter\":\"https://tv.example\",\"policy\":\"allow-audio-and-video\"},{\"filter\":\"https://news.example\",\"policy\":\"block-audio-and-video\"}]}}"
+const RIGHTS = "{\"version\":1,\"decisions\":[{\"origin\":\"https://meet.example\",\"permission\":\"camera\",\"decision\":\"allow\"},{\"origin\":\"https://shop.example\",\"permission\":\"notifications\",\"decision\":\"block\"}]}"
+fn rights() {
+    let w = front().w
+    let s = &play.b.seats[0]
+    var folder: store.Path
+    var file: store.Path
+    test_expect(join.profile(play.b,0,&folder) && store.join(&file,folder.text[..folder.len],"config"[..]) && store.folder(file.text[..file.len]) &&
+        store.join(&file,folder.text[..folder.len],"config/Permissions.json"[..]) && store.put(&file,RIGHTS[..]),"a file of the engine")
+    part_permissions.on_settings(s as *void,TOLD[..])
+    part(page_settings.Part.Permissions)
+    test_expect(s.sites.count == 4,"four websites")
+    play.picture("web-settings-permissions")
+    play.update.len = 0
+    play.act_with(kit.ActionKind.Change,part_permissions.Id.Notices as i64,2)
+    play.pump()
+    test_expect(room_of.find(room_of.all(&play.update),"\"notifications\":{\"policy\":\"block\"}"[..]) > 0,"the engine hears it at once")
+    play.act_with(kit.ActionKind.Change,part_permissions.Id.Notices as i64,1)
+    trial.write(w,part_permissions.Id.Site as i64,"two words"[..])
+    trial.click(w,part_permissions.Id.Add as i64,1)
+    play.pump()
+    test_expect(front().set.permissions.wrong != null,"words are no website")
+    play.picture("web-settings-permissions-wrong")
+    trial.write(w,part_permissions.Id.Site as i64,"radio.example"[..])
+    play.update.len = 0
+    trial.click(w,part_permissions.Id.Add as i64,1)
+    play.pump()
+    test_expect(room_of.find(room_of.all(&play.update),"https://tv.example"[..]) > 0 && room_of.find(room_of.all(&play.update),"https://radio.example"[..]) > 0,"one more, and none is lost")
+}
+fn folders() {
+    let w = front().w
+    let b = play.b
+    part(page_settings.Part.Downloads)
+    play.picture("web-settings-downloads")
+    trial.write(w,part_downloads.Id.Folder as i64,"~/no such folder"[..])
+    play.act_with(kit.ActionKind.Change,part_downloads.Id.Folder as i64,0)
+    play.pump()
+    test_expect(front().set.downloads.wrong == placing.Fault.Missing && settings.text(&b.settings,settings.Key.DownloadFolder).len == 0,"only a folder that is there")
+    play.picture("web-settings-downloads-wrong")
+    test_expect(store.folder("/tmp/home/Maps"[..]),"a folder")
+    trial.write(w,part_downloads.Id.Folder as i64,"~/Maps/"[..])
+    play.act_with(kit.ActionKind.Change,part_downloads.Id.Folder as i64,0)
+    play.pump()
+    play.same(browser.zero_ended(&b.downloads[0]),"/tmp/home/Maps","it counts at once")
+    play.picture("web-settings-downloads-own")
+    @syscall(84,"/tmp/home/Maps")
+    downloads.find_folder(b)
+    browser.settle(b)
+    play.pump()
+    play.same(browser.zero_ended(&b.downloads[0]),"/tmp/home/Downloads","the usual one when it is gone")
+    test_expect(!fs_exists("/tmp/home/Maps") && message().len > 0,"it is not made again, and the person hears of it")
+    play.picture("web-settings-downloads-gone")
+    kit.close_notice(w)
+    trial.click(w,part_downloads.Id.Usual as i64,1)
+    play.pump()
+    test_expect(settings.text(&b.settings,settings.Key.DownloadFolder).len == 0,"and back")
+}
 fn settings_page() {
     var w = play.open()
     var b = play.b
@@ -551,7 +633,7 @@ fn settings_page() {
     play.update.len = 0
     change(page_settings.Id.Zoom,9)
     play.pump()
-    play.same(room_of.all(&play.update),"{\"content\":{\"defaultZoomLevelFactor\":1.50}}{\"tabs\":{\"discardHiddenTabsAfterMinutes\":240}}{\"globalPrivacyControl\":true}","the engine hears another size at once")
+    play.same(room_of.all(&play.update),"{\"content\":{\"defaultZoomLevelFactor\":1.50}}{\"tabs\":{\"discardHiddenTabsAfterMinutes\":240}}{\"globalPrivacyControl\":true}{\"camera\":{\"policy\":\"ask\"},\"microphone\":{\"policy\":\"ask\"},\"notifications\":{\"policy\":\"ask\"},\"autoplay\":{\"policy\":\"block-audio\"}}","the engine hears another size at once")
     trial.write(w,page_settings.Id.NewTab as i64,"two words"[..])
     play.act_with(kit.ActionKind.Change,page_settings.Id.NewTab as i64,0)
     test_expect(front().set.bad == page_settings.Id.NewTab && settings.text(&b.settings,settings.Key.NewTabAddress).len == 0,"words are no address")
@@ -580,6 +662,9 @@ fn settings_page() {
     test_expect(trial.question(w) != null && settings.number(&b.settings,settings.Key.HistoryDays) == 0,"a question before old history goes")
     play.picture("web-settings-sure")
     test_expect(trial.answer(w,1) && settings.number(&b.settings,settings.Key.HistoryDays) == 91,"3 months")
+    forgetting()
+    rights()
+    folders()
     part(page_settings.Part.Shortcuts)
     play.picture("web-settings-shortcuts")
     part(page_settings.Part.About)

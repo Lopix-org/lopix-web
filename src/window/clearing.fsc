@@ -1,0 +1,182 @@
+// "Delete data…" in the settings: what, from which time on, and the way there. History and the list of
+// downloads are ours. Cookies, stored files and the cache belong to engines, and go while these do not run,
+// see data/website_data. Their pages load again afterwards.
+import std.math
+import data.history as history
+import data.room as room
+import data.settings as settings
+import data.website_data as website_data
+import engine.downloads as calls
+import lopix.access.bridge as at
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.draw.canvas
+import lopix.theme.metrics
+import lopix.ui.choice
+import lopix.ui.layout
+import lopix.ui.push_button
+import window.browser as browser
+import window.downloads as downloads
+import window.frame as frame
+import window.join as join
+import window.keep as keep
+import window.loads as loads
+import window.page_history as page_history
+import window.page_new as page_new
+import window.page_settings as page_settings
+import window.worker as worker
+
+// After those of page_settings and below those of page_import.
+enum Id { Open = 2540, Panel, Span, History, Loads, Stored, Cache, Cancel, Go, Text, AtEnd }
+enum Span { Hour, Day, All }
+// What this window's panel shows.
+struct State { span: Span, history: bool, loads: bool, stored: bool, cache: bool }
+// While the engines rest. `again` are the numbers of those that ran, one more than each.
+struct Work { busy: bool, again: [browser.SEATS]u64 }
+
+fn rows(f: *browser.Frame, r: *Box) {
+    let b = f.of
+    let w = f.w
+    let p = PushButton { name:"Delete data…" }
+    var why: *const u8
+    if b.keep.off { why = "Another Lopix Web uses these files" }
+    if b.clearing.busy { why = "This is being done now" }
+    kit.button(w,Id.Open as i64,page_settings.row(f,r,Id.Open as i64,"Delete data","History, the list of downloads, cookies, stored files and the cache",kit.button_width(w,p)),p,why)
+    page_settings.toggle(f,r,Id.AtEnd as i64,"Delete cookies and stored files when Lopix Web closes","You are signed out everywhere. After a crash it happens at the next start.",settings.flag(&b.settings,settings.Key.ForgetAtEnd))
+}
+fn engines(s: *const State) -> bool { return s.stored || s.cache }
+fn place(f: *browser.Frame) {
+    let w = f.w
+    let s = &f.clear
+    if !kit.panel_open(w,Id.Panel as i64) { return }
+    let pad = 24
+    let wide = min_i64(458,w.area.w-16)
+    let inner = wide-2*pad
+    var note = "This cannot be undone. Bookmarks, settings and extensions stay."
+    if engines(s) { note = "This cannot be undone. Bookmarks, settings and extensions stay. All pages load again: text that you typed there is lost, downloads stop, and private windows forget their logins. The cache is always deleted completely." }
+    // As high as the longer text, so that nothing jumps when something is chosen.
+    let text_high = layouts.measure(w,note,TypeRole.Body,inner).h
+    let high = 24+14+34+12+4*34+8+text_high+20+34+2*pad-4
+    let box = Box { x:w.area.x+(w.area.w-wide)/2,y:w.area.y+max_i64(0,(w.area.h-high)/2),w:wide,h:min_i64(high,w.area.h) }
+    if !kit.question_panel(w,Id.Panel as i64,box) { return }
+    var rest = Box { x:box.x+pad,y:box.y+pad-4,w:inner,h:box.h-2*pad+4 }
+    let head = kit.cut_top(w,&rest,24)
+    layouts.mark(w,head,layouts.Mark { name:"Delete data",style:TypeRole.Module,tone:layouts.Tone.Face })
+    layouts.speak(w,Id.Text as i64,1,at.NativeRole.Heading,"Delete data",head)
+    kit.cut_top(w,&rest,14)
+    let spans = kit.many[Choice](w,3)
+    for i, name in ["The last hour","Today","Everything"] { if i < spans.len { spans[i] = Choice { key:kit.key(Id.Span as i64,i+1),name:name,value:i,checked:s.span as i64 == i } } }
+    kit.options(w,kit.cut_top(w,&rest,34),ChoiceRole.Joined,"From which time",spans)
+    kit.cut_top(w,&rest,12)
+    kit.check(w,Id.History as i64,kit.cut_top(w,&rest,34),"History",s.history)
+    kit.check(w,Id.Loads as i64,kit.cut_top(w,&rest,34),"The list of downloads, not the files",s.loads)
+    kit.check(w,Id.Stored as i64,kit.cut_top(w,&rest,34),"Cookies and stored files",s.stored)
+    kit.check(w,Id.Cache as i64,kit.cut_top(w,&rest,34),"Cached files",s.cache)
+    kit.cut_top(w,&rest,8)
+    let text = kit.cut_top(w,&rest,text_high)
+    layouts.mark(w,text,layouts.Mark { name:note,style:TypeRole.Body,ink:layouts.Ink.Sub,tone:layouts.Tone.Face,wrap:true })
+    layouts.speak(w,Id.Text as i64,2,at.NativeRole.Label,note,text)
+    var foot = kit.cut_bottom(w,&rest,34)
+    let main = PushButton { name:"Delete",primary:true }
+    let other = PushButton { name:"Cancel" }
+    let last = kit.cut_end(w,&foot,kit.button_width(w,main))
+    kit.cut_end(w,&foot,10)
+    kit.button(w,Id.Cancel as i64,kit.cut_end(w,&foot,kit.button_width(w,other)),other,null)
+    var none: *const u8
+    if !s.history && !s.loads && !engines(s) { none = "Nothing is chosen" }
+    kit.button(w,Id.Go as i64,last,main,none)
+    kit.end_panel(w)
+}
+// True when it was about this.
+fn act(f: *browser.Frame, a: *const kit.Action) -> bool {
+    if a.id < Id.Open || a.id > Id.AtEnd { return false }
+    let s = &f.clear
+    if a.kind == kit.ActionKind.Press {
+        match a.id {
+            Id.Open => { *s = State { span:Span.Hour,history:true,loads:true,stored:true,cache:true }; kit.open_panel(f.w,Id.Panel as i64,Id.Open as i64,Id.Cancel as i64) }
+            Id.Cancel => { kit.close_panel(f.w) }
+            Id.Go => { kit.close_panel(f.w); go(f) }
+            _ => {}
+        }
+    }
+    if a.kind == kit.ActionKind.Change || a.kind == kit.ActionKind.Toggle {
+        match a.id {
+            Id.Span => { if a.value >= 0 && a.value <= 2 { s.span = a.value as Span } }
+            Id.History => { s.history = a.value == 1 }
+            Id.Loads => { s.loads = a.value == 1 }
+            Id.Stored => { s.stored = a.value == 1 }
+            Id.Cache => { s.cache = a.value == 1 }
+            Id.AtEnd => { page_settings.put(f.of,settings.Key.ForgetAtEnd,a.value) }
+            _ => {}
+        }
+    }
+    kit.refresh(f.w)
+    return true
+}
+fn since(s: Span) -> i64 {
+    let now = browser.now()
+    match s {
+        Span.Hour => { return now-3600000 }
+        Span.Day => { return now-history.minute_of(now)*60000-now%60000 }
+        Span.All => { return 0 }
+    }
+}
+fn go(f: *browser.Frame) {
+    let b = f.of
+    let s = f.clear
+    let c = &b.clearing
+    if c.busy || b.keep.off { return }
+    let from = since(s.span)
+    if s.loads {
+        var d = b.loads.first
+        while d != null {
+            let next = d.next
+            if !d.private && loads.ended(d.state) && d.time >= from && loads.settled(d) {
+                let id = d.id
+                downloads.tell(f,d,calls.Act.Forget)
+                // An engine that is about to stop does not answer.
+                let still = loads.by_id(&b.loads,id)
+                if still != null { loads.forget(&b.loads,still); keep.changed(b) }
+            }
+            d = next
+        }
+        if !s.history && !engines(&s) { downloads.say(f,"The data is deleted"); return }
+    }
+    // Before the engines stop: what they still have to hear goes out now.
+    if engines(&s) {
+        c.busy = true
+        for i, &q in b.seats {
+            c.again[i] = 0
+            if !join.runs(q) { continue }
+            c.again[i] = q.number+1
+            join.halt(q)
+        }
+        browser.watch(b)
+    }
+    let w = website_data.Wish { since:from,stored:s.stored,cache:s.cache }
+    if !worker.clear(&b.worker,browser.folder_of(b),s.history,&w) { run_again(b); downloads.say(f,"The data could not be deleted") }
+    browser.refresh(b)
+}
+fn run_again(b: *browser.Browser) {
+    let c = &b.clearing
+    if !c.busy { return }
+    c.busy = false
+    for &n in c.again { if *n != 0 { let _ = join.start(b,*n-1); *n = 0 } }
+}
+fn cleared(b: *browser.Browser, j: *const worker.Job) {
+    run_again(b)
+    page_history.changed(b)
+    page_new.ask(b)
+    let f = browser.front(b)
+    if f == null { return }
+    var line = "The data is deleted"
+    if j.end == website_data.End.Failed || !j.good { line = "Not everything could be deleted. Try it again after a new start of Lopix Web." }
+    if j.end == website_data.End.Unknown { line = "Cookies and files of websites are still there: this web engine keeps them in a way that Lopix Web does not know" }
+    downloads.say(f,line)
+}
+// After the last engine has ended, and before the first one starts, which finds something only after a crash.
+fn at_end(b: *browser.Browser) -> bool {
+    if b.keep.off || !settings.flag(&b.settings,settings.Key.ForgetAtEnd) { return true }
+    let w = website_data.Wish { stored:true }
+    return website_data.forget_all(browser.folder_of(b),&w) == website_data.End.Done
+}

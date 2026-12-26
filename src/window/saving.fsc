@@ -1,0 +1,152 @@
+// Where a download ends up. The engine writes it to the folder that it got at its start and asks nobody. So
+// when a person wants to be asked, or has chosen another folder since then, the file goes there once it is
+// complete. What the engine did ask for, "Save as" and pictures of pages, has its place already.
+import std.fs
+import std.math
+import std.mem
+import data.filename as filename
+import data.placing as placing
+import data.room as room
+import data.settings as settings
+import data.store as store
+import engine.downloads as calls
+import engine.events as ev
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import window.browser as browser
+import window.downloads as downloads
+import window.frame as frame
+import window.join as join
+import window.keep as keep
+import window.loads as loads
+import window.worker as worker
+
+const KNOWN = 16
+// `asked`: the download whose file window is open, in `window`. `known` are places that a person or we gave the
+// engine, as numbers. `gone`: the chosen folder is not there, and nobody has heard of it yet. `told`: that was said once.
+struct State { asked: i64, window: u64, known: [KNOWN]u64, at: i64, gone: bool, told: bool }
+
+fn number_of(path: []const u8) -> u64 { return hash_fnv1a(path.ptr,path.len)|1 }
+fn know(b: *browser.Browser, path: []const u8) {
+    let s = &b.saving
+    s.known[s.at] = number_of(path)
+    s.at = (s.at+1)%KNOWN
+}
+// The engine alone chose this place.
+fn ours(s: *const browser.Seat, d: *const loads.Load) -> bool {
+    if !room.same(placing.folder_of(d.file),browser.zero_ended(&s.loads[0])) { return false }
+    let n = number_of(d.file)
+    for k in s.of.saving.known { if k == n { return false } }
+    return true
+}
+fn began(s: *browser.Seat, d: *loads.Load) {
+    if settings.flag(&s.of.settings,settings.Key.AskWhereToSave) && ours(s,d) { d.place = loads.Place.Want }
+}
+// The file is complete. True when its message comes later.
+fn done(s: *browser.Seat, d: *loads.Load) -> bool {
+    let b = s.of
+    var st: FsStat
+    if fs_lstat(d.file.ptr,&st) == 0 { d.ino = st.ino }
+    match d.place {
+        loads.Place.Want,loads.Place.Asking => { return true }
+        loads.Place.Chosen => { return move(b,d,room.all(&d.target)) }
+        _ => {}
+    }
+    if !ours(s,d) { return false }
+    downloads.find_folder(b)
+    let folder = browser.zero_ended(&b.downloads[0])
+    if folder.len == 0 || room.same(folder,browser.zero_ended(&s.loads[0])) { return false }
+    var to: store.Path
+    return store.join(&to,folder,filename.last(d.file)) && move(b,d,to.text[..to.len])
+}
+fn move(b: *browser.Browser, d: *loads.Load, to: []const u8) -> bool {
+    if room.same(d.file,to) { d.place = loads.Place.There; return false }
+    if !worker.move(&b.worker,d.file,to,d.over,d.id) { return false }
+    d.place = loads.Place.Moving
+    return true
+}
+fn moved(b: *browser.Browser, j: *const worker.Job) {
+    let d = loads.by_id(&b.loads,j.number)
+    if d == null { return }
+    d.place = loads.Place.There
+    if j.good { loads.put_file(&b.loads,d,room.all(&j.more)); keep.changed(b) }
+    let f = downloads.window_for(b,d.private)
+    if f == null { return }
+    var line = " is downloaded"
+    if !j.good { line = " could not be moved to the folder you chose. It is in the folder for downloads." }
+    let _ = kit.notice(f.w,frame.Id.Message as i64,layouts.join(f.w,kit.text(f.w,downloads.short(d.name)),line),null)
+}
+
+// ---- The question ----
+
+// One file window at a time, the oldest download first.
+fn next(b: *browser.Browser) {
+    let s = &b.saving
+    if s.asked != 0 {
+        if browser.frame_of(b,s.window) != null { return }
+        // Its window was closed.
+        let old = loads.by_id(&b.loads,s.asked)
+        s.asked = 0
+        if old != null { old.place = loads.Place.Want }
+    }
+    if b.asks.choosing { return }
+    var d: *loads.Load
+    var x = b.loads.first
+    while x != null { if x.place == loads.Place.Want && (x.state == ev.Load.Running || x.state == ev.Load.Paused || x.state == ev.Load.Done) { d = x }; x = x.next }
+    if d == null { return }
+    let f = downloads.window_for(b,d.private)
+    if f == null { return }
+    let ask = kit.FileAsk { title:"Save as",name:kit.text(f.w,d.name),folder:&b.downloads[0] }
+    if !kit.save_file(f.w,frame.Id.LoadPlace as i64,&ask) { return }
+    d.place = loads.Place.Asking
+    s.asked = d.id
+    s.window = f.window
+    b.turn += 1
+}
+fn chosen(f: *browser.Frame, a: *const kit.Action) {
+    let b = f.of
+    let d = loads.by_id(&b.loads,b.saving.asked)
+    b.saving.asked = 0
+    if d == null || d.place != loads.Place.Asking { return }
+    let complete = d.state == ev.Load.Done
+    if a.value == kit.FileEnd.Picked && a.files.len > 0 {
+        let path = a.files[0][..str_len(a.files[0])]
+        d.target.len = 0
+        room.add(&d.target,path)
+        // The person has seen this file and said that it may go. One that comes later is safe.
+        d.over = fs_exists(a.files[0])
+        d.place = loads.Place.Chosen
+        if complete && !move(b,d,path) { say(f,d," is downloaded") }
+        return
+    }
+    d.place = loads.Place.There
+    if a.value == kit.FileEnd.Cancelled {
+        // No place, no download. Only the very file that the engine has just written.
+        var st: FsStat
+        if complete && d.ino != 0 && fs_lstat(d.file.ptr,&st) == 0 && st.ino == d.ino && st.kind == FS_KIND_FILE { let _ = fs_unlink(d.file.ptr) }
+        if complete { downloads.tell(f,d,calls.Act.Forget) } else { downloads.tell(f,d,calls.Act.Cancel) }
+        return
+    }
+    say(f,d," goes to the folder for downloads, because the window for files could not be opened")
+}
+fn say(f: *browser.Frame, d: *const loads.Load, line: *const u8) { downloads.say(f,layouts.join(f.w,kit.text(f.w,downloads.short(d.name)),line)) }
+
+// ---- The folder ----
+
+// After a change. An engine that runs keeps its own folder, which it needs until the file moves.
+fn changed(b: *browser.Browser) {
+    b.saving.told = false
+    downloads.find_folder(b)
+    b.saving.gone = false
+    for &s in b.seats { if join.runs(s) && s.loads[0] != 0 && !fs_exists(&s.loads[0]) { let _ = fs_mkdir_p(&s.loads[0],0x1C0) } }
+}
+// Once, when the chosen folder is not there.
+fn tell_gone(b: *browser.Browser) {
+    if !b.saving.gone { return }
+    let f = browser.front(b)
+    if f == null { return }
+    b.saving.gone = false
+    // The settings may be open and show the other folder.
+    browser.refresh(b)
+    downloads.say(f,layouts.join(f.w,"Your folder for downloads is not there. Files go to ",kit.text(f.w,browser.zero_ended(&b.downloads[0]))))
+}
