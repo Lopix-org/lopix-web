@@ -1,0 +1,128 @@
+// A display that takes memory of a graphics card, played on the other end of a socket pair: X11 with DRI3, Present and XFixes, byte by
+// byte. There is no card and nothing is shown. The memory is plain, and its descriptors are closed as a server does it.
+import std.mem
+import std.sync
+import lopix.x11.core as x
+
+extern "libxcb.so.1" fn xcb_connect_to_fd(fd: i32, auth: *void) -> *void
+extern "libc.so.6" fn dlsym(library: *void, name: *const u8) -> *void
+const PRESENT = 130u8
+const FIXES = 131u8
+const DRI = 132u8
+// A layout as a card has it. Its number means nothing here.
+const TILED = 0x0200000000000003u64
+const NODE = "/dev/dri/renderD128"
+
+struct Vector { base: *void, size: i64 }
+struct Message { name: *void, name_size: i64, vectors: *Vector, count: i64, control: *void, control_size: i64, flags: i64 }
+struct Control { size: i64, level: i32, kind: i32, files: [6]i32 }
+// `refuse`: no memory is taken. `fault`: a picture is answered with an error. `dark`: it is never said to be shown,
+// `greedy`: no buffer comes back. `node`: the descriptor that names the card.
+struct Screen {
+    refuse: bool, fault: bool, dark: bool, greedy: bool, node: i64,
+    socket: i64, sequence: u16, files: i64, pixmaps: i64, freed: i64, shown: i64, update: u32, options: u32, waiting: [2]u32, thread: Thread, about: x.Screen,
+}
+var played: Screen
+
+fn take(p: *Screen, to: *u8, size: i64) -> bool {
+    var done: i64
+    while done < size {
+        var c: Control
+        var v = Vector { base:(to+done) as *void,size:size-done }
+        var m = Message { vectors:&v,count:1,control:&c as *void,control_size:sizeof(Control) }
+        let n = @syscall(47,p.socket,&m,0)
+        if n <= 0 { return false }
+        if m.control_size >= 20 { let count = (c.size-16)/4; for i in 0..count { @syscall(3,c.files[i]) }; p.files += count }
+        done += n
+    }
+    return true
+}
+fn put(p: *Screen, from: *const u8, size: i64) { @syscall(44,p.socket,from,size,0x4000,0,0) } // without a signal when the test has closed its end
+fn words(at: *const u8, i: i64) -> u32 { return (at as *const u32)[i] }
+fn word(r: *u8, i: i64, v: u32) { (r as *u32)[i] = v }
+fn answer(p: *Screen, more: i64) -> [80]u8 {
+    var r: [80]u8
+    r[0] = 1; r[2] = p.sequence as u8; r[3] = (p.sequence>>8) as u8; r[4] = (more/4) as u8
+    return r
+}
+fn fault(p: *Screen, id: u32, minor: u8, major: u8) { var r = answer(p,0); r[0] = 0; r[1] = 8; word(&r[0],1,id); r[8] = minor; r[10] = major; put(p,&r[0],32) }
+fn serve(data: *void) {
+    let p = data as *Screen
+    let b = heap_alloc_zeroed(262144)
+    if b == null { return }
+    defer heap_free(b)
+    if !take(p,b,12) { return }
+    // The welcome, with no screens.
+    var hello: [40]u8
+    hello[0] = 1; hello[2] = 11; hello[6] = 8; hello[13] = 0x10; hello[16] = 0xff; hello[17] = 0xff; hello[26] = 0xff; hello[27] = 0xff; hello[34] = 8; hello[35] = 255
+    put(p,&hello[0],40)
+    loop {
+        if !take(p,b,4) { return }
+        let size = (b[2] as i64|(b[3] as i64)<<8)*4
+        if size < 4 || !take(p,b+4,size-4) { return }
+        p.sequence += 1
+        var r = answer(p,0)
+        let minor = b[1]
+        if b[0] == 98 {
+            if b[8] == 'P' { r[8] = 1; r[9] = PRESENT }
+            if b[8] == 'X' { r[8] = 1; r[9] = FIXES }
+            if b[8] == 'D' { r[8] = 1; r[9] = DRI }
+            put(p,&r[0],32)
+        }
+        // Names of atoms, properties, owners of selections, the pointer, and the question whether all was read.
+        else if b[0] == 16 || b[0] == 20 || b[0] == 23 || b[0] == 38 || b[0] == 43 { put(p,&r[0],32) }
+        else if b[0] == 54 { p.freed += 1 }
+        else if b[0] == FIXES && minor == 0 { word(&r[0],2,5); put(p,&r[0],32) }
+        else if b[0] == PRESENT && minor == 0 { word(&r[0],2,1); word(&r[0],3,2); put(p,&r[0],32) }
+        else if b[0] == PRESENT && minor == 1 { present(p,b) }
+        else if b[0] == DRI && minor == 0 { word(&r[0],2,1); word(&r[0],3,2); put(p,&r[0],32) }
+        else if b[0] == DRI && minor == 1 {
+            r[1] = 1
+            var c = Control { size:20,level:1,kind:1 }
+            c.files[0] = p.node as i32
+            var v = Vector { base:(&r[0]) as *void,size:32 }
+            var m = Message { vectors:&v,count:1,control:&c as *void,control_size:24 }
+            @syscall(46,p.socket,&m,0x4000)
+        }
+        else if b[0] == DRI && minor == 6 {
+            var a = answer(p,16)
+            word(&a[0],2,2)
+            word(&a[0],10,TILED as u32); word(&a[0],11,(TILED>>32) as u32)
+            put(p,&a[0],48)
+        }
+        else if b[0] == DRI && minor == 7 { if p.refuse { fault(p,words(b,1),7,DRI) } else { p.pixmaps += 1 } }
+    }
+}
+// Shown at once, and the one before goes back then, as when a screen shows the memory itself.
+fn present(p: *Screen, b: *const u8) {
+    if p.fault { fault(p,words(b,2),1,PRESENT); return }
+    p.shown += 1
+    p.update = words(b,5)
+    p.options = words(b,10)
+    var e = answer(p,8)
+    e[0] = 35; e[1] = PRESENT; e[8] = 1
+    word(&e[0],4,words(b,1)); word(&e[0],5,words(b,3))
+    if !p.dark { put(p,&e[0],40) }
+    let before = p.waiting
+    p.waiting = [words(b,1),words(b,2)]
+    if before[1] == 0 || before[1] == p.waiting[1] || p.greedy || p.dark { return }
+    e[4] = 0; e[8] = 2
+    word(&e[0],4,before[0]); word(&e[0],5,p.shown as u32); word(&e[0],6,before[1])
+    put(p,&e[0],32)
+}
+fn open(d: *x.Display) -> bool {
+    var pair: [2]i32
+    if @syscall(53,1,0x80001,0,&pair) != 0 { return false }
+    let p = &played
+    p.socket = pair[1] as i64
+    p.thread = thread_spawn[void](serve,p as *void)
+    p.about = x.Screen { root:1,depth:24 }
+    *d = x.Display { conn:xcb_connect_to_fd(pair[0],null),screen:&p.about,release:dlsym(null,"free") as extern fn(*void) }
+    return x.xcb_connection_has_error(d.conn) == 0
+}
+fn close(d: *x.Display) {
+    x.xcb_disconnect(d.conn)
+    let _ = thread_join(&played.thread)
+    @syscall(3,played.socket)
+    *d = x.Display {}
+}

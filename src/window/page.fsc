@@ -23,6 +23,7 @@ import window.asks as asks
 import window.browser as browser
 import window.cards as cards
 import window.commands as commands
+import window.direct as direct
 import window.frame as frame
 import window.join as join
 import window.own_pages as own_pages
@@ -75,6 +76,8 @@ fn bind(p: *browser.Page, f: *browser.Frame) {
         }
         if old.front == i+1 && p.frame != null && kit.stage_present(&p.stage,s.number,old.width,old.height,(null as *const Box)[0..0]) { continue }
         if s.held { give_back(p,s.number as u64) }
+        // Memory of the card stays behind. The engine paints the page anew, so until then it counts as never seen.
+        if old.front == i+1 { p.painted = false }
     }
 }
 fn unbind(p: *browser.Page) {
@@ -82,13 +85,14 @@ fn unbind(p: *browser.Page) {
     if p.frame.placed == p { p.frame.placed = null }
     if p.frame.split.other == p { p.frame.split.other = null }
     if p.frame.full_of == p.id { end_full(p.frame) }
+    direct.stop(p)
     kit.close_stage(&p.stage)
     p.frame = null
 }
 // The window of this frame closes.
 fn leave(f: *browser.Frame) {
     var p = f.of.pages
-    while p != null { if p.frame == f { p.stage = stages.Stage {}; p.frame = null }; p = p.next }
+    while p != null { if p.frame == f { direct.stop(p); p.stage = stages.Stage {}; p.frame = null }; p = p.next }
     f.placed = null
     f.split.other = null
 }
@@ -129,7 +133,8 @@ fn follow(f: *browser.Frame) {
 
 fn on_buffer(to: *void, number: u64, b: *const ev.Buffer) {
     let p = join.of_view(to as *browser.Seat,number)
-    if p == null || p.frame == null || b.card { return }
+    if p == null || p.frame == null { return }
+    if b.card { direct.buffer(p,b); return }
     let s = stages.StageBuffer { number:b.number as i64,file:b.file,width:b.width as i64,height:b.height as i64,stride:b.stride as i64 }
     let _ = kit.stage_buffer(&p.stage,&s)
 }
@@ -151,10 +156,11 @@ fn on_picture(to: *void, number: u64, i: *const ev.Picture) {
     let d = i.damage
     let damage = [Box { x:d.x as i64,y:d.y as i64,w:d.width as i64,h:d.height as i64 }]
     var list = damage[..]
-    if d.width < 1 || d.height < 1 || !p.painted { list = damage[..0] }
+    if d.width < 1 || d.height < 1 || !p.painted || direct.holds(p,i.number) { list = damage[..0] }
     // A picture that cannot be shown goes back at once, or the engine waits for ever.
     if p.frame == null || !kit.stage_present(&p.stage,i.number as i64,i.width as i64,i.height as i64,list) { give_back(p,i.number); p.seat.of.loud = true; return }
     if !p.painted { p.painted = true; follow(p.frame); kit.refresh(p.frame.w) }
+    direct.start(p,i)
 }
 fn heard(p: *browser.Page, what: ev.Change) {
     let f = p.frame
@@ -254,6 +260,9 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
     if f == null { return false }
     let b = f.of
     if e.kind == stages.StageKind.Released { give_back(p,e.number as u64); browser.arm(b); return true }
+    // The next refresh of a page changes nothing around it.
+    if e.kind == stages.StageKind.Shown { return true }
+    if e.kind == stages.StageKind.NoGraphics { direct.fail(b); return true }
     if !join.runs(p.seat) { return false }
     let g = p.seat.e
     match e.kind {

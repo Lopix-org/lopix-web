@@ -31,6 +31,7 @@ import window.cards as cards
 import window.custom as custom
 import window.clearing as clearing
 import window.downloads as downloads
+import window.direct as direct
 import window.exceptions as exceptions
 import window.icons as pictures
 import window.waiting as waiting
@@ -126,6 +127,8 @@ struct Frame {
     over: bool, out: bool, full_of: u64, full_seen: bool, full_before: bool,
     // It has ended, but until then the window may still be as large. Two pages would get a size only for that moment.
     full_until: i64, full_area: Box,
+    // This page has the whole window for itself, which is full screen: direct.fsc.
+    filled_by: u64,
     // The page of ours that has the place of a website, and the control of it that comes first.
     own: own_pages.Kind, own_first: i64, history: page_history.State, marks: page_bookmarks.State, loaded: page_downloads.State, blank_tab: u64, new_offset: i64, new_about: i64, set: page_settings.State, set_high: i64, about_high: i64, about_offset: i64,
     // The page Extensions, how many buttons of extensions there is room for, and where the page lies.
@@ -183,7 +186,7 @@ struct Browser {
     names: room.Bytes,
     // The page that waits for the clipboard.
     paste_from: *Seat, paste: u64,
-    signs: signs.Signs,
+    signs: signs.Signs, direct: direct.Direct,
 }
 
 // Milliseconds since 1970, as core and data count.
@@ -481,6 +484,7 @@ fn start(b: *Browser) {
     // Windows that open later are not the first start any more.
     b.keep.first = false
     if !clearing.at_end(b) { downloads.say(any(b),"Cookies and stored files of the last time could not be deleted") }
+    direct.begin(b)
     let _ = join.start(b,0)
     match_windows(b)
     trouble.came_back(b)
