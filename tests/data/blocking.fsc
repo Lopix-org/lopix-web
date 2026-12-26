@@ -1,0 +1,93 @@
+// Lists, websites, own addresses and rules of the blocker, their file, what the engine hears, and the files of the lists.
+import std.fs
+import std.mem
+import std.os
+import data.blocking as blocking
+import data.check as check
+import data.json as json
+import data.room as room
+import data.store as store
+import sandbox
+
+var b: blocking.Blocking
+var again: blocking.Blocking
+fn all(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+fn host(from: *const u8, want: *const u8) { var out: [blocking.HOST]u8; check.same(blocking.host_of(all(from),out[..]),want,from) }
+fn added(typed: *const u8, want: blocking.Added) { check.ok(blocking.add_own(&b,all(typed)) == want,typed) }
+fn list_file(profile: *const u8, i: i64, text: *const u8) {
+    var p: store.Path
+    var folder: store.Path
+    check.ok(store.join(&folder,all(profile),all(blocking.FILES)) && store.folder(folder.text[..folder.len]) && blocking.file_of(&b,i,all(profile),&p) && store.put(&p,all(text)),"a list")
+}
+fn there(profile: *const u8, i: i64) -> i64 { var p: store.Path; if !blocking.file_of(&b,i,all(profile),&p) { return -1 }; return blocking.fetched(&p) }
+fn main() -> i64 {
+    sandbox.only()
+    let _ = fs_mkdir_p("/tmp/home/web",0x1C0)
+    check.ok(blocking.open(&b,check.HOME[..]) == store.State.Missing,"no file yet")
+    for i in 0..blocking.LISTS {
+        check.ok(b.lists[i] == (i < 2),"only the first two are on")
+        for k in 0..i { check.ok(!str_equal(blocking.list(i).id,blocking.list(k).id),"each list once") }
+    }
+    host("https://WWW.Example.org./a?b","www.example.org"); host("http://[::1]:80/","[::1]"); host("http://a.example:8080","a.example")
+    host("about:settings",""); host("file:///etc/passwd",""); host("https://a b/",""); host("https://\"x/",""); host("view-source:https://a.example/","")
+    check.ok(blocking.set_off(&b,"News.example"[..],true) && !blocking.set_off(&b,"news.example."[..],true) && blocking.is_off(&b,"news.example"[..]),"a website once")
+    check.ok(blocking.set_off(&b,"b.example"[..],true) && blocking.set_off(&b,"c.example"[..],true) && blocking.set_off(&b,"b.example"[..],false) && b.off_count == 2,"and taken back")
+    check.ok(!blocking.set_off(&b,"a\",\"b"[..],true) && !blocking.set_off(&b,""[..],true),"no website")
+    added("https://lists.example/a.txt",blocking.Added.Yes)
+    added(" lists.example/b.txt ",blocking.Added.Yes)
+    added("https://lists.example/a.txt",blocking.Added.Known)
+    added("http://lists.example/c.txt",blocking.Added.NotSafe)
+    for bad in ["","https://","ftp://a.example/x","https://me@a.example/","https://a.example/x y","https://a.example/\"","https://a.example:x/","file:///etc/passwd"] { check.ok(blocking.add_own(&b,all(bad)) != blocking.Added.Yes,bad) }
+    // What a person writes cannot leave its place.
+    let rules = "||ads.example^\n@@||good.example^$script,domain=\"x\"\n! \\ end\"}},\"enabled\":false"
+    check.ok(blocking.set_rules(&b,all(rules)) && !blocking.set_rules(&b,"\xff"[..]),"rules, and no broken letters")
+    b.lists[12] = true
+    b.lists[1] = false
+    var out: room.Bytes
+    var r: room.Room
+    blocking.tell(&b,true,false,&out)
+    let root = json.read(&r,room.all(&out))
+    let c = json.get(root,"contentBlockers"[..])
+    check.ok(json.flag(c,"enabled"[..],false),"on")
+    check.same(json.text(c,"customFilters"[..]),rules,"the rules as they were written")
+    var n: i64
+    let first = json.list(c,"disabledSites"[..],&n)
+    check.ok(n == 2,"two websites"); check.same(first.text,"news.example","in small letters")
+    let own = json.list(c,"customSubscriptions"[..],&n)
+    check.ok(n == 2 && blocking.named(json.text(own,"identifier"[..])) && json.flag(own,"enabled"[..],false),"two lists")
+    check.same(json.text(own.next,"url"[..]),"https://lists.example/b.txt","https was added")
+    let built = json.get(c,"builtInLists"[..])
+    check.ok(json.flag(built,"easyList"[..],false) && !json.flag(built,"easyPrivacy"[..],true) && json.flag(built,"easyListGermany"[..],false),"the chosen lists")
+    check.ok(!json.flag(json.get(json.get(root,"backgroundNetworking"[..]),"features"[..]),"contentBlockerSubscriptionUpdates"[..],true),"nothing is fetched")
+    room.drop(&out)
+    blocking.write(&b,&out)
+    check.ok(store.save(&b.file,&out) && blocking.open(&again,check.HOME[..]) == store.State.Good,"written and read")
+    check.same(room.all(&again.rules),rules,"the rules")
+    check.ok(again.lists[12] && !again.lists[1] && again.off_count == 2 && again.own_count == 2 && room.same(blocking.name_of(&again.own[1]),blocking.name_of(&b.own[1])),"and all the rest")
+    // Lists in the profiles of two engines.
+    list_file("/tmp/home/one",0,"||a.example^\n"); list_file("/tmp/home/one",blocking.LISTS,"own\n"); list_file("/tmp/home/one",1,"off\n")
+    blocking.share(&b,"/tmp/home/one"[..],"/tmp/home/two"[..])
+    check.ok(there("/tmp/home/two",0) > 0 && there("/tmp/home/two",0) == there("/tmp/home/one",0) && there("/tmp/home/two",blocking.LISTS) > 0,"the other engine has them, with their date")
+    check.ok(there("/tmp/home/two",1) == 0,"but none that is off")
+    let s = blocking.look(&b,"/tmp/home/two"[..])
+    check.ok(s.wanted == 4 && s.there == 2,"two are missing")
+    let before = there("/tmp/home/one",0)
+    os_sleep_ms(5)
+    list_file("/tmp/home/two",0,"newer\n")
+    check.ok(there("/tmp/home/one",0) == before,"a new file of one does not change the other")
+    blocking.share(&b,"/tmp/home/one"[..],"/tmp/home/two"[..])
+    check.ok(there("/tmp/home/two",0) > before,"and a newer one stays")
+    var gone: store.Path
+    check.ok(blocking.file_of(&b,blocking.LISTS,"/tmp/home/two"[..],&gone),"its file")
+    blocking.remove_own(&b,0)
+    check.same(room.all(&b.own[0].address),"https://lists.example/b.txt","the other own list stays")
+    blocking.sweep(&b,"/tmp/home/two"[..])
+    check.ok(blocking.fetched(&gone) == 0 && there("/tmp/home/two",0) > 0,"the file of a removed list goes, no other")
+    for i in b.off_count..blocking.SITES { var name = [('a' as i64+i/100) as u8,('a' as i64+i/10%10) as u8,('a' as i64+i%10) as u8]; check.ok(blocking.set_off(&b,name[..],true),"room for a thousand") }
+    check.ok(!blocking.set_off(&b,"one.more"[..],true),"and no more")
+    room.drop(&out)
+    room.empty(&r)
+    blocking.close(&b)
+    blocking.close(&again)
+    return check.end()
+}

@@ -49,6 +49,7 @@ import window.page_import as page_import
 import window.page_new as page_new
 import window.page_settings as page_settings
 import window.page_store as page_store
+import window.part_blocking as part_blocking
 import window.popup as popup
 import window.side as side
 import window.split as split
@@ -153,6 +154,7 @@ struct Browser {
     // Grows when something begins that a key pressed before must not end or change: the page lost
     // the keyboard, or something opened above it. A key that a page gives back late has an old one.
     turn: u64,
+    blocking: part_blocking.Shared,
     // Small pictures of pages, for the cards of the tabs.
     shots: cards.Shots,
     // What the desktop is told.
@@ -227,6 +229,7 @@ fn new_frame(b: *Browser, window: u64) -> *Frame {
 fn drop_frame(b: *Browser, f: *Frame) {
     page.leave(f)
     own_pages.leave(f)
+    part_blocking.leave(f)
     addons.leave_frame(f)
     suggestions.stop(f)
     asks.leave(&f.asks)
@@ -366,6 +369,7 @@ fn watch(b: *Browser) {
     }
     addons.watch(b)
     keep.again(b)
+    part_blocking.arm(b)
     wake(b)
 }
 fn seat_fd(s: *const Seat) -> i64 { if !s.used { return -1 }; return engine.fd(s.e) }

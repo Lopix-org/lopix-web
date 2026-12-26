@@ -66,7 +66,7 @@ fn name(v: u64) -> i64 {
 }
 fn on_stage(to: *void, s: ev.Stage) { word(&told,"stage"); num(&told,s as i64); done(&told) }
 fn on_page(to: *void, v: u64, what: ev.Change, p: *const ev.Page, s: []const u8) {
-    let words = ["address","title","loading","moves","edits","sound","uses","zoom","background","crashed","typing","full","awake","pointer","link","tooltip","hint","committed","raise","called","close","grants","may-close","stays","proposed","kept","given"]
+    let words = ["address","title","loading","moves","edits","sound","uses","zoom","background","crashed","typing","full","awake","pointer","link","tooltip","hint","committed","raise","called","close","grants","may-close","stays","proposed","kept","blocked","given"]
     word(&told,words[what as i64]); num(&told,name(v))
     if what == ev.Change.Loading { num(&told,p.progress as i64) }
     if s.len > 0 { put(&told,s); put(&told," "[..]) }
@@ -257,6 +257,17 @@ fn states() {
     pump()
     test_expect(holds(&told,"address 1 https://a.example/; title 1 Hello; loading 1 10; "),"address, title and loading")
     told.len = 0
+    // Each address counts once, whatever came from there.
+    var found = [t.BlockedResource { host:"ads.example"[..],kind:"script"[..] },t.BlockedResource { host:"ads.example"[..],kind:"image"[..] },t.BlockedResource { host:"b.example"[..],kind:"image"[..] }]
+    let where = "https://a.example/"[..]
+    let s = t.ViewState { url:t.URL { text:where },displayed_url:t.URL { text:where },title:"Hello"[..],is_loading:true,zoom_level:1.0,content_blocking_snapshot:t.ContentBlockingSnapshot { blocked_resources:found[..] } }
+    t.write_ViewState(say("view_state_changed",7),&s); end()
+    pump()
+    is(&told,"blocked 1; ","what was blocked")
+    test_expect(engine.find(&e,names[0]).page.blocked == 2,"two addresses")
+    state(7,"https://a.example/","Hello",true)
+    pump()
+    is(&told,"blocked 1; ","nothing any more")
     state(7,"https://a.example/","Hi\xe2\x80\xae there",false)
     pump()
     is(&told,"title 1 Hi there; loading 1 100; ","only what is new, without the letter that turns the direction")

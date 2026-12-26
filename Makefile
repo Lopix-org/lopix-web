@@ -30,7 +30,7 @@ SUITE = --ro-bind $(abspath $(BUILD)) /suite
 OWN_ROOTS = --bind $(abspath $(BUILD)/$(@F).pem) $(realpath /etc/ssl/certs/ca-certificates.crt)
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --setenv LOPIX_WEB_ENGINE /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-sound window-tabs window-notices window-extensions window-popup window-helper helper-try window-drag window-look look-pages look-shortcuts look-import look-marks look-custom look-tabs look-split window-split window-keys window-import window-custom window-pages site-window install install-web install-engine window-installed
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-sound window-tabs window-notices window-extensions window-popup window-helper helper-try window-drag window-look look-pages look-shortcuts look-import look-blocking look-marks look-custom look-tabs look-split window-split window-keys window-import window-custom window-pages site-window install install-web install-engine window-installed
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 $(BUILD)/%.pem:
 	mkdir -p $(@D)
@@ -200,6 +200,11 @@ look-import: $(LOOKS:%=look-import/%)
 look-import/%: $(BUILD)/tests/window/imported
 	mkdir -p build/look-import/$*
 	$(ISOLATE) --bind $(abspath build/look-import) /look /suite/tests/window/imported /look/$* $(subst -, ,$*)
+# Blocking of adverts: the part of the settings, its languages, and the row behind the lock. In build/look-blocking.
+look-blocking: $(LOOKS:%=look-blocking/%)
+look-blocking/%: $(BUILD)/tests/window/blocking
+	mkdir -p build/look-blocking/$*
+	$(ISOLATE) --bind $(abspath build/look-blocking) /look /suite/tests/window/blocking /look/$* $(subst -, ,$*)
 # The menus and the panel of the bookmarks bar, and importing a file. In build/look-marks.
 look-marks: $(LOOKS:%=look-marks/%)
 look-marks/%: $(BUILD)/tests/window/marks

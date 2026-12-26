@@ -6,9 +6,11 @@ import core.commands as commands
 import core.model as model
 import core.text as words
 import data.address as address
+import data.blocking as blocking
 import data.room as room
 import engine.events as ev
 import engine.sites as sites
+import engine.view as view
 import lopix.access.bridge as at
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
@@ -31,6 +33,7 @@ import window.certificate as certificate
 import window.frame as frame
 import window.icons as pictures
 import window.join as join
+import window.part_blocking as part_blocking
 
 const WIDE = 348
 const LOCK = 28
@@ -131,12 +134,23 @@ fn place(f: *browser.Frame) {
         // The same tab shows another website now.
         certificate.close(f)
     }
-    var list: [10]rows.PanelRow
+    var list: [12]rows.PanelRow
     list[0] = rows.PanelRow { kind:rows.PanelKind.Head,name:host(w,from),note:connection(p.about.safety),picture:pictures.of_address(&f.of.icons,&f.of.worker,from),
         icon:frame.SITE_ICON as i64,side:30,bad:p.about.safety == ev.Safety.Broken }
     if list[0].picture.dots != null { list[0].icon = 0 }
     var n = 1
     if safe { list[n] = rows.PanelRow { id:frame.Id.SiteCertificate as i64,name:"Certificate",icon:icons.Icon.Shield as i64,tail:13 }; n += 1 }
+    var name: [blocking.HOST]u8
+    let site = blocked_site(f,name[..])
+    if site.len > 0 {
+        list[n] = rows.PanelRow { id:frame.Id.SiteBlock as i64,name:"Block adverts and trackers",icon:icons.Icon.EyeOff as i64,end:"On" }
+        if part_blocking.is_off(f.of,site) { list[n].end = "Off" }
+        else if p.about.blocked == 1 { list[n].note = "1 address blocked on this page" }
+        else if p.about.blocked > 1 { list[n].note = frame.number(w,p.about.blocked," addresses blocked on this page") }
+        // The engine has one list of websites for all windows and writes it into the profile.
+        if w.private { list[n].note = "A private window cannot change it"; list[n].reason = "It would be remembered" }
+        n += 1
+    }
     var titled = false
     for i in 0..sites.RIGHTS {
         let g = p.about.grants[i]
@@ -165,11 +179,24 @@ fn draw_arrow(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaV
     paint_arrow(c,w.view,v.box,icons.Icon.Forward as i64,indicator_ink(v.theme.base,v.theme.sub))
 }
 
+// The website in front as the blocker knows it. Empty when nothing can be blocked there.
+fn blocked_site(f: *browser.Frame, out: []u8) -> []const u8 {
+    let t = browser.tab_of(f)
+    if t == null || !part_blocking.on(f.of) { return ""[..] }
+    return blocking.host_of(words.read(&t.face.address),out)
+}
+
 // ---- What a person does ----
 
 // True when the press was about the panel.
 fn press(f: *browser.Frame, a: *const kit.Action) -> bool {
     if a.id == frame.Id.Site { open(f); return true }
+    if a.id == frame.Id.SiteBlock {
+        var name: [blocking.HOST]u8
+        let site = blocked_site(f,name[..])
+        if site.len > 0 && !f.w.private && part_blocking.set_off(f.of,site,!part_blocking.is_off(f.of,site)) { join.act(f.placed,view.Act.Reload) }
+        return true
+    }
     if a.id >= frame.Id.SiteCamera && a.id <= frame.Id.SiteNotices { choices(f,a.id); return true }
     if a.id != frame.Id.SiteChoice { return false }
     let p = f.placed

@@ -1,17 +1,350 @@
-// A part of the settings: Blocking of adverts and trackers, which the engine does itself.
+// A part of the settings: Blocking of adverts and trackers, which the engine does itself. What it shall block is in
+// data/blocking. Here: the page, telling the engines, and making them fetch their lists.
+import std.math
+import std.mem
+import std.os
+import data.blocking as blocking
+import data.room as room
+import data.settings as settings
+import data.store as store
+import engine.engine as engine
+import lopix.access.bridge as at
 import lopix.app.kit as kit
+import lopix.app.layouts as layouts
 import lopix.draw.canvas
+import lopix.theme.metrics
+import lopix.ui.fields
+import lopix.ui.layout
+import lopix.ui.push_button
+import lopix.ui.text_edit
 import window.browser as browser
+import window.frame as frame
+import window.join as join
+import window.page_settings as page_settings
+import window.worker as worker
 
-const READY = false
-// Up to 2849.
-enum Id { First = 2800 }
-struct State { none: bool }
+const READY = true
+// Up to 2849. Each list has a number of its own from List on.
+enum Id { On = 2800, Update, Again, List, Languages = 2840, Address, Add, Remove, Rules, Save, Back, Tick, Said }
+// The page of one window.
+struct State { languages: bool, address: FieldState, wrong: blocking.Added, rules: TextState, long: bool }
 
-// The page Settings was opened.
-fn enter(f: *browser.Frame) {}
-fn place(f: *browser.Frame, r: *Box) {}
+// Turning a list on only makes the engine read a file that is there. It fetches files at its start, once a day, and
+// when the permission to do so changes from no to yes. So we say no, and yes a moment later. Not at once: a "no" ends
+// what is being fetched, and until that has ended a "yes" would do nothing.
+const PAUSE = 300
+// The engine gives each list 30 seconds.
+const PATIENCE = 35000
+const RETRY = 60000
+struct Fetch {
+    // What this engine was told last, as a sum.
+    sum: u64,
+    // When to say yes, when to look whether everything is there, how often that failed, and when it was last asked.
+    pause: i64, retry: i64, tries: i64, asked: i64,
+}
+// For all windows.
+struct Shared { data: blocking.Blocking, seats: [browser.SEATS]Fetch }
+
+fn flag(b: *const browser.Browser, k: settings.Key) -> bool { return settings.flag(&b.settings,k) }
+fn on(b: *const browser.Browser) -> bool { return flag(b,settings.Key.Blocking) }
+// With blocking off nothing is fetched either.
+fn may_fetch(b: *const browser.Browser) -> bool { return on(b) && flag(b,settings.Key.BlockingUpdates) }
+
+// ---- Start and end ----
+
+fn open(b: *browser.Browser, folder: []const u8) { let _ = blocking.open(&b.blocking.data,folder) }
+// The worker has ended.
+fn close(b: *browser.Browser) {
+    let d = &b.blocking.data
+    if d.changed && !b.keep.off {
+        var bytes: room.Bytes
+        blocking.write(d,&bytes)
+        let _ = store.save(&d.file,&bytes)
+        room.drop(&bytes)
+    }
+    blocking.close(d)
+}
+fn save(b: *browser.Browser) {
+    let d = &b.blocking.data
+    // Without the worker `close` does it.
+    if b.keep.off || !b.worker.runs { return }
+    var bytes: room.Bytes
+    blocking.write(d,&bytes)
+    if !bytes.bad { worker.save_file(&b.worker,&d.file,&bytes); d.changed = false }
+    room.drop(&bytes)
+}
+
+// ---- The engines ----
+
+fn fetch_of(b: *browser.Browser, s: *const browser.Seat) -> *Fetch {
+    for i, &x in b.seats { if x == s { return &b.blocking.seats[i] } }
+    return &b.blocking.seats[0]
+}
+// An engine is about to start. One of a space with logins of its own takes the lists of the common one, so that it
+// blocks from its first page and fetches nothing. A private window is part of an engine that runs already.
+fn prepare(b: *browser.Browser, s: *const browser.Seat, folder: []const u8) {
+    *fetch_of(b,s) = Fetch { sum:0 }
+    let d = &b.blocking.data
+    blocking.sweep(d,folder)
+    var common: store.Path
+    if s.number != 0 && on(b) && join.profile(b,0,&common) { blocking.share(d,common.text[..common.len],folder) }
+}
+fn look(b: *const browser.Browser, number: u64) -> blocking.Seen {
+    var folder: store.Path
+    if !join.profile(b,number,&folder) { return blocking.Seen { wanted:0 } }
+    return blocking.look(&b.blocking.data,folder.text[..folder.len])
+}
+fn lacks(b: *const browser.Browser, number: u64) -> bool { let s = look(b,number); return s.there < s.wanted }
+// An engine is ready, or something changed. Also called for every other setting, so the same is not said twice.
+fn tell(b: *browser.Browser, s: *browser.Seat) {
+    let x = fetch_of(b,s)
+    let may = may_fetch(b)
+    var text: room.Bytes
+    defer room.drop(&text)
+    blocking.tell(&b.blocking.data,on(b),may,&text)
+    let sum = sum_of(room.all(&text))
+    if text.bad || sum == x.sum { return }
+    x.sum = sum
+    x.pause = 0
+    x.retry = 0
+    x.tries = 0
+    if may && lacks(b,s.number) {
+        text.len = 0
+        blocking.tell(&b.blocking.data,true,false,&text)
+        x.asked = browser.now()
+        x.pause = x.asked+PAUSE
+    }
+    if !text.bad { engine.change(s.e,room.all(&text)) }
+    arm(b)
+}
+fn sum_of(s: []const u8) -> u64 {
+    var n = 14695981039346656037u64
+    for c in s { n = (n^c as u64)*1099511628211u64 }
+    return n|1
+}
+fn allow(s: *browser.Seat, fetch: bool) {
+    var text: room.Bytes
+    blocking.tell_fetch(fetch,&text)
+    if !text.bad { engine.change(s.e,room.all(&text)) }
+    room.drop(&text)
+}
+fn ask_again(b: *browser.Browser, s: *browser.Seat, x: *Fetch) {
+    allow(s,false)
+    x.asked = browser.now()
+    x.pause = x.asked+PAUSE
+    x.retry = 0
+}
+// The timer. Lists that did not come, for example because there was no network yet, are asked for again: after a
+// minute, then after twice as long each time, up to four hours.
+fn tick(b: *browser.Browser) {
+    let now = browser.now()
+    for &s in b.seats {
+        if !join.runs(s) { continue }
+        let x = fetch_of(b,s)
+        if x.pause > 0 && now >= x.pause {
+            x.pause = 0
+            allow(s,may_fetch(b))
+            x.retry = now+(RETRY<<min_i64(8,x.tries))
+        }
+        else if x.retry > 0 && now >= x.retry {
+            x.retry = 0
+            if may_fetch(b) && lacks(b,s.number) { x.tries += 1; ask_again(b,s,x) }
+        }
+    }
+    arm(b)
+    browser.wake(b)
+}
+// Also when the window that had the timer is gone.
+fn arm(b: *browser.Browser) {
+    var due: i64
+    for &s in b.seats {
+        if !join.runs(s) { continue }
+        let x = fetch_of(b,s)
+        for t in [x.pause,x.retry] { if t > 0 && (due == 0 || t < due) { due = t } }
+    }
+    let f = browser.any(b)
+    if due > 0 && f != null { let _ = kit.after(f.w,frame.Id.Lists as i64,max_i64(1,due-browser.now())) }
+}
+fn changed(b: *browser.Browser) {
+    if b.blocking.data.changed { save(b) }
+    for &s in b.seats { if join.runs(s) { tell(b,s) } }
+    browser.wake(b)
+    browser.refresh(b)
+}
+// For the panel behind the lock. The page is loaded again by whoever asks.
+fn is_off(b: *const browser.Browser, site: []const u8) -> bool { return blocking.is_off(&b.blocking.data,site) }
+fn set_off(b: *browser.Browser, site: []const u8, off: bool) -> bool {
+    if !blocking.set_off(&b.blocking.data,site,off) { return false }
+    changed(b)
+    return true
+}
+
+// ---- The page ----
+
+// The page Settings was opened. Rules that nobody has saved yet stay.
+fn enter(f: *browser.Frame) {
+    let s = &f.set.blocking
+    s.wrong = blocking.Added.Yes
+    if !text_unsaved(&s.rules) { let _ = text_load(&s.rules,room.all(&f.of.blocking.data.rules)); s.long = false }
+}
+fn leave(f: *browser.Frame) { text_close(&f.set.blocking.rules) }
+fn place(f: *browser.Frame, r: *Box) {
+    let w = f.w
+    let b = f.of
+    let d = &b.blocking.data
+    page_settings.toggle(f,r,Id.On as i64,"Block adverts and trackers","Pages load without what the lists below name.",on(b))
+    // Nothing else has an effect then.
+    if !on(b) { return }
+    let seen = look(b,0)
+    page_settings.title(w,r,"Lists",Id.Said as i64)
+    page_settings.toggle(f,r,Id.Update as i64,"Keep the lists up to date","About once a day they are fetched from their makers, who see your IP address.",flag(b,settings.Key.BlockingUpdates))
+    let waits = state(f,r,&seen)
+    for i in 0..blocking.GENERAL { list(f,r,i,&seen,waits) }
+    var many: i64
+    for i in blocking.GENERAL..blocking.LISTS { if d.lists[i] { many += 1 } }
+    var note = "For adverts on websites in other languages. None is on."
+    if many == 1 { note = "For adverts on websites in other languages. One is on." }
+    if many > 1 { note = layouts.join(w,"For adverts on websites in other languages. ",frame.number(w,many," are on.")) }
+    var says = "Show"
+    if f.set.blocking.languages { says = "Hide" }
+    button(f,r,Id.Languages,1,"For your language",note,PushButton { name:says },null)
+    if f.set.blocking.languages { for i in blocking.GENERAL..blocking.LISTS { list(f,r,i,&seen,waits) } }
+    own(f,r,&seen,waits)
+    page_settings.title(w,r,"Off on",Id.Said+2)
+    if d.off_count == 0 { page_settings.fact(f,r,Id.Said+3,"No website","For one website you switch it off behind the lock in the address.") }
+    for i in 0..d.off_count { button(f,r,Id.Back,i+1,kit.text(w,room.all(&d.off[i])),null,PushButton { name:"Block again" },null) }
+}
+fn button(f: *browser.Frame, r: *Box, id: Id, line: i64, name: *const u8, note: *const u8, p: PushButton, why: *const u8) {
+    kit.place_button(f.w,kit.key(id as i64,line),page_settings.row(f,r,id as i64+line*100,name,note,kit.button_width(f.w,p)),p,why)
+}
+fn list(f: *browser.Frame, r: *Box, i: i64, seen: *const blocking.Seen, waits: bool) {
+    let l = blocking.list(i)
+    var note = l.note
+    if seen.missing[i] && !waits {
+        // Behind a sentence, or behind the name of a list.
+        if i < blocking.GENERAL { note = layouts.join(f.w,note," It is not here yet.") }
+        else { note = layouts.join(f.w,note,". It is not here yet.") }
+    }
+    page_settings.toggle(f,r,Id.List+i,l.name,note,f.of.blocking.data.lists[i])
+}
+// One line about the files. True while they are being fetched.
+fn state(f: *browser.Frame, r: *Box, seen: *const blocking.Seen) -> bool {
+    let w = f.w
+    let b = f.of
+    let id = Id.Again as i64
+    let lost = seen.wanted-seen.there
+    if seen.wanted == 0 { return false }
+    if lost == 0 {
+        var name = "The lists are here"
+        if seen.wanted == 1 { name = "The list is here" }
+        let day = frame.day(w,seen.oldest,browser.now())
+        var note = layouts.join(w,"Fetched: ",day)
+        if seen.wanted > 1 { note = layouts.join(w,"The oldest was fetched: ",day) }
+        page_settings.fact(f,r,id,name,note)
+        return false
+    }
+    var name = frame.number(w,lost," lists are not here yet")
+    if lost == 1 { name = "1 list is not here yet" }
+    if !may_fetch(b) { page_settings.fact(f,r,id,name,"Lists are fetched only while they are kept up to date."); return false }
+    let x = &b.blocking.seats[0]
+    if x.pause > 0 || browser.now()-max_i64(x.asked,seen.newest) < PATIENCE {
+        page_settings.fact(f,r,id,"The lists are being fetched",layouts.join(w,frame.number(w,seen.there," of "),frame.number(w,seen.wanted," are here. Until then pages load as usual.")))
+        // Only while somebody looks.
+        let _ = kit.after(w,Id.Tick as i64,1000)
+        return true
+    }
+    name = frame.number(w,lost," lists could not be fetched")
+    if lost == 1 { name = "1 list could not be fetched" }
+    button(f,r,Id.Again,1,name,"What stands in them is not blocked. Lopix Web tries again by itself.",PushButton { name:"Try now" },null)
+    return false
+}
+fn wrong(a: blocking.Added) -> *const u8 {
+    match a {
+        blocking.Added.Yes => { return null }
+        blocking.Added.NoAddress => { return "This is no address of a list" }
+        blocking.Added.NotSafe => { return "Only addresses with https" }
+        blocking.Added.Known => { return "This list is here already" }
+        blocking.Added.Full => { return "There is no room for more lists" }
+    }
+}
+fn own(f: *browser.Frame, r: *Box, seen: *const blocking.Seen, waits: bool) {
+    let w = f.w
+    let d = &f.of.blocking.data
+    let s = &f.set.blocking
+    page_settings.title(w,r,"Your own",Id.Said+1)
+    let add = PushButton { name:"Add" }
+    let wide = kit.button_width(w,add)
+    var line = page_settings.row(f,r,Id.Address as i64,"Another list","Its https address. It must be in the form of Adblock.",min_i64(400,r.w*3/5))
+    kit.button(w,Id.Add as i64,kit.cut_end(w,&line,wide),add,null)
+    kit.cut_end(w,&line,8)
+    kit.field_as(w,line,FieldSpec { key:kit.key(Id.Address as i64,1),name:"Address of another list",placeholder:"https://example.org/list.txt",error:wrong(s.wrong) },&s.address)
+    for i in 0..d.own_count {
+        var note: *const u8
+        if seen.missing[blocking.LISTS+i] && !waits { note = "It is not here yet." }
+        button(f,r,Id.Remove,i+1,kit.text(w,room.all(&d.own[i].address)),note,PushButton { name:"Remove" },null)
+    }
+    var why: *const u8
+    if !text_unsaved(&s.rules) { why = "Nothing has changed" }
+    var note = "One in each line, in the form of Adblock. ||ads.example^ blocks everything from there."
+    if s.long { note = "This is too long, or has letters that cannot be read. Nothing was saved." }
+    button(f,r,Id.Save,1,"Your own rules",note,PushButton { name:"Save" },why)
+    kit.cut_top(w,r,10)
+    let spec = TextSpec { name:"Your own rules",mono:true }
+    kit.text_area(w,Id.Rules as i64,kit.cut_top(w,r,150),&spec,&s.rules)
+}
+
+// ---- What a person does ----
+
+fn put(b: *browser.Browser, k: settings.Key, value: i64) {
+    // Saves it, too.
+    page_settings.put(b,k,value)
+    changed(b)
+}
+fn add(f: *browser.Frame) {
+    let s = &f.set.blocking
+    s.wrong = blocking.add_own(&f.of.blocking.data,frame.field_text(&s.address))
+    if s.wrong == blocking.Added.Yes { frame.put(&s.address,""[..]); changed(f.of) }
+    kit.focus(f.w,Id.Address as i64)
+    kit.refresh(f.w)
+}
+fn save_rules(f: *browser.Frame) {
+    let s = &f.set.blocking
+    let n = text_size(&s.rules)
+    var bytes: room.Bytes
+    defer room.drop(&bytes)
+    if n <= blocking.RULES { var at_byte: i64; while at_byte < n { let part = text_part(&s.rules,at_byte); if part.len == 0 { break }; room.add(&bytes,part); at_byte += part.len } }
+    s.long = n > blocking.RULES || bytes.bad || !blocking.set_rules(&f.of.blocking.data,room.all(&bytes))
+    if !s.long { text_saved(&s.rules); changed(f.of) }
+    kit.refresh(f.w)
+}
 // True when it was about this part.
-fn act(f: *browser.Frame, a: *const kit.Action) -> bool { return false }
-// An engine is ready, or something changed. Private windows have engines of their own.
-fn tell(b: *browser.Browser, s: *browser.Seat) {}
+fn act(f: *browser.Frame, a: *const kit.Action) -> bool {
+    if a.id < Id.On || a.id >= Id.On+50 { return false }
+    let b = f.of
+    let d = &b.blocking.data
+    match a.kind {
+        kit.ActionKind.Change,kit.ActionKind.Toggle => {
+            if a.id == Id.On { put(b,settings.Key.Blocking,a.value) }
+            if a.id == Id.Update { put(b,settings.Key.BlockingUpdates,a.value) }
+            if a.id >= Id.List && a.id < Id.List+blocking.LISTS { d.lists[a.id-Id.List as i64] = a.value == 1; d.changed = true; changed(b) }
+            if a.id == Id.Address { f.set.blocking.wrong = blocking.Added.Yes }
+            // The button Save.
+            if a.id == Id.Rules { f.set.blocking.long = false }
+            kit.refresh(f.w)
+        }
+        kit.ActionKind.Submit => { if a.id == Id.Address { add(f) } }
+        kit.ActionKind.Press => {
+            match a.id {
+                Id.Again => { for &s in b.seats { if join.runs(s) && lacks(b,s.number) { let x = fetch_of(b,s); x.tries = 0; ask_again(b,s,x) } }; arm(b); browser.wake(b); kit.refresh(f.w) }
+                Id.Languages => { f.set.blocking.languages = !f.set.blocking.languages; kit.refresh(f.w) }
+                Id.Add => { add(f) }
+                Id.Save => { save_rules(f) }
+                Id.Remove => { blocking.remove_own(d,a.row-1); changed(b) }
+                Id.Back => { if a.row >= 1 && a.row <= d.off_count { let _ = blocking.set_off(d,room.all(&d.off[a.row-1]),false); changed(b) } }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    return true
+}

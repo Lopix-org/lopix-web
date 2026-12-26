@@ -1,0 +1,336 @@
+// What the engine shall block: its own lists, lists and rules of the person, and the websites where it is off.
+// All of it lies in blocking.json beside the settings. The two switches are in data/settings.
+// Also the files of the lists, which every engine keeps in its own profile. No window and no engine here.
+import std.fs
+import std.mem
+import std.os
+import data.address as address
+import data.json as json
+import data.letters as letters
+import data.room as room
+import data.store as store
+
+const FORMAT = 1
+// Every letter of the rules can become six in JSON.
+const FILE_LIMIT = 8388608
+const RULES = 524288
+const SITES = 1000
+const HOST = 253
+const OWN = 50
+const ADDRESS = 2000
+// "own-" and 16 letters. The engine makes a name of a file out of it.
+const NAME = 20
+
+// The names are the engine's own: Settings.cpp, reset_to_defaults. It knows the addresses.
+struct List { id: *const u8, name: *const u8, note: *const u8, on: bool }
+const GENERAL = 6
+const LISTS = 27
+fn list(i: i64) -> List {
+    match i {
+        0 => { return List { id:"easyList",name:"Adverts",note:"EasyList. Most adverts, mainly on English websites.",on:true } }
+        1 => { return List { id:"easyPrivacy",name:"Trackers",note:"EasyPrivacy. Scripts and invisible pictures that follow you from one website to the next.",on:true } }
+        2 => { return List { id:"easyListCookie",name:"Cookie banners",note:"EasyList Cookie List. Hides the question and answers nothing. Some websites do not work without an answer." } }
+        3 => { return List { id:"fanboyAnnoyances",name:"Annoyances",note:"Fanboy's Annoyance List. Windows inside the page, newsletters and the like." } }
+        4 => { return List { id:"fanboySocial",name:"Social media",note:"Fanboy's Social Blocking List. Buttons and boxes of social networks on other websites." } }
+        5 => { return List { id:"adblockWarningRemoval",name:"Warnings about blocking",note:"Adblock Warning Removal List. Messages that ask you to stop blocking." } }
+        6 => { return List { id:"listeAR",name:"Arabic",note:"Liste AR" } }
+        7 => { return List { id:"bulgarianList",name:"Bulgarian",note:"Bulgarian list" } }
+        8 => { return List { id:"easyListChina",name:"Chinese",note:"EasyList China" } }
+        9 => { return List { id:"easyListCzechAndSlovak",name:"Czech and Slovak",note:"EasyList Czech and Slovak" } }
+        10 => { return List { id:"easyListDutch",name:"Dutch",note:"EasyList Dutch" } }
+        11 => { return List { id:"listeFR",name:"French",note:"Liste FR" } }
+        12 => { return List { id:"easyListGermany",name:"German",note:"EasyList Germany" } }
+        13 => { return List { id:"easyListHebrew",name:"Hebrew",note:"EasyList Hebrew" } }
+        14 => { return List { id:"indianList",name:"India and Sri Lanka",note:"IndianList" } }
+        15 => { return List { id:"abpindo",name:"Indonesian and Malay",note:"ABPindo" } }
+        16 => { return List { id:"easyListItaly",name:"Italian",note:"EasyList Italy" } }
+        17 => { return List { id:"koreanList",name:"Korean",note:"KoreanList" } }
+        18 => { return List { id:"latvianList",name:"Latvian",note:"Latvian List" } }
+        19 => { return List { id:"easyListLithuania",name:"Lithuanian",note:"EasyList Lithuania" } }
+        20 => { return List { id:"nordicFilters",name:"Nordic languages",note:"Dandelion Sprout's Nordic Filters" } }
+        21 => { return List { id:"easyListPolish",name:"Polish",note:"EasyList Polish" } }
+        22 => { return List { id:"easyListPortuguese",name:"Portuguese",note:"EasyList Portuguese" } }
+        23 => { return List { id:"roList",name:"Romanian",note:"ROList" } }
+        24 => { return List { id:"ruAdList",name:"Russian and Ukrainian",note:"RU AdList" } }
+        25 => { return List { id:"easyListSpanish",name:"Spanish",note:"EasyList Spanish" } }
+        _ => { return List { id:"abpvn",name:"Vietnamese",note:"ABPVN List" } }
+    }
+}
+struct Own { name: [NAME]u8, address: room.Bytes }
+struct Blocking {
+    file: store.File, lists: [LISTS]bool, own: [OWN]Own, own_count: i64,
+    off: [SITES]room.Bytes, off_count: i64, rules: room.Bytes, changed: bool,
+}
+fn all(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+fn name_of(o: *const Own) -> []const u8 { return (&o.name[0] as *const u8)[..NAME] }
+
+// ---- The file ----
+
+// Usable in any case, with the usual lists.
+fn open(b: *Blocking, folder: []const u8) -> store.State {
+    for i in 0..LISTS { b.lists[i] = list(i).on }
+    if !store.file(&b.file,folder,"blocking.json"[..],FORMAT,FILE_LIMIT) { return store.State.Failed }
+    var r: room.Room
+    defer room.empty(&r)
+    let root = store.read(&b.file,&r)
+    let lists = json.get(root,"lists"[..])
+    for i in 0..LISTS { b.lists[i] = json.flag(lists,all(list(i).id),b.lists[i]) }
+    var n: i64
+    var x = json.list(root,"own"[..],&n)
+    while x != null {
+        let name = json.text(x,"name"[..])
+        if named(name) && at(b,name) < 0 && add_own(b,json.text(x,"address"[..])) == Added.Yes { mem_copy_bytes(&b.own[b.own_count-1].name[0],name.ptr,NAME) }
+        x = x.next
+    }
+    x = json.list(root,"off"[..],&n)
+    while x != null { if x.kind == json.Kind.Text { let _ = set_off(b,x.text,true) }; x = x.next }
+    let _ = set_rules(b,json.text(root,"rules"[..]))
+    b.changed = false
+    return b.file.state
+}
+fn close(b: *Blocking) {
+    for i in 0..b.own_count { room.drop(&b.own[i].address) }
+    for i in 0..b.off_count { room.drop(&b.off[i]) }
+    room.drop(&b.rules)
+    b.own_count = 0
+    b.off_count = 0
+}
+fn write(b: *const Blocking, out: *room.Bytes) {
+    store.begin(&b.file,out)
+    lists_to(b,out,"lists"[..])
+    json.open(out,"own"[..],'[')
+    for i in 0..b.own_count {
+        json.open(out,""[..],'{')
+        json.put_text(out,"name"[..],name_of(&b.own[i]))
+        json.put_text(out,"address"[..],room.all(&b.own[i].address))
+        json.close(out,'}')
+    }
+    json.close(out,']')
+    sites_to(b,out,"off"[..])
+    json.put_text(out,"rules"[..],room.all(&b.rules))
+}
+fn lists_to(b: *const Blocking, out: *room.Bytes, name: []const u8) {
+    json.open(out,name,'{')
+    for i in 0..LISTS { json.put_flag(out,all(list(i).id),b.lists[i]) }
+    json.close(out,'}')
+}
+fn sites_to(b: *const Blocking, out: *room.Bytes, name: []const u8) {
+    json.open(out,name,'[')
+    for i in 0..b.off_count { json.put_text(out,""[..],room.all(&b.off[i])) }
+    json.close(out,']')
+}
+
+// ---- What the engine hears ----
+
+// Members that it does not find here stay as they are. `fetch`: it may load lists from their makers.
+fn tell(b: *const Blocking, on: bool, fetch: bool, out: *room.Bytes) {
+    room.add_byte(out,'{')
+    json.open(out,"contentBlockers"[..],'{')
+    json.put_flag(out,"enabled"[..],on)
+    sites_to(b,out,"disabledSites"[..])
+    lists_to(b,out,"builtInLists"[..])
+    json.open(out,"customSubscriptions"[..],'[')
+    for i in 0..b.own_count {
+        json.open(out,""[..],'{')
+        json.put_text(out,"identifier"[..],name_of(&b.own[i]))
+        json.put_text(out,"url"[..],room.all(&b.own[i].address))
+        json.put_flag(out,"enabled"[..],true)
+        json.close(out,'}')
+    }
+    json.close(out,']')
+    json.put_text(out,"customFilters"[..],room.all(&b.rules))
+    json.close(out,'}')
+    fetch_to(fetch,out)
+    json.close(out,'}')
+}
+// Only this. A change from no to yes makes the engine fetch what is missing or older than a day.
+fn tell_fetch(fetch: bool, out: *room.Bytes) { room.add_byte(out,'{'); fetch_to(fetch,out); json.close(out,'}') }
+fn fetch_to(fetch: bool, out: *room.Bytes) {
+    json.open(out,"backgroundNetworking"[..],'{')
+    json.open(out,"features"[..],'{')
+    json.put_flag(out,"contentBlockerSubscriptionUpdates"[..],fetch)
+    room.add(out,"}}"[..])
+}
+
+// ---- Websites ----
+
+// The host as the engine compares it, or empty when the address is no website.
+fn host_of(address_of: []const u8, out: []u8) -> []const u8 {
+    let p = address.split(address_of)
+    if !p.web || !p.site { return ""[..] }
+    return host(p.host,out)
+}
+fn host(h: []const u8, out: []u8) -> []const u8 {
+    var n = h.len
+    if n > 0 && h[n-1] == '.' { n -= 1 }
+    if n < 1 || n > HOST || n > out.len { return ""[..] }
+    let six = h[0] == '['
+    if six && h[n-1] != ']' { return ""[..] }
+    for i in 0..n {
+        var c = h[i]
+        if c >= 'A' && c <= 'Z' { c += 32 }
+        let plain = (c >= 'a' && c <= 'z') || address.digit(c) || c == '-' || c == '.' || c == '_'
+        if !plain && !(six && (c == ':' || c == '[' || c == ']')) { return ""[..] }
+        out[i] = c
+    }
+    return out[..n]
+}
+fn off_at(b: *const Blocking, site: []const u8) -> i64 {
+    for i in 0..b.off_count { if room.same(room.all(&b.off[i]),site) { return i } }
+    return -1
+}
+fn is_off(b: *const Blocking, site: []const u8) -> bool { return off_at(b,site) >= 0 }
+// False when nothing changed.
+fn set_off(b: *Blocking, site: []const u8, off: bool) -> bool {
+    var small: [HOST]u8
+    let h = host(site,small[..])
+    let i = off_at(b,h)
+    if h.len == 0 || (i >= 0) == off { return false }
+    if off {
+        if b.off_count == SITES { return false }
+        var x: room.Bytes
+        room.add(&x,h)
+        if x.bad { return false }
+        b.off[b.off_count] = x
+        b.off_count += 1
+    } else {
+        room.drop(&b.off[i])
+        for k in i+1..b.off_count { b.off[k-1] = b.off[k] }
+        b.off_count -= 1
+        b.off[b.off_count] = room.Bytes {}
+    }
+    b.changed = true
+    return true
+}
+
+// ---- Lists and rules of the person ----
+
+enum Added { Yes, NoAddress, NotSafe, Known, Full }
+fn named(s: []const u8) -> bool {
+    if s.len != NAME || !room.starts(s,"own-"[..]) { return false }
+    for c in s[4..] { if !address.digit(c) && !(c >= 'a' && c <= 'f') { return false } }
+    return true
+}
+fn at(b: *const Blocking, name: []const u8) -> i64 {
+    for i in 0..b.own_count { if room.same(name_of(&b.own[i]),name) { return i } }
+    return -1
+}
+// Only https: whoever is on the way could else write the rules.
+fn add_own(b: *Blocking, typed: []const u8) -> Added {
+    var t = address.trim(typed)
+    var full: room.Bytes
+    defer room.drop(&full)
+    if room.find(t,"://"[..]) < 0 { room.add(&full,"https://"[..]) }
+    room.add(&full,t)
+    t = room.all(&full)
+    if full.bad || t.len > ADDRESS { return Added.NoAddress }
+    for c in t { if c <= ' ' || c > '~' || c == '"' || c == '\\' || c == '<' || c == '>' { return Added.NoAddress } }
+    let p = address.split(t)
+    var small: [HOST]u8
+    if !p.web || p.user.len > 0 || host(p.host,small[..]).len == 0 || (p.port.len > 0 && room.number(p.port) < 0) { return Added.NoAddress }
+    if !address.like(p.scheme,"https"[..]) { return Added.NotSafe }
+    for i in 0..b.own_count { if room.same(room.all(&b.own[i].address),t) { return Added.Known } }
+    if b.own_count == OWN { return Added.Full }
+    let o = &b.own[b.own_count]
+    *o = Own { address:room.Bytes {} }
+    mem_copy_bytes(&o.name[0],"own-",4)
+    if !store.secret(o.name[4..]) { return Added.Full }
+    o.address = full
+    full = room.Bytes {}
+    b.own_count += 1
+    b.changed = true
+    return Added.Yes
+}
+fn remove_own(b: *Blocking, i: i64) {
+    if i < 0 || i >= b.own_count { return }
+    room.drop(&b.own[i].address)
+    for k in i+1..b.own_count { b.own[k-1] = b.own[k] }
+    b.own_count -= 1
+    b.own[b.own_count] = Own { address:room.Bytes {} }
+    b.changed = true
+}
+// False, and nothing changes, when the text cannot be used.
+fn set_rules(b: *Blocking, text: []const u8) -> bool {
+    if text.len > RULES || !letters.valid(text) { return false }
+    if room.same(text,room.all(&b.rules)) { return true }
+    var x: room.Bytes
+    room.add(&x,text)
+    if x.bad { return false }
+    room.drop(&b.rules)
+    b.rules = x
+    b.changed = true
+    return true
+}
+
+// ---- Files of the lists ----
+
+// Where the engine keeps them, from its profile on.
+const FILES = "data/ContentBlocking/Lists"
+// Our number of a list: first those of the engine, then those of the person.
+fn count(b: *const Blocking) -> i64 { return LISTS+b.own_count }
+fn wanted(b: *const Blocking, i: i64) -> bool { return i >= LISTS || b.lists[i] }
+fn file_of(b: *const Blocking, i: i64, profile: []const u8, out: *store.Path) -> bool {
+    if i < LISTS { return file_named(all(list(i).id),profile,out) }
+    return file_named(name_of(&b.own[i-LISTS]),profile,out)
+}
+fn file_named(id: []const u8, profile: []const u8, out: *store.Path) -> bool {
+    var folder: store.Path
+    var name: [64]u8
+    if id.len > 40 || !store.join(&folder,profile,all(FILES)) { return false }
+    mem_copy_bytes(&name[0],id.ptr,id.len)
+    mem_copy_bytes(&name[id.len],".txt",4)
+    return store.join(out,folder.text[..folder.len],name[..id.len+4])
+}
+// When it was fetched, in milliseconds since 1970, or 0 when it is not there.
+fn fetched(p: *const store.Path) -> i64 {
+    var st: FsStat
+    if fs_lstat(&p.text[0],&st) != 0 || st.kind != FS_KIND_FILE { return 0 }
+    return st.mtime_ns/1000000
+}
+struct Seen { wanted: i64, there: i64, oldest: i64, newest: i64, missing: [LISTS+OWN]bool }
+fn look(b: *const Blocking, profile: []const u8) -> Seen {
+    var s = Seen { wanted:0 }
+    for i in 0..count(b) {
+        if !wanted(b,i) { continue }
+        s.wanted += 1
+        var p: store.Path
+        if !file_of(b,i,profile,&p) { continue }
+        let t = fetched(&p)
+        s.missing[i] = t == 0
+        if t == 0 { continue }
+        s.there += 1
+        if s.oldest == 0 || t < s.oldest { s.oldest = t }
+        if t > s.newest { s.newest = t }
+    }
+    return s
+}
+// Before an engine starts: it takes the lists that another one has already. A second name for the same file costs
+// nothing, and the engine never writes into one: it puts a new file in its place.
+fn share(b: *const Blocking, from: []const u8, to: []const u8) {
+    var folder: store.Path
+    if !store.join(&folder,to,all(FILES)) || !store.folder(folder.text[..folder.len]) { return }
+    for i in 0..count(b) {
+        var a: store.Path
+        var z: store.Path
+        if !wanted(b,i) || !file_of(b,i,from,&a) || !file_of(b,i,to,&z) { continue }
+        let t = fetched(&a)
+        if t == 0 || t <= fetched(&z) { continue }
+        fs_unlink(&z.text[0])
+        @syscall(86,&a.text[0],&z.text[0]) // link
+    }
+}
+// Files of own lists that were removed. The engine deletes them only when its own page is used.
+fn sweep(b: *const Blocking, profile: []const u8) {
+    var folder: store.Path
+    if !store.join(&folder,profile,all(FILES)) { return }
+    let d = fs_dir_open(&folder.text[0])
+    if d == null { return }
+    defer fs_dir_close(d)
+    var e: FsDirEntry
+    while fs_dir_next(d,&e) {
+        if e.name_len != NAME+4 { continue }
+        let name = (&e.name[0] as *const u8)[..NAME]
+        var p: store.Path
+        if named(name) && at(b,name) < 0 && file_named(name,profile,&p) { fs_unlink(&p.text[0]) }
+    }
+}

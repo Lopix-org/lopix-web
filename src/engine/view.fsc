@@ -1,5 +1,6 @@
 // One page: opening, loading, moving through its history, showing it, and what it says about
 // itself. A view can be used at once after `open`. Calls for a view that is gone do nothing.
+import std.math
 import std.mem
 import engine.address as address
 import engine.engine as engine
@@ -335,6 +336,7 @@ fn state(e: *engine.Engine, v: *engine.View, rd: *wire.Reader, s: *const t.ViewS
     p.typing = i.is_enabled
     p.secret = i.is_sensitive
     if i.caret_rect.has { p.caret = rect(i.caret_rect.value.x,i.caret_rect.value.y,i.caret_rect.value.width,i.caret_rect.value.height) }
+    p.blocked = hosts(s.content_blocking_snapshot.blocked_resources)
     p.loading = s.is_loading
     if p.loading && !old.loading { p.progress = 10 }
     if !p.loading && old.loading { p.progress = 100 }
@@ -360,8 +362,19 @@ fn state(e: *engine.Engine, v: *engine.View, rd: *wire.Reader, s: *const t.ViewS
     if p.camera != old.camera || p.microphone != old.microphone || p.place != old.place { engine.tell(e,v,ev.Change.Uses,none) }
     if p.zoom != old.zoom { engine.tell(e,v,ev.Change.Zoom,none) }
     if p.background != old.background { engine.tell(e,v,ev.Change.Background,none) }
+    if p.blocked != old.blocked { engine.tell(e,v,ev.Change.Blocked,none) }
     if p.crashed != old.crashed { engine.tell(e,v,ev.Change.Crashed,none) }
     if p.typing != old.typing || p.secret != old.secret || p.caret.x != old.caret.x || p.caret.y != old.caret.y || p.caret.height != old.caret.height { engine.tell(e,v,ev.Change.Typing,none) }
+}
+// The engine tells a host again for each kind of thing, up to 100 lines in all.
+fn hosts(list: []const t.BlockedResource) -> i64 {
+    var n: i64
+    for i in 0..min_i64(100,list.len) {
+        var new = true
+        for k in 0..i { if text.same(list[i].host,list[k].host) { new = false; break } }
+        if new { n += 1 }
+    }
+    return n
 }
 fn rect(x: i32, y: i32, width: i32, height: i32) -> ev.Rect { return ev.Rect { x:x,y:y,width:width,height:height } }
 // The messages say nothing about certificates, but two things show it. A page that could not be loaded keeps

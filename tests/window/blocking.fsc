@@ -1,0 +1,173 @@
+// Blocking of adverts in the settings and behind the lock, in a window without a display. Window and played Hub are
+// those of window.fsc. What the engine really blocks shows make window-blocking. With a folder: make look-blocking
+import std.fs
+import std.mem
+import std.os
+import std.testing
+import core.commands as commands
+import data.blocking as blocking
+import data.json as json
+import data.room as room
+import data.settings as settings
+import data.store as store
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import lopix.theme.index
+import protocol.types as t
+import sandbox
+import window.browser as browser
+import window.commands as own_commands
+import window.frame as frame
+import window.page_settings as page_settings
+import window.part_blocking as part
+import window.site as site
+import window.window as play
+import wire.wire as wire
+
+const LISTS = "/tmp/home/.local/share/lopix-web/engine/data/ContentBlocking/Lists"
+fn w() -> *kit.Window { return play.front().w }
+fn d() -> *blocking.Blocking { return &play.b.blocking.data }
+fn press(id: i64, row: i64) { kit.focus_key(w(),kit.key(id,row)); play.pump(); let _ = trial.click(w(),id,row); play.pump() }
+// What the engine heard since the last time.
+fn heard(want: *const u8) -> bool { play.pump(); return room.find(room.all(&play.update),want[..str_len(want)]) >= 0 }
+fn forget() { play.pump(); play.update.len = 0 }
+fn put_list(name: *const u8) {
+    var p: store.Path
+    test_expect(store.folder(LISTS[..str_len(LISTS)]) && store.join(&p,LISTS[..str_len(LISTS)],name[..str_len(name)]) && store.put(&p,"||ads.example^\n"[..]),"a list")
+}
+fn settings_page() {
+    own_commands.run(play.front(),commands.Do.Settings,0)
+    browser.settle(play.b)
+    play.pump()
+    trial.click(w(),page_settings.Id.Part+page_settings.Part.Blocking as i64,1)
+    play.pump()
+}
+fn later(ms: i64) { os_sleep_ms(ms); part.tick(play.b); play.pump() }
+
+fn first() {
+    test_expect(heard("\"contentBlockers\":{\"enabled\":true") && heard("\"easyList\":true") && heard("\"easyPrivacy\":true") && heard("\"easyListCookie\":false"),"the engine hears it at its start")
+    test_expect(heard("\"contentBlockerSubscriptionUpdates\":false") && !heard("\"contentBlockerSubscriptionUpdates\":true"),"it may not fetch at once")
+    later(part.PAUSE+20)
+    test_expect(heard("\"contentBlockerSubscriptionUpdates\":true"),"but a moment later")
+    forget()
+    later(1)
+    test_expect(play.update.len == 0,"and hears nothing twice")
+    settings_page()
+    test_expect(kit.has(w(),part.Id.On as i64) && !kit.has(w(),part.Id.Again as i64),"the lists are being fetched")
+    play.picture("blocking-fetching")
+    play.b.blocking.seats[0].asked -= part.PATIENCE+1
+    kit.refresh(w())
+    play.pump()
+    test_expect(kit.has(w(),part.Id.Again as i64),"it says when they did not come")
+    play.picture("blocking-failed")
+    forget()
+    press(part.Id.Again as i64,1)
+    test_expect(heard("\"contentBlockerSubscriptionUpdates\":false"),"another try")
+    later(part.PAUSE+20)
+    test_expect(heard("\"contentBlockerSubscriptionUpdates\":true"),"in two steps")
+    put_list("easyList.txt"); put_list("easyPrivacy.txt")
+    kit.refresh(w())
+    play.pump()
+    test_expect(!kit.has(w(),part.Id.Again as i64),"they are here")
+    play.picture("blocking")
+}
+fn lists() {
+    forget()
+    press(part.Id.List+2,1)
+    test_expect(d().lists[2] && heard("\"easyListCookie\":true"),"another list")
+    press(part.Id.List+2,1)
+    test_expect(!kit.has(w(),part.Id.List+12) && !d().lists[2],"off again, and the languages are closed")
+    press(part.Id.Languages as i64,1)
+    test_expect(kit.has(w(),part.Id.List+6),"the languages")
+    play.picture("blocking-languages")
+    press(part.Id.Languages as i64,1)
+    forget()
+    press(part.Id.Update as i64,1)
+    test_expect(heard("\"contentBlockerSubscriptionUpdates\":false") && heard("\"contentBlockers\":{\"enabled\":true"),"no more fetching, but blocking")
+    press(part.Id.Update as i64,1)
+}
+fn own() {
+    let s = &play.front().set.blocking
+    kit.focus_key(w(),kit.key(part.Id.Address as i64,1))
+    play.pump()
+    trial.type_text(w(),"http://lists.example/a.txt"[..])
+    press(part.Id.Add as i64,1)
+    test_expect(s.wrong == blocking.Added.NotSafe && d().own_count == 0,"only https")
+    play.picture("blocking-own-refused")
+    trial.write(w(),part.Id.Address as i64,"https://lists.example/a.txt"[..])
+    forget()
+    press(part.Id.Add as i64,1)
+    test_expect(d().own_count == 1 && heard("https://lists.example/a.txt"),"a list of one's own")
+    press(part.Id.Rules as i64,1)
+    trial.type_text(w(),"||noise.example^"[..])
+    play.pump()
+    press(part.Id.Save as i64,1)
+    test_expect(heard("||noise.example^") && room.same(room.all(&d().rules),"||noise.example^"[..]),"rules of one's own")
+    kit.focus_key(w(),kit.key(part.Id.Remove as i64,1))
+    play.picture("blocking-own")
+}
+// The panel behind the lock.
+fn behind() {
+    own_commands.run(play.front(),commands.Do.NewTab,0)
+    browser.settle(play.b)
+    play.pump()
+    trial.key(w(),'l',play.CTRL)
+    trial.type_text(w(),"https://www.northridge.example/weather"[..])
+    trial.key(w(),0xff0d,0)
+    play.pump()
+    let view = play.views
+    var found: [3]t.BlockedResource
+    found[0].host = "ads.example"[..]
+    found[1].host = "ads.example"[..]
+    found[2].host = "count.example"[..]
+    let where = "https://www.northridge.example/weather"[..]
+    let s = t.ViewState { url:t.URL { text:where },displayed_url:t.URL { text:where },title:"Weather"[..],zoom_level:1.0,page_mute_state:t.MuteState.Unmuted,
+        content_blocking_snapshot:t.ContentBlockingSnapshot { blocked_resources:found[..] } }
+    t.write_ViewState(play.say("view_state_changed",view),&s)
+    let _ = wire.end(&play.fake.out)
+    play.pump()
+    test_expect(play.front().placed != null && play.front().placed.about.blocked == 2,"each address counts once")
+    site.open(play.front())
+    play.pump()
+    test_expect(kit.has(w(),frame.Id.SiteBlock as i64),"a row for this website")
+    play.picture("blocking-lock")
+    forget()
+    play.log_len = 0
+    press(frame.Id.SiteBlock as i64,1)
+    test_expect(blocking.is_off(d(),"www.northridge.example"[..]) && heard("\"disabledSites\":[\"www.northridge.example\"]"),"off for this website")
+    test_expect(room.find((&play.log[0] as *const u8)[..play.log_len],"view_reload"[..]) >= 0,"and the page is loaded again")
+    if !kit.panel_open(w(),frame.Id.SitePanel as i64) { site.open(play.front()) }
+    play.pump()
+    play.picture("blocking-lock-off")
+    trial.key(w(),0xff1b,0)
+    settings_page()
+    kit.focus_key(w(),kit.key(part.Id.Back as i64,1))
+    play.pump()
+    play.picture("blocking-off-on")
+    forget()
+    press(part.Id.Back as i64,1)
+    test_expect(d().off_count == 0 && heard("\"disabledSites\":[]"),"and taken back")
+}
+fn off() {
+    kit.focus_key(w(),kit.key(part.Id.On as i64,1))
+    forget()
+    press(part.Id.On as i64,1)
+    test_expect(heard("\"contentBlockers\":{\"enabled\":false") && heard("\"contentBlockerSubscriptionUpdates\":false") && !kit.has(w(),part.Id.Update as i64),"off: nothing is blocked or fetched")
+    later(part.PAUSE+20)
+    test_expect(!heard("\"contentBlockerSubscriptionUpdates\":true"),"also not later")
+    play.picture("blocking-off")
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    play.look_of(argc,argv)
+    play.open()
+    first()
+    lists()
+    own()
+    behind()
+    off()
+    play.close()
+    play.open()
+    test_expect(!part.on(play.b) && d().own_count == 1 && room.same(room.all(&d().rules),"||noise.example^"[..]),"it is remembered")
+    play.close()
+    return test_finish()
+}
