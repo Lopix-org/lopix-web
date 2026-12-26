@@ -39,10 +39,25 @@ import window.looks as looks
 import window.own as own
 import window.own_pages as own_pages
 import window.page_import as page_import
+import window.part_blocking as part_blocking
+import window.part_downloads as part_downloads
+import window.part_network as part_network
+import window.part_permissions as part_permissions
 import window.worker as worker
 
-enum Part { General, Search, Privacy, Shortcuts, Import, About }
-const PARTS = 6
+enum Part { General, Search, Privacy, Blocking, Permissions, Network, Downloads, Shortcuts, Import, About }
+const PARTS = 10
+// Large parts have a file of their own, `part_` and a name, with a State here, place, act and tell.
+// One that is not ready is not shown.
+fn ready(p: Part) -> bool {
+    match p {
+        Part.Blocking => { return part_blocking.READY }
+        Part.Permissions => { return part_permissions.READY }
+        Part.Network => { return part_network.READY }
+        Part.Downloads => { return part_downloads.READY }
+        _ => { return true }
+    }
+}
 enum Id { Part = 2500, Scroll = 2510, Restore, NewTab, Zoom, Looks, Engine, Address, Signal, Days, History, Data, Sure, Said, More,
     Seek, Keys, Catch, Back, Take, Leave, All, Unload, Pictures }
 const SIDE = 210
@@ -57,7 +72,8 @@ const CLEAR = "about:settings#clearBrowsingData"
 
 // `bad`: the field with this number holds what cannot be used. `other`: the person wants to
 // write a search address. `days` waits for the answer to the question.
-struct State { part: Part, offset: i64, new_tab: FieldState, search: FieldState, bad: i64, other: bool, days: i64, keys: Asking, told: page_import.Told }
+struct State { part: Part, offset: i64, new_tab: FieldState, search: FieldState, bad: i64, other: bool, days: i64, keys: Asking, told: page_import.Told,
+    blocking: part_blocking.State, permissions: part_permissions.State, network: part_network.State, downloads: part_downloads.State }
 // Row numbers of commands are one more than the command. `row` waits for new keys, `super`: that key went down.
 // `clash` are keys that somebody has, which `for_row` wants. `why` says what was wrong with the last ones.
 struct Asking { seek: FieldState, row: i64, why: *const u8, super: bool, clash: shortcuts.Keys, for_row: i64, before: shortcuts.Table,
@@ -71,6 +87,10 @@ fn name_of(p: Part) -> *const u8 {
         Part.General => { return "General" }
         Part.Search => { return "Search" }
         Part.Privacy => { return "Privacy" }
+        Part.Blocking => { return "Blocking" }
+        Part.Permissions => { return "Permissions" }
+        Part.Network => { return "Network" }
+        Part.Downloads => { return "Downloads" }
         Part.Shortcuts => { return "Shortcuts" }
         Part.Import => { return "Import" }
         Part.About => { return "About" }
@@ -81,8 +101,12 @@ fn icon_of(p: Part) -> i64 {
         Part.General => { return icons.Icon.Sliders as i64 }
         Part.Search => { return icons.Icon.Search as i64 }
         Part.Privacy => { return icons.Icon.Shield as i64 }
+        Part.Blocking => { return icons.Icon.EyeOff as i64 }
+        Part.Permissions => { return icons.Icon.Key as i64 }
+        Part.Network => { return icons.Icon.Network as i64 }
+        Part.Downloads => { return icons.Icon.Download as i64 }
         Part.Shortcuts => { return icons.Icon.Keyboard as i64 }
-        Part.Import => { return icons.Icon.Download as i64 }
+        Part.Import => { return icons.Icon.Upward as i64 }
         Part.About => { return icons.Icon.Info as i64 }
     }
 }
@@ -112,6 +136,10 @@ fn tell(b: *browser.Browser, s: *browser.Seat) {
     engine.set_zoom(s.e,settings.number(&b.settings,settings.Key.Zoom))
     engine.set_unload(s.e,idle.minutes(settings.number(&b.settings,settings.Key.UnloadTabs)))
     engine.set(s.e,engine.Switch.PrivacySignal,settings.flag(&b.settings,settings.Key.PrivacySignal))
+    part_blocking.tell(b,s)
+    part_permissions.tell(b,s)
+    part_network.tell(b,s)
+    part_downloads.tell(b,s)
 }
 fn put(b: *browser.Browser, k: settings.Key, value: i64) {
     settings.set_number(&b.settings,k,value)
@@ -135,6 +163,10 @@ fn enter(f: *browser.Frame) -> i64 {
     s.bad = 0
     stop(s)
     page_import.look(f.of)
+    part_blocking.enter(f)
+    part_permissions.enter(f)
+    part_network.enter(f)
+    part_downloads.enter(f)
     return Id.Part+s.part as i64
 }
 fn place(f: *browser.Frame, box: Box) {
@@ -146,12 +178,15 @@ fn place(f: *browser.Frame, box: Box) {
     if slim { side = SLIM }
     let bar = leading_part(w.view,box,0,box.y,side,box.h).logical
     kit.drawing(w,bar,draw_side,null)
+    var line: i64
     for i in 0..PARTS {
+        if !ready(i as Part) { continue }
         let t = kit.take[Tab](w)
         if t == null { return }
         *t = Tab { f:f,part:i as Part,on:s.part as i64 == i,slim:slim,name:name_of(i as Part),icon:icon_of(i as Part) }
         let a = kit.Area { name:t.name,draw:draw_tab,input:use_tab,keys:kit.Keys.Some,role:at.NativeRole.Tab,data:t as *void }
-        kit.area(w,Id.Part+i,Box { x:bar.x+10,y:bar.y+24+i*36,w:bar.w-21,h:36 },&a)
+        kit.area(w,Id.Part+i,Box { x:bar.x+10,y:bar.y+24+line*36,w:bar.w-21,h:36 },&a)
+        line += 1
     }
     let page = leading_part(w.view,box,side,box.y,box.w-side,box.h).logical
     var air = 40
@@ -171,6 +206,10 @@ fn place(f: *browser.Frame, box: Box) {
         Part.General => { general(f,&r) }
         Part.Search => { search(f,&r) }
         Part.Privacy => { privacy(f,&r) }
+        Part.Blocking => { part_blocking.place(f,&r) }
+        Part.Permissions => { part_permissions.place(f,&r) }
+        Part.Network => { part_network.place(f,&r) }
+        Part.Downloads => { part_downloads.place(f,&r) }
         Part.Shortcuts => { shortcuts_part(f,&r) }
         Part.Import => { page_import.place(f,&r) }
         Part.About => {
@@ -584,8 +623,8 @@ fn use_tab(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
     var to = -1
     if (e.kind == kit.AreaKind.Down && e.button == 1) || (e.kind == kit.AreaKind.Key && (e.sym == 0xff0d || e.sym == ' ')) { to = d.part as i64 }
     if e.kind == kit.AreaKind.Key {
-        if e.sym == 0xff52 { to = max_i64(0,d.part as i64-1) }
-        if e.sym == 0xff54 { to = min_i64(PARTS-1,d.part as i64+1) }
+        if e.sym == 0xff52 { to = beside(d.part,-1) }
+        if e.sym == 0xff54 { to = beside(d.part,1) }
     }
     if to >= 0 {
         d.f.set.part = to as Part
@@ -597,9 +636,16 @@ fn use_tab(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
     }
     return e.kind == kit.AreaKind.Up || e.kind == kit.AreaKind.Focus || e.kind == kit.AreaKind.Blur
 }
+// The next part that is shown, or this one at the end.
+fn beside(p: Part, by: i64) -> i64 {
+    var i = p as i64+by
+    while i >= 0 && i < PARTS { if ready(i as Part) { return i }; i += by }
+    return p as i64
+}
 fn act(f: *browser.Frame, a: *const kit.Action) {
     let b = f.of
     let s = &f.set
+    if part_blocking.act(f,a) || part_permissions.act(f,a) || part_network.act(f,a) || part_downloads.act(f,a) { return }
     if a.id >= page_import.Id.Go { page_import.act(f,a); return }
     if act_keys(f,a) { return }
     if a.kind == kit.ActionKind.Answer {
