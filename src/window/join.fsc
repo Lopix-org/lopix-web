@@ -107,7 +107,14 @@ fn setup(b: *browser.Browser, s: *Spoken, folder: *const u8) -> hub.Setup {
     return hub.Setup { engine:&b.engine[0],profile:folder,downloads:&b.downloads[0],languages:s.list[..frame.languages(s.text[..],s.list[..])],
         dark:l.dark,less_motion:l.less_motion,more_contrast:l.more_contrast,
         // A tab of the last time may be the first thing that this engine loads.
-        settings:part_network.told(b) }
+        settings:first_words(b) }
+}
+// Valid until the next call.
+fn first_words(b: *browser.Browser) -> []const u8 {
+    if part_network.told(b).len == 0 { b.names.len = 0 }
+    part_blocking.first(b,&b.names)
+    if b.names.bad { return ""[..] }
+    return room.all(&b.names)
 }
 // True when it is another one than before. Not from a window: a private one has colours of its own.
 fn read_look(b: *browser.Browser) -> bool {

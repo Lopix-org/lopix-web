@@ -44,7 +44,15 @@ fn settings_page() {
 }
 fn later(ms: i64) { os_sleep_ms(ms); part.tick(play.b); play.pump() }
 
+// What stands there before the engine begins its work, and so before any page.
+var early: bool
+fn before(name: *const u8, rd: *wire.Reader) -> bool {
+    if str_equal(name,"ui_did_start") { early = room.find(room.all(&play.update),"\"contentBlockers\":{\"enabled\":true"[..]) >= 0 && room.find(room.all(&play.update),"contentBlockerSubscriptionUpdates"[..]) < 0 }
+    return false
+}
 fn first() {
+    play.pump()
+    test_expect(early,"the first words say what to block")
     test_expect(heard("\"contentBlockers\":{\"enabled\":true") && heard("\"easyList\":true") && heard("\"easyPrivacy\":true") && heard("\"easyListCookie\":false"),"the engine hears it at its start")
     test_expect(heard("\"contentBlockerSubscriptionUpdates\":false") && !heard("\"contentBlockerSubscriptionUpdates\":true"),"it may not fetch at once")
     later(part.PAUSE+20)
@@ -159,6 +167,7 @@ fn off() {
 }
 fn main(argc: i64, argv: **u8) -> i64 {
     play.look_of(argc,argv)
+    play.more = before
     play.open()
     first()
     lists()

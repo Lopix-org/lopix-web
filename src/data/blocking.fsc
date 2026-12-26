@@ -125,6 +125,12 @@ fn sites_to(b: *const Blocking, out: *room.Bytes, name: []const u8) {
 // Members that it does not find here stay as they are. `fetch`: it may load lists from their makers.
 fn tell(b: *const Blocking, on: bool, fetch: bool, out: *room.Bytes) {
     room.add_byte(out,'{')
+    tell_what(b,on,out)
+    fetch_to(fetch,out)
+    json.close(out,'}')
+}
+// As one member of an object.
+fn tell_what(b: *const Blocking, on: bool, out: *room.Bytes) {
     json.open(out,"contentBlockers"[..],'{')
     json.put_flag(out,"enabled"[..],on)
     sites_to(b,out,"disabledSites"[..])
@@ -139,8 +145,6 @@ fn tell(b: *const Blocking, on: bool, fetch: bool, out: *room.Bytes) {
     }
     json.close(out,']')
     json.put_text(out,"customFilters"[..],room.all(&b.rules))
-    json.close(out,'}')
-    fetch_to(fetch,out)
     json.close(out,'}')
 }
 // Only this. A change from no to yes makes the engine fetch what is missing or older than a day.

@@ -4,6 +4,7 @@ import std.math
 import std.mem
 import std.os
 import data.blocking as blocking
+import data.json as json
 import data.room as room
 import data.settings as settings
 import data.store as store
@@ -88,6 +89,13 @@ fn prepare(b: *browser.Browser, s: *const browser.Seat, folder: []const u8) {
     blocking.sweep(d,folder)
     var common: store.Path
     if s.number != 0 && on(b) && join.profile(b,0,&common) { blocking.share(d,common.text[..common.len],folder) }
+}
+// The first words to an engine, behind those of part_network: its first page may be asked for before it is ready. Whether
+// it may fetch comes later, in `tell`.
+fn first(b: *browser.Browser, out: *room.Bytes) {
+    if out.len == 0 { room.add_byte(out,'{') } else { out.len -= 1 }
+    blocking.tell_what(&b.blocking.data,on(b),out)
+    json.close(out,'}')
 }
 fn look(b: *const browser.Browser, number: u64) -> blocking.Seen {
     var folder: store.Path
