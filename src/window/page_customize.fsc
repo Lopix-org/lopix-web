@@ -126,12 +126,11 @@ fn row(f: *browser.Frame, r: *Box, i: i64) {
     // What this window shows, also when only Ctrl+B has changed it.
     if c.key == settings.Key.Tabs { if !f.beside { now = choices.HIDDEN } else if now == choices.HIDDEN { now = choices.FULL } }
     var l: [3]Choice
-    var wide: i64
-    for v in 0..c.many {
-        l[v] = Choice { key:kit.key(Id.Row+i,v+1),name:c.values[v],value:v,checked:v == now }
-        wide += layouts.measure(w,c.values[v],TypeRole.Body,200).w+44
-    }
-    kit.options(w,rows.row(f,r,Id.Row+i,c.name,c.note,min_i64(wide,r.w*2/3)),ChoiceRole.Radio,c.name,l[..c.many])
+    for v in 0..c.many { l[v] = Choice { key:kit.key(Id.Row+i,v+1),name:c.values[v],value:v,checked:v == now } }
+    let wide = kit.options_width(w,ChoiceRole.Joined,l[..c.many])
+    // Without the room for them they are radio buttons, on more lines.
+    let high = kit.options(w,rows.row(f,r,Id.Row+i,c.name,c.note,min_i64(wide,r.w*2/3)),ChoiceRole.Joined,c.name,l[..c.many])
+    kit.cut_top(w,r,max_i64(0,high-34))
 }
 fn ends(f: *browser.Frame, b: Box) {
     let w = f.w

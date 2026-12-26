@@ -1,0 +1,123 @@
+// Finding a tab across windows, and unloading one, with the real engine. Pages say by their title whether they
+// were loaded again. make window-tabs
+import std.io
+import std.os
+import std.process
+import std.testing
+import engine.client as client
+import sandbox
+import window.desk as desk
+
+const VISITS = "http://127.0.0.1:8080/visits.html"
+const LEFT = 0xff51u64
+const END = 0xff57u64
+// The rows of the tabs, newest first, and the line "Unload" in the menu of one, from the pointer.
+const ROW_X = 100
+const ROWS_Y = 191
+const ROW = 36
+const UNLOAD_Y = 257
+var id: u32
+var left: i64
+var top: i64
+
+fn check(ok: bool, what: *const u8) {
+    test_expect(ok,what)
+    // Everything after a fault would only wait.
+    if !ok { desk.shot("fault"); desk.close(); os_exit(test_finish()) }
+}
+fn title(want: *const u8, what: *const u8) { check(desk.titled(id,want),what) }
+fn front(want: u32, what: *const u8) { check(want != 0 && desk.active(want),what); id = want }
+fn origin(x: i64) { check(desk.place(id,x,74,1660,918),"its place"); os_sleep_ms(100); desk.origin(id,&left,&top) }
+fn open_tab(s: *const u8) { desk.with(desk.CTRL,'t'); os_sleep_ms(200); desk.line(s) }
+fn find(s: *const u8) { desk.both('f'); os_sleep_ms(200); desk.write(s); os_sleep_ms(200) }
+fn row(n: i64) -> i64 { return top+ROWS_Y+n*ROW }
+// Waits until the row has no sign for sound.
+fn quiet(n: i64) -> bool {
+    for i in 0..1000 {
+        var same = true
+        let plain = desk.dot(left+200,row(n))
+        for x in 206..225 { same = same && desk.dot(left+x,row(n)) == plain }
+        if same { return true }
+        os_sleep_ms(10)
+    }
+    return false
+}
+fn unload(n: i64, picture: *const u8) {
+    desk.click(left+ROW_X,row(n),3)
+    os_sleep_ms(300)
+    if picture != null { desk.shot(picture) }
+    desk.click(left+ROW_X+40,row(n)+UNLOAD_Y,1)
+    os_sleep_ms(300)
+}
+
+fn main() -> i64 {
+    sandbox.only()
+    if !client.serve() || !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
+    let args = ["/suite/lopix-web","http://127.0.0.1:8080/window.html"]
+    let p = proc_spawn(args[..],null)
+    if p == null { return 1 }
+    id = desk.window(1)
+    front(id,"a window")
+    origin(130)
+    title("Window test","the page")
+    // A tab with something before it, scrolled down.
+    desk.with(desk.CTRL,'l'); os_sleep_ms(150); desk.line(VISITS)
+    title("Visit 1 top","a page that counts")
+    desk.click(left+900,top+500,1); title("Playing 1","it plays")
+    // Another website, so another process. It is in front from here on.
+    open_tab("localhost:8080/a.html")
+    title("Local page","another tab")
+    unload(1,"playing-menu")
+    desk.key(desk.ESCAPE); os_sleep_ms(200)
+    desk.click(left+ROW_X,row(1),1)
+    title("Playing 1","the tab that plays was not unloaded")
+    desk.click(left+900,top+500,1); title("Paused 1","and is still the same page")
+    desk.key(END); title("Visit 1 below","down in the page")
+    desk.click(left+ROW_X,row(0),1); title("Local page","away from it")
+
+    // Sound that ended a moment ago still counts for the engine.
+    check(quiet(1),"the sign for sound goes away")
+    unload(1,"menu")
+    os_sleep_ms(700); desk.shot("unloaded")
+    desk.click(left+ROW_X,row(1),1)
+    title("Visit 2 below","it was unloaded, and is back with its place and its sessionStorage")
+    desk.with(desk.ALT,LEFT); title("Window test","and with what was before it")
+
+    // Typed text keeps a tab.
+    desk.click(left+ROW_X,row(0),1); title("Local page","the page with a field")
+    desk.click(left+269+200,top+78+220,1); os_sleep_ms(100); desk.write("ab"); title("ab","typed")
+    desk.click(left+ROW_X,row(1),1); title("Window test","away from it")
+    unload(0,null)
+    desk.shot("typed")
+    desk.key(desk.ESCAPE); os_sleep_ms(200)
+    desk.click(left+ROW_X,row(0),1); title("ab","it stayed")
+    desk.key('c'); title("abc","with its text")
+
+    // From another window.
+    let first = id
+    desk.with(desk.CTRL,'n')
+    let second = desk.window(2)
+    front(second,"a second window"); origin(200)
+    os_sleep_ms(200); desk.with(desk.CTRL,'l'); os_sleep_ms(150); desk.line("127.0.0.1:8080/keys.html")
+    os_sleep_ms(500)
+    find("window"); desk.shot("find"); desk.key(desk.ENTER)
+    front(first,"the window of the tab comes to the front"); title("Window test","with the tab")
+
+    // Private windows know only themselves.
+    desk.both('p')
+    let private = desk.window(3)
+    front(private,"a private window"); origin(260)
+    os_sleep_ms(200); desk.with(desk.CTRL,'l'); os_sleep_ms(150); desk.line("127.0.0.1:8080/article.html")
+    os_sleep_ms(800)
+    find("window"); desk.shot("private"); desk.key(desk.ENTER); os_sleep_ms(500)
+    front(private,"it does not find the others")
+    desk.key(desk.ESCAPE); desk.key(desk.ESCAPE)
+    desk.with(desk.CTRL,'n')
+    let last = desk.window(4)
+    front(last,"an ordinary window again"); origin(320)
+    find("an article"); desk.shot("not-private"); desk.key(desk.ENTER); os_sleep_ms(500)
+    front(last,"which does not find the private one")
+    desk.close()
+    proc_kill(p); proc_close(p)
+    return test_finish()
+}

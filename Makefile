@@ -30,7 +30,7 @@ SUITE = --ro-bind $(abspath $(BUILD)) /suite
 OWN_ROOTS = --bind $(abspath $(BUILD)/$(@F).pem) $(realpath /etc/ssl/certs/ca-certificates.crt)
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --setenv LOPIX_WEB_ENGINE /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-sound window-notices window-extensions window-popup window-drag window-look look-pages look-shortcuts look-custom window-keys window-custom window-pages site-window install install-web install-engine window-installed
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-sound window-tabs window-notices window-extensions window-popup window-drag window-look look-pages look-shortcuts look-custom window-keys window-custom window-pages site-window install install-web install-engine window-installed
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 $(BUILD)/%.pem:
 	mkdir -p $(@D)
@@ -247,6 +247,10 @@ essentials/%: $(BUILD)/tests/window/ask $(BUILD)/lopix-web
 window-sound: $(BUILD)/tests/window/sound $(BUILD)/lopix-web
 	mkdir -p build/sound
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/sound) /output /usr/bin/timeout -k 3 60 /suite/tests/window/sound
+# Finding tabs across windows and unloading them. Pictures are in build/tabs.
+window-tabs: $(BUILD)/tests/window/unload $(BUILD)/lopix-web
+	mkdir -p build/tabs
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/tabs) /output /usr/bin/timeout -k 3 60 /suite/tests/window/unload
 # Notifications of a website, its file question and a download in its folder, with a played desktop on a private bus.
 # Pictures are in build/notices.
 window-notices: $(BUILD)/tests/window/noticed $(BUILD)/lopix-web
