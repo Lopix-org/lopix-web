@@ -128,7 +128,8 @@ struct Frame {
     // The field searches only the open tabs.
     only_tabs: bool,
     // The side.
-    tabs: TabState, beside: bool, peek: bool, stacked: bool, side_width: i64, kept_width: i64, about: u64,
+    tabs: TabState, beside: bool, peek: bool, stacked: bool, side_width: i64, about: u64,
+    kept_width: i64, kept_height: i64, kept_side: i64, kept_beside: bool,
     // The page: the one on the screen, which may be the one before for a moment.
     // With two it is the active one, and split has the other.
     placed: *Page, wait_until: i64,
@@ -304,13 +305,13 @@ fn follow_windows(b: *Browser) {
     loop {
         match model.next_change(&b.m,&b.frame_at,&c) {
             model.News.Nothing => { break }
-            model.News.Late => { match_windows(b); b.report = true; keep.changed(b) }
+            model.News.Late => { match_windows(b); b.report = true; keep.session_changed(b) }
             model.News.Change => {
                 if c.kind == model.Kind.Window && c.what == model.What.Added && b.opened && frame_of(b,c.id) == null { open_frame(b,c.id) }
                 if c.kind == model.Kind.Window && c.what == model.What.Removed { close_frame(b,frame_of(b,c.id)) }
                 if c.what == model.What.Raised { let f = frame_of(b,c.id); if f != null && f.w != null { frame.come_forward(f.w) } }
                 if c.what == model.What.Step { step(b) }
-                if c.what != model.What.Changed || (c.parts&~model.STATE) != 0 { keep.changed(b) }
+                if keep.persisted(&c) { keep.session_changed(b) }
                 if c.what != model.What.Changed && c.what != model.What.Step { b.report = true }
             }
         }

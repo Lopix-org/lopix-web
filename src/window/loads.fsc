@@ -151,8 +151,15 @@ fn open(l: *Loads, folder: []const u8) {
 }
 @must_use
 fn save(l: *Loads) -> bool {
-    var b: room.Bytes
+    var b = write(l)
     defer room.drop(&b)
+    if !store.save(&l.file,&b) { return false }
+    l.changed = false
+    return true
+}
+// Only these owned bytes cross to the worker, never the live list.
+fn write(l: *const Loads) -> room.Bytes {
+    var b: room.Bytes
     store.begin(&l.file,&b)
     json.open(&b,"items"[..],'[')
     var n: i64
@@ -173,9 +180,7 @@ fn save(l: *Loads) -> bool {
         d = d.next
     }
     json.close(&b,']')
-    if !store.save(&l.file,&b) { return false }
-    l.changed = false
-    return true
+    return b
 }
 // Never empty, because that says that it has failed.
 fn told(d: *const Load) -> []const u8 { if d.error.len > 0 { return d.error }; return "?"[..] }

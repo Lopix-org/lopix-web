@@ -2,6 +2,7 @@
 // Plain values with numbers for each other. Never give private windows to `save`.
 import std.fs
 import std.math
+import std.mem
 import data.json as json
 import data.letters as letters
 import data.room as room
@@ -35,6 +36,22 @@ struct Tab {
 // Spaces are in their order. `next` is the first number that was never used. The site's icon
 // is not here: `history.icon_for` finds it.
 struct Session { time: i64, next: i64, window: i64, windows: []Window, spaces: []Space, folders: []Folder, tabs: []Tab }
+
+// One immutable engine reply. The tab and any outstanding saves can end in either order.
+struct Blob { refs: i64, bytes: []const u8 }
+fn blob(bytes: []const u8) -> *Blob {
+    if bytes.len < 1 || bytes.len > HISTORY { return null }
+    let p = room.grab(sizeof(Blob)+bytes.len)
+    if p == null { return null }
+    let data = p+sizeof(Blob)
+    mem_copy_bytes(data,bytes.ptr,bytes.len)
+    let b = p as *Blob
+    *b = Blob { refs:1,bytes:data[..bytes.len] }
+    return b
+}
+fn release_blob(b: *Blob) {
+    if b != null && @atomic_fetch_sub(&b.refs,1,acq_rel) == 1 { heap_free(b as *u8) }
+}
 
 struct Keeper { now: store.File, before: store.File, marker: store.File, kept: bool, crashes: i64 }
 struct Start {
@@ -89,8 +106,7 @@ fn steady(k: *Keeper) {
 fn ended(k: *Keeper) { let _ = fs_unlink(&k.marker.path.text[0]) }
 
 // ---- Saving ----
-// Fast enough for the window's thread with a few hundred tabs. The bytes can then go to
-// another thread for `save`.
+// The worker encodes its own snapshot. At shutdown the model can be used directly.
 fn write(k: *const Keeper, s: *const Session, b: *room.Bytes) {
     store.begin(&k.now,b)
     json.put_number(b,"time"[..],s.time)
@@ -186,7 +202,7 @@ fn history_limit(s: *const Session) -> i64 {
 // The session of the run before stays under another name. Slow, for any one thread.
 @must_use
 fn save(k: *Keeper, b: *room.Bytes) -> bool {
-    if b.bad || !store.may_save(&k.now) { return false }
+    if b.bad || b.len > k.now.limit-2 || !store.may_save(&k.now) { return false }
     if !k.kept && k.now.state == store.State.Good && fs_rename(&k.now.path.text[0],&k.before.path.text[0]) != 0 { return false }
     k.kept = true
     return store.save(&k.now,b)

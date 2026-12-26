@@ -1,5 +1,5 @@
-// What stays when the program ends: folders, settings, bookmarks and the session. The session
-// file is made here out of core's parts and written by the worker thread.
+// What stays when the program ends: folders, settings, bookmarks and the session. The window
+// supplies a snapshot of core's parts. The worker makes the file and puts it in place.
 import std.env
 import std.math
 import std.mem
@@ -35,14 +35,15 @@ const LOCK_MS = 7000
 
 // The engine's own history of a tab, so that Back works after a restart.
 // `state`: what the engine `seat` keeps of an unloaded tab under this number, 0 for nothing.
-struct Past { next: *Past, tab: u64, bytes: room.Bytes, seat: u64, state: u64 }
+struct Past { next: *Past, tab: u64, blob: *session.Blob, seat: u64, state: u64 }
 struct Keep {
     lock: i64, keeper: session.Keeper, start: session.Start,
     // Only placement and the crash notice still need the previous session after restore.
     room: room.Room, windows: []session.Window, had_tabs: bool,
     past: [BUCKETS]*Past,
-    // Something is not saved, and the timer runs.
-    dirty: bool, due: i64, steady_at: i64, saved: worker.Receipt,
+    // Changes since the last submission. The other files have their own changed bits.
+    dirty: bool, due: i64, steady_at: i64,
+    saved: worker.Receipt, downloads: worker.Receipt, preferences: worker.Receipt, marks: worker.Receipt,
     // Another copy has the profile, or the files cannot be used: nothing is written.
     off: bool,
     // There was never a session here, and no history either.
@@ -90,16 +91,25 @@ fn open(b: *browser.Browser) -> bool {
     var last: session.Session
     if !k.off {
         k.start = session.open(&k.keeper,data,&r,&last)
-        if r.bad { return false }
         k.saved.enabled = store.may_save(&k.keeper.now)
-        if k.keeper.crashes > 0 { k.steady_at = kit.now()+STEADY_MS }
-        worker.start(&b.worker,data,&k.keeper,b.app)
-        page_settings.forget_old(b)
-        k.first = last.spaces.len == 0 && b.worker.opened == history.Opened.New
+        k.downloads.enabled = store.may_save(&b.loads.file)
+        k.preferences.enabled = store.may_save(&b.settings.file)
+        k.marks.enabled = store.may_save(&b.bookmarks.file)
+        if k.keeper.crashes > 0 && store.may_save(&k.keeper.marker) { k.steady_at = kit.now()+STEADY_MS }
     }
-    if !restore(b,&last) { return false }
+    if r.bad || !restore(b,&last) {
+        // Never replace a good session with a partial one after an allocation failure.
+        k.off = true
+        close(b)
+        saved.stop(&b.m)
+        unlock(b)
+        return false
+    }
     // Another copy has the files, and the marker is about its run.
     if k.off { return true }
+    worker.start(&b.worker,data,&k.keeper,b.app)
+    page_settings.forget_old(b)
+    k.first = last.spaces.len == 0 && b.worker.opened == history.Opened.New
     k.video = settings.flag(&b.settings,settings.Key.VideoOnCard)
     k.pictures = card_trial.card(&b.settings,&b.direct.name[0])
     k.card = card_trial.begin(&b.settings,data)
@@ -156,7 +166,8 @@ fn restore(b: *browser.Browser, s: *session.Session) -> bool {
         p.pinned = x.pinned; p.address = x.address; p.title = x.title; p.home_address = x.saved; p.home_title = x.saved_title
         p.muted = x.muted; p.zoom = x.zoom; p.opener = x.opener as u64; p.used = x.used
         p.partner = x.partner as u64; p.right = x.right; p.share = x.share
-        if saved.add_part(&b.m,&p) { past(b,x.id as u64,x.history) }
+        if !saved.add_part(&b.m,&p) { return false }
+        if x.history.len > 0 && x.history.len <= session.HISTORY && !remember(b,x.id as u64,x.history) { return false }
     }
     if !saved.ready(&b.m,k.start.load_pages || k.off) { return false }
     // The very first space has no name yet.
@@ -188,12 +199,17 @@ fn place(b: *browser.Browser, f: *browser.Frame) {
 // ---- The engine's history of a tab ----
 
 fn past(b: *browser.Browser, tab: u64, bytes: []const u8) {
-    if bytes.len == 0 || bytes.len > session.HISTORY { return }
+    if bytes.len == 0 || bytes.len > session.HISTORY || room.same(past_of(b,tab),bytes) { return }
+    if remember(b,tab,bytes) { session_changed(b) }
+}
+fn remember(b: *browser.Browser, tab: u64, bytes: []const u8) -> bool {
     let p = make(b,tab)
-    if p == null { return }
-    p.bytes.len = 0
-    room.add(&p.bytes,bytes)
-    if p.bytes.bad { room.drop(&p.bytes) }
+    if p == null { return false }
+    let blob = session.blob(bytes)
+    if blob == null { return false }
+    session.release_blob(p.blob)
+    p.blob = blob
+    return true
 }
 fn make(b: *browser.Browser, tab: u64) -> *Past {
     var p = find(b,tab)
@@ -238,8 +254,8 @@ fn find(b: *browser.Browser, tab: u64) -> *Past {
 }
 fn past_of(b: *browser.Browser, tab: u64) -> []const u8 {
     let p = find(b,tab)
-    if p == null { return ""[..] }
-    return room.all(&p.bytes)
+    if p == null || p.blob == null { return ""[..] }
+    return p.blob.bytes
 }
 fn forget_tab(b: *browser.Browser, tab: u64) {
     let p = find(b,tab)
@@ -247,7 +263,7 @@ fn forget_tab(b: *browser.Browser, tab: u64) {
     drop_state(b,p)
     let first = &b.keep.past[tab as i64&(BUCKETS-1)]
     if *first == p { *first = p.next } else { var q = *first; while q.next != p { q = q.next }; q.next = p.next }
-    room.drop(&p.bytes)
+    session.release_blob(p.blob)
     heap_free(p as *u8)
 }
 // Of all tabs that nobody can bring back any more.
@@ -260,10 +276,33 @@ fn sweep(b: *browser.Browser) {
 
 // ---- Saving ----
 
+fn persisted(c: *const model.Change) -> bool {
+    match c.what {
+        model.What.Changed => {
+            // A space icon is saved. A tab's favicon, loading progress and sound are not.
+            if c.kind == model.Kind.Tab { return (c.parts&~(model.ICON|model.STATE)) != 0 }
+            return (c.parts&~model.STATE) != 0
+        }
+        // A new page advances the saved next number. Hiding a tab updates its last use.
+        model.What.Added,model.What.Moved,model.What.Removed,model.What.PageNew,model.What.Hidden => { return true }
+        _ => { return false }
+    }
+}
+fn geometry(f: *browser.Frame) {
+    let area = f.w.area
+    if f.kept_width == area.w && f.kept_height == area.h && f.kept_side == f.side_width && f.kept_beside == f.beside { return }
+    f.kept_width = area.w; f.kept_height = area.h; f.kept_side = f.side_width; f.kept_beside = f.beside
+    if !f.w.private { session_changed(f.of) }
+}
+fn session_changed(b: *browser.Browser) {
+    if b.keep.off || !b.keep.saved.enabled { return }
+    b.keep.dirty = true
+    changed(b)
+}
 fn changed(b: *browser.Browser) {
     let k = &b.keep
-    if k.off || !b.worker.runs || k.dirty { return }
-    k.dirty = true
+    if k.off || !b.worker.runs || k.due != 0 { return }
+    if !k.dirty && !(b.loads.changed && k.downloads.enabled) && !(b.settings.changed && k.preferences.enabled) && !(b.bookmarks.changed && k.marks.enabled) { return }
     k.due = kit.now()+SAVE_MS
     again(b)
 }
@@ -273,7 +312,7 @@ fn again(b: *browser.Browser) {
     if k.off || !b.worker.runs { return }
     let f = browser.any(b)
     if f == null { return }
-    if k.dirty { let _ = kit.after(f.w,frame.Id.Save as i64,max_i64(0,k.due-kit.now())) }
+    if k.due != 0 { let _ = kit.after(f.w,frame.Id.Save as i64,max_i64(0,k.due-kit.now())) }
     if k.steady_at != 0 { let _ = kit.after(f.w,frame.Id.Steady as i64,max_i64(0,k.steady_at-kit.now())) }
 }
 fn steady(b: *browser.Browser) {
@@ -286,42 +325,77 @@ fn failed(r: *worker.Receipt) -> bool {
     return r.sent > 0 && @atomic_load(&r.done,acquire) == -r.sent
 }
 fn retry(b: *browser.Browser) {
-    if failed(&b.keep.saved) { changed(b) }
+    let k = &b.keep
+    if failed(&k.saved) { k.dirty = true }
+    if failed(&k.downloads) { b.loads.changed = true }
+    if failed(&k.preferences) { b.settings.changed = true }
+    if failed(&k.marks) { b.bookmarks.changed = true }
+    changed(b)
 }
 fn save(b: *browser.Browser) {
     let k = &b.keep
-    if k.off || !b.worker.runs || !k.dirty { return }
-    k.dirty = false
-    var bytes: room.Bytes
-    if k.saved.enabled {
-        write(b,&bytes)
-        if bytes.bad || !worker.save(&b.worker,&bytes,&k.saved) { changed(b) }
-        room.drop(&bytes)
+    if k.off || !b.worker.runs || k.due == 0 { return }
+    k.due = 0
+    if k.dirty && k.saved.enabled { k.dirty = !submit(b) }
+    if b.loads.changed && k.downloads.enabled {
+        var download = loads.write(&b.loads)
+        b.loads.changed = !worker.save_file(&b.worker,&b.loads.file,&download,&k.downloads)
+        room.drop(&download)
     }
-    if !b.keep.off && b.loads.changed { let _ = loads.save(&b.loads) }
-    if b.keep.off || !b.settings.changed { return }
-    settings.write(&b.settings,&bytes)
-    if !bytes.bad { worker.save_file(&b.worker,&b.settings.file,&bytes); b.settings.changed = false }
-    room.drop(&bytes)
+    if b.settings.changed && k.preferences.enabled {
+        var prefs: room.Bytes
+        settings.write(&b.settings,&prefs)
+        b.settings.changed = !worker.save_file(&b.worker,&b.settings.file,&prefs,&k.preferences)
+        room.drop(&prefs)
+    }
+    if b.bookmarks.changed { save_marks(b) }
+    changed(b)
 }
-// Bookmarks are written by the worker, too.
+// Bookmarks go straight to the worker. Only a retry needs the timer.
 fn save_marks(b: *browser.Browser) {
-    if b.keep.off { return }
+    let k = &b.keep
+    if k.off || !b.worker.runs || !k.marks.enabled { return }
     var bytes: room.Bytes
     bookmarks.write(&b.bookmarks,&bytes)
-    if !bytes.bad { worker.save_file(&b.worker,&b.bookmarks.file,&bytes) }
+    b.bookmarks.changed = !worker.save_file(&b.worker,&b.bookmarks.file,&bytes,&k.marks)
     room.drop(&bytes)
+    if b.bookmarks.changed { changed(b) }
 }
-fn write(b: *browser.Browser, out: *room.Bytes) {
-    var r: room.Room
-    defer room.empty(&r)
+// Every slice in a queued snapshot must outlive the model. Copy the small texts and
+// share only those histories the writer will keep, even if the tabs are closed next.
+fn submit(b: *browser.Browser) -> bool {
+    let j = worker.job(worker.What.Save,""[..],""[..])
+    if j == null { return false }
+    j.receipt = &b.keep.saved
+    let r = &j.room
+    let s = &j.snapshot
+    snapshot(b,r,s)
+    j.held = room.many[*session.Blob](r,s.tabs.len)
+    if r.bad { worker.free_job(j); return false }
+    for &x in s.spaces { x.name = room.copy(r,x.name) }
+    for &x in s.folders { x.name = room.copy(r,x.name) }
+    let most = session.history_limit(s)
+    for i, &t in s.tabs {
+        t.address = room.copy(r,t.address); t.title = room.copy(r,t.title)
+        t.saved = room.copy(r,t.saved); t.saved_title = room.copy(r,t.saved_title)
+        if t.history.len > most { t.history = ""[..] }
+        if t.history.len == 0 { continue }
+        let blob = find(b,t.id as u64).blob
+        @atomic_fetch_add(&blob.refs,1,relaxed)
+        j.held[i] = blob
+    }
+    if r.bad { worker.free_job(j); return false }
+    return worker.give(&b.worker,j)
+}
+// Text and histories here still belong to the model.
+fn snapshot(b: *browser.Browser, r: *room.Room, s: *session.Session) {
     let m = &b.m
-    var s = session.Session { time:browser.now(),next:m.next as i64 }
-    let windows = room.many[session.Window](&r,m.windows.count+1)
-    let spaces = room.many[session.Space](&r,m.spaces.count+m.windows.count+1)
-    let folders = room.many[session.Folder](&r,m.folders+1)
-    let tabs = room.many[session.Tab](&r,m.tabs+1)
-    if r.bad { out.bad = true; return }
+    *s = session.Session { time:browser.now(),next:m.next as i64 }
+    let windows = room.many[session.Window](r,m.windows.count+1)
+    let spaces = room.many[session.Space](r,m.spaces.count+m.windows.count+1)
+    let folders = room.many[session.Folder](r,m.folders+1)
+    let tabs = room.many[session.Tab](r,m.tabs+1)
+    if r.bad { return }
     var counts: [4]i64
     var at: *model.Node
     var p: saved.Part
@@ -332,7 +406,7 @@ fn write(b: *browser.Browser, out: *room.Bytes) {
         let id = p.id as i64
         match p.kind {
             model.Kind.Window => {
-                if counts[0] == windows.len { continue }
+                if counts[0] == windows.len { r.bad = true; return }
                 var w = session.Window { id:id,space:p.space as i64,width:frame.WIDTH,height:frame.HEIGHT,sidebar_width:268 }
                 let old = window_before(b,p.id)
                 if old != null { w = *old; w.space = p.space as i64 }
@@ -347,17 +421,17 @@ fn write(b: *browser.Browser, out: *room.Bytes) {
             }
             model.Kind.Space => {
                 space = id
-                if counts[1] == spaces.len { continue }
+                if counts[1] == spaces.len { r.bad = true; return }
                 spaces[counts[1]] = session.Space { id:id,name:p.name,icon:p.icon,engine:p.engine as i64,window:p.into as i64,chosen:p.chosen as i64,accent:p.accent,plain:p.plain }
                 counts[1] += 1
             }
             model.Kind.Folder => {
-                if counts[2] == folders.len { continue }
+                if counts[2] == folders.len { r.bad = true; return }
                 folders[counts[2]] = session.Folder { id:id,space:space,name:p.name,place:place_now,open:p.open }
                 counts[2] += 1
             }
             model.Kind.Tab => {
-                if counts[3] == tabs.len { continue }
+                if counts[3] == tabs.len { r.bad = true; return }
                 var t = session.Tab { id:id,space:space,place:place_now,pinned:p.pinned,muted:p.muted,zoom:p.zoom,used:p.used,opener:p.opener as i64,
                     partner:p.partner as i64,right:p.right,share:p.share,
                     address:p.address,title:p.title,saved:p.home_address,saved_title:p.home_title,history:past_of(b,p.id) }
@@ -369,7 +443,6 @@ fn write(b: *browser.Browser, out: *room.Bytes) {
         }
     }
     s.windows = windows[..counts[0]]; s.spaces = spaces[..counts[1]]; s.folders = folders[..counts[2]]; s.tabs = tabs[..counts[3]]
-    session.write(&b.keep.keeper,&s,out)
 }
 // This copy may not write any more.
 fn leave(b: *browser.Browser) { b.keep.off = true }
@@ -377,14 +450,23 @@ fn leave(b: *browser.Browser) { b.keep.off = true }
 fn close(b: *browser.Browser) {
     let k = &b.keep
     if !k.off {
-        var bytes: room.Bytes
-        write(b,&bytes)
-        let good = !bytes.bad && session.save(&k.keeper,&bytes)
-        room.drop(&bytes)
+        var good = false
+        if k.saved.enabled {
+            var r: room.Room
+            var s: session.Session
+            var bytes: room.Bytes
+            snapshot(b,&r,&s)
+            if !r.bad {
+                session.write(&k.keeper,&s,&bytes)
+                good = session.save(&k.keeper,&bytes)
+            }
+            room.drop(&bytes)
+            room.empty(&r)
+        }
         if good || k.keeper.now.state == store.State.Newer { session.ended(&k.keeper) }
         let _ = bookmarks.save(&b.bookmarks)
         let _ = settings.save(&b.settings)
-        if b.loads.changed { let _ = loads.save(&b.loads) }
+        if b.loads.changed || failed(&k.downloads) { let _ = loads.save(&b.loads) }
     }
     part_search.close(b)
     part_blocking.close(b)

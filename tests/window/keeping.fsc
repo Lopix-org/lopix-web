@@ -1,11 +1,16 @@
 // Startup, saves and the next startup, without a display or an engine.
 import std.mem
 import std.testing
+import core.edit as edit
 import core.model as model
+import core.pages as pages
 import core.saved as saved
+import data.bookmarks as bookmarks
 import data.room as room
 import data.session as session
+import data.settings as settings
 import data.store as store
+import engine.events as ev
 import lopix.app.kit as kit
 import sandbox
 import window.browser as browser
@@ -51,6 +56,7 @@ fn slow() {
     let k = &b.keep
     let w = &b.worker
     let r = &k.saved
+    k.lock = -1
     var room_for_start: room.Room
     var last: session.Session
     k.start = session.open(&k.keeper,DATA[..],&room_for_start,&last)
@@ -60,11 +66,13 @@ fn slow() {
     w.keeper = &k.keeper
     w.runs = true
     r.enabled = true
-    for i in 0..4 { keep.changed(b); keep.save(b) }
+    let id = edit.open_tab(&b.m,edit.Open { window:1,address:"https://example.org/"[..] })
+    test_expect(id != 0,"a new tab")
+    for i in 0..4 { keep.session_changed(b); keep.save(b) }
     test_expect(w.count == 1 && w.first == w.last && w.first.number == 4,"only the last of four snapshots waits")
     for what in [worker.What.Clear,worker.What.Foreign,worker.What.Steady] {
         test_expect(worker.give(w,worker.job(what,""[..],""[..])),"ordered operation")
-        keep.changed(b); keep.save(b)
+        keep.session_changed(b); keep.save(b)
     }
     test_eq_i64(w.count,7,"a snapshot stays on each side of clear, import and marker")
     while w.count > 1 {
@@ -87,11 +95,92 @@ fn slow() {
     keep.save(b)
     keep.retry(b)
     test_expect(!k.dirty && worker.one(w,false) && r.done == r.sent,"a late failure does not retry the next generation")
-    keep.leave(b)
+    let face = model.tab(&b.m,id).face.node.id
+    b.frame_at = b.m.change_count
+    let _ = pages.set_icon(&b.m,face,5)
+    browser.follow_windows(b)
+    test_expect(!k.dirty && k.due == 0,"a tab icon alone needs no timer")
+    let _ = edit.set_space_icon(&b.m,2,7)
+    browser.follow_windows(b)
+    test_expect(k.dirty,"a space icon persists")
+    keep.save(b)
+    let _ = edit.set_muted(&b.m,id,true)
+    browser.follow_windows(b)
+    test_expect(k.dirty,"muting persists even though sound alone does not")
+    keep.save(b)
+    keep.past(b,id,"old bytes"[..])
+    test_expect(k.dirty,"a history reply alone needs a save")
+    keep.save(b)
+    let blob = keep.find(b,id).blob
+    test_expect(w.count == 1 && w.first.text.len == 0 && blob.refs == 2,"one shared history and no encoding on the window thread")
+    keep.past(b,id,"old bytes"[..])
+    test_expect(!k.dirty && k.due == 0,"the same reply changes nothing")
+    keep.past(b,id,"new bytes"[..])
+    let _ = edit.rename(&b.m,2,"Elsewhere"[..])
+    let snap = &w.first.snapshot
+    test_expect(blob.refs == 1 && room.same(snap.tabs[0].history,"old bytes"[..]) && room.same(snap.spaces[0].name,"Home"[..]),"the waiting snapshot survives edits")
+    test_expect(worker.one(w,false) && r.done == r.sent && k.dirty,"finishing the old save leaves the edit dirty")
+    keep.save(b)
+    test_expect(worker.one(w,false) && r.done == r.sent,"new save")
+    var check: session.Keeper
+    let start = session.open(&check,DATA[..],&room_for_start,&last)
+    test_expect(start.crashed && !start.older && last.tabs.len > 0 && room.same(last.tabs[0].history,"new bytes"[..]) && last.tabs[0].muted && room.same(last.spaces[0].name,"Elsewhere"[..]),"the worker wrote the complete new session")
+    room.empty(&room_for_start)
+    loads.open(&b.loads,DATA[..])
+    k.downloads.enabled = true
+    var q = ev.Download { number:1,file:"/tmp/home/a.pdf"[..],address:"https://a.example/"[..],state:ev.Load.Done }
+    let _ = loads.note(&b.loads,0,&q)
+    q.number = 2; q.private = true; q.file = "/tmp/home/private"[..]
+    let _ = loads.note(&b.loads,0,&q)
+    let sent = r.sent
     keep.changed(b); keep.save(b)
+    test_expect(r.sent == sent && w.count == 1 && w.first.file == &b.loads.file && b.loads.file.state == store.State.Missing,"downloads alone queue just one file without waiting for disk")
+    loads.empty(&b.loads)
+    test_expect(worker.one(w,false),"the worker owns the download bytes")
+    loads.open(&b.loads,DATA[..])
+    test_expect(b.loads.count == 1 && room.same(b.loads.first.file,"/tmp/home/a.pdf"[..]),"the private file was left out")
+    loads.forget(&b.loads,b.loads.first)
+    let home = b.loads.file.path
+    b.loads.file.path.len = 0
+    keep.changed(b); keep.save(b)
+    test_expect(worker.one(w,false) && keep.failed(&k.downloads),"a download file write can fail independently")
+    b.loads.file.path = home
+    keep.retry(b)
+    test_expect(b.loads.changed && !k.dirty && k.due > kit.now(),"only downloads need a retry")
+    keep.save(b)
+    test_expect(worker.one(w,false) && !keep.failed(&k.downloads),"the retry writes the latest list")
+    let _ = settings.open(&b.settings,CONFIG[..])
+    k.preferences.enabled = true
+    settings.set_number(&b.settings,settings.Key.RestoreSession,1)
+    keep.changed(b); keep.save(b)
+    test_expect(r.sent == sent && w.count == 1 && worker.one(w,false),"settings do not repack the session")
+    keep.leave(b)
+    keep.session_changed(b); keep.save(b)
     test_expect(!k.dirty && w.count == 0,"no disabled save")
     w.runs = false
     finish(b)
+}
+fn drain() {
+    let b = heap_alloc_zeroed(sizeof(browser.Browser)) as *browser.Browser
+    if b == null { test_expect(false,"browser"); return }
+    b.app = &app
+    test_expect(keep.open(b) && b.worker.runs,"writer thread")
+    let id = edit.open_tab(&b.m,edit.Open { window:1,address:"https://end.example/"[..] })
+    keep.past(b,id,"before close"[..])
+    keep.save(b)
+    keep.past(b,id,"final state"[..])
+    let mark = bookmarks.add(&b.bookmarks,bookmarks.BAR,0,"Last"[..],"https://end.example/"[..],0)
+    keep.save_marks(b)
+    worker.stop(&b.worker)
+    test_expect(b.keep.saved.sent > 0 && b.keep.saved.done == b.keep.saved.sent && b.keep.marks.done == 1,"drain both queued writes")
+    finish(b)
+    let next = heap_alloc_zeroed(sizeof(browser.Browser)) as *browser.Browser
+    if next == null { test_expect(false,"restart"); return }
+    next.app = &app
+    test_expect(keep.open(next) && !next.keep.start.crashed && !next.keep.start.older,"clean restart")
+    test_expect(room.same(keep.past_of(next,id),"final state"[..]),"last edit wins after the drain")
+    test_expect(mark > 0 && bookmarks.get(&next.bookmarks,mark) != null,"the bookmark came back")
+    finish(next)
 }
 fn main() -> i64 {
     sandbox.only()
@@ -102,5 +191,6 @@ fn main() -> i64 {
     restored(true)
     restored(false)
     slow()
+    drain()
     return test_finish()
 }

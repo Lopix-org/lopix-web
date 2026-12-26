@@ -36,6 +36,8 @@ struct Job {
     gone: Gone, until: i64,
     // Of File. Nobody else uses it while the thread runs.
     file: *store.File, receipt: *Receipt,
+    // Of Save: metadata in room and a reference to each eligible immutable history.
+    snapshot: session.Session, held: []*session.Blob,
     // Of Manifest, which also uses `good`.
     about: *manifest.Info,
     // Of Profiles and Foreign. It belongs to whoever asked, and nobody else uses it until the answer, except as
@@ -95,6 +97,7 @@ fn job(what: What, text: []const u8, more: []const u8) -> *Job {
 fn free_job(@consume j: *Job) {
     room.drop(&j.text)
     room.drop(&j.more)
+    for blob in j.held { session.release_blob(blob) }
     room.empty(&j.room)
     if j.search != null { suggest.clear(j.search); heap_free(j.search as *u8) }
     if j.about != null { heap_free(j.about as *u8) }
@@ -191,11 +194,12 @@ fn forget(w: *Worker, gone: Gone, address: []const u8, from: i64, until: i64) {
     if j != null { j.gone = gone; j.time = from; j.until = until }
     let _ = give(w,j)
 }
-// Bookmarks or settings. The bytes go to the thread, and `bytes` is empty after it.
-fn save_file(w: *Worker, file: *store.File, bytes: *room.Bytes) {
+// The worker owns the bytes once handed over. A refused job leaves the caller dirty.
+fn save_file(w: *Worker, file: *store.File, bytes: *room.Bytes, receipt: *Receipt) -> bool {
+    if bytes.bad { return false }
     let j = job(What.File,""[..],""[..])
-    if j != null { j.file = file; j.text = *bytes; *bytes = room.Bytes {} }
-    let _ = give(w,j)
+    if j != null { j.file = file; j.receipt = receipt; j.text = *bytes; *bytes = room.Bytes {} }
+    return give(w,j)
 }
 // A file that a person chose. Answer: the same. False when there will be none.
 fn read_file(w: *Worker, path: []const u8) -> bool { return give(w,job(What.ReadFile,path,""[..])) }
@@ -205,13 +209,7 @@ fn write_file(w: *Worker, path: []const u8, bytes: *room.Bytes, whose: Whose) ->
     if j != null { j.number = whose as i64; j.more = *bytes; *bytes = room.Bytes {} }
     return give(w,j)
 }
-// The bytes go to the thread, and `bytes` is empty after it.
-fn save(w: *Worker, bytes: *room.Bytes, receipt: *Receipt) -> bool {
-    let j = job(What.Save,""[..],""[..])
-    if j != null { j.receipt = receipt; j.text = *bytes; *bytes = room.Bytes {} }
-    return give(w,j)
-}
-// The bytes of extensions.json, as save.
+// The bytes of extensions.json.
 fn ledger(w: *Worker, bytes: *room.Bytes) {
     let j = job(What.Ledger,""[..],""[..])
     if j != null { j.text = *bytes; *bytes = room.Bytes {} }
@@ -341,7 +339,11 @@ fn run(w: *Worker, j: *Job) -> bool {
             tell(w,j)
             return true
         }
-        What.File => { let _ = store.save(j.file,&j.text) }
+        What.File => {
+            // A snapshot that cannot fit must wait for an edit, not a retry timer.
+            if j.text.len > j.file.limit-2 { return false }
+            j.good = store.save(j.file,&j.text)
+        }
         What.ReadFile => { j.good = read(text,&j.more); tell(w,j); return true }
         What.WriteFile => {
             var path: store.Path
@@ -349,7 +351,11 @@ fn run(w: *Worker, j: *Job) -> bool {
             tell(w,j)
             return true
         }
-        What.Save => { j.good = session.save(w.keeper,&j.text) }
+        What.Save => {
+            session.write(w.keeper,&j.snapshot,&j.text)
+            if j.text.len > w.keeper.now.limit-2 { return false }
+            j.good = session.save(w.keeper,&j.text)
+        }
         What.Steady => { session.steady(w.keeper) }
         What.Ledger => { let _ = store.save(&w.ledger,&j.text) }
         What.Profiles => { foreign.profiles(j.other); tell(w,j); return true }

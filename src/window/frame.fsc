@@ -135,6 +135,7 @@ fn view(data: *void, w: *kit.Window) {
     looks.fade(f)
     bar.begin(f)
     if browser.window_of(f) == null { own.place(f,w.area); return }
+    keep.geometry(f)
     let t = browser.tab_of(f)
     top.retitle(f,t)
     let p = f.placed
@@ -196,7 +197,7 @@ fn bars(f: *browser.Frame, t: *model.Tab, area: *Box) {
     else { pane = kit.split_beside_at(w,Id.Split as i64,&room,"Width of the tabs",SplitLimits { minimum:side.LEAST,maximum:side.MOST,initial:side.WIDTH,content_min:200 },&f.side_width,f.beside,&fits,end) }
     pane.h += air
     if pane.w > 0 { side.place(f,pane) }
-    if f.side_width != f.kept_width { f.kept_width = f.side_width; keep.changed(f.of) }
+    if f.side_width != f.kept_side { keep.geometry(f) }
     trouble.place(f,&room)
     kit.end_ground(w)
     content(f,t,room)
@@ -402,7 +403,8 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         kit.ActionKind.Notified => { notices.act(f,a) }
         kit.ActionKind.Ready => { if a.id == Id.Signs { unseen(f); return }; if a.id == Id.Outside { outside.round(b) }; if a.id >= Id.Engine { pump(f); return } }
         kit.ActionKind.Timer => { timer(f,a.id); return }
-        kit.ActionKind.Message => { if a.id == Id.Found { found(b) }; if a.id == Id.Save { keep.retry(b) }; return }
+        // If the message ring was full, an earlier message also picks up failed writes.
+        kit.ActionKind.Message => { if a.id == Id.Found { found(b) }; keep.retry(b); return }
         kit.ActionKind.Undo => { if a.id == Id.Captured { capture.show(f) } else { own_commands.undo(f) } }
         _ => {}
     }
