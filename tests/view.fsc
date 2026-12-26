@@ -600,6 +600,18 @@ fn histories() {
     end()
     pump()
     is(&told,"history 28; ","a mark and the bytes")
+    // What the window has no room for is not made ready for it.
+    test_eq_i64(e.history,view.HISTORY_LIMIT,"without a wish all that the engine takes back")
+    for most in [27,28] {
+        e.history = most
+        view.save(&e,v)
+        let a = reply(to_hub.VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER)
+        wire.put_bool(a,true); wire.put(a,0u32); wire.put(a,0u32); wire.put(a,0u64); wire.put(a,0u32)
+        end()
+        told.len = 0
+        pump()
+        if most == 28 { is(&told,"history 28; ","as long as allowed") } else { is(&told,"history 0; ","one byte more is nothing") }
+    }
     sent.len = 0
     test_expect(view.restore(&e,v,saved[..saved_len]),"restored")
     pump()
