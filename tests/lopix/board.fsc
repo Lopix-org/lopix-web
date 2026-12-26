@@ -5,11 +5,13 @@ import lopix.bus as bus
 import lopix.listen as listen
 
 extern "libsystemd.so.0" fn sd_bus_request_name(bus: *void, name: *const u8, flags: u64) -> i32
+extern "libsystemd.so.0" fn sd_bus_message_get_sender(m: *void) -> *const u8
 extern "libsystemd.so.0" fn sd_bus_flush(bus: *void) -> i32
 
 const NOTES = "org.freedesktop.Notifications"
 const NOTES_PATH = "/org/freedesktop/Notifications"
-struct Board { l: listen.Listener, number: u32 }
+// With `file`, an address, the window for files opens and gives it at once. Without one there is no such window.
+struct Board { l: listen.Listener, number: u32, file: *const u8 }
 
 fn open(b: *Board) -> bool {
     if !listen.open(&b.l) { return false }
@@ -28,8 +30,10 @@ fn serve(b: *Board) {
 fn answer(b: *Board, m: *void) {
     let l = &b.l
     let name = listen.sd_bus_message_get_member(m)
+    let from = l.len
     listen.put(l,name); listen.put(l,": "); listen.all_of(l,m)
     var r: *void
+    if str_equal(name,"OpenFile") && b.file != null { listen.put(l,"\n"); choose(b,m,from); return }
     if str_equal(name,"OpenFile") || bus.sd_bus_message_new_method_return(m,&r) < 0 {
         listen.put(l,"\n")
         let no = bus.Error { name:"org.freedesktop.DBus.Error.UnknownMethod",message:"Not played" }
@@ -54,6 +58,36 @@ fn answer(b: *Board, m: *void) {
     let _ = bus.sd_bus_send(l.bus,r,null)
     let _ = sd_bus_flush(l.bus)
     bus.sd_bus_message_unref(r)
+}
+// Its answer comes as a signal of an object whose name both sides know: from the caller and its token.
+fn choose(b: *Board, m: *void, from: i64) {
+    var path: [300]u8
+    let head = "/org/freedesktop/portal/desktop/request/"
+    var n = str_len(head)
+    mem_copy_bytes(&path[0],head,n)
+    let who = sd_bus_message_get_sender(m)
+    for c in who[1..str_len(who)] { path[n] = c; if c == '.' { path[n] = '_' }; n += 1 }
+    path[n] = '/'; n += 1
+    let word = "handle_token "
+    let k = str_len(word)
+    var i = from
+    while i+k < b.l.len && mem_cmp_bytes(&b.l.text[i],word,k) != 0 { i += 1 }
+    i += k
+    while i < b.l.len && b.l.text[i] > 32 && n < 299 { path[n] = b.l.text[i]; n += 1; i += 1 }
+    var r: *void
+    var s: *void
+    if bus.sd_bus_message_new_method_return(m,&r) < 0 { return }
+    bus.sd_bus_message_append_basic(r,'o',&path[0])
+    let _ = bus.sd_bus_send(b.l.bus,r,null)
+    bus.sd_bus_message_unref(r)
+    if bus.sd_bus_message_new_signal(b.l.bus,&s,&path[0],"org.freedesktop.portal.Request","Response") < 0 { return }
+    let good = 0u32
+    bus.sd_bus_message_append_basic(s,'u',&good)
+    bus.begin(s,'a',"{sv}"); bus.begin(s,'e',"sv"); bus.word(s,"uris"); bus.begin(s,'v',"as"); bus.begin(s,'a',"s"); bus.word(s,b.file)
+    for x in 0..4 { bus.end(s) }
+    let _ = bus.sd_bus_send(b.l.bus,s,null)
+    let _ = sd_bus_flush(b.l.bus)
+    bus.sd_bus_message_unref(s)
 }
 fn signal(b: *Board, name: *const u8, number: u32, word: *const u8) {
     var s: *void

@@ -1,0 +1,238 @@
+// The menus and the panel of the bookmarks bar, in a window without a display with the played Hub of window.fsc,
+// and importing a file from the click on. With a folder it writes pictures: make look-marks
+import std.math
+import std.mem
+import std.os
+import std.testing
+import core.commands as commands
+import core.edit as edit
+import core.text as words
+import data.bookmarks as bookmarks
+import data.choices as choices
+import data.settings as settings
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import lopix.theme.index
+import sandbox
+import window.browser as browser
+import window.custom as custom
+import window.frame as frame
+import window.marks_bar as marks_bar
+import window.menus as menus
+import window.own_pages as own_pages
+import window.page_bookmarks as page_bookmarks
+import window.page_import as page_import
+import window.page_new as page_new
+import window.window as play
+import window.worker as worker
+import data.others as others
+
+const MENU = 0xff67u32
+const SITE = "https://northridge.example/trails"
+const LINKS = frame.Id.Links as i64
+const BAR = frame.Id.Bar as i64
+fn front() -> *browser.Frame { return play.front() }
+fn bar() -> *bookmarks.Node { return bookmarks.get(&play.b.bookmarks,bookmarks.BAR) }
+fn right(id: i64, row: i64) { trial.right_click(front().w,id,row); play.pump() }
+fn choose(id: i64, row: i64) -> bool { let ok = trial.choose(front().w,id,row); play.pump(); return ok }
+fn take(what: marks_bar.Do) -> bool { return choose(page_bookmarks.Id.OnBar as i64,what as i64) }
+fn press(id: i64) { let _ = trial.click(front().w,id,1); play.pump() }
+fn key(sym: u32) { trial.key(front().w,sym,0); play.pump() }
+fn write(id: page_bookmarks.Id, s: *const u8) { trial.write(front().w,id as i64,s[..str_len(s)]); play.pump() }
+fn mark(folder: i64, title: *const u8, address: *const u8) -> i64 { return bookmarks.add(&play.b.bookmarks,folder,0,title[..str_len(title)],address[..str_len(address)],1) }
+fn there(what: *const u8) { play.same(words.read(&browser.tab_of(front()).face.address),SITE,what) }
+fn told_is(want: *const u8, what: *const u8) { let m = trial.message(front().w); var s = ""; if m != null { s = m }; play.same(s[..str_len(s)],want,what) }
+
+fn empty_bar() {
+    let w = front().w
+    right(BAR,1)
+    test_expect(!choose(frame.id_of(commands.Do.Bookmark),menus.SHOWN),"an empty tab cannot be a bookmark")
+    play.picture("bar-empty-tab")
+    key(play.ESCAPE)
+    trial.key(w,'l',play.CTRL)
+    trial.type_text(w,SITE[..])
+    trial.submit(w,false)
+    play.state(1,SITE,"North Ridge Trails",false,false)
+    play.pump()
+    test_expect(kit.has(w,page_import.Id.Open as i64),"the empty bar has a button to import")
+    play.picture("bar-empty")
+    right(page_import.Id.Open as i64,1)
+    test_expect(choose(page_bookmarks.Id.ShownMenu as i64,1),"and the menu of the bar on it, too")
+    play.picture("bar-empty-menu")
+    key(play.ESCAPE); key(play.ESCAPE)
+    right(BAR,1)
+    test_expect(choose(frame.id_of(commands.Do.Bookmark),menus.SHOWN) && bar().first != null,"Bookmark this page")
+    right(BAR,1)
+    test_expect(!choose(frame.id_of(commands.Do.Bookmark),menus.SHOWN),"but not twice")
+    key(play.ESCAPE)
+    right(BAR,1)
+    test_expect(take(marks_bar.Do.Folder) && kit.focused(w) == page_bookmarks.Id.Name,"New folder asks for a name")
+    play.picture("bar-new-folder")
+    write(page_bookmarks.Id.Name,"Trips")
+    press(page_bookmarks.Id.Done as i64)
+    test_expect(bar().last.folder && !kit.panel_open(w,page_bookmarks.Id.Panel as i64),"and makes it")
+    there("the website stays")
+}
+fn one_bookmark() {
+    let w = front().w
+    let f = front()
+    let _ = mark(bookmarks.BAR,"Hut bookings","https://hut.example/")
+    browser.refresh(play.b); play.pump()
+    right(LINKS,1)
+    play.picture("bar-bookmark-menu")
+    test_expect(take(marks_bar.Do.Edit),"Edit")
+    play.picture("bar-edit")
+    write(page_bookmarks.Id.Name,"The ridge")
+    write(page_bookmarks.Id.Link,"https://ridge.example/")
+    press(page_bookmarks.Id.Done as i64)
+    play.same(bar().first.text.title,"The ridge","another name")
+    play.same(bar().first.text.address,"https://ridge.example/","and address")
+    right(LINKS,1)
+    test_expect(take(marks_bar.Do.Folder),"a new folder from a bookmark")
+    write(page_bookmarks.Id.Name,"Behind it")
+    trial.submit(w,false)
+    play.pump()
+    play.same(bar().first.after.text.title,"Behind it","comes behind it")
+    let count = play.b.bookmarks.count
+    right(LINKS,2)
+    test_expect(take(marks_bar.Do.Remove) && play.b.bookmarks.count == count-1,"Remove")
+    play.picture("bar-removed")
+    test_expect(trial.undo(w) && play.b.bookmarks.count == count,"with Undo")
+    play.pump()
+    // With the keyboard.
+    kit.focus(w,LINKS); play.pump()
+    key(MENU)
+    let tabs = play.count()
+    test_expect(take(marks_bar.Do.Open) && play.count() == tabs+1,"the menu key, and a new tab")
+    there("behind this one")
+    right(LINKS,1)
+    test_expect(take(marks_bar.Do.Beside) && browser.tab_of(f).partner != 0,"in split view")
+    there("beside this one")
+    let _ = edit.end_pair(&play.b.m,browser.tab_of(f).node.id)
+    browser.settle(play.b); play.pump()
+}
+fn folders() {
+    let w = front().w
+    let trips = mark(bookmarks.BAR,"Many","")
+    browser.refresh(play.b); play.pump()
+    var row: i64
+    var n = bar().first
+    while n != null { row += 1; n = n.after }
+    right(LINKS,row)
+    test_expect(!take(marks_bar.Do.All),"nothing to open")
+    key(play.ESCAPE)
+    let _ = mark(trips,"First","https://first.example/")
+    let _ = mark(trips,"Second","https://second.example/")
+    right(LINKS,row)
+    play.picture("bar-folder-menu")
+    var tabs = play.count()
+    test_expect(take(marks_bar.Do.All) && play.count() == tabs+2,"all in tabs")
+    play.same(words.read(&browser.tab_of(front()).face.address),"https://first.example/","the first is in front")
+    for i in 0..14 { let _ = mark(trips,"More","https://more.example/") }
+    tabs = play.count()
+    right(LINKS,row)
+    test_expect(take(marks_bar.Do.All) && trial.question(w) != null && play.count() == tabs,"sixteen only after a question")
+    play.picture("bar-open-all")
+    test_expect(trial.answer(w,1),"yes"); play.pump()
+    test_expect(play.count() == tabs+16,"then they open")
+    for i in 0..35 { let _ = mark(trips,"More","https://more.example/") }
+    right(LINKS,row)
+    test_expect(!take(marks_bar.Do.All),"more than fifty never")
+    key(play.ESCAPE)
+    right(LINKS,row)
+    test_expect(take(marks_bar.Do.Edit),"Rename")
+    write(page_bookmarks.Id.Name,"Few")
+    press(page_bookmarks.Id.Done as i64)
+    play.same(bookmarks.get(&play.b.bookmarks,trips).text.title,"Few","a folder")
+}
+fn hidden() {
+    let w = front().w
+    right(BAR,1)
+    test_expect(choose(page_bookmarks.Id.ShownMenu as i64,1) && choose(page_bookmarks.Id.Shown as i64,choices.NEVER+1) && !kit.has(w,BAR),"never")
+    told_is("The bookmarks bar is hidden. Ctrl+Shift+B brings it back.","and how it comes back")
+    press(frame.Id.More as i64)
+    play.picture("bar-main-menu")
+    test_expect(choose(page_import.Id.Open as i64,1) && page_import.shown(front()),"import from the main menu")
+    custom.set(front(),settings.Key.BookmarksBar,choices.ALWAYS)
+    play.pump()
+}
+
+// ---- Importing a file ----
+
+fn note(what: *const u8) { let t = front().set.told.text; test_expect(t != null,what); play.pump() }
+fn answer(end: kit.FileEnd, path: *const u8) {
+    let paths = [path]
+    test_expect(trial.answer_file(front().w,end,paths[..]),"the window for files is asked"); play.pump()
+}
+fn wait() {
+    for i in 0..1000 { play.pump(); frame.found(play.b); let t = front().set.told.text; if t == null || front().set.told.bad { break }; os_sleep_ms(1) }
+    play.pump()
+}
+fn file() {
+    let w = front().w
+    let b = play.b
+    while bar().first != null && bookmarks.remove(&b.bookmarks,bar().first.id) {}
+    kit.close_notice(w)
+    browser.refresh(b); play.pump()
+    own_pages.show(front(),own_pages.Kind.Bookmarks)
+    browser.settle(b); play.pump()
+    press(page_bookmarks.Id.Import as i64)
+    test_expect(page_import.shown(front()),"Import on the page Bookmarks leads to all ways")
+    let button = page_import.Id.File as i64
+    press(button); note("a click says something at once"); play.picture("file-asked")
+    press(button); test_expect(front().set.told.bad,"a second one says that the window is there already")
+    answer(kit.FileEnd.Missing,""); test_expect(front().set.told.bad,"no window for files"); play.picture("file-no-window")
+    press(button); answer(kit.FileEnd.Cancelled,""); note("nothing chosen")
+    press(button); answer(kit.FileEnd.Picked,"/tmp/home/none.html"); wait(); test_expect(front().set.told.bad,"no such file")
+    others.put("/tmp/home","words.html","<p>Words</p>"[..])
+    let count = b.bookmarks.count
+    press(button); answer(kit.FileEnd.Picked,"/tmp/home/words.html"); wait(); test_expect(front().set.told.bad && b.bookmarks.count == count,"no bookmarks in it"); play.picture("file-nothing")
+    // The worker takes nothing more.
+    let runs = b.worker.runs
+    b.worker.runs = false
+    press(button); answer(kit.FileEnd.Picked,"/tmp/home/words.html")
+    b.worker.runs = runs
+    test_expect(front().set.told.bad,"nobody to read it")
+    others.put("/tmp/home","marks.html","<DL><DT><H3 PERSONAL_TOOLBAR_FOLDER=\"true\">Bookmarks Toolbar</H3><DL><DT><A HREF=\"https://huts.example/\">Huts</A><DT><H3>Trips</H3><DL><DT><A HREF=\"https://weather.example/\">Weather</A></DL></DL><DT><A HREF=\"https://recipes.example/\">Stove</A></DL>"[..])
+    press(button); answer(kit.FileEnd.Picked,"/tmp/home/marks.html"); wait()
+    test_expect(b.brought.step == page_import.Step.End && b.brought.got.links == 3,"a result")
+    told_is("3 bookmarks imported","and a message")
+    play.picture("file-result")
+    press(page_import.Id.ToBar as i64)
+    test_expect(bar().first != null && bar().first.after != null && bar().first.after.folder && kit.has(w,LINKS),"what was on the other bar is on ours")
+    told_is("The bookmarks are on the bar","says the message")
+    play.picture("file-on-bar")
+    test_expect(!kit.has(w,page_import.Id.ToBar as i64) && trial.undo(w) && bar().first == null,"Undo takes it from there")
+    play.pump()
+    test_expect(kit.has(w,page_import.Id.ToBar as i64) && bookmarks.get(&b.bookmarks,b.brought.got.bar) != null,"into its folder again")
+    press(page_import.Id.Show as i64)
+    test_expect(own_pages.shown(front()) == own_pages.Kind.Bookmarks,"Show bookmarks")
+    play.picture("file-shown")
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    sandbox.only()
+    play.scale = 100
+    var light = false
+    if argc > 3 {
+        play.out = argv[1]
+        if str_equal(argv[2],"200") { play.scale = 200 }
+        light = str_equal(argv[3],"light")
+    }
+    test_expect(resolve(Appearance { scale:play.scale,light:light,reduced_motion:true },&play.style.theme),"theme")
+    let _ = play.open()
+    play.pump()
+    // Without another browser the first tab has the button, too.
+    press(page_new.Id.Import as i64)
+    test_expect(page_import.shown(front()),"Import on the empty tab")
+    play.picture("import-none")
+    play.close()
+    let _ = play.open()
+    play.pump()
+    empty_bar()
+    one_bookmark()
+    folders()
+    hidden()
+    file()
+    play.close()
+    return test_finish()
+}

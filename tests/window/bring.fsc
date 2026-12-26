@@ -1,7 +1,11 @@
-// Import and default browser in the real window, with the keyboard only: from the offer of the first start to the
-// files. The other browser is a small profile that is in use meanwhile. Pictures are in build/import. make window-import
+// Every way to import, with real clicks in the real window, from the click to the bookmarks on the bar: a file from
+// the first empty tab, another browser from the offer, and the ways there from the page Bookmarks and the empty bar.
+// The desktop with its window for files is played on a private bus. Then the menu of a bookmark and the default
+// browser. The other browser is a small profile that is in use meanwhile. Pictures are in build/import. make window-import
+import std.env
 import std.fs
 import std.io
+import std.mem
 import std.os
 import std.process
 import std.testing
@@ -11,62 +15,164 @@ import data.history as history
 import data.others as others
 import data.room as room
 import data.sqlite as sqlite
+import lopix.board as board
+import lopix.listen as listen
 import sandbox
 import window.desk as desk
 
-const TAB = 0xff09u64
-const UP = 0xff52u64
 const OURS = "/tmp/home/.local/share/lopix-web"
-fn pause() { os_sleep_ms(200) }
+// Where things are in a window of 1660 by 918, as the pictures show.
+const WELCOME_X = 830
+const WELCOME_Y = 560
+const OFFER_X = 960
+const OFFER_Y = 560
+const CHOOSE_X = 1215
+const NONE_Y = 281
+const RESULT_Y = 305
+const EDIT_Y = 129
+const BROWSER_Y = 227
+const START_X = 1230
+const START_Y = 440
+const DONE_X = 1224
+const DONE_Y = 417
+const HEAD_X = 1394
+const HEAD_Y = 186
+const BAR_X = 280
+const GENERAL_X = 370
+const GENERAL_Y = 118
+const DEFAULT_X = 1197
+const DEFAULT_Y = 527
+var b: board.Board
+var id: u32
+var x: i64
+var y: i64
+fn fine(ok: bool, what: *const u8) {
+    test_expect(ok,what)
+    // Everything after a fault would only wait.
+    if !ok { listen.show(&b.l); desk.shot("fault"); desk.close(); os_exit(test_finish()) }
+}
+// The desktop has to answer while we wait.
+fn rest(ms: i64) { for i in 0..ms/10 { board.serve(&b); os_sleep_ms(10) } }
+fn shot(name: *const u8) { rest(250); desk.shot(name) }
+fn press(px: i64, py: i64) { rest(200); desk.click(x+px,y+py,1); rest(200) }
+fn right(px: i64, py: i64) { rest(200); desk.click(x+px,y+py,3); rest(200) }
+fn title(want: *const u8, what: *const u8) {
+    for i in 0..500 { if desk.is_titled(id,want) { test_expect(true,what); return }; rest(10) }
+    fine(false,what)
+}
+fn hears(what: *const u8) -> bool {
+    for i in 0..300 { if listen.has(&b.l,what) { return true }; rest(10) }
+    return false
+}
+// What the program has written tells the state.
+fn saved(text: *const u8, there: bool, what: *const u8) {
+    for i in 0..500 {
+        var r: room.Room
+        let ok = (fs_exists("/tmp/home/.local/share/lopix-web/bookmarks.json") && room.find(check.read(&r,"../.local/share/lopix-web/bookmarks.json"[..]),text[..str_len(text)]) >= 0) == there
+        room.empty(&r)
+        if ok { test_expect(true,what); return }
+        rest(10)
+    }
+    fine(false,what)
+}
+fn start() -> *Process {
+    let args = ["/suite/lopix-web"]
+    let p = proc_spawn(args[..],null)
+    if p == null { os_exit(1) }
+    id = desk.window(1)
+    fine(id != 0 && desk.active(id) && desk.place(id,130,74,1660,918),"a window")
+    rest(100)
+    desk.origin(id,&x,&y)
+    return p
+}
+fn end(p: *Process) {
+    desk.ask_to_close(id)
+    fine(desk.ended(p),"it ends")
+    proc_close(p)
+}
+// There is no other browser, and at first no window for files.
+fn with_file() {
+    let p = start()
+    title("Welcome","the first start")
+    shot("welcome")
+    press(WELCOME_X,WELCOME_Y)
+    title("Settings","Import bookmarks… on the empty tab")
+    press(CHOOSE_X,NONE_Y)
+    fine(hears("OpenFile: "),"the click asks for a file")
+    shot("no-file-window")
+    listen.clear(&b.l)
+    b.file = "file:///tmp/home/marks.html"
+    press(CHOOSE_X,NONE_Y)
+    fine(hears("OpenFile: "),"and again")
+    saved("Huts",true,"the file is imported")
+    shot("file-result")
+    press(1220,RESULT_Y)
+    saved("\"Imported\"",false,"and its bookmarks are on the bar, without the folder")
+    shot("file-on-bar")
+    // The menu of the first one, and there Edit.
+    right(60,57)
+    shot("bar-menu")
+    press(120,57+EDIT_Y)
+    shot("bar-edit")
+    desk.write(" 2"); rest(100); desk.key(desk.ENTER)
+    saved("Huts 2",true,"another name")
+    end(p)
+}
+fn with_browser() {
+    let p = start()
+    title("Welcome","the first start")
+    shot("offer")
+    press(OFFER_X,OFFER_Y)
+    title("Settings","the settings")
+    press(CHOOSE_X,BROWSER_Y)
+    shot("choose")
+    press(START_X,START_Y)
+    saved("Trips",true,"another browser is imported")
+    shot("result")
+    press(DONE_X,DONE_Y)
+    // The other two ways there.
+    desk.both('o')
+    title("Bookmarks","the page Bookmarks")
+    shot("bookmarks")
+    press(HEAD_X,HEAD_Y)
+    title("Settings","its button leads to all ways")
+    desk.with(desk.CTRL,'t')
+    title("New tab","another tab")
+    press(BAR_X,57)
+    title("Settings","as does the one on the empty bar")
+    fine(!fs_exists("/tmp/home/mimeapps.list"),"nothing is written before the click")
+    press(GENERAL_X,GENERAL_Y)
+    shot("default-before")
+    press(DEFAULT_X,DEFAULT_Y)
+    shot("default-after")
+    var now: defaults.Now
+    defaults.look(&now)
+    fine(now.installed && now.ours,"the default browser")
+    end(p)
+}
 fn main() -> i64 {
     sandbox.only()
-    var theirs: sqlite.Database
-    others.firefox(&theirs)
     others.folder("/tmp/home/web")
     others.folder("/tmp/home/.local/share/applications")
     others.put("/tmp/home/.local/share/applications","org.lopix.Web.desktop","[Desktop Entry]\n"[..])
-    if !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
-    let args = ["/suite/lopix-web"]
-    let p = proc_spawn(args[..],null)
-    if p == null { return 1 }
-    let id = desk.window(1)
-    test_expect(id != 0 && desk.active(id) && desk.place(id,130,74,1660,918) && desk.titled(id,"Welcome"),"the first start")
-    pause(); desk.shot("offer")
-    // The keyboard is on Open a page, and what to import stands before it.
-    desk.with(desk.SHIFT,TAB); pause()
-    desk.key(desk.ENTER)
-    test_expect(desk.titled(id,"Settings"),"the settings")
-    pause()
-    // Each part of the settings is a stop: over About to the first browser.
-    desk.key(TAB); os_sleep_ms(60); desk.key(TAB); pause()
-    desk.key(desk.ENTER); pause(); desk.shot("choose")
-    desk.key(desk.ENTER)
-    // The result has the keyboard, too. Its message waits behind it.
-    for i in 0..200 { if fs_exists("/tmp/home/.local/share/lopix-web/bookmarks.json") { break }; os_sleep_ms(20) }
-    pause(); desk.shot("result")
-    desk.key(desk.ENTER); pause()
-    // Back to the parts, up to General, and to its last row.
-    desk.with(desk.SHIFT,TAB); pause()
-    for i in 0..5 { desk.key(UP); os_sleep_ms(40) }
-    pause()
-    for i in 0..11 { desk.key(TAB); os_sleep_ms(60) }
-    pause(); desk.shot("default-before")
-    test_expect(!fs_exists("/tmp/home/mimeapps.list"),"nothing is written before the click")
-    desk.key(desk.ENTER); pause(); desk.shot("default-after")
-    var now: defaults.Now
-    defaults.look(&now)
-    test_expect(now.installed && now.ours,"the default browser")
-    desk.ask_to_close(id)
-    test_expect(desk.ended(p),"it ends")
-    proc_close(p)
+    others.put("/tmp/home","marks.html","<DL><DT><H3 PERSONAL_TOOLBAR_FOLDER=\"true\">Bookmarks Toolbar</H3><DL><DT><A HREF=\"https://huts.example/\">Huts</A><DT><H3>Trips</H3><DL><DT><A HREF=\"https://weather.example/\">Weather</A></DL></DL></DL>"[..])
+    let _ = env_set("DBUS_SESSION_BUS_ADDRESS",listen.ADDRESS)
+    let daemon = listen.start_bus()
+    if daemon == null || !board.open(&b) || !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
+    with_file()
+    // As if it had never run.
+    let move = ["/usr/bin/mv",OURS,"/tmp/home/before"]
+    let gone = proc_spawn(move[..],null)
+    fine(gone != null && proc_wait(gone,null) == 0,"a new start")
+    var theirs: sqlite.Database
+    others.firefox(&theirs)
+    with_browser()
     desk.close()
+    proc_kill(daemon); proc_close(daemon)
     var h: history.History
     test_expect(history.open(&h,OURS[..]) == history.Opened.Good && sqlite.value(&h.data,"SELECT count(*) FROM visits",0) == 6,"six visits are in our history")
     history.close(&h)
-    var r: room.Room
-    let marks = check.read(&r,"../.local/share/lopix-web/bookmarks.json"[..])
-    test_expect(room.find(marks,"\"title\":\"Trips\""[..]) > 0 && room.find(marks,"javascript"[..]) < 0,"the bookmarks are saved")
-    room.empty(&r)
+    saved("javascript",false,"no script among the bookmarks")
     test_expect(!fs_exists("/tmp/home/.local/share/lopix-web/import") && sqlite.run(&theirs,"DELETE FROM moz_places"),"no copy is left, and the other browser is free")
     sqlite.close(&theirs)
     if check.end() != 0 { return 1 }
