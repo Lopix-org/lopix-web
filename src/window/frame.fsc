@@ -130,7 +130,8 @@ fn view(data: *void, w: *kit.Window) {
     let whole = kit.is_full_screen(w)
     // The desktop has ended it, or it has just begun. Core hears nothing of that.
     if f.full_of != 0 && f.full_seen != whole { let _ = kit.after(w,Id.Due as i64,0) }
-    if whole && p != null && p.id == f.full_of && !p.blank && p.frame == f && own_pages.shown(f) == own_pages.Kind.None { f.out = false; f.over = false; f.split.on = false; measure(f,w.area); surface_of(f,p,w.area,0); return }
+    let alone = p != null && ((whole && p.id == f.full_of) || (page.leaving(f) && p == browser.page_of(f)))
+    if alone && !p.blank && p.frame == f && own_pages.shown(f) == own_pages.Kind.None { f.out = false; f.over = false; f.split.on = false; measure(f,w.area); surface_of(f,p,w.area,0); return }
     // While the settings wait for new keys, none of them may act.
     if !page_settings.waits(f) { own_commands.place(f); buttons.shortcuts(f) }
     var room = w.area
@@ -238,18 +239,23 @@ fn content(f: *browser.Frame, t: *model.Tab, box: Box) {
     let w = f.w
     let s = &f.split
     s.room = box
-    let l = split.lay(f,box,split.tab_of(f,f.placed),split.tab_of(f,s.other))
-    s.on = l.on && t != null && t.node.id == f.placed.tab
+    if !split.waits(f) {
+        let a = split.tab_of(f,f.placed)
+        s.last = split.lay(f,box,a,split.tab_of(f,s.other))
+        s.on = s.last.on && t == a
+        s.right = s.on && a.right
+    }
+    let l = s.last
     if s.on {
         var mine = l.left
         var its = l.right
-        if t.right { mine = l.right; its = l.left }
+        if s.right { mine = l.right; its = l.left }
         // From left to right, as Tab goes.
         measure(f,inset(mine,1))
         s.view = inset(its,1)
-        if t.right { beside(f,its) } else { active_page(f,mine) }
+        if s.right { beside(f,its) } else { active_page(f,mine) }
         split.divider(f,l.room,l.left.w)
-        if t.right { active_page(f,mine) } else { beside(f,its) }
+        if s.right { active_page(f,mine) } else { beside(f,its) }
         return
     }
     var b = box
@@ -418,7 +424,9 @@ fn timer(f: *browser.Frame, id: i64) {
     match id {
         Id.Begin => { browser.start(b) }
         Id.Pump => { browser.pump(b) }
-        Id.Due,Id.Hold => { browser.settle(b) }
+        Id.Due => { browser.settle(b) }
+        // Core has no news then, so settle alone would not look.
+        Id.Hold => { page.follow(f); kit.refresh(f.w); browser.settle(b) }
         Id.Divider => { split.moved(f); browser.settle(b) }
         Id.Outside => { outside.round(b); browser.settle(b) }
         Id.Save => { keep.save(b) }

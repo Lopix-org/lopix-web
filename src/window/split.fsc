@@ -36,6 +36,8 @@ struct State {
     other: *browser.Page,
     // Both are on the screen. `room` is that of both, `view` that of the other one.
     on: bool, room: Box, view: Box,
+    // How they lie, and that the active one is on the right.
+    last: Lay, right: bool,
     // Where the divider is: the kit changes `width`, `kept` is what we gave it last.
     width: i64, kept: i64,
     // The tab of the loading line above the other page.
@@ -61,6 +63,8 @@ fn pair(f: *browser.Frame, tab: u64, other: u64) {
     var active = tab
     if s.chosen == other { active = other }
     if t.right { let _ = edit.pair(m,other,tab,active) } else { let _ = edit.pair(m,tab,other,active) }
+    // The menu that asked for it leaves the keyboard in the list.
+    if !f.editing { frame.to_page(f) }
 }
 // The websites of the space that were used last, for the menu of a tab.
 fn partners(f: *browser.Frame, t: *const model.Tab, l: *menus.List) {
@@ -115,10 +119,14 @@ fn room_of(f: *const browser.Frame, t: *const model.Tab) -> Box {
 fn tab_of(f: *const browser.Frame, p: *const browser.Page) -> *model.Tab { if p == null { return null }; return model.tab(&f.of.m,p.tab) }
 // Each side has a surface of its own.
 fn id_of(f: *const browser.Frame, p: *const browser.Page) -> i64 {
+    if waits(f) { if f.split.right == (p == f.placed) { return frame.Id.PageRight as i64 }; return frame.Id.Page as i64 }
     let t = tab_of(f,p)
     if t != null && t.partner != 0 && t.right { return frame.Id.PageRight as i64 }
     return frame.Id.Page as i64
 }
+// They may be no pair any more, but stay as they are until the next page has a picture. Else they would get
+// a size only for that moment.
+fn waits(f: *const browser.Frame) -> bool { return f.wait_until != 0 && f.split.on && f.placed != null && f.split.other != null }
 fn is_page(id: i64) -> bool { return id == frame.Id.Page || id == frame.Id.PageRight }
 // The page on this side.
 fn page_at(f: *const browser.Frame, id: i64) -> *browser.Page {

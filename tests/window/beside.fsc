@@ -1,0 +1,194 @@
+// Two pages beside each other with the real engine. Each page says in its title what it heard. make window-split
+import std.io
+import std.mem
+import std.os
+import std.process
+import std.testing
+import engine.client as client
+import sandbox
+import window.desk as desk
+
+const F6 = 0xffc3u64
+const F11 = 0xffc8u64
+const ROW_X = 100
+const ROWS_Y = 191
+const ROW = 36
+// Lines of the menu of a tab, from the pointer.
+const SPLIT_Y = 149
+const END_Y = 181
+// In the window: a place in each page, the strips of both, and the middle of the divider.
+const LEFT_X = 500
+const RIGHT_X = 1200
+const PAGE_Y = 500
+const STRIP_Y = 95
+const DIVIDER_X = 960
+var id: u32
+var left: i64
+var top: i64
+var p: *Process
+
+fn check(ok: bool, what: *const u8) {
+    test_expect(ok,what)
+    // Everything after a fault would only wait.
+    if !ok { desk.shot("fault"); desk.close(); os_exit(test_finish()) }
+}
+fn title(want: *const u8, what: *const u8) { check(desk.titled(id,want),what) }
+fn click(x: i64, y: i64) { desk.click(left+x,top+y,1) }
+fn row(n: i64) -> i64 { return ROWS_Y+n*ROW }
+fn start(args: []const *const u8) {
+    p = proc_spawn(args,null)
+    if p != null { id = desk.window(1) }
+    check(p != null && id != 0 && desk.active(id) && desk.place(id,130,74,1660,918),"a window")
+    os_sleep_ms(100)
+    desk.origin(id,&left,&top)
+}
+// The strip there changes, so the engine draws this page.
+fn drawn(x: i64, what: *const u8) {
+    let first = desk.dot(left+x,top+STRIP_Y)
+    var seen = false
+    for i in 0..300 { let c = desk.dot(left+x,top+STRIP_Y); if c != first && (c == 0x204060 || c == 0xc06020) { seen = true; break }; os_sleep_ms(10) }
+    check(seen,what)
+}
+fn both(what: *const u8) { drawn(LEFT_X,what); drawn(RIGHT_X,what) }
+fn has(x: i64, y: i64, colour: i64) -> bool {
+    for i in 0..500 { if desk.dot(left+x,top+y) == colour { return true }; os_sleep_ms(10) }
+    return false
+}
+fn menu(n: i64, y: i64) { desk.click(left+ROW_X,top+row(n),3); os_sleep_ms(300); click(ROW_X+40,row(n)+y) }
+// Ends the process with the most memory of all with this name.
+fn crash_largest(name: *const u8) -> bool {
+    var best: i64
+    var most: i64
+    for n in 2..4000 {
+        var text: [64]u8
+        if read(n,"/comm",text[..]) != str_len(name)+1 || mem_cmp_bytes(&text[0],name,str_len(name)) != 0 { continue }
+        let got = read(n,"/statm",text[..])
+        var i: i64
+        while i < got && text[i] != ' ' { i += 1 }
+        i += 1
+        var size: i64
+        while i < got && text[i] >= '0' && text[i] <= '9' { size = size*10+(text[i]-48) as i64; i += 1 }
+        if size > most { most = size; best = n }
+    }
+    // 200 MB of pages with 4096 bytes.
+    return most > 51200 && @syscall(62,best,9) == 0
+}
+fn read(n: i64, what: *const u8, out: []u8) -> i64 {
+    var path: [40]u8
+    mem_copy_bytes(&path[0],"/proc/",6)
+    var digits: [8]u8
+    var k: i64
+    var v = n
+    while v > 0 { digits[k] = (48+v%10) as u8; v = v/10; k += 1 }
+    var at = 6
+    while k > 0 { k -= 1; path[at] = digits[k]; at += 1 }
+    mem_copy_bytes(&path[at],what,str_len(what)+1)
+    let fd = @syscall(2,&path[0],0,0)
+    if fd < 0 { return -1 }
+    let got = @syscall(0,fd,out.ptr,out.len)
+    @syscall(3,fd)
+    return got
+}
+
+fn main() -> i64 {
+    sandbox.only()
+    if !client.serve() || !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
+    let args = ["/suite/lopix-web","http://127.0.0.1:8080/beside.html?left"]
+    start(args[..])
+    click(LEFT_X,PAGE_Y); desk.key('z')
+    title("left - c0 s0 p100","a page")
+    // Another website, so another process.
+    desk.with(desk.CTRL,'t'); os_sleep_ms(200); desk.line("localhost:8080/beside.html?right")
+    click(RIGHT_X,PAGE_Y); desk.key('z')
+    title("right - c0 s0 p100","another one")
+    click(ROW_X,row(1)); title("left - c0 s0 p100","the first one again")
+
+    // By menu
+    desk.click(left+ROW_X,top+row(1),3); os_sleep_ms(300)
+    click(ROW_X+40,row(1)+SPLIT_Y); os_sleep_ms(300); desk.shot("menu")
+    click(ROW_X+290,row(1)+SPLIT_Y)
+    title("left - c0 s1 p100","the pair, with one new size")
+    both("the engine draws both")
+    desk.shot("pair")
+    desk.key('a'); title("left a c0 s1 p100","typing goes on in the active page")
+    click(RIGHT_X,PAGE_Y); title("right - c1 s1 p100","a click makes the other one active and reaches it. It had one new size, too")
+    desk.write("bc"); title("right bc c1 s1 p100","and now it gets the keys")
+    desk.shot("other")
+    desk.key(F6); title("left a c0 s1 p100","F6, and nothing of that came here")
+    desk.key('d'); title("left ad c0 s1 p100","with the keyboard")
+    both("still both")
+
+    // The divider
+    desk.go(left+DIVIDER_X,top+PAGE_Y)
+    desk.XTestFakeButtonEvent(desk.keys,1,1,0)
+    for i in 1..9 { desk.go(left+DIVIDER_X+i*20,top+PAGE_Y); os_sleep_ms(20) }
+    os_sleep_ms(150); desk.shot("divider")
+    title("left ad c0 s1 p100","the page waits while it is held")
+    desk.XTestFakeButtonEvent(desk.keys,1,0,0); desk.go(left+DIVIDER_X+160,top+PAGE_Y+5)
+    title("left ad c0 s2 p100","then it gets one new size")
+    os_sleep_ms(300); title("left ad c0 s2 p100","and no more")
+    desk.key(F6); title("right bc c1 s2 p100","so does the other one")
+    desk.shot("divided")
+
+    // Zoom
+    desk.key('z'); desk.key(F6); title("left ad c0 s2 p100","the left one"); desk.key('z')
+    title("left - c0 s0 p100","counts anew")
+    // The page has the key first and gives it back, so the zoom comes a moment later.
+    desk.with(desk.CTRL,'-'); os_sleep_ms(300); desk.key('z'); title("left - c0 s0 p90","smaller")
+    desk.shot("zoom")
+    desk.key(F6); title("right - c0 s0 p100","only the active page")
+    desk.key(F6); title("left - c0 s0 p90","back"); desk.with(desk.CTRL,'0'); os_sleep_ms(300); desk.key('z'); title("left - c0 s0 p100","the usual size again")
+
+    // Full screen: of the page, then of the window
+    desk.key('f'); title("left - c0 s1 p100 full","the page alone")
+    os_sleep_ms(300); desk.shot("page-full")
+    desk.key(desk.ESCAPE); title("left - c0 s2 p100","and back")
+    both("to the pair")
+    desk.key(F6); title("right - c0 s0 p100","the other one heard nothing of it")
+    desk.key(F11); title("right - c0 s1 p100","F11")
+    os_sleep_ms(300); desk.shot("full")
+    desk.key(F6); title("left - c0 s3 p100","both are there")
+    desk.key(F11); title("left - c0 s4 p100","and back")
+
+    // One crashes
+    desk.key(F6); title("right - c0 s2 p100","the right one"); desk.key('m'); title("right large c0 s2 p100","takes much memory")
+    desk.key(F6); title("left - c0 s4 p100","the left one")
+    check(crash_largest("ladybird-render"),"the process of the right one ends")
+    os_sleep_ms(500); desk.shot("crashed")
+    desk.key('x'); title("left x c0 s4 p100","the left one works on")
+    drawn(LEFT_X,"and is drawn")
+    click(1441,557); title("right - c0 s0 p100","Reload in the place of the other one")
+    both("both again")
+
+    // Closing one, and beginning by key
+    desk.with(desk.CTRL,'w'); title("left x c0 s5 p100","one closes, the other has the room")
+    desk.shot("closed")
+    desk.with(desk.CTRL,'t'); os_sleep_ms(200); desk.line("localhost:8080/beside.html?right"); title("right - c0 s0 p100","a new one")
+    desk.with(desk.CTRL,0xff09); title("left x c0 s5 p100","not beside it yet")
+    let keys = [desk.CTRL,desk.ALT]
+    desk.press(keys[..],'s'); os_sleep_ms(400); desk.shot("find"); desk.key(desk.ENTER)
+    title("left x c0 s6 p100","Ctrl+Alt+S and Enter")
+    both("a pair again")
+
+    // It is there after a new start.
+    os_sleep_ms(200); desk.ask_to_close(id); check(desk.ended(p),"it ends"); proc_close(p)
+    let again = ["/suite/lopix-web"]
+    start(again[..])
+    title("left - c0 s0 p100","the active page is back")
+    both("with the other one beside it")
+    desk.shot("restored")
+
+    // A link
+    desk.click(left+269+80,top+78+110,3); os_sleep_ms(300); desk.shot("link")
+    click(269+80+40,78+110+56)
+    os_sleep_ms(800); both("the page of a link beside it")
+    desk.key(F6); title("third - c0 s0 p100","which is the third one")
+    desk.key(F6); title("left - c1 s0 p100","in the place of the right one")
+    desk.shot("link-beside")
+    menu(1,END_Y)
+    title("left - c1 s1 p100","End split view")
+    desk.shot("ended")
+    desk.close()
+    proc_kill(p); proc_close(p)
+    return test_finish()
+}

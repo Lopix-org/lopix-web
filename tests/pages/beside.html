@@ -1,0 +1,24 @@
+<!doctype html><meta charset=utf-8><title>?</title><meta name=viewport content="width=device-width">
+<style>body{margin:0;background:#fbfaf6;color:#22312f;font:18px sans-serif}i{display:block;height:40px}main{padding:32px 48px}a{position:absolute;left:48px;top:100px}</style>
+<i></i><main>Two pages beside each other</main><a href="beside.html?third">A third page</a><script>
+// tests/window/beside.fsc reads the title: name, typed letters, clicks, new sizes, percent. The strip at the top moves only while the page is drawn.
+const name = location.search.slice(1) || '?', strip = document.querySelector('i')
+let typed = '', clicks = 0, sizes = 0, keep
+document.body.style.background = {left: '#eef4ff', right: '#fff3e6'}[name] || '#f0fff0'
+const tell = () => document.title = [name, typed || '-', 'c' + clicks, 's' + sizes, 'p' + Math.round(devicePixelRatio * 100)].join(' ') + (document.fullscreenElement ? ' full' : '')
+onresize = () => { sizes++; tell() }
+onmousedown = () => { clicks++; tell() }
+document.onfullscreenchange = tell
+onkeydown = e => {
+    if (e.ctrlKey || e.altKey || e.key.length > 1) return
+    if (e.key == 'z') { typed = ''; clicks = sizes = 0 }
+    else if (e.key == 'f') document.documentElement.requestFullscreen()
+    // So that the test finds the process of this page.
+    else if (e.key == 'm') { keep = new Uint8Array(3e8).fill(1); typed = 'large' }
+    else typed += e.key
+    tell()
+}
+const draw = t => { strip.style.background = t % 400 < 200 ? '#204060' : '#c06020'; requestAnimationFrame(draw) }
+requestAnimationFrame(draw)
+tell()
+</script>

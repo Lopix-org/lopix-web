@@ -187,12 +187,19 @@ fn end_full(f: *browser.Frame) {
     let p = join.find(f.of,f.full_of)
     f.full_of = 0
     if f.w == null { return }
-    if !f.full_before { let _ = kit.full_screen(f.w,false) }
+    if !f.full_before && kit.full_screen(f.w,false) && f.placed == p && f.split.other != null && f.asks.number == 0 {
+        f.full_until = kit.now()+HOLD_MS
+        f.full_area = f.w.area
+        let _ = kit.after(f.w,frame.Id.Hold as i64,HOLD_MS)
+    }
     if p != null && join.runs(p.seat) { view.full(p.seat.e,p.view,false); browser.wake(f.of) }
     kit.refresh(f.w)
 }
+// The kit says at once that the window is not full any more, but its new size comes later.
+fn leaving(f: *const browser.Frame) -> bool { return f.full_until > kit.now() && f.w.area.w == f.full_area.w && f.w.area.h == f.full_area.h }
 // The desktop can end it, too, and the page has to hear that.
 fn follow_full(f: *browser.Frame) {
+    if f.w != null && f.full_until != 0 && !leaving(f) { f.full_until = 0; kit.refresh(f.w) }
     if f.full_of == 0 || f.w == null { return }
     if kit.is_full_screen(f.w) { f.full_seen = true } else if f.full_seen { f.full_before = false; end_full(f) }
 }
