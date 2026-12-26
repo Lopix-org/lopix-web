@@ -62,6 +62,7 @@ import window.page as page
 import window.secret as secret
 import window.page_bookmarks as page_bookmarks
 import window.page_history as page_history
+import window.page_import as page_import
 import window.page_new as page_new
 import window.page_settings as page_settings
 import window.popup as popup
@@ -382,6 +383,7 @@ fn found(b: *browser.Browser) {
     loop {
         let j = worker.take(&b.worker)
         if j == null { break }
+        if j.what == worker.What.Profiles || j.what == worker.What.Foreign { page_import.came(b,j); worker.free_job(j); continue }
         if j.what == worker.What.List { page_history.came(b,j); continue }
         if j.what == worker.What.Often { page_new.came(b,j); continue }
         if j.what == worker.What.WriteFile && j.number == worker.Whose.Certificate as i64 { certificate.saved(b,j); worker.free_job(j); continue }

@@ -1,0 +1,550 @@
+// Bookmarks and history of other browsers on this computer. Nothing there is written, locked or opened as a
+// database: a database is copied into a private folder of ours, and the copy is read and deleted. All that is
+// in the files is a stranger's.
+import std.env
+import std.fs
+import std.math
+import std.mem
+import std.os
+import data.address as address
+import data.bookmarks as bookmarks
+import data.exchange as exchange
+import data.history as history
+import data.json as json
+import data.letters as letters
+import data.room as room
+import data.sqlite as sqlite
+import data.store as store
+
+const PLACES = 16
+const PROFILES = 32
+const FOLDER = 1024
+const NAME = 128
+// Of a database, its log, and a file that is read as a whole.
+const DATABASE = 1073741824
+const LOG = 268435456
+const TEXT = 67108864
+const LIST = 1048576
+// The newest ones. The address bar was measured with as many.
+const VISITS = 200000
+const FULL = 201326592
+const TITLE = 4096
+// A database can hold a question without an end.
+const PATIENCE = 120000000000
+// Milliseconds from 1601, where Chromium begins to count, to 1970.
+const OLD = 11644473600000
+
+enum Base { Home, Config }
+struct Home { name: *const u8, base: Base, path: *const u8, note: *const u8, chromium: bool }
+fn homes() -> [26]Home { return [
+    Home { name:"Firefox",base:Base.Home,path:".mozilla/firefox" },
+    Home { name:"Firefox",base:Base.Config,path:"mozilla/firefox" },
+    Home { name:"Firefox",base:Base.Home,path:".var/app/org.mozilla.firefox/.mozilla/firefox",note:"Flatpak" },
+    Home { name:"Firefox",base:Base.Home,path:".var/app/org.mozilla.firefox/config/mozilla/firefox",note:"Flatpak" },
+    Home { name:"Firefox",base:Base.Home,path:"snap/firefox/common/.mozilla/firefox",note:"Snap" },
+    Home { name:"LibreWolf",base:Base.Home,path:".librewolf" },
+    Home { name:"LibreWolf",base:Base.Config,path:"librewolf/librewolf" },
+    Home { name:"LibreWolf",base:Base.Home,path:".var/app/io.gitlab.librewolf-community/.librewolf",note:"Flatpak" },
+    Home { name:"LibreWolf",base:Base.Home,path:".var/app/io.gitlab.librewolf-community/config/librewolf/librewolf",note:"Flatpak" },
+    Home { name:"Zen",base:Base.Home,path:".zen" },
+    Home { name:"Zen",base:Base.Config,path:"zen" },
+    Home { name:"Zen",base:Base.Home,path:".var/app/app.zen_browser.zen/.zen",note:"Flatpak" },
+    Home { name:"Zen",base:Base.Home,path:".var/app/app.zen_browser.zen/config/zen",note:"Flatpak" },
+    Home { name:"Chromium",base:Base.Config,path:"chromium",chromium:true },
+    Home { name:"Chromium",base:Base.Home,path:".var/app/org.chromium.Chromium/config/chromium",note:"Flatpak",chromium:true },
+    Home { name:"Chromium",base:Base.Home,path:"snap/chromium/common/chromium",note:"Snap",chromium:true },
+    Home { name:"Chrome",base:Base.Config,path:"google-chrome",chromium:true },
+    Home { name:"Chrome",base:Base.Home,path:".var/app/com.google.Chrome/config/google-chrome",note:"Flatpak",chromium:true },
+    Home { name:"Brave",base:Base.Config,path:"BraveSoftware/Brave-Browser",chromium:true },
+    Home { name:"Brave",base:Base.Home,path:".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser",note:"Flatpak",chromium:true },
+    Home { name:"Brave",base:Base.Home,path:"snap/brave/current/.config/BraveSoftware/Brave-Browser",note:"Snap",chromium:true },
+    Home { name:"Vivaldi",base:Base.Config,path:"vivaldi",chromium:true },
+    Home { name:"Vivaldi",base:Base.Home,path:".var/app/com.vivaldi.Vivaldi/config/vivaldi",note:"Flatpak",chromium:true },
+    Home { name:"Vivaldi",base:Base.Home,path:"snap/vivaldi/current/.config/vivaldi",note:"Snap",chromium:true },
+    Home { name:"Edge",base:Base.Config,path:"microsoft-edge",chromium:true },
+    Home { name:"Edge",base:Base.Home,path:".var/app/com.microsoft.Edge/config/microsoft-edge",note:"Flatpak",chromium:true },
+] }
+
+struct Place { name: *const u8, note: *const u8, chromium: bool, path: store.Path }
+// `folder` is relative to the place, or a whole path when the person has put the profile elsewhere.
+struct Profile { name: [NAME]u8, folder: [FOLDER]u8, main: bool }
+enum Fault { None, Stopped, NoProfile, Closed, Large, Damaged, Busy, NoRoom, Memory, Ours }
+enum Stage { Wait, Copy, Bookmarks, History, Write }
+struct Take {
+    // What to do. `folder` is the browser's own one, where the copy lives for a moment.
+    place: Place, profile: Profile, marks: bool, past: bool, since: i64, now: i64, folder: store.Path,
+    // Called again and again by whoever reads, so that it can do other things in between.
+    between: fn(*void), with: *void,
+    // Another thread may look at these and set `stop`.
+    stop: i64, stage: i64, done: i64, total: i64,
+    // The profiles, or what was found. The texts are in `room`.
+    profiles: [PROFILES]Profile, profile_count: i64,
+    fault: Fault, room: room.Room, entries: []exchange.Entry, entry_count: i64, visits: []history.Visit, visit_count: i64,
+    // Visits and bookmarks beyond the limits, and what became of the visits.
+    late: i64, left: i64, brought: history.Brought,
+    until: i64,
+}
+
+// ---- Where they are ----
+
+// Only asks whether the folders exist. No file is opened.
+fn find(out: []Place) -> i64 {
+    var home: [store.PATH]u8
+    var config: [store.PATH]u8
+    let n = env_get("HOME",home[..])
+    if n <= 0 || n >= store.PATH || home[0] != '/' { return 0 }
+    var m = env_get("XDG_CONFIG_HOME",config[..])
+    var own: store.Path
+    if m <= 0 || m >= store.PATH || config[0] != '/' {
+        if !store.join(&own,(&home[0] as *const u8)[..n],".config"[..]) { return 0 }
+    } else if !store.join(&own,(&config[0] as *const u8)[..m],""[..]) { return 0 }
+    var count: i64
+    for &h in homes() {
+        if count == out.len { break }
+        let p = &out[count]
+        var base = (&home[0] as *const u8)[..n]
+        if h.base == Base.Config { base = (&own.text[0] as *const u8)[..own.len] }
+        var st: FsStat
+        if !store.join(&p.path,base,h.path[..str_len(h.path)]) || fs_stat(&p.path.text[0],&st) != 0 || st.kind != FS_KIND_DIR { continue }
+        p.name = h.name
+        p.note = h.note
+        p.chromium = h.chromium
+        count += 1
+    }
+    return count
+}
+
+// ---- Opening, only for reading ----
+
+struct How { flags: u64, mode: u64, resolve: u64 }
+// Never leaves `folder`, also not over a link in it (openat2: BENEATH, NO_MAGICLINKS).
+fn beneath(folder: i64, name: *const u8, flags: u64) -> i64 {
+    let how = How { flags:flags|0x80000,resolve:0xA }
+    return @syscall(437,folder,name,&how,sizeof(How))
+}
+fn shut(fd: i64) { if fd >= 0 { @syscall(3,fd) } }
+const ONLY_FOLDER = 0x210000u64 // PATH, DIRECTORY
+const ONLY_READ = 0x800u64 // NONBLOCK: a pipe cannot hold us
+fn open_place(p: *const Place) -> i64 { return @syscall(2,&p.path.text[0],0x290000,0) }
+fn open_profile(place: i64, p: *const Profile) -> i64 {
+    if p.folder[0] == '/' { return @syscall(2,&p.folder[0],0x290000,0) }
+    return beneath(place,&p.folder[0],ONLY_FOLDER)
+}
+fn fault_of(e: i64) -> Fault {
+    if e == -28 || e == -122 { return Fault.NoRoom }
+    return Fault.Closed
+}
+// A plain file up to `limit`, or a fault. `there` is false when it is missing, which is none.
+fn open_file(folder: i64, name: *const u8, limit: i64, st: *FsStat, there: *bool, fault: *Fault) -> i64 {
+    *there = false
+    let fd = beneath(folder,name,ONLY_READ)
+    if fd == -2 { return -1 }
+    if fd < 0 { *fault = Fault.Closed; return -1 }
+    if fs_fstat(fd,st) != 0 || st.kind != FS_KIND_FILE { shut(fd); *fault = Fault.Closed; return -1 }
+    if st.size > limit { shut(fd); *fault = Fault.Large; return -1 }
+    *there = true
+    return fd
+}
+// A small file as a whole. False with a fault, or because it is missing.
+fn read_file(folder: i64, name: *const u8, limit: i64, out: *room.Bytes, fault: *Fault) -> bool {
+    var st: FsStat
+    var there: bool
+    let fd = open_file(folder,name,limit,&st,&there,fault)
+    if !there { return false }
+    defer shut(fd)
+    if st.size == 0 { return true }
+    if !room.grow(out,st.size) { *fault = Fault.Memory; return false }
+    let n = store.all_of(fd,out.data,st.size)
+    if n < 0 { *fault = Fault.Closed; return false }
+    out.len = n
+    return true
+}
+
+// ---- Profiles ----
+
+fn profiles(t: *Take) {
+    t.fault = Fault.None
+    t.profile_count = 0
+    let place = open_place(&t.place)
+    if place < 0 { t.fault = Fault.Closed; return }
+    defer shut(place)
+    var text: room.Bytes
+    defer room.drop(&text)
+    if t.place.chromium { state_file(t,place,&text) } else { list_file(t,place,&text) }
+    if t.profile_count == 0 && t.fault == Fault.None { t.fault = Fault.NoProfile }
+}
+// Only one that is there. A name is shown, so it is cleaned.
+fn add_profile(t: *Take, place: i64, folder: []const u8, name: []const u8, main: bool) {
+    if t.profile_count == PROFILES || folder.len == 0 || folder.len >= FOLDER || room.find_byte(folder,0) >= 0 { return }
+    let p = &t.profiles[t.profile_count]
+    *p = Profile { main:main }
+    mem_copy_bytes(&p.folder[0],folder.ptr,folder.len)
+    let fd = open_profile(place,p)
+    if fd < 0 { return }
+    shut(fd)
+    var b: room.Bytes
+    letters.clean(&b,name,NAME-1)
+    if b.len == 0 { letters.clean(&b,folder,NAME-1) }
+    if b.len > 0 && !b.bad { mem_copy_bytes(&p.name[0],b.data,b.len) }
+    room.drop(&b)
+    t.profile_count += 1
+}
+// profiles.ini of Firefox. The one that is used stands under [Install…], in old files at the profile itself.
+fn list_file(t: *Take, place: i64, text: *room.Bytes) {
+    if !read_file(place,"profiles.ini",LIST,text,&t.fault) { return }
+    var used = ""[..]
+    var section = ""[..]
+    var name = ""[..]
+    var folder = ""[..]
+    var main = false
+    let all = room.all(text)
+    // First the installs, because they stand behind the profiles.
+    for turn in 0..2 {
+        section = ""[..]
+        var from: i64
+        while from <= all.len {
+            var end = from
+            while end < all.len && all[end] != '\n' { end += 1 }
+            let line = address.trim(all[from..end])
+            from = end+1
+            let begins = line.len > 0 && line[0] == '['
+            if (begins || from > all.len) && turn == 1 && room.starts(section,"[Profile"[..]) {
+                add_profile(t,place,folder,name,(used.len > 0 && room.same(folder,used)) || (used.len == 0 && main))
+            }
+            if begins { section = line; name = ""[..]; folder = ""[..]; main = false; continue }
+            let eq = room.find_byte(line,'=')
+            if eq < 0 { continue }
+            let key = line[..eq]
+            let v = line[eq+1..]
+            if turn == 0 { if used.len == 0 && room.starts(section,"[Install"[..]) && room.same(key,"Default"[..]) { used = v }; continue }
+            if room.same(key,"Name"[..]) { name = v }
+            if room.same(key,"Path"[..]) { folder = v }
+            if room.same(key,"Default"[..]) { main = room.same(v,"1"[..]) }
+        }
+    }
+}
+// "Local State" of Chromium has the names. Without it there is still the usual folder.
+fn state_file(t: *Take, place: i64, text: *room.Bytes) {
+    var r: room.Room
+    defer room.empty(&r)
+    var ignored: Fault
+    if read_file(place,"Local State",TEXT,text,&ignored) {
+        let about = json.get(json.read(&r,room.all(text)),"profile"[..])
+        let used = json.text(about,"last_used"[..])
+        let all = json.get(about,"info_cache"[..])
+        if all != null && all.kind == json.Kind.Object {
+            var c = all.first
+            while c != null {
+                // The name of a folder here, never a whole path.
+                if room.find_byte(c.name,'/') < 0 { add_profile(t,place,c.name,json.text(c,"name"[..]),room.same(c.name,used)) }
+                c = c.next
+            }
+        }
+    }
+    if t.profile_count == 0 { add_profile(t,place,"Default"[..],"Default"[..],true) }
+}
+
+// ---- The copy ----
+
+const COPY = "import"
+const COPIED = "import/copy.db"
+fn going(t: *Take) -> bool {
+    if t.between != null { t.between(t.with) }
+    if @atomic_load(&t.stop,acquire) == 0 { return true }
+    if t.fault == Fault.None { t.fault = Fault.Stopped }
+    return false
+}
+fn step(t: *Take, stage: Stage, total: i64) {
+    @atomic_store(&t.done,0,release)
+    @atomic_store(&t.total,total,release)
+    @atomic_store(&t.stage,stage as i64,release)
+}
+fn ending(folder: *const store.Path, end: *const u8, out: *store.Path) -> bool {
+    if !store.join(out,(&folder.text[0] as *const u8)[..folder.len],COPIED[..]) { return false }
+    let n = str_len(end)
+    mem_copy_bytes(&out.text[out.len],end,n+1)
+    out.len += n
+    return true
+}
+// Also at the start of the browser: after a crash a copy may still be there.
+fn clean(folder: *const store.Path) {
+    var p: store.Path
+    for end in ["","-wal","-shm","-journal"] { if ending(folder,end,&p) { fs_unlink(&p.text[0]) } }
+    if store.join(&p,(&folder.text[0] as *const u8)[..folder.len],COPY[..]) { fs_rmdir(&p.text[0]) }
+}
+// Reads `size` bytes of the file into a new one of ours.
+fn copy_file(t: *Take, from: i64, size: i64, end: *const u8) -> bool {
+    var p: store.Path
+    if !ending(&t.folder,end,&p) { t.fault = Fault.Ours; return false }
+    fs_unlink(&p.text[0])
+    let to = @syscall(2,&p.text[0],0xA00C1,0x180) // WRONLY, CREAT, EXCL, NOFOLLOW, CLOEXEC. 0600
+    if to < 0 { t.fault = Fault.Ours; if to == -28 || to == -122 { t.fault = Fault.NoRoom }; return false }
+    defer shut(to)
+    let piece = room.grab(1048576)
+    if piece == null { t.fault = Fault.Memory; return false }
+    defer heap_free(piece)
+    var at: i64
+    while at < size {
+        if !going(t) { return false }
+        let n = store.all_of(from,piece,min_i64(1048576,size-at))
+        if n < 0 { t.fault = Fault.Closed; return false }
+        if n == 0 { break }
+        var k: i64
+        while k < n {
+            let e = os_write(to,piece+k,n-k)
+            if e == -4 { continue }
+            if e <= 0 { t.fault = Fault.Ours; if e == -28 || e == -122 { t.fault = Fault.NoRoom }; return false }
+            k += e
+        }
+        at += n
+        @atomic_store(&t.done,@atomic_load(&t.done,relaxed)+n,release)
+    }
+    return true
+}
+// A change is half in the database, and what is missing stands in the journal beside it. We do not take the
+// journal: SQLite deletes a file that is named in one.
+fn half(folder: i64, name: *const u8) -> bool {
+    var path: store.Path
+    let n = str_len(name)
+    mem_copy_bytes(&path.text[0],name,n)
+    mem_copy_bytes(&path.text[n],"-journal",9)
+    let fd = beneath(folder,&path.text[0],ONLY_READ)
+    if fd < 0 { return false }
+    defer shut(fd)
+    var head: [12]u8
+    if store.all_of(fd,&head[0],12) < 12 || head[0] != 0xd9 || head[1] != 0xd5 { return false }
+    return head[8] != 0 || head[9] != 0 || head[10] != 0 || head[11] != 0
+}
+// The database with its log, as they were at one moment. The other browser may run. `there` is false when there is none.
+fn copy(t: *Take, folder: i64, name: *const u8, there: *bool) -> bool {
+    var p: store.Path
+    if !store.join(&p,(&t.folder.text[0] as *const u8)[..t.folder.len],COPY[..]) || !store.folder((&p.text[0] as *const u8)[..p.len]) { t.fault = Fault.Ours; return false }
+    var log: store.Path
+    let n = str_len(name)
+    mem_copy_bytes(&log.text[0],name,n)
+    mem_copy_bytes(&log.text[n],"-wal",5)
+    for turn in 0..4 {
+        if turn > 0 { for i in 0..5 { if !going(t) { return false }; os_sleep_ms(50) } }
+        var st: FsStat
+        let fd = open_file(folder,name,DATABASE,&st,there,&t.fault)
+        if !*there { return t.fault == Fault.None }
+        defer shut(fd)
+        var st2: FsStat
+        var with_log: bool
+        let fd2 = open_file(folder,&log.text[0],LOG,&st2,&with_log,&t.fault)
+        if t.fault != Fault.None { return false }
+        defer shut(fd2)
+        step(t,Stage.Copy,st.size+st2.size)
+        if !copy_file(t,fd,st.size,"") { return false }
+        if with_log { if !copy_file(t,fd2,st2.size,"-wal") { return false } }
+        // Only a change of the database itself matters: a log that grows is cut where it is not whole.
+        var after: FsStat
+        if fs_fstat(fd,&after) == 0 && after.size == st.size && after.mtime_ns == st.mtime_ns && !half(folder,name) { return true }
+    }
+    t.fault = Fault.Busy
+    return false
+}
+fn watch(data: *void) -> i32 {
+    let t = data as *Take
+    if @atomic_load(&t.stop,acquire) != 0 { if t.fault == Fault.None { t.fault = Fault.Stopped }; return 1 }
+    if os_clock_ns() > t.until { return 1 }
+    return 0
+}
+// Opens the copy. `tables` must be real tables: a view or a module of SQLite would run what a stranger wrote.
+fn open_copy(t: *Take, d: *sqlite.Database, tables: *const u8) -> bool {
+    var p: store.Path
+    if !ending(&t.folder,"",&p) { t.fault = Fault.Ours; return false }
+    if !sqlite.open(d,&p.text[0]) { return judge(t,d) }
+    t.until = os_clock_ns()+PATIENCE
+    sqlite.watch(d,watch,t as *void)
+    if !sqlite.run(d,"PRAGMA trusted_schema=OFF; PRAGMA cell_size_check=ON; PRAGMA mmap_size=0; PRAGMA temp_store=MEMORY; PRAGMA query_only=ON;") { return judge(t,d) }
+    if sqlite.value(d,tables,0) != 2 { d.fault = sqlite.FAULT_DAMAGED }
+    return judge(t,d)
+}
+// False with a fault when anything went wrong.
+fn judge(t: *Take, d: *const sqlite.Database) -> bool {
+    if t.fault == Fault.None && d.fault != 0 { t.fault = Fault.Damaged; if d.fault == sqlite.FAULT_FULL { t.fault = Fault.NoRoom }; if d.fault == 7 { t.fault = Fault.Memory } }
+    if t.fault == Fault.None && t.room.bad { t.fault = Fault.Memory }
+    return t.fault == Fault.None
+}
+
+// ---- Reading ----
+
+// Everything or nothing: with a fault there are neither bookmarks nor visits.
+fn read(t: *Take) {
+    t.fault = Fault.None
+    t.late = 0
+    t.left = 0
+    let place = open_place(&t.place)
+    if place < 0 { t.fault = Fault.Closed; return }
+    defer shut(place)
+    let folder = open_profile(place,&t.profile)
+    if folder < 0 { t.fault = Fault.Closed; return }
+    defer shut(folder)
+    clean(&t.folder)
+    if t.marks { t.entries = room.many[exchange.Entry](&t.room,bookmarks.MOST) }
+    if t.past { t.visits = room.many[history.Visit](&t.room,VISITS) }
+    if t.room.bad { t.fault = Fault.Memory }
+    else if t.place.chromium { read_chromium(t,folder) } else { read_firefox(t,folder) }
+    clean(&t.folder)
+    if t.fault != Fault.None { t.entry_count = 0; t.visit_count = 0 }
+}
+fn give_back(t: *Take) {
+    var none: []exchange.Entry
+    var no_visits: []history.Visit
+    t.entries = none
+    t.visits = no_visits
+    t.entry_count = 0
+    t.visit_count = 0
+    room.empty(&t.room)
+}
+fn cut(s: []const u8, most: i64) -> []const u8 { if s.len > most { return s[..most] }; return s }
+fn full(t: *const Take) -> bool { return t.room.total > FULL }
+fn put(t: *Take, e: exchange.Entry) -> bool {
+    if t.entry_count == t.entries.len || full(t) || e.address.len > address.LONGEST { t.left += 1; return false }
+    t.entries[t.entry_count] = exchange.Entry { folder:e.folder,deep:e.deep,title:room.copy(&t.room,cut(e.title,TITLE)),address:room.copy(&t.room,e.address),added:e.added }
+    t.entry_count += 1
+    @atomic_store(&t.done,t.entry_count,release)
+    return true
+}
+fn seconds_fair(t: *const Take, ms: i64) -> i64 { if ms < 1 || ms > t.now { return 0 }; return ms }
+
+const PLACES_TABLES = "SELECT count(*) FROM sqlite_master WHERE name IN ('moz_places','moz_historyvisits') AND type='table' AND sql LIKE 'CREATE TABLE%'"
+const MARKS_TABLES = "SELECT count(*) FROM sqlite_master WHERE name IN ('moz_places','moz_bookmarks') AND type='table' AND sql LIKE 'CREATE TABLE%'"
+fn read_firefox(t: *Take, folder: i64) {
+    var there: bool
+    if !copy(t,folder,"places.sqlite",&there) || !there { return }
+    var d: sqlite.Database
+    if t.marks {
+        if open_copy(t,&d,MARKS_TABLES) {
+            step(t,Stage.Bookmarks,0)
+            let root = sqlite.value(&d,"SELECT id FROM moz_bookmarks WHERE guid='root________'",1)
+            var above: [bookmarks.DEPTH]i64
+            walk(t,&d,root,0,&above[0])
+            let _ = judge(t,&d)
+        }
+        sqlite.close(&d)
+    }
+    if !t.past || t.fault != Fault.None { return }
+    if open_copy(t,&d,PLACES_TABLES) {
+        let from = t.since*1000
+        // 4 and 8 are parts of a page, 7 is a download.
+        visits(t,&d,"SELECT count(*) FROM moz_historyvisits WHERE visit_date>=? AND visit_type NOT IN (4,7,8)",
+            "SELECT p.url,p.title,v.visit_date,CASE WHEN p.hidden THEN 2 WHEN v.visit_type=2 THEN 0 WHEN v.visit_type=9 THEN 3 ELSE 1 END FROM moz_historyvisits v JOIN moz_places p ON p.id=v.place_id WHERE v.visit_date>=? AND v.visit_type NOT IN (4,7,8) ORDER BY v.visit_date DESC LIMIT ?",from,0)
+    }
+    sqlite.close(&d)
+}
+// The folder `id` and everything in it. `above` are the folders around it, so that no circle goes on.
+fn walk(t: *Take, d: *sqlite.Database, id: i64, deep: i64, above: *i64) {
+    above[deep] = id
+    var q = sqlite.ask(d,"SELECT b.id,b.type,b.title,b.dateAdded,p.url,b.guid FROM moz_bookmarks b LEFT JOIN moz_places p ON p.id=b.fk WHERE b.parent=? ORDER BY b.position,b.id")
+    defer sqlite.done(&q)
+    sqlite.bind(&q,id)
+    var seen: i64
+    while sqlite.row(&q) {
+        seen += 1
+        if (seen&255) == 0 && !going(t) { return }
+        let kind = sqlite.number(&q,1)
+        let inner = sqlite.number(&q,0)
+        var e = exchange.Entry { folder:kind == 2,deep:deep,title:sqlite.bytes(&q,2),address:""[..],added:seconds_fair(t,sqlite.number(&q,3)/1000) }
+        if kind == 1 { e.address = sqlite.bytes(&q,4); let _ = put(t,e); continue }
+        if kind != 2 { continue }
+        if deep == 0 {
+            let name = sqlite.bytes(&q,5)
+            // Names for bookmarks, not folders of the person.
+            if room.same(name,"tags________"[..]) { continue }
+            if room.same(name,"menu________"[..]) { e.title = "Bookmarks menu"[..] }
+            if room.same(name,"toolbar_____"[..]) { e.title = "Bookmarks bar"[..] }
+            if room.same(name,"unfiled_____"[..]) { e.title = "Other bookmarks"[..] }
+            if room.same(name,"mobile______"[..]) { e.title = "Mobile bookmarks"[..] }
+        }
+        var circle = deep+1 >= bookmarks.DEPTH-1
+        for i in 0..deep+1 { if above[i] == inner { circle = true } }
+        if circle { t.left += 1; continue }
+        let at = t.entry_count
+        if !put(t,e) { continue }
+        walk(t,d,inner,deep+1,above)
+        if t.fault != Fault.None || d.fault != 0 { return }
+        // The four of Firefox itself only when something is in them.
+        if deep == 0 && t.entry_count == at+1 { t.entry_count = at }
+    }
+}
+// Both browsers: address, title, time and history.How, the newest first. `old` is what their time has before 1970.
+fn visits(t: *Take, d: *sqlite.Database, count: *const u8, all: *const u8, from: i64, old: i64) {
+    var c = sqlite.ask(d,count)
+    sqlite.bind(&c,from)
+    var total: i64
+    if sqlite.row(&c) { total = sqlite.number(&c,0) }
+    sqlite.done(&c)
+    if !judge(t,d) { return }
+    t.late += max_i64(0,total-VISITS)
+    step(t,Stage.History,min_i64(total,VISITS))
+    var q = sqlite.ask(d,all)
+    sqlite.bind(&q,from)
+    sqlite.bind(&q,VISITS)
+    var seen: i64
+    while sqlite.row(&q) {
+        seen += 1
+        if (seen&1023) == 0 { @atomic_store(&t.done,seen,release); if !going(t) { break } }
+        let a = sqlite.bytes(&q,0)
+        let time = sqlite.number(&q,2)/1000-old
+        let p = address.split(a)
+        if !p.web || !p.site || a.len > address.LONGEST || time < 1 || time > t.now { continue }
+        if t.visit_count == t.visits.len || full(t) { t.late += 1; continue }
+        t.visits[t.visit_count] = history.Visit { address:room.copy(&t.room,a),title:room.copy(&t.room,cut(sqlite.bytes(&q,1),TITLE)),time:time,how:history.how_of(sqlite.number(&q,3)) }
+        t.visit_count += 1
+    }
+    sqlite.done(&q)
+    let _ = judge(t,d)
+}
+
+fn read_chromium(t: *Take, folder: i64) {
+    if t.marks {
+        step(t,Stage.Bookmarks,0)
+        var text: room.Bytes
+        var r: room.Room
+        if read_file(folder,"Bookmarks",TEXT,&text,&t.fault) {
+            let roots = json.get(json.read(&r,room.all(&text)),"roots"[..])
+            if r.bad { t.fault = Fault.Memory } else if roots == null { t.fault = Fault.Damaged }
+            let keys = ["bookmark_bar","other","synced"]
+            let names = ["Bookmarks bar","Other bookmarks","Mobile bookmarks"]
+            for i, k in keys {
+                let n = json.get(roots,k[..str_len(k)])
+                if n == null || t.fault != Fault.None { continue }
+                let at = t.entry_count
+                if put(t,exchange.Entry { folder:true,title:names[i][..str_len(names[i])],address:""[..] }) { branch(t,n,1) }
+                if t.entry_count == at+1 { t.entry_count = at }
+            }
+        }
+        room.drop(&text)
+        room.empty(&r)
+        if t.room.bad && t.fault == Fault.None { t.fault = Fault.Memory }
+    }
+    if !t.past || t.fault != Fault.None { return }
+    var there: bool
+    if !copy(t,folder,"History",&there) || !there { return }
+    var d: sqlite.Database
+    if open_copy(t,&d,"SELECT count(*) FROM sqlite_master WHERE name IN ('urls','visits') AND type='table' AND sql LIKE 'CREATE TABLE%'") {
+        // The low byte says why: 1 typed, 3 and 4 parts of a page, 8 loaded again. Without the bit for the end
+        // of a chain it only led to another page.
+        visits(t,&d,"SELECT count(*) FROM visits WHERE visit_time>=? AND (transition&255) NOT IN (3,4)",
+            "SELECT u.url,u.title,v.visit_time,CASE WHEN u.hidden OR (v.transition&0x20000000)=0 THEN 2 WHEN (v.transition&255)=1 THEN 0 WHEN (v.transition&255)=8 THEN 3 ELSE 1 END FROM visits v JOIN urls u ON u.id=v.url WHERE v.visit_time>=? AND (v.transition&255) NOT IN (3,4) ORDER BY v.visit_time DESC LIMIT ?",(t.since+OLD)*1000,OLD)
+    }
+    sqlite.close(&d)
+}
+// The reader of JSON has a limit for the depth.
+fn branch(t: *Take, n: *const json.Node, deep: i64) {
+    var count: i64
+    var c = json.list(n,"children"[..],&count)
+    while c != null {
+        let folder = room.same(json.text(c,"type"[..]),"folder"[..])
+        let e = exchange.Entry { folder:folder,deep:deep,title:json.text(c,"name"[..]),address:json.text(c,"url"[..]),
+            added:seconds_fair(t,room.number(json.text(c,"date_added"[..]))/1000-OLD) }
+        if folder || e.address.len > 0 {
+            if (t.entry_count&255) == 0 && !going(t) { return }
+            if put(t,e) && folder { branch(t,c,deep+1) }
+        }
+        if t.fault != Fault.None { return }
+        c = c.next
+    }
+}

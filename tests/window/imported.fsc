@@ -1,0 +1,205 @@
+// Import from other browsers and the default browser, in a window without a display. Window and played Hub are
+// those of window.fsc, the profiles those of data/others. With a folder it writes pictures: make look-import
+import std.env
+import std.fs
+import std.mem
+import std.os
+import std.testing
+import core.commands as commands
+import core.text as words
+import data.bookmarks as bookmarks
+import data.foreign as foreign
+import data.others as others
+import data.settings as settings
+import data.sqlite as sqlite
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import lopix.theme.index
+import sandbox
+import window.browser as browser
+import window.commands as own_commands
+import window.frame as frame
+import window.own_pages as own_pages
+import window.page_import as page_import
+import window.page_new as page_new
+import window.page_settings as page_settings
+import window.window as play
+
+fn front() -> *browser.Frame { return play.front() }
+fn s() -> *page_import.State { return &play.b.brought }
+fn press(id: page_import.Id, row: i64) { kit.focus_key(front().w,kit.key(id as i64,row)); play.pump(); let _ = trial.click(front().w,id as i64,row); play.pump() }
+fn wait(step: page_import.Step, what: *const u8) {
+    for i in 0..3000 { play.pump(); frame.found(play.b); if s().step == step { break }; os_sleep_ms(1) }
+    play.pump()
+    test_expect(s().step == step,what)
+    // All that follows needs it, and would only wait.
+    if s().step != step { os_exit(1) }
+}
+fn part(p: page_settings.Part) { trial.click(front().w,page_settings.Id.Part+p as i64,1); play.pump() }
+fn answered() { for i in 0..1000 { play.pump(); frame.found(play.b); if play.b.fresh.answered && !play.b.fresh.asked { break }; os_sleep_ms(1) }; play.pump() }
+fn offer() {
+    var w = play.open()
+    play.pump()
+    test_expect(page_new.welcome(front()) && page_import.offered(play.b) && kit.has(w,page_new.Id.Refuse as i64),"the first start offers it")
+    play.picture("import-offer-first")
+    trial.click(w,page_new.Id.Open as i64,1)
+    trial.key(w,'t',play.CTRL)
+    answered()
+    test_expect(!page_new.welcome(front()) && kit.has(w,page_new.Id.Refuse as i64),"an empty tab, too, while there is no past")
+    play.picture("import-offer")
+    trial.click(w,page_new.Id.Refuse as i64,1)
+    play.pump()
+    test_expect(!page_import.offered(play.b) && !kit.has(w,page_new.Id.Refuse as i64) && front().editing,"No, thanks")
+    play.close()
+    w = play.open()
+    answered()
+    test_expect(!page_import.offered(play.b) && s().count == 2,"is remembered")
+    settings.reset(&play.b.settings,settings.Key.ImportOffer)
+    browser.refresh(play.b)
+    play.pump()
+    trial.click(w,page_new.Id.Other as i64,1)
+    play.pump()
+    test_expect(page_import.shown(front()),"it leads to the settings")
+}
+fn import_it() {
+    let w = front().w
+    let b = play.b
+    play.picture("import-list")
+    press(page_import.Id.Go,1)
+    wait(page_import.Step.Choose,"the profiles")
+    test_expect(s().take.profile_count == 2 && str_equal(&s().take.profile.name[0],"default-release") && kit.focused(w) == page_import.Id.Start,"the used one is chosen, the keyboard is on Import")
+    play.picture("import-choose")
+    // Nothing chosen is nothing to do.
+    press(page_import.Id.Marks,1)
+    press(page_import.Id.Past,1)
+    press(page_import.Id.Start,1)
+    test_expect(!s().marks && !s().past && s().step == page_import.Step.Choose,"one of both is needed")
+    press(page_import.Id.Marks,1)
+    press(page_import.Id.Past,1)
+    if play.out != null {
+        // How it looks in the middle. Nothing runs.
+        s().step = page_import.Step.Work
+        s().take.stage = foreign.Stage.Write as i64
+        s().take.done = 84000
+        s().take.total = 126400
+        kit.focus(w,page_import.Id.Stop as i64)
+        kit.refresh(w)
+        play.picture("import-progress")
+        s().step = page_import.Step.Choose
+        kit.refresh(w)
+        play.pump()
+    }
+    press(page_import.Id.Start,1)
+    wait(page_import.Step.End,"it ends")
+    test_expect(s().take.fault == foreign.Fault.None && s().got.links == 3 && s().take.brought.added == 6,"bookmarks and visits")
+    test_expect(!fs_exists("/tmp/home/.local/share/lopix-web/import"),"no copy is left")
+    play.picture("import-result")
+    let count = b.bookmarks.count
+    test_expect(trial.message(w) != null && str_equal(trial.message(w),"3 bookmarks imported") && trial.undo(w),"a message with Undo")
+    play.pump()
+    test_expect(b.bookmarks.count < count && b.bookmarks.count == 2,"which takes back all bookmarks")
+    test_expect(page_new.often(b).len > 0 || b.fresh.asked,"the empty tab hears of it")
+    // The address bar knows the pages at once.
+    trial.key(w,'l',play.CTRL)
+    trial.type_text(w,"weather ridge"[..])
+    var known = false
+    for i in 0..500 {
+        play.pump(); frame.found(b)
+        let a = &front().ask.answer
+        for &r in a.rows[..a.count] { if words.same(r.address,"https://weather.example/ridge"[..]) { known = true } }
+        if known { break }
+        os_sleep_ms(1)
+    }
+    test_expect(known,"suggestions have it at once")
+    trial.key(w,play.ESCAPE,0)
+    trial.key(w,play.ESCAPE,0)
+    play.pump()
+    press(page_import.Id.Done,1)
+    test_expect(s().step == page_import.Step.List,"back to the list")
+    // A damaged one changes nothing.
+    others.put(others.CHROME,"Bookmarks","{"[..])
+    press(page_import.Id.Go,2)
+    wait(page_import.Step.Choose,"Chromium")
+    let stamp = b.bookmarks.stamp
+    press(page_import.Id.Start,1)
+    wait(page_import.Step.End,"an end with a reason")
+    test_expect(s().take.fault == foreign.Fault.Damaged && b.bookmarks.stamp == stamp,"damaged files change nothing")
+    play.picture("import-damaged")
+    press(page_import.Id.Done,1)
+}
+// While a very long history is read, other jobs of the worker are answered, and it can be stopped.
+fn long_one() {
+    let b = play.b
+    fs_unlink("/tmp/home/chromium/Default/History")
+    fs_unlink("/tmp/home/chromium/Default/Bookmarks")
+    var d: sqlite.Database
+    others.database(others.CHROME,"History",others.CHROME_TABLES,"INSERT INTO urls(id,url,title,last_visit_time) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<200000) SELECT i,'https://site'||(i%3000)||'.example/a/long/way/to/'||i,'Page number '||i||' of a long list',0 FROM n; INSERT INTO visits(url,visit_time,transition) SELECT id,(1766000000+id+11644473600)*1000000,0x30000000 FROM urls;",&d)
+    sqlite.close(&d)
+    press(page_import.Id.Go,2)
+    wait(page_import.Step.Choose,"Chromium again")
+    press(page_import.Id.Start,1)
+    let from = os_clock_ns()
+    var longest: i64
+    var stopped = false
+    while s().step == page_import.Step.Work && os_clock_ns()-from < 20000000000 {
+        let a = os_clock_ns()
+        play.pump()
+        frame.found(b)
+        if !stopped && s().take.stage == foreign.Stage.Write && s().take.done > 1000 { stopped = true; press(page_import.Id.Stop,1) }
+        let took = os_clock_ns()-a
+        if took > longest { longest = took }
+        os_sleep_ms(1)
+    }
+    test_expect(stopped && s().step == page_import.Step.End && s().take.fault == foreign.Fault.Stopped && s().take.brought.added == 0,"stopped in the middle, nothing stays")
+    test_expect(longest < 100000000,"the window never waits")
+    press(page_import.Id.Done,1)
+    press(page_import.Id.Go,2)
+    wait(page_import.Step.Choose,"once more")
+    // The program ends while it runs.
+    press(page_import.Id.Start,1)
+}
+fn standard() {
+    let w = front().w
+    part(page_settings.Part.General)
+    test_expect(!s().now.installed && !kit.has(w,page_import.Id.Default as i64),"without the desktop file there is no button")
+    play.picture("default-missing")
+    others.folder("/tmp/home/.local/share/applications")
+    others.put("/tmp/home/.local/share/applications","org.lopix.Web.desktop","[Desktop Entry]\n"[..])
+    others.put("/tmp/home/.local/share/applications","fox.desktop","[Desktop Entry]\n"[..])
+    others.put("/tmp/home","mimeapps.list","[Default Applications]\nx-scheme-handler/http=fox.desktop\nimage/png=fox.desktop\n"[..])
+    own_commands.run(front(),commands.Do.Settings,0)
+    browser.settle(play.b)
+    play.pump()
+    test_expect(s().now.installed && !s().now.ours && kit.has(w,page_import.Id.Default as i64),"it can be chosen")
+    play.picture("default-other")
+    press(page_import.Id.Default,1)
+    test_expect(s().now.ours && !kit.has(w,page_import.Id.Default as i64),"it is ours after the click")
+    play.picture("default-ours")
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    sandbox.only()
+    play.scale = 100
+    var light = false
+    if argc > 3 {
+        play.out = argv[1]
+        if str_equal(argv[2],"200") { play.scale = 200 }
+        light = str_equal(argv[3],"light")
+    }
+    test_expect(resolve(Appearance { scale:play.scale,light:light,reduced_motion:true },&play.style.theme),"theme")
+    // Its folder of data is below /tmp/home as well.
+    var theirs: sqlite.Database
+    others.firefox(&theirs)
+    others.chromium()
+    offer()
+    import_it()
+    standard()
+    if play.out == null {
+        part(page_settings.Part.Import)
+        long_one()
+        let from = os_clock_ns()
+        play.close()
+        test_expect(os_clock_ns()-from < 1500000000 && !fs_exists("/tmp/home/.local/share/lopix-web/import"),"the end does not wait for it, and no copy is left")
+    } else { play.close() }
+    sqlite.close(&theirs)
+    return test_finish()
+}
