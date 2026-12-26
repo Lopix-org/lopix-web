@@ -7,6 +7,7 @@ import wire.wire as wire
 const SIDE = 1702371772u32
 // Unheard: no function was given for it. Damaged: it is not what we think it is.
 enum Outcome { Done, Ignored, Refused, Unheard, Unknown, Damaged }
+struct RequestFinished { request_id: u64, had_network_error: bool, response_code: wire.Optional[u32], response_headers: []t.Header, body: []const u8, }
 struct AppOpenNewTab { urls: []t.URL, }
 struct AppOpenNewWindow { urls: []t.URL, is_private: t.IsPrivate, }
 struct ViewSelectedText { view_id: u64, request_id: u64, text: wire.Optional[[]const u8], }
@@ -109,6 +110,7 @@ struct ViewWebContentCrashed { view_id: u64, reason: t.WebContentCrashReason, }
 
 // One function for each message that we use. wire.keep_file keeps a file of the message.
 struct Heard {
+    request_finished: fn(*void, *wire.Reader, *const RequestFinished),
     app_open_new_tab: fn(*void, *wire.Reader, *const AppOpenNewTab),
     app_open_new_window: fn(*void, *wire.Reader, *const AppOpenNewWindow),
     view_selected_text: fn(*void, *wire.Reader, *const ViewSelectedText),
@@ -203,6 +205,7 @@ struct Heard {
 }
 fn deliver(rd: *wire.Reader, wr: *wire.Writer, number: i32, heard: *const Heard, to: *void) -> Outcome {
     match number {
+    2 => { return on_request_finished(rd,wr,heard,to) }
     3 => { return on_app_open_new_tab(rd,wr,heard,to) }
     4 => { return on_app_open_new_window(rd,wr,heard,to) }
     5 => { return on_view_selected_text(rd,wr,heard,to) }
@@ -303,7 +306,6 @@ fn deliver(rd: *wire.Reader, wr: *wire.Writer, number: i32, heard: *const Heard,
     186 => { return on_view_screen_wake_lock_state_changed(rd,wr,heard,to) }
     187 => { return on_view_web_content_crashed(rd,wr,heard,to) }
     1 => { return Outcome.Ignored } // crash_reports_changed
-    2 => { return Outcome.Ignored } // request_finished
     7 => { return Outcome.Ignored } // view_page_dumps
     8 => { return Outcome.Ignored } // platform_features_description
     9 => { return Outcome.Ignored } // pip_open
@@ -396,6 +398,25 @@ fn deliver(rd: *wire.Reader, wr: *wire.Writer, number: i32, heard: *const Heard,
     191 => { return Outcome.Ignored } // view_compositor_layers_change
     _ => { return Outcome.Unknown }
     }
+}
+fn on_request_finished(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: RequestFinished
+    v.request_id = wire.get[u64](rd)
+    v.had_network_error = wire.get_bool(rd)
+    v.response_code.has = wire.get_bool(rd)
+    if v.response_code.has {
+        v.response_code.value = wire.get[u32](rd)
+    }
+    let list1 = wire.get_many[t.Header](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        t.read_Header(rd,&(*e1))
+    }
+    v.response_headers = list1
+    v.body = wire.get_text(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.request_finished == null { return Outcome.Unheard }
+    heard.request_finished(to,rd,&v)
+    return Outcome.Done
 }
 fn on_app_open_new_tab(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
     var v: AppOpenNewTab
