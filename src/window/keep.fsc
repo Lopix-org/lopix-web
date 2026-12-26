@@ -44,9 +44,9 @@ struct Keep {
     off: bool,
     // There was never a session here, and no history either.
     first: bool,
-    // What the start made of the setting for video on the graphics card. An engine that starts later, for a space or after a crash,
-    // gets the same, so a change waits for the next start of the browser as the settings say.
-    card: card_trial.Way,
+    // What the start made of the settings for the graphics card. An engine that starts later, for a space or after a crash,
+    // gets the same, so a change waits for the next start of the browser as the settings say. The last two are what they wanted.
+    card: card_trial.Way, video: bool, pictures: bool,
     // The display went away under the browser. A graphics card that hangs can look like this, so the marker stays.
     lost: bool,
 }
@@ -90,7 +90,10 @@ fn open(b: *browser.Browser) -> bool {
     }
     if !restore(b) { return false }
     // Another copy has the files, and the marker is about its run.
-    if !k.off { k.card = card_trial.begin(&b.settings,data) }
+    if k.off { return true }
+    k.video = settings.flag(&b.settings,settings.Key.VideoOnCard)
+    k.pictures = card_trial.card(&b.settings,&b.direct.name[0])
+    k.card = card_trial.begin(&b.settings,data)
     return true
 }
 // The engine refuses a second program on one profile, but our own files come first.

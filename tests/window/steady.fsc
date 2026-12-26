@@ -48,7 +48,12 @@ fn draw() { for i in 0..play.app.count { trial.settle(play.app.windows[i]) } }
 fn read() { hub(); parts.act(w(),kit.Action { kind:kit.ActionKind.Ready,id:frame.Id.Engine as i64 }); draw() }
 fn tick() { hub(); rounds.timers(&play.app); draw() }
 fn turn() { for i in 0..3 { read(); tick() } }
-fn rest() { turn(); turn(); views[0] = 0; views[1] = 0; back = 0 }
+// The clock also looks for new lists of adverts and saves the session, each with one picture of the window. On a busy
+// computer that came in the middle of a check, and no picture of a page has anything to do with it.
+fn no_clock() {
+    for i in 0..play.app.count { kit.cancel(play.app.windows[i],frame.Id.Lists as i64); kit.cancel(play.app.windows[i],frame.Id.Save as i64) }
+}
+fn rest() { turn(); turn(); no_clock(); views[0] = 0; views[1] = 0; back = 0 }
 fn quiet(what: *const u8) { turn(); test_expect(views[0] == 0 && views[1] == 0,what); rest() }
 fn paints(what: *const u8) { turn(); test_expect(views[0] > 0,what); rest() }
 fn both(what: *const u8) { turn(); test_expect(views[0] > 0 && views[1] > 0,what); rest() }

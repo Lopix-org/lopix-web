@@ -25,6 +25,7 @@ import window.buttons as buttons
 import window.capture as capture
 import window.cards as cards
 import window.commands as commands
+import window.direct as direct
 import window.downloads as downloads
 import window.frame as frame
 import window.icons as icons
@@ -118,7 +119,8 @@ fn setup(b: *browser.Browser, s: *Spoken, folder: *const u8) -> hub.Setup {
     return hub.Setup { engine:&b.engine[0],profile:folder,downloads:&b.downloads[0],languages:s.list[..frame.languages(s.text[..],s.list[..])],
         dark:l.dark,less_motion:l.less_motion,more_contrast:l.more_contrast,
         // A tab of the last time may be the first thing that this engine loads.
-        settings:first_words(b),video_on_card:b.keep.card == card_trial.Way.On }
+        settings:first_words(b),video_on_card:b.keep.card == card_trial.Way.On && b.keep.video,
+        card:b.direct.on,card_major:b.direct.major,card_minor:b.direct.minor,card_name:b.direct.name[..],layouts:b.direct.layouts[..b.direct.count] }
 }
 // Valid until the next call.
 fn first_words(b: *browser.Browser) -> []const u8 {
@@ -158,6 +160,7 @@ fn tidy(s: *browser.Seat) {
     let b = s.of
     if !s.used || s.stage == ev.Stage.Off || s.stage == ev.Stage.Starting || s.stage == ev.Stage.Ready { return }
     if s.e.stage == ev.Stage.Off { return }
+    direct.engine_ended(s)
     lost(s)
     trouble.count(s)
     browser.watch(b)
@@ -200,7 +203,7 @@ fn stop(b: *browser.Browser) {
 }
 fn events(s: *browser.Seat) -> ev.Events {
     return ev.Events { to:s as *void,stage:on_stage,settings:part_permissions.on_settings,page:on_page,icon:on_icon,opened:on_opened,wanted:on_wanted,found:on_found,
-        history:on_history,visited:on_visited,buffer:popup.on_buffer,buffer_gone:popup.on_buffer_gone,picture:popup.on_picture,
+        history:on_history,visited:on_visited,buffer:popup.on_buffer,buffer_gone:popup.on_buffer_gone,card_refused:direct.on_refused,picture:popup.on_picture,
         unused_key:popup.on_unused_key,buttons:buttons.on_buttons,button_menu:buttons.on_button_menu,shortcuts:buttons.on_shortcuts,popup:popup.on_popup,question:asks.on_question,question_gone:asks.on_question_gone,menu:menus.on_menu,
         download:downloads.on_download,window:wishes.on_window,copied:on_copied,paste:on_paste,notice:notices.on_notice,notice_gone:notices.on_gone,saved:capture.saved,media:outside.on_media,message:on_message,offered:suggestions.offered,program:asks.on_program }
 }

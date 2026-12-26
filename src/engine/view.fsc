@@ -51,9 +51,19 @@ fn open(e: *engine.Engine, o: *const Open) -> u64 {
     return v.number
 }
 fn begin(e: *engine.Engine, v: *engine.View) {
-    if !e.card { to_hub.view_set_presents_from_cpu_memory(engine.out(e,v),v.id,true) }
+    to_hub.view_set_presents_from_cpu_memory(engine.out(e,v),v.id,true)
     // Without this the engine gives up no page. Nothing of a private one is written down, so it stays.
     if v.kind == engine.Kind.Tab && !v.page.private { to_hub.view_set_reports_session_history(engine.out(e,v),v.id,true) }
+}
+// Finished pictures of this page in the memory of the graphics card, or in main memory again. The engine makes new buffers and
+// paints everything into them. Until then the old ones count. False when the engine was not told of a card.
+fn on_card(e: *engine.Engine, view: u64, on: bool) -> bool {
+    let v = engine.find(e,view)
+    if v == null || (on && !e.card) { return false }
+    if v.pictures.card == on { return true }
+    v.pictures.card = on
+    to_hub.view_set_presents_from_cpu_memory(engine.out(e,v),v.id,!on)
+    return true
 }
 // A view that the engine made for a page, or null when there is no room for it.
 fn adopt(e: *engine.Engine, id: u64, kind: engine.Kind, private: bool) -> *engine.View {

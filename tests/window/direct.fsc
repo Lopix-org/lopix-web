@@ -1,0 +1,351 @@
+// Pictures of a page that stay in the memory of the graphics card, from a played engine to a played display. The memory is plain and no
+// card is asked for anything: what is tried here is who holds which buffer and descriptor, when it begins, and that every fault ends it.
+import std.fs
+import std.mem
+import std.os
+import std.testing
+import data.card_trial as card_trial
+import data.settings as settings
+import engine.view as view_of
+import link.link as link
+import lopix.app.kit as kit
+import lopix.app.rounds as rounds
+import lopix.app.stage as stages
+import lopix.app.parts as parts
+import lopix.app.trial as trial
+import lopix.x11.core as x
+import lopix.x11.events as events
+import lopix.x11.properties as prop
+import protocol.types as t
+import sandbox
+import window.browser as browser
+import window.direct as direct
+import window.frame as frame
+import window.join as join
+import window.page as page
+import window.screen as screen
+import window.window as play
+import wire.wire as wire
+
+const XR24 = 0x34325258u32
+const CARD = "00112233-4455-6677-8899-aabbccddeeff 0f0e0d0c-0b0a-0908-0706-050403020100"
+// What the engine was asked for: 1 memory of the card, 0 main memory, -1 nothing new. And the buffers that came back.
+var wish: i64
+var back: i64
+var views: i64
+var node: i64
+
+fn heard(name: *const u8, rd: *wire.Reader) -> bool {
+    if str_equal(name,"release_backing_store") { back += 1; return true }
+    if !str_equal(name,"view_set_presents_from_cpu_memory") { return false }
+    if wire.get[u64](rd) == 1 { wish = !wire.get_bool(rd) as i64 }
+    return true
+}
+fn view(data: *void, w: *kit.Window) { views += 1; frame.view(data,w) }
+fn files() -> i64 { var n: i64; for i in 0..1024 { if @syscall(72,i,1) >= 0 { n += 1 } }; return n }
+fn d() -> *direct.Direct { return &play.b.direct }
+fn w() -> *kit.Window { return play.front().w }
+fn on() -> *browser.Page { return play.front().placed }
+fn end() { test_expect(wire.end(&play.fake.out),"a message of the Hub") }
+
+// ---- The display ----
+
+fn answers() {
+    let a = &play.app
+    if !a.native.open { return }
+    // It answers in order, so after this one everything before it is there.
+    let _ = prop.atom(&a.native.display,"any"[..])
+    var e: events.Event
+    while events.next(&a.native.display,false,&e) == 1 { stages.event(a,&e) }
+}
+// As the kit does it: the socket of the engine, the timers, the display, then the surfaces.
+fn turn() {
+    for i in 0..3 {
+        link.flush(&play.fake); while link.receive(&play.fake) {}
+        parts.act(w(),kit.Action { kind:kit.ActionKind.Ready,id:frame.Id.Engine as i64 })
+        rounds.timers(&play.app)
+        let _ = trial.settle(w())
+        if play.app.native.open { stages.sync(w()) }
+        answers()
+        let _ = trial.settle(w())
+    }
+    link.flush(&play.fake); while link.receive(&play.fake) {}
+}
+fn until(ready: fn() -> bool, ms: i64) -> bool {
+    let end = kit.now()+ms
+    while kit.now() < end { turn(); if ready() { return true }; os_sleep_ms(5) }
+    return false
+}
+
+// ---- The engine ----
+
+fn install(card: bool, images: []const t.SharedImage) {
+    let o = &play.fake.out
+    play.say("view_install_backing_stores",1)
+    wire.put(o,1u64); wire.put(o,images.len as u32)
+    for i in 0..images.len { wire.put(o,i as i32+1) }
+    wire.put(o,images.len as u32)
+    for &i in images { t.write_SharedImage(o,i) }
+    end()
+}
+fn main_memory() {
+    let wide = w().area.w
+    let file = @syscall(319,"page",3)
+    test_expect(@syscall(77,file,wide*w().area.h*4) == 0 && @syscall(72,file,1033,wire.BUFFER_SEALS) == 0,"memory")
+    let one = t.SharedImage { bitmap:wire.some(t.Pixels { file:file,size:t.IntSize { width:wide as i32,height:w().area.h as i32 },format:t.BitmapFormat.BGRx8888 }) }
+    let both = [one,one]
+    install(false,both[..])
+    os_close(file)
+}
+// `short`: so many bytes are missing.
+struct Kind { layout: u64, format: u32, short: i64, narrow: u32 }
+fn card_memory(k: Kind) {
+    let stride = (w().area.w*4+255)&~255
+    let bytes = stride*w().area.h
+    let file = @syscall(319,"no card",1)
+    test_expect(@syscall(77,file,bytes+4096-k.short) == 0,"its length")
+    var planes = [t.LinuxDmaBufPlane { pitch:stride as u32-k.narrow },t.LinuxDmaBufPlane { offset:bytes as u32,pitch:64 }]
+    var objects = [file]
+    let one = t.SharedImage { which:1,dma_buf:t.LinuxDmaBufHandle { size:t.IntSize { width:w().area.w as i32,height:w().area.h as i32 },drm_format:k.format,modifier:k.layout,planes:planes[..],objects:objects[..] } }
+    let both = [one,one]
+    install(true,both[..])
+    os_close(file)
+}
+fn good() -> Kind { return Kind { layout:screen.TILED,format:XR24 } }
+var next: i64
+fn shot() {
+    let o = &play.fake.out
+    next = next%2+1
+    play.say("view_present_backing_store",1)
+    wire.put(o,1u64); wire.put(o,next as i32); wire.put(o,w().area.w as i32); wire.put(o,w().area.h as i32); wire.put(o,1.0)
+    end()
+    play.say("view_accept_presented_backing_store",1)
+    wire.put(o,next as i32); wire.put(o,0i32); wire.put(o,0i32); wire.put(o,8i32); wire.put(o,8i32)
+    end()
+}
+
+// ---- One run ----
+
+fn begin(named: bool) {
+    next = 0; wish = -1; back = 0
+    screen.played = screen.Screen { node:node }
+    let _ = play.open()
+    // Every run begins with an empty tab.
+    settings.set_number(&play.b.settings,settings.Key.RestoreSession,0)
+    if named {
+        test_expect(settings.set_text(&play.b.settings,settings.Key.PicturesOnCard,CARD[..str_len(CARD)]) && settings.save(&play.b.settings),"a card is named")
+        play.close()
+        let _ = play.open()
+        test_expect(play.marked && play.b.keep.card == card_trial.Way.On && !d().on,"the marker is there, and without a display there is no card")
+    }
+    play.pump()
+    if on() == null || on().blank { trial.type_text(w(),"films.example/one"[..]); let _ = trial.submit(w(),false) }
+    play.state(play.views,"https://films.example/one","One",false,false)
+    play.pump()
+    test_expect(on() != null && !on().blank && play.views == 1,"one page with a website")
+    w().program.view = view
+    test_expect(screen.open(&play.app.native.display),"the played display")
+    play.app.native.open = true
+    // The node of the played one is a plain file, so the browser itself does not take it.
+    direct.begin(play.b)
+    test_expect(!d().on,"what is no device is no card")
+    wish = -1
+    if !named { return }
+    // What a real one would have said.
+    let how = join.setup(play.b,&spoken,null)
+    test_expect(!how.card && how.card_name[1] == 0x11 && how.card_name[31] == 0,"the numbers of the setting")
+    mem_copy_bytes(&d().node[0],screen.NODE,str_len(screen.NODE)+1)
+    d().layouts[0] = screen.TILED; d().count = 1; d().on = true
+    let e = play.b.seats[0].e
+    e.card = true; e.layouts[0] = screen.TILED; e.layout_count = 1
+}
+var spoken: join.Spoken
+fn finish() {
+    let a = &play.app
+    play.front().full_of = 0
+    let p = on()
+    if p != null { page.unbind(p) }
+    stages.stop(a)
+    a.native.open = false
+    screen.close(&a.native.display)
+    settings.reset(&play.b.settings,settings.Key.PicturesOnCard)
+    let _ = settings.save(&play.b.settings)
+    play.close()
+}
+// The kit without a display changes at once, and does not ask a window manager.
+fn whole(on: bool) { play.app.native.open = false; test_expect(kit.full_screen(w(),on),"full screen"); play.app.native.open = true }
+// As page.begin_full, without the message above the page, which would need a real display.
+fn fill() {
+    let f = play.front()
+    whole(true)
+    f.full_of = on().id
+    f.full_seen = true
+    kit.refresh(w())
+    turn()
+    test_expect(f.filled_by == on().id,"the page has the whole window")
+}
+fn run() {
+    begin(true)
+    fill()
+    main_memory(); shot(); turn(); turn()
+    test_expect(wish == 1 && d().page == on().id,"the engine is asked after a picture of the right size")
+}
+fn started() { run(); card_memory(good()); shot(); turn(); turn(); test_expect(screen.played.pixmaps == 2 && screen.played.shown == 1,"the first picture of the card") }
+fn works() -> bool { let r = &on().stage.reel; return r.front != 0 && r.slots[r.front-1].file > 0 }
+// The desktop shows it when there is a display, and this one has no desktop. The kit still has the words.
+fn said() -> bool { return str_equal(&play.app.aside.text,direct.OVER) }
+// After any fault: main memory, said once, for good, and pictures show again.
+fn fell(what: *const u8) {
+    // What was written meanwhile goes to the engine.
+    turn()
+    test_expect(!d().on && d().page == 0 && wish == 0,what)
+    test_expect(said(),"a person hears of it")
+    test_expect(!join.setup(play.b,&spoken,null).card,"an engine that starts now is not told of a card")
+    main_memory()
+    for i in 0..4 { shot(); turn() }
+    test_expect(works(),"pictures in main memory show again")
+    test_expect(wish == 0 && d().page == 0,"and it is not tried again")
+}
+
+// ---- What is tried ----
+
+fn off() {
+    begin(false)
+    test_expect(play.b.keep.card == card_trial.Way.Off && !play.marked && !join.setup(play.b,&spoken,null).card,"off, as long as nobody names a card")
+    fill()
+    main_memory()
+    for i in 0..4 { shot(); turn() }
+    test_expect(wish == -1 && d().page == 0 && works() && screen.played.pixmaps == 0,"nothing is asked for")
+    // A page that sends such memory nevertheless.
+    card_memory(good()); shot(); turn()
+    test_expect(screen.played.pixmaps == 0 && works() && !said(),"nor taken")
+    finish()
+}
+fn all_right() {
+    let before = files()
+    started()
+    turn(); turn()
+    let open = files()
+    // Saving the session arranges the window, too, and has nothing to do with this.
+    for &t in play.app.rounds.timers { if t.id == frame.Id.Save as i64 { *t = rounds.Timer {} } }
+    back = 0; views = 0
+    for i in 0..60 { shot(); turn() }
+    test_expect(screen.played.shown == 61 && back >= 59,"every picture reaches the display, and every buffer goes back")
+    test_expect(screen.played.update == 0 && screen.played.options == 0,"as a whole one")
+    test_expect(views == 0,"no picture arranges the window again")
+    test_expect(files() == open && screen.played.files == 4,"two planes of two buffers, and nothing stays open")
+    // Nothing moves for longer than the patience.
+    os_sleep_ms(300); turn(); os_sleep_ms(1100); turn(); turn()
+    test_expect(d().on && d().page != 0,"a page that rests owes nothing")
+    // Alone, because other timers may arrange the window.
+    views = 0
+    parts.act(w(),kit.Action { kind:kit.ActionKind.Timer,id:frame.Id.Direct as i64 })
+    let _ = trial.settle(w())
+    test_expect(views == 0,"and looking for answers arranges nothing")
+    // The next set, as the engine makes it when it wants to.
+    card_memory(good()); shot(); turn(); shot(); turn(); turn()
+    test_expect(screen.played.pixmaps == 4 && screen.played.freed == 2 && files() == open && d().on,"the pixmaps of the old set are gone")
+    // Leaving is no fault.
+    play.front().full_of = 0
+    whole(false)
+    kit.refresh(w()); let _ = trial.settle(w())
+    turn_away()
+    test_expect(wish == 0 && d().page == 0 && d().on && !said(),"back to main memory without a fault")
+    // Memory of the card that was still on its way.
+    let had = screen.played.pixmaps
+    card_memory(good()); turn_away()
+    test_expect(d().on && screen.played.pixmaps == had,"late memory is not taken")
+    finish()
+    test_expect(files() == before,"no file stays open")
+}
+// Without the display, which cannot do the round corners of a page in a window.
+fn turn_away() { play.app.native.open = false; play.pump(); play.pump(); play.app.native.open = true }
+fn sizes() {
+    started()
+    w().area.w -= 40
+    kit.refresh(w())
+    // The kit measures again, so the size is only of this one picture.
+    let f = play.front()
+    direct.place(f,on(),true)
+    test_expect(d().page == 0 && d().on,"another size begins anew")
+    finish()
+    started()
+    direct.place(play.front(),null,false)
+    test_expect(d().page == 0 && d().on,"another page in its place")
+    finish()
+    started()
+    page.unbind(on())
+    test_expect(d().page == 0 && d().on,"a page that goes to another window")
+    finish()
+}
+fn faults() {
+    run()
+    screen.played.refuse = true
+    card_memory(good()); turn(); turn()
+    fell("memory that the display does not take")
+    finish()
+    let bad = [Kind { layout:0,format:XR24 },Kind { layout:screen.TILED+1,format:XR24 },Kind { layout:screen.TILED,format:0x30335258 },Kind { layout:screen.TILED,format:XR24,short:8192 },Kind { layout:screen.TILED,format:XR24,narrow:4096 }]
+    for k in bad {
+        let before = files()
+        run()
+        card_memory(k); turn(); turn()
+        test_expect(screen.played.pixmaps == 0,"the display never sees it")
+        fell("a layout, a format or numbers that cannot be")
+        finish()
+        test_expect(files() == before,"and its files are closed")
+    }
+    run()
+    screen.played.fault = true
+    card_memory(good()); shot(); turn(); turn(); turn()
+    fell("an error of the display")
+    finish()
+    run()
+    screen.played.dark = true
+    card_memory(good()); shot(); turn()
+    test_expect(d().on,"for a moment it waits")
+    test_expect(until(ended,3000),"but not for ever")
+    fell("a picture that is never shown")
+    finish()
+    run()
+    screen.played.greedy = true
+    card_memory(good()); shot(); turn(); shot(); turn()
+    test_expect(until(ended,3000),"a buffer that does not come back")
+    fell("ends it, too")
+    finish()
+    // Nobody sees the page, so nobody waits for it.
+    run()
+    screen.played.dark = true
+    card_memory(good()); shot(); turn()
+    play.front().own_signs.out = true
+    test_expect(!until(ended,1500),"out of sight the display may take its time")
+    finish()
+    started()
+    direct.engine_ended(&play.b.seats[0])
+    test_expect(!d().on && d().page == 0,"an engine that ends meanwhile counts, too")
+    finish()
+}
+fn ended() -> bool { return !d().on }
+fn devices() {
+    var major: u32
+    var minor: u32
+    test_expect(direct.numbers(0xe280u64,&major,&minor) && major == 226 && minor == 128,"a node that can only draw")
+    test_expect(!direct.numbers(0xe200u64,&major,&minor) && !direct.numbers(0x180u64,&major,&minor),"one that can show, and another device")
+    test_expect(!direct.node("/dev/null",&major,&minor) && !direct.node("/nowhere",&major,&minor) && !direct.node("/tmp",&major,&minor),"what is no card")
+    test_expect(!direct.tiled(0) && !direct.tiled(direct.INVALID) && direct.tiled(screen.TILED),"plain rows are not offered")
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    sandbox.only()
+    play.look_of(argc,argv)
+    play.more = heard
+    // A name for the played card. The sandbox has no real one, and if it had, this would end here.
+    if @syscall(83,"/dev/dri",448) != 0 { return 1 }
+    node = @syscall(2,screen.NODE,0xc2,384)
+    if node < 0 { return 1 }
+    devices()
+    off()
+    all_right()
+    sizes()
+    faults()
+    os_close(node)
+    return test_finish()
+}

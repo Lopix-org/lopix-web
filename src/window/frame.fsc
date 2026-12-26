@@ -47,6 +47,7 @@ import window.certificate as certificate
 import window.clearing as clearing
 import window.commands as own_commands
 import window.custom as custom
+import window.direct as direct
 import window.downloads as downloads
 import window.drag as drag
 import window.install as install
@@ -94,7 +95,7 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Bar, Mark, Find
     Site, SitePanel, SiteCamera, SitePlace, SiteMicrophone, SiteNotices, SiteChoice, SiteBlock, SiteDark,
     LoadsPanel, LoadsFolder, Load, LoadShow, LoadStop, LoadGo, LoadForget, LoadPlace,
     SiteCertificate, CertificateBack, CertificateRow, CertificateScroll, CertificateCopy, CertificateSave, Size, SizePanel,
-    FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Drag, Outside, Signs,
+    FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Drag, Outside, Signs, Direct,
     TopEdge, TopPeek, MoreMenu, ClosedMenu, Closed, Captured,
     Arrange, Home, Zoom, ColourMenu, Colour, Tint, Fade, MoreSpaces, Several, SeveralSpaces, SeveralSpace, SeveralFolders, SeveralFolder, SplitButton, SplitSwap, Lists, Offers,
     // What plays: up to five cards, and their buttons, which stand together: playing.press.
@@ -141,7 +142,8 @@ fn view(data: *void, w: *kit.Window) {
     // The desktop has ended it, or it has just begun. Core hears nothing of that.
     if f.full_of != 0 && f.full_seen != whole { let _ = kit.after(w,Id.Due as i64,0) }
     let alone = p != null && ((whole && p.id == f.full_of) || (page.leaving(f) && p == browser.page_of(f)))
-    if alone && !p.blank && p.frame == f && own_pages.shown(f) == own_pages.Kind.None { f.out = false; f.over = false; f.split.on = false; measure(f,w.area); surface_of(f,p,w.area,0); return }
+    if alone && !p.blank && p.frame == f && own_pages.shown(f) == own_pages.Kind.None { f.out = false; f.over = false; f.split.on = false; measure(f,w.area); direct.place(f,p,whole); surface_of(f,p,w.area,0); return }
+    direct.place(f,null,false)
     // While the settings wait for new keys, none of them may act.
     if !page_settings.waits(f) { own_commands.place(f); buttons.shortcuts(f) }
     var room = w.area
@@ -451,6 +453,7 @@ fn timer(f: *browser.Frame, id: i64) {
         Id.Begin => { browser.start(b) }
         Id.Pump => { pump(f) }
         Id.Signs => { unseen(f) }
+        Id.Direct => { direct.look(b); kit.still(f.w) }
         Id.Due => { browser.settle(b) }
         // Core has no news then, so settle alone would not look.
         Id.Hold => { page.follow(f); kit.refresh(f.w); browser.settle(b) }

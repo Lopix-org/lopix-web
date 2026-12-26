@@ -25,9 +25,9 @@ struct Setup {
     // Folder of an extension to load beside the installed ones, or null, and the ID that the engine shall
     // take from another folder first, or null.
     extension: *const u8, forget: *const u8,
-    // Pictures in the memory of the graphics card with these numbers, in one of these layouts.
-    // Leave it off: only the way through main memory is tested.
-    card: bool, card_major: u32, card_minor: u32, layouts: []const u64,
+    // The engine may be asked for pictures in the memory of the graphics card with these numbers, in one of these
+    // layouts: view.on_card. `card_name`: 32 bytes, see data/card_trial. Never tried on a real card.
+    card: bool, card_major: u32, card_minor: u32, card_name: []const u8, layouts: []const u64,
     // Lets the engine decode video on the graphics card. A trial, off unless the user has chosen it.
     video_on_card: bool,
 }
@@ -158,6 +158,7 @@ fn info_of(s: *const Setup) -> t.UIInfo {
     info.prefers_reduced_motion = s.less_motion
     info.prefers_more_contrast = s.more_contrast
     if s.card {
+        info.presentation_gpu_device = wire.some(t.GpuDeviceIdentity { bytes:s.card_name })
         info.presentation_render_node = wire.some(t.DrmRenderNode { major:s.card_major,minor:s.card_minor })
         info.presentation_drm_format_modifiers = s.layouts as []u64
     }
