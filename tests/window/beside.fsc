@@ -40,6 +40,10 @@ fn check(ok: bool, what: *const u8) {
     if !ok { desk.shot("fault"); desk.close(); os_exit(test_finish()) }
 }
 fn title(want: *const u8, what: *const u8) { check(desk.titled(id,want),what) }
+fn sized(one: *const u8, two: *const u8, what: *const u8) {
+    for i in 0..500 { if desk.is_titled(id,one) || desk.is_titled(id,two) { check(true,what); return }; os_sleep_ms(10) }
+    title(two,what)
+}
 fn click(x: i64, y: i64) { desk.click(left+x,top+y,1) }
 fn row(n: i64) -> i64 { return ROWS_Y+n*ROW }
 fn start(args: []const *const u8) {
@@ -205,29 +209,34 @@ fn main() -> i64 {
     desk.key(desk.ESCAPE); title("left - c0 s2 p100","and back")
     both("to the pair")
     desk.key(F6); title("right - c0 s0 p100","the other one heard nothing of it")
-    desk.key(F11); title("right - c0 s1 p100","F11")
-    os_sleep_ms(300); desk.shot("full")
-    desk.key(F6); title("left - c0 s3 p100","both are there")
-    desk.key(F11); title("left - c0 s4 p100","and back")
+    // A window manager may say that the window is full before it has the size, so the pages get one or two sizes.
+    desk.key(F11); sized("right - c0 s1 p100","right - c0 s2 p100","F11")
+    os_sleep_ms(300); desk.shot("full"); desk.key('z')
+    desk.key(F6); sized("left - c0 s3 p100","left - c0 s4 p100","both are there"); desk.key('z')
+    title("left - c0 s0 p100","counts anew")
+    desk.key(F11); sized("left - c0 s1 p100","left - c0 s2 p100","and back")
+    os_sleep_ms(300); desk.key('z'); title("left - c0 s0 p100","in the window")
+    desk.key(F6); sized("right - c0 s1 p100","right - c0 s2 p100","and the other one"); desk.key('z')
+    title("right - c0 s0 p100","it counts anew, too"); desk.key(F6); title("left - c0 s0 p100","the left one")
 
     // One crashes
-    desk.key(F6); title("right - c0 s2 p100","the right one"); desk.key('m'); title("right large c0 s2 p100","takes much memory")
-    desk.key(F6); title("left - c0 s4 p100","the left one")
+    desk.key(F6); title("right - c0 s0 p100","the right one"); desk.key('m'); title("right large c0 s0 p100","takes much memory")
+    desk.key(F6); title("left - c0 s0 p100","the left one")
     check(crash_largest("ladybird-render"),"the process of the right one ends")
     os_sleep_ms(500); desk.shot("crashed")
-    desk.key('x'); title("left x c0 s4 p100","the left one works on")
+    desk.key('x'); title("left x c0 s0 p100","the left one works on")
     drawn(LEFT_X,"and is drawn")
     click(1441,557); title("right - c0 s0 p100","Reload in the place of the other one")
     both("both again")
 
     // Closing one, and beginning by key
-    desk.with(desk.CTRL,'w'); title("left x c0 s5 p100","one closes, the other has the room")
+    desk.with(desk.CTRL,'w'); title("left x c0 s1 p100","one closes, the other has the room")
     desk.shot("closed")
     desk.with(desk.CTRL,'t'); os_sleep_ms(200); desk.line("localhost:8080/beside.html?right"); title("right - c0 s0 p100","a new one")
-    desk.with(desk.CTRL,0xff09); title("left x c0 s5 p100","not beside it yet")
+    desk.with(desk.CTRL,0xff09); title("left x c0 s1 p100","not beside it yet")
     let keys = [desk.CTRL,desk.ALT]
     desk.press(keys[..],'s'); os_sleep_ms(400); desk.shot("find"); desk.key(desk.ENTER)
-    title("left x c0 s6 p100","Ctrl+Alt+S and Enter")
+    title("left x c0 s2 p100","Ctrl+Alt+S and Enter")
     both("a pair again")
 
     // It is there after a new start.
