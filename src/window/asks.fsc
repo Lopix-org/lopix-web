@@ -437,7 +437,14 @@ fn below(f: *browser.Frame, o: *waiting.Open) {
         n += 1
     }
     let all = list[..n]
-    let hang = panels.PanelAt { id:frame.Id.AskPanel as i64,name:s.title,at:frame.Id.Address as i64,width:WIDE,height:rows.height(w,WIDE,all),guard:true }
+    var hang = panels.PanelAt { id:frame.Id.AskPanel as i64,name:s.title,at:frame.Id.Address as i64,width:WIDE,height:rows.height(w,WIDE,all),guard:true }
+    if f.split.on {
+        // With two pages it stands above the one that asks.
+        let page = f.page_view
+        let point = kit.Area { name:"Question",draw:draw_nothing }
+        kit.area(w,frame.Id.AskSpot as i64,leading_part(w.view,page,8,page.y,2,7).logical,&point)
+        hang.at = frame.Id.AskSpot as i64
+    }
     var box: Box
     if !kit.asking_panel(w,&hang,&box) { return }
     waiting.show(o,kit.now())
@@ -529,16 +536,18 @@ fn middle(f: *browser.Frame, o: *waiting.Open) {
     var picture: i64
     if o.ask == ev.Ask.Program { s = program(w,o,&f.asks.program); picture = PICTURE+14 }
     let pad = 24
-    let wide = min_i64(MIDDLE,w.area.w-16)
+    var around = w.area
+    if f.split.on { around = f.page_view }
+    let wide = min_i64(MIDDLE,around.w-16)
     let inner = wide-2*pad
     let title_high = layouts.measure(w,s.title,TypeRole.Module,inner-picture).h
     var head = max_i64(24,title_high)
     if picture > 0 { head = max_i64(PICTURE,title_high)+8 }
     let whole = layouts.measure(w,s.note,TypeRole.Body,inner-12).h
-    let text_high = min_i64(whole,min_i64(TEXT_MOST,max_i64(40,w.area.h-260)))
+    let text_high = min_i64(whole,min_i64(TEXT_MOST,max_i64(40,around.h-260)))
     var high = pad-4+head+4+text_high+20+HIGH+pad-4
     if o.ask == ev.Ask.Text { high += 12+HIGH }
-    let box = Box { x:w.area.x+(w.area.w-wide)/2,y:w.area.y+max_i64(0,(w.area.h-high)/2),w:wide,h:min_i64(high,w.area.h) }
+    let box = Box { x:around.x+(around.w-wide)/2,y:around.y+max_i64(0,(around.h-high)/2),w:wide,h:min_i64(high,around.h) }
     if !kit.question_panel(w,frame.Id.AskPanel as i64,box) { return }
     f.asks.open = true
     waiting.show(o,kit.now())

@@ -28,6 +28,7 @@ import window.join as join
 import window.own_pages as own_pages
 import window.page_new as page_new
 import window.size as size
+import window.split as split
 import window.top as top
 
 const MOST = 40
@@ -154,6 +155,11 @@ fn tab(f: *browser.Frame, id: u64) {
         add(&l,items.MenuItem { target:kit.key(frame.Id.SpaceMenu as i64,1),role:items.MenuRole.Submenu,name:"Move to space",icon:icons.Icon.Layers as i64 })
         command(f,&l,commands.Do.ToNewWindow,null,icons.Icon.Windows,true)
     }
+    let alone = split.why(t)
+    var beside = items.MenuItem { name:"Split view with",icon:icons.Icon.SidePanel as i64,reason:alone }
+    if alone == null { beside.role = items.MenuRole.Submenu; beside.target = kit.key(frame.Id.SplitMenu as i64,1) }
+    add(&l,beside)
+    if t.partner != 0 { command(f,&l,commands.Do.EndSplit,null,icons.Icon.SidePanel,true) }
     line(&l)
     command(f,&l,commands.Do.CopyAddress,null,icons.Icon.Copy,true)
     command(f,&l,commands.Do.Duplicate,null,icons.Icon.Plus,true)
@@ -165,6 +171,12 @@ fn tab(f: *browser.Frame, id: u64) {
     command(f,&l,commands.Do.CloseTab,null,icons.Icon.Close,true)
     kit.menu(f.w,0,l.items[..l.count])
     if !browser.private(f) { spaces(f) }
+    if alone != null { return }
+    var s: List
+    split.choices(f,t,&s)
+    if s.count > 0 { line(&s) }
+    command(f,&s,commands.Do.Split,"Another tab…",icons.Icon.Search,true)
+    kit.submenu(f.w,frame.Id.SplitMenu as i64,1,s.items[..s.count])
 }
 // The spaces that a tab can go to.
 fn spaces(f: *browser.Frame) {
@@ -235,7 +247,7 @@ fn colours(f: *browser.Frame, s: *const model.Space) {
 
 // ---- The page ----
 
-enum Do { OpenLink = 1, OpenWindow, OpenPrivate, CopyLink, SaveLink, OpenPicture, CopyPicture, SavePicture, Undo, Redo, Cut, Copy, Paste, PastePlain, All, Search,
+enum Do { OpenLink = 1, OpenBeside, OpenWindow, OpenPrivate, CopyLink, SaveLink, OpenPicture, CopyPicture, SavePicture, Undo, Redo, Cut, Copy, Paste, PastePlain, All, Search,
     Play, Mute, Loop, Controls, FullScreen, SaveMedia, Inspect }
 // What stays until the menu is closed: the selected words.
 struct Extras { room: room.Room, words: []const u8 }
@@ -246,12 +258,14 @@ fn on_menu(to: *void, m: *const ev.Menu) {
     let p = join.of_view(to as *browser.Seat,m.view)
     if p == null || p.frame == null || p.frame.w == null || browser.page_of(p.frame) != p { return }
     let f = p.frame
+    p.beside = false
     f.link.len = 0
     room.add(&f.link,m.link)
     remember(&f.extras,m)
     var l: List
     if m.link.len > 0 {
         of_page(&l,Do.OpenLink,"Open link in new tab",icons.Icon.Plus)
+        of_page(&l,Do.OpenBeside,"Open link beside this page",icons.Icon.SidePanel)
         of_page(&l,Do.OpenWindow,"Open link in new window",icons.Icon.Windows)
         of_page(&l,Do.OpenPrivate,"Open link in private window",icons.Icon.Mask)
         line(&l)
@@ -345,6 +359,8 @@ fn act(f: *browser.Frame, what: Do) {
     let v = p.view
     match what {
         Do.OpenLink => { page_menu.act(e,v,page_menu.Act.OpenLinkBehind) }
+        // join.on_opened puts the new tab beside this one.
+        Do.OpenBeside => { p.beside = true; page_menu.act(e,v,page_menu.Act.OpenLinkBehind) }
         Do.OpenWindow => { page_menu.act(e,v,page_menu.Act.OpenLinkWindow) }
         Do.OpenPrivate => { page_menu.act(e,v,page_menu.Act.OpenLinkPrivate) }
         Do.CopyLink => { let _ = kit.copy(f.w,room.all(&f.link)) }

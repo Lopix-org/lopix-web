@@ -27,6 +27,7 @@ import window.page as page
 import window.page_settings as page_settings
 import window.size as size
 import window.sleep as sleep
+import window.split as split
 import window.top as top
 import window.waiting as waiting
 
@@ -44,7 +45,13 @@ fn with_keys(f: *browser.Frame, name: *const u8, act: commands.Do) -> *const u8 
 fn place(f: *browser.Frame) {
     let t = &f.of.settings.keys
     for i in 0..commands.COMMAND_COUNT { hear(f.w,frame.id_of(i as commands.Do),shortcuts.keys_of(t,i as commands.Do)) }
-    for i in 0..shortcuts.SECOND { hear(f.w,frame.id_of(shortcuts.second(i).act),shortcuts.more(t,i)) }
+    let two = browser.window_of(f).panes[1].tab != 0
+    for i in 0..shortcuts.SECOND {
+        var act = shortcuts.second(i).act
+        // F6 goes from part to part, and the other page is the next one.
+        if two && act == commands.Do.Address { act = commands.Do.OtherPage }
+        hear(f.w,frame.id_of(act),shortcuts.more(t,i))
+    }
 }
 fn hear(w: *kit.Window, id: i64, k: shortcuts.Keys) {
     if k.sym == 0 { return }
@@ -104,6 +111,7 @@ fn refusal(f: *browser.Frame, act: commands.Do, target: u64) -> *const u8 {
     if target != 0 { t = model.tab(&f.of.m,target) }
     if join.is_source(t) && (act == commands.Do.Source || act == commands.Do.Duplicate || act == commands.Do.Bookmark) { return "Not for the source of a page" }
     if act == commands.Do.Unload { return sleep.why(f.of,t) }
+    if act == commands.Do.Split { return split.why(t) }
     if !of_website(act) { return null }
     let p = of(f,target)
     if p == null || p.blank || !join.runs(p.seat) { return "There is no page yet" }
@@ -147,6 +155,7 @@ fn run(f: *browser.Frame, act: commands.Do, target: u64) {
         if id == 0 && t != null { id = t.node.id }
         if !asks.may_close(f,id) { browser.settle(b); return }
     }
+    if act == commands.Do.OtherPage && f.editing { frame.leave_address(f) }
     let wanted = settings.text(&b.settings,settings.Key.NewTabAddress)
     if act == commands.Do.NewTab && wanted.len > 0 {
         if edit.open_tab(m,edit.Open { window:f.window,address:wanted }) != 0 { frame.leave_address(f) }
@@ -177,7 +186,8 @@ fn outside(f: *browser.Frame, act: commands.Do, target: u64) {
     if own != own_pages.Kind.None { own_pages.show(f,own); return }
     match act {
         commands.Do.Address => { frame.to_address(f) }
-        commands.Do.FindTab => { frame.to_tabs(f) }
+        commands.Do.FindTab => { frame.to_tabs(f,0) }
+        commands.Do.Split => { if t != null { frame.to_tabs(f,t.node.id) } }
         commands.Do.Unload => { if t != null { sleep.unload(b,t.node.id) } }
         commands.Do.CopyAddress => { if t != null { let _ = kit.copy(w,words.read(&t.face.address)) } }
         commands.Do.Back => { join.act(p,view.Act.Back) }

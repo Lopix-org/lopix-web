@@ -2,6 +2,7 @@
 // and text the other way. Every loaded page has a surface of its own, the shown one is placed.
 import std.math
 import std.mem
+import core.edit as edit
 import core.model as model
 import core.pages as pages
 import core.text as words
@@ -26,6 +27,7 @@ import window.join as join
 import window.own_pages as own_pages
 import window.page_new as page_new
 import window.site as site
+import window.split as split
 
 // How long the page before stays while the new one has no picture yet. This avoids a flash.
 const HOLD_MS = 300
@@ -36,9 +38,15 @@ const ESCAPE = 0xff1bu32
 
 // ---- Size ----
 
-fn wide(f: *const browser.Frame) -> i32 { if f == null || f.page_box.w < 1 { return 1000 }; return min_i64(pictures.SIDE,f.page_box.w) as i32 }
-fn high(f: *const browser.Frame) -> i32 { if f == null || f.page_box.h < 1 { return 700 }; return min_i64(pictures.SIDE,f.page_box.h) as i32 }
-fn scale(f: *const browser.Frame) -> f64 { if f == null || f.percent == 0 { return 1.0 }; return f.percent as f64/100.0 }
+fn side(dots: i64) -> i32 { return layout_clamp(dots,1,pictures.SIDE) as i32 }
+fn scale(percent: i64) -> f64 { if percent == 0 { return 1.0 }; return percent as f64/100.0 }
+// The engine hears of a size once, however often the window says it.
+fn fit(p: *browser.Page, b: Box, percent: i64) {
+    if p.box.w == b.w && p.box.h == b.h && p.percent == percent { return }
+    p.box = Box { w:b.w,h:b.h }
+    p.percent = percent
+    if join.runs(p.seat) { view.resize(p.seat.e,p.view,side(b.w),side(b.h),scale(percent)); browser.wake(p.seat.of) }
+}
 
 // ---- The surface of a page ----
 
@@ -71,6 +79,7 @@ fn bind(p: *browser.Page, f: *browser.Frame) {
 fn unbind(p: *browser.Page) {
     if p.frame == null { return }
     if p.frame.placed == p { p.frame.placed = null }
+    if p.frame.split.other == p { p.frame.split.other = null }
     if p.frame.full_of == p.id { end_full(p.frame) }
     kit.close_stage(&p.stage)
     p.frame = null
@@ -80,25 +89,36 @@ fn leave(f: *browser.Frame) {
     var p = f.of.pages
     while p != null { if p.frame == f { p.stage = stages.Stage {}; p.frame = null }; p = p.next }
     f.placed = null
+    f.split.other = null
 }
 fn give_back(p: *browser.Page, number: u64) { if join.runs(p.seat) { pictures.free(p.seat.e,p.view,number) } }
 
-// Which page stands in the window: the chosen one as soon as it has a picture.
+// Without a picture there would be a flash.
+fn not_yet(f: *const browser.Frame, p: *browser.Page) -> bool {
+    return p != null && p != f.placed && p != f.split.other && !p.painted && !p.blank && own_pages.of_page(p) == own_pages.Kind.None
+}
+// Which pages stand in the window: the chosen one and the one beside it, both at once, as soon as they have a picture.
 fn follow(f: *browser.Frame) {
     if f.w == null { return }
     let now = browser.page_of(f)
-    if now == f.placed { return }
+    let other = browser.pane_page(f,1)
+    if now == f.placed && other == f.split.other { return }
     let time = kit.now()
-    if now != null && !now.painted && !now.blank && own_pages.of_page(now) == own_pages.Kind.None && f.placed != null && !f.placed.blank {
+    if (not_yet(f,now) || not_yet(f,other)) && f.placed != null && !f.placed.blank {
         if f.wait_until == 0 { f.wait_until = time+HOLD_MS; let _ = kit.after(f.w,frame.Id.Hold as i64,HOLD_MS) }
         if time < f.wait_until { return }
     }
     f.wait_until = 0
+    let another = now != f.placed
     // Before the change, so that the old page loses its marks.
-    if f.finding { commands.end_find(f) }
+    if another && f.finding { commands.end_find(f) }
     if now == null || now.id != f.full_of { end_full(f) }
+    // One alone may have to go to the other side, and there the keyboard has to be given to it again.
+    let held = split.is_page(kit.focused(f.w))
     f.placed = now
+    f.split.other = other
     f.hover.len = 0
+    if !another { if held { frame.to_page(f) }; return }
     if now != null && now.blank { if !page_new.welcome(f) { frame.to_address(f) } } else if !f.editing { frame.to_page(f) }
 }
 
@@ -188,13 +208,16 @@ fn toggle_full(f: *browser.Frame) {
 }
 fn over_link(p: *browser.Page, s: []const u8) {
     let f = p.frame
-    if f == null || f.w == null || f.placed != p { return }
+    if f == null || f.w == null || (f.placed != p && f.split.other != p) { return }
+    // The one that the pointer has left says so after the other one has begun.
+    if s.len == 0 && f.hover_of != p.id { return }
     var r: room.Room
     defer room.empty(&r)
     var n = min_i64(LINK_BYTES,s.len)
     while n > 0 && n < s.len && (s[n]&0xc0) == 0x80 { n -= 1 }
     let text = address.show(&r,s[..n]).text
-    if words.same(text,room.all(&f.hover)) { return }
+    if words.same(text,room.all(&f.hover)) && f.hover_of == p.id { return }
+    f.hover_of = p.id
     f.hover.len = 0
     room.add(&f.hover,text)
     kit.refresh(f.w)
@@ -213,20 +236,17 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
     if f == null { return false }
     let b = f.of
     if e.kind == stages.StageKind.Released { give_back(p,e.number as u64); browser.wake(b); return true }
-    if e.kind == stages.StageKind.Size {
-        f.page_box = Box { w:e.width,h:e.height }
-        f.percent = e.percent
-    }
     if !join.runs(p.seat) { return false }
     let g = p.seat.e
     match e.kind {
-        stages.StageKind.Size => { view.resize(g,p.view,wide(f),high(f),scale(f)) }
+        stages.StageKind.Size => { fit(p,Box { w:e.width,h:e.height },e.percent) }
         stages.StageKind.Move => { mouse(p,w,e,ev.Press.Move) }
         stages.StageKind.Down => {
             // Back and forward on the mouse.
             if e.button == 8 { join.act(p,view.Act.Back); return true }
             if e.button == 9 { join.act(p,view.Act.Forward); return true }
             p.touched = true
+            p.beside = false
             mouse(p,w,e,ev.Press.Down)
         }
         stages.StageKind.Up => { if e.button < 8 { mouse(p,w,e,ev.Press.Up) } }
@@ -254,7 +274,17 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
         }
         stages.StageKind.Compose => { input.compose(g,p.view,e.text) }
         stages.StageKind.Commit => { input.commit(g,p.view,e.text) }
-        stages.StageKind.FocusIn => { frame.stop_editing(f); view.focus(g,p.view,true); b.report = true; kit.refresh(w) }
+        stages.StageKind.FocusIn => {
+            if p == f.split.other {
+                // Only a person makes the other page the active one. The kit may mean the page that stood there before.
+                if e.way == stages.StageWay.Other { frame.to_page(f); return true }
+                frame.stop_editing(f)
+                browser.begin(b)
+                let _ = edit.choose(&b.m,f.window,p.tab)
+                browser.settle(b)
+            }
+            frame.stop_editing(f); view.focus(g,p.view,true); b.report = true; kit.refresh(w)
+        }
         stages.StageKind.FocusOut => { b.turn += 1; view.focus(g,p.view,false); b.report = true }
         _ => {}
     }
@@ -263,7 +293,7 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
 }
 fn mouse(p: *browser.Page, w: *kit.Window, e: *const stages.StageEvent, press: ev.Press) {
     let f = p.frame
-    let aside = e.x < f.page_box.w/2 && e.y > f.page_box.h-e.percent*60/100
+    let aside = e.x < p.box.w/2 && e.y > p.box.h-e.percent*60/100
     if aside != f.aside { f.aside = aside; if f.hover.len > 0 { kit.refresh(w) } }
     let m = ev.Mouse { press:press,x:e.x as i32,y:e.y as i32,screen_x:w.drag.rx as i32,screen_y:w.drag.ry as i32,button:e.button as i32,clicks:max_i64(1,e.count) as i32,state:e.state }
     input.mouse(p.seat.e,p.view,&m)

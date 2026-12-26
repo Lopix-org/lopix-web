@@ -289,21 +289,22 @@ fn go_mark(f: *browser.Frame, n: *bookmarks.Node, mods: u32) { if n != null && !
 // ---- Loading ----
 
 // On the edge of the page and not on it, because the kit shows nothing but panels above a page.
-fn loading(f: *browser.Frame, t: *const model.Tab, page: Box) {
-    if t == null || f.placed == null || f.placed.tab != t.node.id { f.line_of = 0; return }
+// `line_of` is the tab whose line is to be seen there.
+fn loading(f: *browser.Frame, t: *const model.Tab, p: *const browser.Page, page: Box, line_of: *u64) {
+    if t == null || p == null || p.tab != t.node.id { *line_of = 0; return }
     let id = t.node.id as i64
-    if t.face.loading { f.line_of = t.node.id }
-    if f.line_of != t.node.id { return }
+    if t.face.loading { *line_of = t.node.id }
+    if *line_of != t.node.id { return }
     // Each tab has a line of its own, which starts where it is. At the end it goes to the edge and fades.
     var to = 100.0
     var shown = 0.0
     if t.face.loading { to = layout_clamp(t.face.progress,5,100) as f64; shown = 1.0 }
     let part = kit.glide(f.w,LINE_WIDE+id,to,LINE_MS)
     let strong = kit.glide(f.w,LINE_FADE+id,shown,LINE_MS)
-    if !t.face.loading && strong <= 0.0 { f.line_of = 0; return }
+    if !t.face.loading && strong <= 0.0 { *line_of = 0; return }
     var y = page.y-1
     var air: i64
-    if !f.margins { y = page.y-2 }
+    if !f.margins && !f.split.on { y = page.y-2 }
     if f.round { air = looks.RADIUS }
     kit.drawing(f.w,leading_part(f.w.view,page,air,y,((page.w-2*air) as f64*part/100.0) as i64,2).logical,draw_loading,(strong*255.0) as i64 as *void)
 }
@@ -333,7 +334,7 @@ fn tell_step(f: *browser.Frame, s: *const model.Step) {
         model.Act.RemoveFolder => { line = "Folder removed" }
         model.Act.RemoveSpace => { line = "Space removed" }
         model.Act.CloseWindow => { line = "Window closed" }
-        model.Act.Move => { return }
+        model.Act.Move,model.Act.Pair,model.Act.EndPair => { return }
     }
     let _ = kit.notice(w,frame.Id.Message as i64,line,"Undo")
 }

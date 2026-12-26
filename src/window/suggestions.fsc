@@ -20,6 +20,7 @@ import window.commands as own_commands
 import window.frame as frame
 import window.icons as pictures
 import window.join as join
+import window.split as split
 import window.top as top
 import window.worker as worker
 
@@ -60,6 +61,17 @@ fn tabs(f: *browser.Frame, r: *room.Room) -> []const suggest.Tab {
     var n: i64
     let w = browser.window_of(f)
     if w == null { return out[..0] }
+    let one = model.tab(m,f.split.seeks)
+    if one != null {
+        // Only what can stand beside it.
+        let own = model.space_of(&one.node)
+        var t = model.first_tab(&own.node)
+        while t != null && n < out.len {
+            if t != one && t.node.id != one.partner && split.why(t) == null { out[n] = suggest.Tab { id:t.node.id as i64,address:words.read(&t.face.address),title:top.title_of(t),used:t.used }; n += 1 }
+            t = model.next_tab(t,&own.node)
+        }
+        return out[..n]
+    }
     var s = m.spaces.first
     if w.private { tabs_in(w.own.first,w,out,&n); return out[..n] }
     while s != null { tabs_in(s,w,out,&n); s = s.next }
@@ -178,6 +190,7 @@ fn place(f: *browser.Frame) {
     }
     if f.editing && f.only_tabs && n == 0 {
         out[0] = DropRow { heading:true,name:"No other tab is open" }
+        if f.split.seeks != 0 { out[0].name = "No other website is open in this space" }
         if f.typed.len > 0 { out[0].name = "No open tab has these words" }
         a.rows[0] = -1
         n = 1
@@ -250,6 +263,7 @@ fn one(f: *browser.Frame, x: *const suggest.Result, typed: []const u8) -> DropRo
     if x.kind == suggest.Kind.Tab {
         d.end = "Switch to tab"
         if x.place.len > 0 { d.end = layouts.join(w,kit.text(w,x.place)," · Switch to tab") }
+        if f.split.seeks != 0 { d.end = "Open in split view" }
     }
     else if x.bookmark != 0 { d.end = "Bookmark" }
     else if x.time > 0 { d.end = frame.day(w,x.time,browser.now()) }
@@ -274,7 +288,7 @@ fn pick(f: *browser.Frame, at: i64, mods: u32) {
     if x == null { return }
     if x.kind == suggest.Kind.Tab && (mods == 0 || f.only_tabs) {
         browser.begin(f.of)
-        let _ = edit.choose(&f.of.m,f.window,x.tab as u64)
+        if f.split.seeks != 0 { split.pair(f,f.split.seeks,x.tab as u64) } else { let _ = edit.choose(&f.of.m,f.window,x.tab as u64) }
         frame.leave_address(f)
         browser.settle(f.of)
         return

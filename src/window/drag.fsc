@@ -16,6 +16,7 @@ import window.browser as browser
 import window.frame as frame
 import window.join as join
 import window.keep as keep
+import window.split as split
 import window.top as top
 
 // Lines of a text that are looked at for an address.
@@ -23,7 +24,7 @@ const LINES = 20
 // The kit does not say when a drag leaves, so we look.
 const LOOK_MS = 200
 
-fn on_page(w: *kit.Window) { let d = kit.Drops { files:true,text:true,over:over }; kit.takes(w,frame.Id.Page as i64,&d) }
+fn on_page(w: *kit.Window, id: i64) { let d = kit.Drops { files:true,text:true,over:over }; kit.takes(w,id,&d) }
 fn on_links(w: *kit.Window, id: frame.Id) { let d = kit.Drops { text:true }; kit.takes(w,id as i64,&d) }
 
 // ---- Above a page ----
@@ -31,15 +32,17 @@ fn on_links(w: *kit.Window, id: frame.Id) { let d = kit.Drops { text:true }; kit
 // The engine does not tell whether the page wants it, so the pointer says yes for every page.
 fn over(data: *void, w: *kit.Window, a: *const kit.DropAt) -> kit.DropKind {
     let f = data as *browser.Frame
-    let p = page_of(f)
+    let p = page_of(f,a.id)
     if p == null { return kit.DropKind.None }
-    if !a.files { leave(f); return kit.DropKind.Copy }
+    // From one page to the one beside it, too.
+    if !a.files || f.dragged_on != p.id { leave(f) }
+    if !a.files { return kit.DropKind.Copy }
     send(p,w,ev.DragStep.Over,a.x,a.y,(null as *const []const u8)[..0])
-    if !f.dragged { f.dragged = true; let _ = kit.after(w,frame.Id.Drag as i64,LOOK_MS) }
+    if !f.dragged { f.dragged = true; f.dragged_on = p.id; let _ = kit.after(w,frame.Id.Drag as i64,LOOK_MS) }
     return kit.DropKind.Copy
 }
-fn page_of(f: *browser.Frame) -> *browser.Page {
-    let p = f.placed
+fn page_of(f: *browser.Frame, id: i64) -> *browser.Page {
+    let p = split.page_at(f,id)
     if p == null || p.frame != f || p.blank || p.about.crashed || !join.runs(p.seat) { return null }
     return p
 }
@@ -48,7 +51,7 @@ fn send(p: *browser.Page, w: *kit.Window, step: ev.DragStep, x: i64, y: i64, lis
     let k = w.view.percent
     let c = w.native.client
     var d = ev.Drag { step:step,x:(x*k/100) as i32,y:(y*k/100) as i32,files:list }
-    let part = parts.of(w,kit.key(frame.Id.Page as i64,1))
+    let part = parts.of(w,kit.key(split.id_of(p.frame,p),1))
     if part != null { d.screen_x = (c.x+part.box.device.x) as i32+d.x; d.screen_y = (c.y+part.box.device.y) as i32+d.y }
     let ok = input.drag(p.seat.e,p.view,&d)
     browser.wake(p.seat.of)
@@ -57,7 +60,7 @@ fn send(p: *browser.Page, w: *kit.Window, step: ev.DragStep, x: i64, y: i64, lis
 fn look(f: *browser.Frame) {
     if !f.dragged { return }
     let g = &f.w.guest
-    if g.held.on && g.spot.at.id == frame.Id.Page { let _ = kit.after(f.w,frame.Id.Drag as i64,LOOK_MS); return }
+    if g.held.on && split.is_page(g.spot.at.id) { let _ = kit.after(f.w,frame.Id.Drag as i64,LOOK_MS); return }
     leave(f)
 }
 // Another page may be in front by now, so all of this window hear it.
@@ -73,8 +76,8 @@ fn leave(f: *browser.Frame) {
 fn dropped(f: *browser.Frame, a: *const kit.Action) {
     var why = "Only the address of a website can be put here"
     var ok = false
-    if a.id == frame.Id.Page {
-        let p = page_of(f)
+    if split.is_page(a.id) {
+        let p = page_of(f,a.id)
         if p != null && a.files.len > 0 { ok = give(f,p,a); why = "Only files can be put here, no folders" }
         // The engine takes no text at a place, only where the caret is.
         else if p != null && p.about.typing { p.touched = true; input.commit(p.seat.e,p.view,a.text); browser.wake(f.of); ok = true }

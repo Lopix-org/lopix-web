@@ -19,11 +19,16 @@ import window.looks as looks
 import window.page_new as page_new
 import window.top as top
 import window.trouble as trouble
+import window.split as split
 
 const WIDE = 330
 const PICTURE = 40
 
 struct Says { icon: icons.Icon, bad: bool, title: *const u8, text: *const u8, again: *const u8, close: bool }
+
+fn stopped() -> Says {
+    return Says { icon:icons.Icon.Warning,bad:true,title:"This page stopped working",text:"Your other tabs are fine. What you typed on this page may be lost.",again:"Reload",close:true }
+}
 
 fn what(f: *browser.Frame, out: *Says) -> bool {
     let b = f.of
@@ -42,7 +47,7 @@ fn what(f: *browser.Frame, out: *Says) -> bool {
         return true
     }
     if f.placed != null && f.placed.about.crashed {
-        *out = Says { icon:icons.Icon.Warning,bad:true,title:"This page stopped working",text:"Your other tabs are fine. What you typed on this page may be lost.",again:"Reload",close:true }
+        *out = stopped()
         return true
     }
     if t.face.address.len == 0 {
@@ -57,7 +62,16 @@ fn place(f: *browser.Frame, box: Box) {
     if page_new.place(f,box) { return }
     kit.drawing(w,box,draw_ground,null)
     var s: Says
-    if !what(f,&s) { return }
+    if what(f,&s) { say(w,box,&s,frame.Id.Again,frame.Id.Shut,0) }
+}
+// The page beside the active one has crashed. Its buttons are about that one.
+fn beside(f: *browser.Frame, box: Box) {
+    kit.drawing(f.w,box,draw_ground,null)
+    let s = stopped()
+    say(f.w,box,&s,frame.Id.AgainBeside,frame.Id.ShutBeside,2)
+}
+// `from` keeps the two texts of one page apart from those of the other for the screen reader.
+fn say(w: *kit.Window, box: Box, s: *const Says, again: frame.Id, shut: frame.Id, from: i64) {
     let wide = min_i64(WIDE,box.w-32)
     let text_high = layouts.measure(w,s.text,TypeRole.Body,wide).h
     var high = PICTURE+14+24+text_high
@@ -71,11 +85,11 @@ fn place(f: *browser.Frame, box: Box) {
     y += PICTURE+14
     let head = Box { x:x,y:y,w:wide,h:20 }
     layouts.mark(w,head,layouts.Mark { name:s.title,style:TypeRole.Title,tone:layouts.Tone.Deep,center:true })
-    layouts.speak(w,frame.Id.Text as i64,1,at.NativeRole.Heading,s.title,head)
+    layouts.speak(w,frame.Id.Text as i64,from+1,at.NativeRole.Heading,s.title,head)
     y += 24
     let body = Box { x:x,y:y,w:wide,h:text_high }
     layouts.mark(w,body,layouts.Mark { name:s.text,style:TypeRole.Body,ink:layouts.Ink.Sub,tone:layouts.Tone.Deep,center:true,wrap:true })
-    layouts.speak(w,frame.Id.Text as i64,2,at.NativeRole.Label,s.text,body)
+    layouts.speak(w,frame.Id.Text as i64,from+2,at.NativeRole.Label,s.text,body)
     y += text_high+16
     if s.again == null { return }
     let main = PushButton { name:s.again,primary:true }
@@ -84,10 +98,10 @@ fn place(f: *browser.Frame, box: Box) {
     if s.close { all += 10+kit.button_width(w,other) }
     var row = Box { x:x+(wide-all)/2,y:y,w:all,h:34 }
     if s.close {
-        kit.button(w,frame.Id.Shut as i64,kit.cut_start(w,&row,kit.button_width(w,other)),other,null)
+        kit.button(w,shut as i64,kit.cut_start(w,&row,kit.button_width(w,other)),other,null)
         kit.cut_start(w,&row,10)
     }
-    kit.button(w,frame.Id.Again as i64,row,main,null)
+    kit.button(w,again as i64,row,main,null)
 }
 fn draw_ground(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
     if whole(w,v.box) { edge_fill(c,v.box,v.percent,looks.RADIUS,0,v.theme.deep,v.theme.deep) } else { fill(c,v.box,0,v.theme.deep) }
@@ -95,6 +109,7 @@ fn draw_ground(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.Area
 // The whole room of a page with round corners.
 fn whole(w: *kit.Window, b: Box) -> bool {
     let f = w.data as *browser.Frame
-    let p = f.page_view
-    return f.round && b.x == p.x && b.y == p.y && b.w == p.w && b.h == p.h
+    return f.round && (same(b,f.page_view) || (f.split.on && same(b,f.split.view)))
+}
+fn same(a: Box, b: Box) -> bool { return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h
 }

@@ -35,6 +35,7 @@ import window.page_settings as page_settings
 import window.page as page
 import window.popup as popup
 import window.sleep as sleep
+import window.split as split
 import window.trouble as trouble
 import window.waiting as waiting
 import window.wishes as wishes
@@ -183,7 +184,8 @@ fn apply(b: *browser.Browser, c: *const model.Change) {
     match c.what {
         model.What.PageNew => { open(b,c.id,0,null) }
         model.What.PageEnd => { end(b,find(b,c.page)) }
-        model.What.Shown => { show(find(b,c.old),false); let f = browser.frame_of(b,c.id); if f != null { shown(b,f) } }
+        model.What.Hidden => { let p = find(b,c.page); if p != null && !in_sight(b,p) { show(p,false) } }
+        model.What.Shown => { let f = browser.frame_of(b,c.id); if f != null { shown(b,f) } }
         model.What.Changed => { if c.kind == model.Kind.Tab && (c.parts&model.STATE) != 0 { mute(b,c.id) } }
         model.What.Forgotten => {
             if c.kind == model.Kind.Tab { keep.forget_tab(b,c.id) }
@@ -227,11 +229,18 @@ fn leave_engine(b: *browser.Browser, number: u64) {
 }
 fn show(p: *browser.Page, on: bool) { if p != null && runs(p.seat) { view.show(p.seat.e,p.view,on) } }
 fn shown(b: *browser.Browser, f: *browser.Frame) {
-    let p = browser.page_of(f)
-    if p == null { return }
-    page.bind(p,f)
-    if runs(p.seat) { view.resize(p.seat.e,p.view,page.wide(f),page.high(f),page.scale(f)) }
-    show(p,true)
+    for i in 0..model.PANES {
+        let p = browser.pane_page(f,i)
+        if p == null { continue }
+        page.bind(p,f)
+        // One that is on the screen gets its new size from the window, together with its new place.
+        if p != f.placed && p != f.split.other { page.fit(p,split.room_of(f,model.tab(&b.m,p.tab)),f.percent) }
+        show(p,true)
+    }
+}
+fn in_sight(b: *browser.Browser, p: *const browser.Page) -> bool {
+    for f in b.frames[..b.frame_count] { for i in 0..model.PANES { if browser.pane_page(f,i) == p { return true } } }
+    return false
 }
 // Core counts muted, the engine only knows a switch.
 fn mute(b: *browser.Browser, id: u64) {
@@ -266,7 +275,9 @@ fn open(b: *browser.Browser, tab: u64, made: u64, by: *browser.Seat) -> *browser
     if w != null && browser.frame_of(b,w.node.id) != null { f = browser.frame_of(b,w.node.id) }
     let address = words.read(&t.face.address)
     if made == 0 {
-        let o = view.Open { width:page.wide(f),height:page.high(f),scale:page.scale(f),private:p.private }
+        p.box = split.room_of(f,t)
+        if f != null { p.percent = f.percent }
+        let o = view.Open { width:page.side(p.box.w),height:page.side(p.box.h),scale:page.scale(p.percent),private:p.private }
         p.view = view.open(s.e,&o)
         if p.view == 0 { heap_free(p as *u8); return null }
         p.blank = address.len == 0
@@ -463,6 +474,8 @@ fn on_opened(to: *void, o: *const ev.Opened) {
     if window == 0 { if o.view != 0 { view.close(s.e,o.view) }; return }
     var how = edit.Open { window:window,opener:opener,address:o.address,background:!o.front,beside:opener != 0 }
     if opener != 0 { let t = model.tab(&b.m,opener); if t != null { how.space = model.space_id(&t.node) } }
+    let beside = from != null && from.beside && !o.front && !o.window
+    if from != null { from.beside = false }
     let id = edit.open_tab(&b.m,how)
     if id == 0 { if o.view != 0 { view.close(s.e,o.view) }; return }
     let p = open(b,id,o.view,s)
@@ -470,6 +483,7 @@ fn on_opened(to: *void, o: *const ev.Opened) {
     p.blank = false
     if source.len > 0 { room.add(&p.source,room.all(&source)); show_source(p) }
     if o.called { notices.bring(b,id,0) }
+    if beside && from.frame != null { split.pair(from.frame,from.tab,id) }
     if o.view == 0 {
         // The way of the click itself, with its origin and form, or the plain address.
         if o.start.len > 0 { view.follow(s.e,p.view,o.start) } else if !view.load(s.e,p.view,o.address) { p.blank = true }

@@ -1,0 +1,186 @@
+// Two pages beside each other: what lies where, the divider, and which tabs can be a pair. The pair itself
+// is core's. The active page is `placed` of the frame like any other, the one beside it is `other`.
+import std.math
+import core.commands as core_commands
+import core.edit as edit
+import core.model as model
+import core.text as words
+import lopix.app.kit as kit
+import lopix.app.panels as panels
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.ui.layout
+import lopix.ui.menu as items
+import lopix.ui.splitter
+import lopix.ui.state
+import window.browser as browser
+import window.commands as commands
+import window.frame as frame
+import window.icons as pictures
+import window.menus as menus
+import window.own_pages as own_pages
+import window.top as top
+
+const GAP = 8
+// Each page keeps this much.
+const LEAST = 320
+// How often a held divider is looked at. The kit says nothing when it is let go.
+const LOOK_MS = 30
+const TABS = 8
+
+struct State {
+    // The page beside the active one, on the screen or waiting for room.
+    other: *browser.Page,
+    // Both are on the screen. `room` is that of both, `view` that of the other one.
+    on: bool, room: Box, view: Box,
+    // Where the divider is: the kit changes `width`, `kept` is what we gave it last.
+    width: i64, kept: i64,
+    // The tab of the loading line above the other page.
+    line_of: u64,
+    // The search of open tabs looks for a partner of this one.
+    seeks: u64,
+}
+
+// ---- Which tabs ----
+
+// Only websites: a page of ours has its state once for each window, and an empty tab waits for the address.
+fn why(t: *const model.Tab) -> *const u8 {
+    if t == null { return "Not possible now" }
+    if t.face.address.len == 0 || own_pages.of_tab(t) != own_pages.Kind.None { return "Only for websites" }
+    return null
+}
+// The tab takes its place, and the other one goes beside it. Whichever is on the screen stays the active one.
+fn pair(f: *browser.Frame, tab: u64, other: u64) {
+    let m = &f.of.m
+    let t = model.tab(m,tab)
+    if why(t) != null || why(model.tab(m,other)) != null { return }
+    let s = model.space_of(&t.node)
+    var active = tab
+    if s.chosen == other { active = other }
+    if t.right { let _ = edit.pair(m,other,tab,active) } else { let _ = edit.pair(m,tab,other,active) }
+}
+// The websites of the space that were used last, for the menu of a tab.
+fn choices(f: *browser.Frame, t: *const model.Tab, l: *menus.List) {
+    let m = &f.of.m
+    let s = model.space_of(&t.node)
+    var last = 9223372036854775807
+    var last_id = 0u64
+    for i in 0..TABS {
+        var best: *model.Tab
+        var x = model.first_tab(&s.node)
+        while x != null {
+            let later = x.used < last || (x.used == last && x.node.id > last_id)
+            if later && x != t && x.node.id != t.partner && why(x) == null && (best == null || x.used > best.used) { best = x }
+            x = model.next_tab(x,&s.node)
+        }
+        if best == null { break }
+        last = best.used
+        last_id = best.node.id
+        var r = items.MenuItem { target:kit.key(frame.Id.SplitWith as i64,best.node.id as i64),name:top.shortened(f.w,top.title_of(best)),icon:frame.SITE_ICON,
+            dots:pictures.of_address(&f.of.icons,&f.of.worker,words.read(&best.face.address)) }
+        if r.dots.dots != null { r.icon = 0 }
+        menus.add(l,r)
+    }
+}
+
+// ---- What lies where ----
+
+struct Lay { on: bool, left: Box, right: Box }
+fn width_of(room: i64, share: i64) -> i64 { return layout_clamp(((room-GAP)*share+500)/1000,LEAST,room-GAP-LEAST) }
+// Two tabs in this room. Without room for both, or when one shows a page of ours meanwhile, there is one page.
+fn lay(room: Box, a: *const model.Tab, b: *const model.Tab) -> Lay {
+    if a == null || b == null || a.partner != b.node.id || why(a) != null || why(b) != null || room.w < 2*LEAST+GAP { return Lay {} }
+    let w = width_of(room.w,a.share)
+    return Lay { on:true,left:Box { x:room.x,y:room.y,w:w,h:room.h },right:Box { x:room.x+w+GAP,y:room.y,w:room.w-w-GAP,h:room.h } }
+}
+// The room of this tab once it is shown, in dots of the screen, so that a page begins with its last size.
+fn room_of(f: *const browser.Frame, t: *const model.Tab) -> Box {
+    if f == null || f.w == null || f.split.room.w < 1 { return Box { w:1000,h:700 } }
+    var b = f.split.room
+    var edge = f.margins && !kit.is_full_screen(f.w)
+    if t != null {
+        let l = lay(b,t,model.partner(&f.of.m,t))
+        if l.on { edge = true; if t.right { b = l.right } else { b = l.left } }
+    }
+    if edge { b = inset(b,1) }
+    let d = snapped(b,f.w.view.percent)
+    return Box { w:d.w,h:d.h }
+}
+fn tab_of(f: *const browser.Frame, p: *const browser.Page) -> *model.Tab { if p == null { return null }; return model.tab(&f.of.m,p.tab) }
+// Each side has a surface of its own.
+fn id_of(f: *const browser.Frame, p: *const browser.Page) -> i64 {
+    let t = tab_of(f,p)
+    if t != null && t.partner != 0 && t.right { return frame.Id.PageRight as i64 }
+    return frame.Id.Page as i64
+}
+fn is_page(id: i64) -> bool { return id == frame.Id.Page || id == frame.Id.PageRight }
+// The page on this side.
+fn page_at(f: *const browser.Frame, id: i64) -> *browser.Page {
+    if id == id_of(f,f.placed) { return f.placed }
+    if f.split.on && id == id_of(f,f.split.other) { return f.split.other }
+    return null
+}
+fn view_of(f: *const browser.Frame, p: *const browser.Page) -> Box {
+    if f.split.on && p == f.split.other { return f.split.view }
+    return f.page_view
+}
+
+// ---- The divider ----
+
+fn divider(f: *browser.Frame, room: Box, left: i64) {
+    let w = f.w
+    let s = &f.split
+    // The kit counts to the middle of the gap.
+    let now = left+GAP/2
+    if s.width == s.kept || s.kept != now { s.width = now; s.kept = now }
+    var plain = w.view
+    // Left is left here in every language, as the sides of the pair are.
+    plain.rtl = false
+    let v = kit.take[SplitView](w)
+    if v == null { return }
+    let least = LEAST+GAP/2
+    *v = arrange_split(plain,room,native_metrics(&w.theme,0,w.compact),SplitLimits { minimum:least,maximum:room.w-least,initial:room.w/2,content_min:least },s.width,false)
+    // The gap is the line.
+    v.seam = Box {}
+    v.quiet = true
+    kit.place_split(w,kit.key(frame.Id.Divider as i64,1),"Width of the left page",v,&s.width)
+    if s.width == s.kept { return }
+    var soon: i64
+    if held(f) {
+        soon = LOOK_MS
+        // The pages keep their size until it is let go, and a line goes along.
+        let b = place_box(w.view,Box { x:room.x+s.width-2,y:room.y,w:4,h:room.h })
+        panels.enter(w,panels.Sheet.Side,frame.Id.DividerLine as i64,b,false)
+        kit.drawing(w,b.logical,draw_line,null)
+        panels.leave(w)
+    }
+    let _ = kit.after(w,frame.Id.Divider as i64,soon)
+}
+fn held(f: *const browser.Frame) -> bool { return same_key(f.w.state.capture,kit.key(frame.Id.Divider as i64,1)) }
+fn draw_line(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) { device_fill(c,snapped(v.box,v.percent),v.percent,v.theme.key) }
+// Some time after the divider moved.
+fn moved(f: *browser.Frame) {
+    let s = &f.split
+    if !s.on || s.width == s.kept { return }
+    if held(f) { let _ = kit.after(f.w,frame.Id.Divider as i64,LOOK_MS); return }
+    let t = browser.tab_of(f)
+    let wide = s.room.w-GAP
+    if t != null && wide > 0 { let _ = edit.set_share(&f.of.m,t.node.id,((s.width-GAP/2)*1000+wide/2)/wide) }
+    s.width = s.kept
+    kit.refresh(f.w)
+}
+
+// ---- A crash of the page beside the active one ----
+
+// Its buttons make it the active one first, so that they work like those of any page.
+fn crashed(f: *browser.Frame, again: bool) {
+    let p = f.split.other
+    if p == null { return }
+    let id = p.tab
+    if !again { commands.run(f,core_commands.Do.CloseTab,id); return }
+    let _ = edit.choose(&f.of.m,f.window,id)
+    browser.settle(f.of)
+    commands.run(f,core_commands.Do.Reload,0)
+}
