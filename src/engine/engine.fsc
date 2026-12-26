@@ -53,7 +53,7 @@ struct Engine {
     // Websites whose certificate the engine did not accept by itself, the oldest go first.
     doubts: [DOUBTS]u64, doubted: i64,
     // Seen in the engine's own settings: it does not look for new versions of itself.
-    updates_off: bool, changes: u64, proxy: Proxy,
+    updates_off: bool, changes: u64, applied: u64, proxy: Proxy,
     // The way to a new page that an event is just offering.
     start: []const u8, followed: bool,
     asked: [questions.MOST]questions.Asked, programs: i64,
@@ -326,7 +326,7 @@ fn send_early(e: *Engine, v: *View, f: *wire.Frame) -> bool {
 }
 
 // ---- Settings ----
-enum Switch { Scripts, PopUps, PrivacySignal, MiddleClickScroll, MiddleClickPaste, ForceDark }
+enum Switch { Scripts, PopUps, PrivacySignal }
 // The engine keeps them in the profile. `Scripts` and `PopUps` last until it ends.
 fn set(e: *Engine, what: Switch, on: bool) {
     let o = &e.h.link.out
@@ -334,9 +334,6 @@ fn set(e: *Engine, what: Switch, on: bool) {
     Switch.Scripts => { to_hub.set_scripting_enabled(o,on) }
     Switch.PopUps => { to_hub.set_blocks_pop_ups(o,!on) }
     Switch.PrivacySignal => { set_named(e,"{\"globalPrivacyControl\":",on,"}") }
-    Switch.MiddleClickScroll => { set_named(e,"{\"browsingBehavior\":{\"enableAutoscroll\":",on,"}}") }
-    Switch.MiddleClickPaste => { set_named(e,"{\"browsingBehavior\":{\"enablePrimaryPaste\":",on,"}}") }
-    Switch.ForceDark => { set_named(e,"{\"content\":{\"enableForceDark\":",on,"}}") }
     }
 }
 fn set_named(e: *Engine, before: *const u8, on: bool, after: *const u8) {
@@ -373,6 +370,14 @@ fn change(e: *Engine, json: []const u8) {
     e.changes += 1
     to_hub.update_settings(&e.h.link.out,e.changes,json)
 }
+// Whether what the engine told last holds every change of ours.
+fn settled(e: *const Engine) -> bool { return e.applied == e.changes }
+// Private windows make this website dark or not, or do as all others. The engine forgets it with the last private page.
+fn private_dark(e: *Engine, host: []const u8, own: bool, dark: bool) {
+    var choice: wire.Optional[bool]
+    if own { choice = wire.some(dark) }
+    to_hub.set_private_force_dark_for_host(&e.h.link.out,host,choice)
+}
 fn read_settings(e: *Engine, json: []const u8) {
     look_for_updates(e,json)
     if e.on.settings != null { e.on.settings(e.on.to,json) }
@@ -388,6 +393,7 @@ fn read_settings(e: *Engine, json: []const u8) {
 }
 fn on_settings(to: *void, rd: *wire.Reader, m: *const from_hub.SettingsChanged) {
     let e = to as *Engine
+    e.applied = m.last_applied_change_id
     read_settings(e,m.settings_json)
 }
 fn look_for_updates(e: *Engine, json: []const u8) {

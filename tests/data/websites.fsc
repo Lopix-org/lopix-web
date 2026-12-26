@@ -1,0 +1,86 @@
+// Codes of languages and their order, websites with a size or a dark look of their own, and what the engine hears.
+import std.mem
+import data.check as check
+import data.json as json
+import data.room as room
+import data.settings as settings
+import data.websites as websites
+
+fn code(typed: []const u8, want: *const u8) { var out: [websites.CODE]u8; check.same(websites.code(typed,out[..]),want,want) }
+fn plain(b: *const room.Bytes, want: *const u8, what: *const u8) {
+    var p: room.Bytes
+    defer room.drop(&p)
+    for c in room.all(b) { if c != '\n' { room.add_byte(&p,c) } }
+    check.same(room.all(&p),want,what)
+}
+fn languages() {
+    code("PT_br"[..],"pt-BR")
+    code("zh-hant-tw"[..],"zh-Hant-TW")
+    code("es-419"[..],"es-419")
+    code("ast"[..],"ast")
+    for bad in ["","d","deutsch","de-","-de","de--AT","de-AT-CH","de-AT-Latn","de AT","de-A1","d\xC3\xA4","de-AT-x-private"] { code(bad[..str_len(bad)],"") }
+    for i in 0..websites.COMMON {
+        let n = websites.common(i)
+        code(n.code[..str_len(n.code)],n.code)
+        check.ok(str_equal(websites.name_of(n.code[..str_len(n.code)]),n.name),"each once")
+    }
+    var l: [websites.LANGUAGES][]const u8
+    check.ok(websites.split("de-AT,de,en"[..],l[..]) == 3 && room.same(l[1],"de"[..]),"three")
+    check.ok(websites.usable(""[..]) && websites.usable("aa,bb,cc,dd,ee,ff,gg,hh,ii,jj"[..]),"none is the system, and ten")
+    check.ok(!websites.usable("aa,bb,cc,dd,ee,ff,gg,hh,ii,jj,kk"[..]) && !websites.usable("de,de"[..]) && !websites.usable("de,"[..]) && !websites.usable("de, en"[..]) && !websites.usable("DE"[..]),"too many, twice, nothing, a space, another form")
+    var s: settings.Settings
+    check.ok(settings.set_text(&s,settings.Key.Languages,"de,en"[..]) && !settings.set_text(&s,settings.Key.Languages,"de;en"[..]),"the setting takes only those")
+    check.same(settings.text(&s,settings.Key.Languages),"de,en","and keeps the old one")
+    settings.close(&s)
+}
+fn words() {
+    var b: room.Bytes
+    defer room.drop(&b)
+    let l = ["de"[..],"en"[..]]
+    let w = websites.Wish { colours:websites.Colours.Dark,dark:true,paste:true,languages:l[..] }
+    json.open(&b,""[..],'{')
+    websites.write(&b,&w)
+    json.close(&b,'}')
+    plain(&b,"{\"appearance\":{\"websiteColorScheme\":\"dark\",\"alwaysShowScrollbars\":false},\"content\":{\"enableForceDark\":true},\"browsingBehavior\":{\"enableAutoscroll\":false,\"enablePrimaryPaste\":true},\"languages\":[\"de\",\"en\"]}","for all")
+    b.len = 0
+    websites.write_dark(&b,"a.example"[..],0)
+    plain(&b,"{\"content\":{\"forceDarkPerHost\":{\"a.example\":false}}}","one that is not made dark")
+    b.len = 0
+    websites.write_no_size(&b,"a\"b"[..])
+    plain(&b,"{\"content\":{\"zoomPerHost\":{\"a\\\"b\":null}}}","a size that is forgotten")
+}
+fn sites() {
+    var s: websites.Sites
+    websites.read(&s,"{\"languages\":[\"de\",\"en\"],\"content\":{\"zoomPerHost\":{\"shop.example\":1.2000000000000002,\"maps.example\":0.67,\"b.example\":2},\"forceDarkPerHost\":{\"n.example\":false}}}"[..])
+    check.ok(!s.bad && s.sizes.count == 3 && s.sizes.total == 3 && s.darks.count == 1 && s.languages.len == 2,"all of them")
+    if s.sizes.count == 3 { check.same(s.sizes.all[0].host,"b.example","in the order of their names"); check.same(s.sizes.all[2].host,"shop.example","to the last") }
+    check.ok(websites.value(&s.sizes,"shop.example"[..]) == 120 && websites.value(&s.sizes,"maps.example"[..]) == 67 && websites.value(&s.sizes,"b.example"[..]) == 200,"percent")
+    check.ok(websites.value(&s.darks,"n.example"[..]) == 0 && websites.value(&s.darks,"shop.example"[..]) == websites.NONE,"dark")
+    websites.read(&s,"{\"content\":{\"zoomPerHost\":{\"a.example\":\"large\",\"b.example\":1e9,\"c.example\":1.5},\"forceDarkPerHost\":[]}}"[..])
+    check.ok(s.bad && s.sizes.count == 1 && s.sizes.total == 1 && s.darks.count == 0,"what we do not know is left out")
+    websites.read(&s,"{"[..])
+    check.ok(s.bad && s.sizes.count == 0,"damaged")
+    var many: room.Bytes
+    defer room.drop(&many)
+    room.add(&many,"{\"content\":{\"zoomPerHost\":{"[..])
+    for i in 0..websites.MOST+5 { if i > 0 { room.add_byte(&many,',') }; room.add(&many,"\"h"[..]); room.add_number(&many,i); room.add(&many,"\":1.5"[..]) }
+    room.add(&many,"}}}"[..])
+    websites.read(&s,room.all(&many))
+    check.ok(!s.bad && s.sizes.count == websites.MOST && s.sizes.total == websites.MOST+5,"a limit")
+    websites.empty(&s)
+}
+fn private() {
+    var l: room.Bytes
+    defer room.drop(&l)
+    check.ok(websites.keep(&l,"a.example"[..],1) && websites.keep(&l,"b.example"[..],0) && websites.keep(&l,"c.example"[..],1),"three")
+    check.ok(websites.keep(&l,"b.example"[..],1) && websites.kept(&l,"b.example"[..]) == 1 && websites.kept(&l,"c.example"[..]) == 1,"another choice")
+    check.ok(websites.keep(&l,"a.example"[..],websites.NONE) && websites.kept(&l,"a.example"[..]) == websites.NONE && websites.kept(&l,"example"[..]) == websites.NONE,"forgotten, and no part of a name")
+    check.same(room.all(&l),"1c.example\n1b.example\n","nothing else is left")
+}
+fn main() -> i64 {
+    languages()
+    words()
+    sites()
+    private()
+    return check.end()
+}
