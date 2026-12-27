@@ -38,7 +38,7 @@ enum Id { Go = 2560, File, Profile, Marks, Past, Start, Cancel, Stop, Show, Done
 enum Step { List, Asking, Choose, Work, End }
 // The same for all windows. `take` belongs to the worker while its answer is awaited.
 struct State {
-    step: Step, places: [foreign.PLACES]foreign.Place, count: i64, take: foreign.Take,
+    step: Step, places: [foreign.PLACES]foreign.Place, count: i64, known: bool, take: foreign.Take,
     marks: bool, past: bool, got: exchange.Imported,
     // The result is that of a file, and this window asked for it.
     file: bool, asker: u64,
@@ -50,21 +50,22 @@ struct Told { text: *const u8, bad: bool }
 const OTHER = "Another window for files is open already. It may be behind this one."
 const BUSY = "Lopix Web cannot read files just now. Try again, or start it again."
 
-// Only whether folders exist, and the small lists of the desktop about programs.
+// Entering Import refreshes even a cached empty result. Opening a profile
+// still checks the chosen folder on the worker.
 fn look(b: *browser.Browser) {
     let s = &b.brought
     s.count = foreign.find(s.places[..])
-    s.claimed = defaults.Claimed.Good
-    defaults.look(&s.now)
+    s.known = true
 }
 fn close(b: *browser.Browser) { foreign.give_back(&b.brought.take) }
 
 // ---- The offer ----
 
 // While there is no past here, and nobody said no. The root and the bar are always among the bookmarks.
-fn offered(b: *const browser.Browser) -> bool {
-    return b.brought.count > 0 && b.brought.step == Step.List && settings.flag(&b.settings,settings.Key.ImportOffer) && page_new.often(b).len == 0 && b.bookmarks.count <= 2
+fn eligible(b: *const browser.Browser) -> bool {
+    return b.brought.step == Step.List && settings.flag(&b.settings,settings.Key.ImportOffer) && b.bookmarks.count <= 2
 }
+fn offered(b: *const browser.Browser) -> bool { return b.brought.count > 0 && eligible(b) && page_new.often(b).len == 0 }
 // "Firefox and Chromium", each name once.
 fn names(w: *kit.Window, b: *const browser.Browser) -> *const u8 {
     let s = &b.brought

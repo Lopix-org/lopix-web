@@ -60,17 +60,23 @@ fn begin(f: *browser.Frame) { if f.of.keep.first && f.of.fresh.welcome == 0 && b
 fn follow(f: *browser.Frame) {
     var tab: u64
     if blank(f) { tab = browser.tab_of(f).node.id }
-    if tab != 0 && tab != f.blank_tab { ask(f.of); page_import.look(f.of); if welcome(f) { kit.focus(f.w,Id.Open as i64); kit.refresh(f.w) } }
+    if tab != 0 && tab != f.blank_tab { ask(f.of); if welcome(f) { kit.focus(f.w,Id.Open as i64); kit.refresh(f.w) } }
     f.blank_tab = tab
 }
 fn ask(b: *browser.Browser) {
     let s = &b.fresh
     // The answer on its way may be older than what just changed.
     if s.asked { s.again = true; return }
-    s.asked = worker.often(&b.worker,CARDS)
+    s.asked = worker.often(&b.worker,CARDS,!b.brought.known && page_import.eligible(b))
     if !s.asked { s.answered = true }
 }
 fn came(b: *browser.Browser, @consume j: *worker.Job) {
+    // An explicit search in Settings takes precedence over an earlier one in the background.
+    if j.good && !b.brought.known && page_import.eligible(b) {
+        for i, &p in j.places { b.brought.places[i] = *p }
+        b.brought.count = j.places.len
+        b.brought.known = true
+    }
     let s = &b.fresh
     if s.job != null { worker.free_job(s.job) }
     s.job = j

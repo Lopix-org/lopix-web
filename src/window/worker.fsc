@@ -34,7 +34,7 @@ struct Job {
     // Of List: the question with its words in `text`, and the answer in `room`. `again`: from the newest on.
     number: i64, again: bool, ask: history.Ask, slot: *i64, batches: [][]history.Row, room: room.Room,
     // Of Often: as many as `number`.
-    often: []history.Hit,
+    often: []history.Hit, places: []foreign.Place,
     // Of Forget. Of a time from `time` up to but without `until`.
     gone: Gone, until: i64,
     // Of File. Nobody else uses it while the thread runs.
@@ -192,13 +192,13 @@ fn list(w: *Worker, ask: *const history.Ask, again: bool, slot: *i64) -> bool {
     return give(w,j)
 }
 // The websites used most. Answer: the same, with `often`.
-fn often(w: *Worker, count: i64) -> bool {
+fn often(w: *Worker, count: i64, discover: bool) -> bool {
     if !w.runs { return false }
     let j = job(What.Often,""[..],""[..])
     if j == null { return false }
     j.number = count
-    let _ = give(w,j)
-    return true
+    j.again = discover
+    return give(w,j)
 }
 // Answer: the same, when it is done. `from` is the visit for Row.
 fn forget(w: *Worker, gone: Gone, address: []const u8, from: i64, until: i64) {
@@ -372,6 +372,10 @@ fn run(w: *Worker, j: *Job) -> bool {
         What.Often => {
             let all = room.many[history.Hit](&j.room,j.number)
             j.often = all[..history.often(h,&j.room,all)]
+            if j.again && j.often.len == 0 {
+                let places = room.many[foreign.Place](&j.room,foreign.PLACES)
+                if !j.room.bad { j.places = places[..foreign.find(places)]; j.good = true }
+            }
             tell(w,j)
             return true
         }
