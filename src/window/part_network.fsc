@@ -2,6 +2,7 @@
 // engine is told: data/dns.
 import std.math
 import std.mem
+import std.os
 import data.address as address
 import data.dns as dns
 import data.json as json
@@ -177,8 +178,24 @@ fn before(b: *browser.Browser, profile: []const u8) {
     defer room.empty(&r)
     let ours = json.read(&r,told(b))
     if ours == null { return }
-    let old = store.plain(&f,&r)
-    if old == null && f.state == store.State.Failed { return }
+    // Keep the exact bytes from the same no-follow descriptor used for parsing.
+    var old: *json.Node
+    var previous: []const u8
+    let fd = os_open(&f.path.text[0],0xA0800,0)
+    if fd >= 0 {
+        defer os_close(fd)
+        // Linux fstat: link count, mode and uid, size. Only our own 0600 file can stay.
+        var st: [18]u64
+        if @syscall(5,fd,&st[0]) != 0 || (st[3]&0xf000) != 0x8000 { return }
+        let size = st[6] as i64
+        if size > 0 && size <= ENGINE_FILE {
+            let bytes = room.take(&r,size+1)
+            if bytes == null || store.all_of(fd,bytes,size+1) != size { return }
+            old = json.read(&r,bytes[..size])
+            if r.bad { return }
+            if old != null && st[2] == 1 && (st[3]&0xfff) == 0x180 && st[3]>>32 == @syscall(107) as u64 { previous = bytes[..size] }
+        }
+    } else if fd != -2 { return }
     var out: room.Bytes
     defer room.drop(&out)
     room.add_byte(&out,'{')
@@ -187,7 +204,7 @@ fn before(b: *browser.Browser, profile: []const u8) {
     var n = ours.first
     while n != null { json.put_node(&out,n.name,n); n = n.next }
     room.add_byte(&out,'}')
-    if !out.bad { let _ = store.put(&f.path,room.all(&out)) }
+    if !out.bad && !room.same(previous,room.all(&out)) { let _ = store.put(&f.path,room.all(&out)) }
 }
 // An engine is ready, or something changed. Private windows share the common engine, spaces with logins of their own have another.
 fn tell(b: *browser.Browser, s: *browser.Seat) {

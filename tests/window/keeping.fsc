@@ -22,6 +22,7 @@ import window.keep as keep
 import window.loads as loads
 import window.own_pages as own_pages
 import window.page_history as page_history
+import window.part_network as network
 import window.worker as worker
 
 const DATA = "/tmp/home/.local/share/lopix-web"
@@ -289,8 +290,33 @@ fn import_edits() {
     defer bookmarks.close(&copy)
     test_expect(bookmarks.open(&copy,"/tmp/home"[..]) == store.State.Good && copy.count == 5 && bookmarks.get(&copy,got.folder) != null,"the queued import survives Undo")
 }
+fn dns_file() {
+    let b = heap_alloc_zeroed(sizeof(browser.Browser)) as *browser.Browser
+    if b == null { test_expect(false,"browser"); return }
+    defer heap_free(b as *u8)
+    defer room.drop(&b.names)
+    let path = "/tmp/home/config/Settings.json"
+    let _ = settings.open(&b.settings,"/tmp/home"[..])
+    defer settings.close(&b.settings)
+    var a: FsStat
+    var c: FsStat
+    network.before(b,"/tmp/home"[..])
+    test_expect(fs_lstat(path,&a) == 0,"create missing engine settings")
+    network.before(b,"/tmp/home"[..])
+    test_expect(fs_lstat(path,&c) == 0 && a.ino == c.ino,"identical private settings keep the inode")
+    test_expect(@syscall(90,path,0x1a4) == 0,"make that file public")
+    network.before(b,"/tmp/home"[..])
+    test_expect(fs_lstat(path,&c) == 0 && a.ino != c.ino && (c.mode&0x1ff) == 0x180,"wrong permissions require replacement")
+    let _ = settings.set_text(&b.settings,settings.Key.DnsServer,"udp://192.168.1.1"[..])
+    network.before(b,"/tmp/home"[..])
+    test_expect(fs_lstat(path,&a) == 0 && a.ino != c.ino,"a change still replaces it")
+    put("/tmp/home/config"[..],"Settings.json"[..],"{"[..])
+    network.before(b,"/tmp/home"[..])
+    test_expect(fs_lstat(path,&a) == 0 && a.size > 1,"malformed settings are repaired")
+}
 fn main() -> i64 {
     sandbox.only()
+    dns_file()
     import_edits()
     independent_lists()
     evicted()
