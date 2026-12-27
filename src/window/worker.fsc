@@ -14,6 +14,7 @@ import data.session as session
 import data.store as store
 import data.suggest as suggest
 import data.website_data as website_data
+import extensions.store_button as store_button
 import lopix.app.kit as kit
 import store.manifest as manifest
 import window.bookmark_jobs as bookmark_jobs
@@ -23,7 +24,7 @@ import window.frame as frame
 const WAITING = 4096
 const FILE_LIMIT = 67108864
 
-enum What { Visit, Title, Icon, WantIcon, Look, Save, Steady, List, Forget, File, ReadFile, WriteFile, Often, Manifest, Ledger, Profiles, Foreign, Move, Clear }
+enum What { Visit, Title, Icon, WantIcon, Look, Save, Steady, List, Forget, File, ReadFile, WriteFile, Often, Manifest, Ledger, Profiles, Foreign, Move, Clear, Button }
 // What to forget: one line of the list, a page, a website, or a time.
 enum Gone { Row, Page, Site, Time }
 // The window owns sent. The worker publishes the last finished number, negative on failure.
@@ -45,6 +46,7 @@ struct Job {
     snapshot: session.Session, held: []*session.Blob,
     // Of Manifest, which also uses `good`.
     about: *manifest.Info,
+    button: *store_button.Button,
     // Of Profiles and Foreign. It belongs to whoever asked, and nobody else uses it until the answer, except as
     // it says itself.
     other: *foreign.Take,
@@ -331,6 +333,12 @@ fn run(w: *Worker, j: *Job) -> bool {
     let h = &w.history
     let text = room.all(&j.text)
     match j.what {
+        What.Button => {
+            j.button = room.take(&j.room,sizeof(store_button.Button)) as *store_button.Button
+            if j.button != null { j.good = store_button.open(j.button,text) }
+            tell(w,j)
+            return true
+        }
         What.Visit => {
             let v = history.Visit { address:text,title:room.all(&j.more),time:j.time,how:history.How.Link }
             if !history.add(h,&v) && history.damaged(h) { w.opened = history.replace(h) }

@@ -11,7 +11,6 @@ import engine.events as ev
 import engine.extensions as extensions
 import engine.questions as questions
 import extensions.shelf as shelf
-import extensions.store_button as store_button
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
 import lopix.draw.canvas
@@ -66,6 +65,7 @@ struct Addons {
     of: *browser.Browser,
     // The files are open and we may write them.
     on: bool, busy: bool, again: bool,
+    preparing: bool, begin: bool,
     ledger: ledger.Ledger, queue: queue.Queue, fetch: fetch.Fetch, kept: shop.Shelf,
     folder: store.Path, watched: i64, asks: [fetch.ASKS]Ask,
     // One list of buttons for each engine.
@@ -94,12 +94,20 @@ fn open(b: *browser.Browser) {
     a.on = store.join(&a.folder,data,"store"[..]) && store.folder(a.folder.text[..a.folder.len])
     queue.begin(&a.queue,&a.ledger,browser.now())
     // Without it the button beside the address does the same.
-    if a.on { let _ = store_button.open(&a.page.button,data) }
+    if a.on { a.preparing = worker.give(&b.worker,worker.job(worker.What.Button,data,""[..])) }
     a.fetch.program = &b.fetch[0]
     a.fetch.folder = &a.folder.text[0]
     a.fetch.heard = heard
     a.fetch.to = a as *void
     part_network.tell_helper(b)
+}
+// The first picture and the helper can finish in either order. Failure
+// leaves the optional button off. Shutdown drains the worker under the lock.
+fn prepared(b: *browser.Browser, j: *const worker.Job) {
+    let a = &b.addons
+    if j.good { a.page.button = *j.button }
+    a.preparing = false
+    if a.begin && !b.ending { a.begin = false; browser.start(b) }
 }
 // Before the worker ends, which writes the ledger.
 fn leave(b: *browser.Browser) {

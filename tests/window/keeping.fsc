@@ -15,6 +15,7 @@ import data.store as store
 import engine.events as ev
 import lopix.app.kit as kit
 import sandbox
+import window.addons as addons
 import window.browser as browser
 import window.bookmark_jobs as bookmark_jobs
 import window.join as join
@@ -314,8 +315,30 @@ fn dns_file() {
     network.before(b,"/tmp/home"[..])
     test_expect(fs_lstat(path,&a) == 0 && a.size > 1,"malformed settings are repaired")
 }
+fn button() {
+    let b = heap_alloc_zeroed(sizeof(browser.Browser)) as *browser.Browser
+    if b == null { test_expect(false,"browser"); return }
+    defer heap_free(b as *u8)
+    let home = "/tmp/home/store-test"
+    mem_copy_bytes(&b.data[0],home,str_len(home)+1)
+    test_expect(store.folder(browser.folder_of(b)),"a new add-on folder")
+    let w = &b.worker
+    w.app = &app; w.runs = true
+    addons.open(b)
+    test_expect(b.addons.preparing && w.count == 1 && !fs_exists("/tmp/home/store-test/store-button/window.js"),"no helper writes before the queue runs")
+    browser.start(b)
+    test_expect(b.addons.begin && !b.opened && !join.start(b,3) && join.seat(b,3) == null,"all profiles wait for registration")
+    test_expect(worker.one(w,false) && !b.addons.page.button.on,"only the worker has the fresh button")
+    b.ending = true
+    let j = worker.take(w)
+    if j != null { addons.prepared(b,j); worker.free_job(j) }
+    test_expect(b.addons.page.button.on && !b.opened && fs_exists("/tmp/home/store-test/store-button/window.js"),"a completed job cannot start an engine during shutdown")
+    w.runs = false
+    addons.leave(b); addons.close(b)
+}
 fn main() -> i64 {
     sandbox.only()
+    button()
     dns_file()
     import_edits()
     independent_lists()

@@ -404,7 +404,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         kit.ActionKind.Ready => { if a.id == Id.Signs { unseen(f); return }; if a.id == Id.Outside { outside.round(b) }; if a.id >= Id.Engine { pump(f); return } }
         kit.ActionKind.Timer => { timer(f,a.id); return }
         // If the message ring was full, an earlier message also picks up failed writes.
-        kit.ActionKind.Message => { if a.id == Id.Found { found(b) }; keep.retry(b); return }
+        kit.ActionKind.Message => { if a.id == Id.Found || b.addons.preparing { found(b) }; keep.retry(b); return }
         kit.ActionKind.Undo => { if a.id == Id.Captured { capture.show(f) } else { own_commands.undo(f) } }
         _ => {}
     }
@@ -475,6 +475,7 @@ fn found(b: *browser.Browser) {
     loop {
         let j = worker.take(&b.worker)
         if j == null { break }
+        if j.what == worker.What.Button { addons.prepared(b,j); worker.free_job(j); continue }
         if j.what == worker.What.Profiles || j.what == worker.What.Foreign { page_import.came(b,j); worker.free_job(j); continue }
         if j.what == worker.What.Move { saving.moved(b,j); worker.free_job(j); continue }
         if j.what == worker.What.Clear { clearing.cleared(b,j); worker.free_job(j); continue }
