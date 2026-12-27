@@ -30,15 +30,19 @@ const AGAIN = 5000
 
 struct State {
     field: FieldState, lines: lines.Lines,
-    // Answers whose texts are on the screen, and all their rows and headings in one piece each.
-    answers: *worker.Job, rows: room.Bytes, heads: room.Bytes, count: i64, head_count: i64,
+    // Each answer owns its original database rows and strings. Index one pointer per page.
+    answers: *worker.Job, batches: room.Bytes, heads: room.Bytes, count: i64, head_count: i64,
+    resume: i64,
     // Of the newest question. `there`: an answer has come. `end`: there is nothing older.
     newest: *i64, number: i64, waits: bool, there: bool, end: bool,
     // What the question on the screen is about.
     from: i64, until: i64,
 }
 
-fn rows(s: *const State) -> []const history.Row { return (s.rows.data as *const history.Row)[..s.count] }
+fn row_at(s: *const State, n: i64) -> *const history.Row {
+    let pages = s.batches.data as **history.Row
+    return &pages[n/history.PAGE][n%history.PAGE]
+}
 fn heads(s: *const State) -> []const i64 { return (s.heads.data as *const i64)[..s.head_count] }
 fn heads_of(f: *browser.Frame) -> []const i64 { return heads(&f.history) }
 fn count_of(f: *browser.Frame) -> i64 { return f.history.count+f.history.head_count }
@@ -46,7 +50,7 @@ fn count_of(f: *browser.Frame) -> i64 { return f.history.count+f.history.head_co
 fn row_of(s: *const State, i: i64) -> *const history.Row {
     let n = i-lines.heads_before(heads(s),i)
     if i < 0 || n < 0 || n >= s.count { return null }
-    return &rows(s)[n]
+    return row_at(s,n)
 }
 
 // ---- Asking ----
@@ -67,8 +71,11 @@ fn ask(f: *browser.Frame, again: bool) {
         s.number = f.of.history_asked
     }
     var from = history.Ask { words:frame.field_text(&s.field),limit:history.PAGE,number:s.number }
-    if again { from.limit = min_i64(AGAIN,max_i64(history.PAGE,s.count)) }
-    else if s.count > 0 { let last = &rows(s)[s.count-1]; from.before = last.time; from.before_visit = last.visit }
+    // Only the final page may be short, including on refresh after a deletion.
+    var want = s.resume-s.count
+    if again { want = max_i64(s.resume,s.count) }
+    else if s.count > 0 { let last = row_at(s,s.count-1); from.before = last.time; from.before_visit = last.visit }
+    if want > 0 { from.limit = min_i64(AGAIN,(want+history.PAGE-1)/history.PAGE*history.PAGE) }
     s.waits = worker.list(&f.of.worker,&from,again,token)
     if s.waits { s.newest = token }
     if !s.waits && again { s.there = false }
@@ -77,7 +84,7 @@ fn clear(s: *State) {
     while s.answers != null { let j = s.answers; s.answers = j.next; worker.free_job(j) }
     s.count = 0
     s.head_count = 0
-    s.rows.len = 0
+    s.batches.len = 0
     s.heads.len = 0
 }
 // The worker has read. The job is ours from here on.
@@ -88,19 +95,27 @@ fn came(b: *browser.Browser, @consume j: *worker.Job) {
         if j.again { clear(s) }
         s.waits = false
         s.there = true
-        s.end = j.rows.len < j.ask.limit
-        for &r in j.rows {
-            if s.count == 0 || rows(s)[s.count-1].day != r.day {
-                let at = s.count+s.head_count
-                room.add(&s.heads,((&at) as *const u8)[..sizeof(i64)])
-                s.head_count += 1
+        let before = s.count
+        for batch in j.batches {
+            if batch.len == 0 { break }
+            let first = batch.ptr
+            room.add(&s.batches,((&first) as *const u8)[..sizeof(*history.Row)])
+            if s.batches.bad { break }
+            for &r in batch {
+                if s.count == 0 || row_at(s,s.count-1).day != r.day {
+                    let at = s.count+s.head_count
+                    room.add(&s.heads,((&at) as *const u8)[..sizeof(i64)])
+                    s.head_count += 1
+                }
+                s.count += 1
             }
-            room.add(&s.rows,(r as *const u8)[..sizeof(history.Row)])
-            s.count += 1
         }
+        s.end = s.count-before < j.ask.limit
         j.next = s.answers
         s.answers = j
-        if s.rows.bad || s.heads.bad { clear(s); s.rows.bad = false; s.heads.bad = false; s.end = true }
+        if s.batches.bad || s.heads.bad { clear(s); s.batches.bad = false; s.heads.bad = false; s.end = true }
+        if !s.end && s.count < s.resume { ask(f,false) }
+        if !s.waits { s.resume = 0 }
         return
     }
     worker.free_job(j)
@@ -112,8 +127,9 @@ fn changed(b: *browser.Browser) {
 fn leave(f: *browser.Frame) {
     let s = &f.history
     if s.newest != null { @atomic_store(s.newest,0,release); s.newest = null }
-    s.number = 0; s.waits = false
-    clear(s); room.drop(&s.rows); room.drop(&s.heads)
+    s.number = 0; s.waits = false; s.there = false
+    s.resume = max_i64(s.count,s.resume)
+    clear(s); room.drop(&s.batches); room.drop(&s.heads)
 }
 
 // ---- Drawing ----
@@ -123,6 +139,8 @@ fn place(f: *browser.Frame, box: Box) {
     let s = &f.history
     let head = page_head.Head { kind:own_pages.Kind.History,field:Id.Search as i64,words:"Search history",name:"Delete…" }
     let rest = page_head.place(f,box,&head,&s.field)
+    // Do not clamp the old keyboard row and scroll offset to an empty list.
+    if s.resume > 0 && s.waits { return }
     if s.there && s.count == 0 {
         var none = layouts.Screen { id:Id.None as i64,icon:icons.Icon.Clock as i64,title:"No history yet",text:"Pages you visit appear here. Those from private windows never do." }
         if s.field.edit.line.text.len > 0 { none = layouts.Screen { id:Id.None as i64,icon:icons.Icon.Search as i64,title:"Nothing found",text:"No page in the history has all these words." } }
@@ -185,7 +203,7 @@ fn date(days: i64) -> Date {
 
 fn act(f: *browser.Frame, a: *const kit.Action) {
     match a.kind {
-        kit.ActionKind.Change => { if a.id == Id.Search { f.history.lines = lines.Lines {}; ask(f,true) } }
+        kit.ActionKind.Change => { if a.id == Id.Search { f.history.resume = 0; f.history.lines = lines.Lines {}; ask(f,true) } }
         kit.ActionKind.Escape => { if a.id == Id.Search && f.history.field.edit.line.text.len > 0 { frame.put(&f.history.field,""[..]); ask(f,true) } }
         kit.ActionKind.Submit => { if a.id == Id.Search && f.history.count > 0 { kit.focus(f.w,Id.List as i64) } }
         kit.ActionKind.Press => {

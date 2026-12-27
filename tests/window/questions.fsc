@@ -111,11 +111,19 @@ INSERT INTO visits(page,time,day,how) SELECT (SELECT id FROM pages WHERE host='o
     page_history.ask(&other,true)
     test_expect(worker.one(w,false),"first page")
     answer()
-    let last = page_history.rows(&other.history)[history.PAGE-1].time
+    let last = page_history.row_at(&other.history,history.PAGE-1).time
     page_history.ask(&other,false)
     test_expect(worker.one(w,false),"second page")
     answer()
-    test_expect(other.history.count == 2*history.PAGE && page_history.rows(&other.history)[history.PAGE].time < last,"pagination still continues after the last row")
+    test_expect(other.history.count == 2*history.PAGE && page_history.row_at(&other.history,history.PAGE).time < last,"pagination still continues after the last row")
+    test_expect(other.history.batches.len == 2*sizeof(*history.Row) && page_history.row_at(&other.history,history.PAGE) == other.history.answers.batches[0].ptr,"two pointers into the original database batches")
+    other.history.lines.chosen = 310; other.history.lines.offset = 9000
+    page_history.leave(&other)
+    test_expect(other.history.batches.cap == 0 && other.history.answers == null && other.history.heads.cap == 0,"no batches retained while away")
+    let _ = page_history.enter(&other)
+    test_expect(worker.one(w,false),"read the previous range")
+    answer()
+    test_expect(other.history.count == 2*history.PAGE && other.history.lines.chosen == 310 && other.history.lines.offset == 9000,"back to the keyboard row and scroll offset")
     page_history.leave(&front); page_history.leave(&other)
 }
 fn main() -> i64 {

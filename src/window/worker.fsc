@@ -32,7 +32,7 @@ struct Receipt { sent: i64, done: i64, enabled: bool }
 struct Job {
     next: *Job, what: What, text: room.Bytes, more: room.Bytes, time: i64, search: suggest.Query,
     // Of List: the question with its words in `text`, and the answer in `room`. `again`: from the newest on.
-    number: i64, again: bool, ask: history.Ask, slot: *i64, rows: []history.Row, room: room.Room,
+    number: i64, again: bool, ask: history.Ask, slot: *i64, batches: [][]history.Row, room: room.Room,
     // Of Often: as many as `number`.
     often: []history.Hit,
     // Of Forget. Of a time from `time` up to but without `until`.
@@ -353,7 +353,7 @@ fn run(w: *Worker, j: *Job) -> bool {
         }
         What.List => {
             if history.cancelled(&j.ask) { return false }
-            j.rows = rows(h,j)
+            rows(h,j)
             if history.cancelled(&j.ask) { return false }
             tell(w,j)
             return true
@@ -453,19 +453,20 @@ fn run(w: *Worker, j: *Job) -> bool {
     return false
 }
 // As many as asked for, which may be more than the history gives at once.
-fn rows(h: *history.History, j: *Job) -> []history.Row {
-    let all = room.many[history.Row](&j.room,j.ask.limit)
+fn rows(h: *history.History, j: *Job) {
+    let all = room.many[[]history.Row](&j.room,(j.ask.limit+history.PAGE-1)/history.PAGE)
     var ask = j.ask
     var n: i64
     while n < all.len && !history.cancelled(&ask) {
-        ask.limit = min_i64(history.PAGE,all.len-n)
+        ask.limit = min_i64(history.PAGE,j.ask.limit-n*history.PAGE)
         let some = history.list(h,&j.room,&ask)
-        for r in some { all[n] = r; n += 1 }
+        all[n] = some
+        n += 1
         if some.len < ask.limit { break }
-        ask.before = all[n-1].time
-        ask.before_visit = all[n-1].visit
+        ask.before = some[some.len-1].time
+        ask.before_visit = some[some.len-1].visit
     }
-    return all[..n]
+    j.batches = all[..n]
 }
 fn whole(p: *store.Path, text: []const u8) -> bool {
     if text.len == 0 || text.len >= store.PATH-8 { return false }
