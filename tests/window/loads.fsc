@@ -35,6 +35,7 @@ fn kept() {
     loads.open(&n,"/tmp/home"[..])
     check.ok(n.count == 2 && !n.changed,"the next start knows two, not the private one")
     if n.count != 2 { return }
+    check.ok(n.first.text.cap+n.first.next.text.cap <= 512,"short restored rows each fit in 256 bytes")
     says(n.first,"Stopped: the file is not there","the failure")
     says(n.first.next,"6.8 MB, done","the file")
     loads.forget(&n,n.first)
@@ -50,6 +51,20 @@ fn main() -> i64 {
     check.ok(loads.note(&l,0,&q) == loads.News.Began && l.first.number == 2,"a new one is news, and comes first")
     says(l.first,"14 of 23 MB, 8 seconds left","how far")
     check.ok(loads.going(&l,false).percent == 61 && loads.going(&l,true).count == 0,"all together, without private ones")
+    let head = l.first
+    l.first = null
+    check.ok(loads.going(&l,false).percent == 61,"a quiet round does not read any rows")
+    l.first = head
+    loads.place(&l,head,loads.Place.Want)
+    loads.place(&l,head,loads.Place.Asking)
+    check.ok(l.pending == 0,"the question is open")
+    loads.place(&l,head,loads.Place.Want)
+    check.ok(l.pending == 1,"the window closed and the question is due again")
+    q.private = true
+    let _ = loads.note(&l,0,&q)
+    check.ok(loads.going(&l,false).count == 0 && loads.going(&l,true).percent == 61,"a private update leaves the desktop ring empty")
+    q.private = false
+    let _ = loads.note(&l,0,&q)
     q.number = 1
     check.ok(loads.note(&l,3,&q) == loads.News.Began && l.count == 3,"each engine counts by itself")
     loads.drop_seat(&l,3)
@@ -60,6 +75,7 @@ fn main() -> i64 {
     q.state = ev.Load.Failed; q.error = "Unable to download file: Connection reset"[..]
     check.ok(loads.note(&l,0,&q) == loads.News.Failed && loads.note(&l,0,&q) == loads.News.None,"a failure is told once")
     says(l.first,"Stopped: the connection was lost","in plain words")
+    check.ok(l.pending == 0 && loads.going(&l,false).count == 0,"a failed download needs no question or progress")
     q.state = ev.Load.Done; q.done = 999; q.file = "/tmp/home/Downloads/map (1).pdf"[..]
     check.ok(loads.note(&l,0,&q) == loads.News.Done && room.same(l.first.name,"map (1).pdf"[..]),"the engine may give it another name at the end")
     says(l.first,"999 bytes, done","small")
@@ -69,7 +85,7 @@ fn main() -> i64 {
     check.same(l.first.name,"map (1).pdf","what is no path is not believed")
     q.state = ev.Load.Gone
     let _ = loads.note(&l,0,&q)
-    check.ok(l.count == 1,"and it can be forgotten")
+    check.ok(l.count == 1 && l.pending == 0,"and it can be forgotten")
     loads.empty(&l)
     check.ok(l.first == null && l.count == 0,"nothing is left")
     for bad in ["a.sh","Setup.EXE","photo.jpg.desktop","tool.AppImage","x.pkg.tar.zst","run.py"] { check.ok(loads.risky_name(bad[..str_len(bad)]),bad) }

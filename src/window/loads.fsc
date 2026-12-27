@@ -25,7 +25,7 @@ const KEPT = 0xffffffffffffffffu64
 // chosen, it is on its way there, or that is over.
 enum Place { Engine, Want, Asking, Chosen, Moving, There }
 struct Load {
-    next: *Load, id: i64, seat: u64, number: u64, state: ev.Load, room: room.Room,
+    next: *Load, id: i64, seat: u64, number: u64, state: ev.Load, text: room.Bytes,
     name: []const u8, address: []const u8, file: []const u8, error: []const u8,
     done: i64, total: i64, speed: i64, time: i64, can_resume: bool, can_retry: bool, private: bool,
     // What the disk says about the file, read when it was looked at for the first time.
@@ -34,7 +34,10 @@ struct Load {
     place: Place, target: room.Bytes, over: bool, ino: u64,
 }
 // Changed: the file is older than the list.
-struct Loads { first: *Load, count: i64, last: i64, file: store.File, changed: bool }
+struct Loads {
+    first: *Load, count: i64, last: i64, file: store.File, changed: bool,
+    pending: i64, progress: [2]Going, known: [2]bool,
+}
 // What a person should hear of.
 enum News { None, Began, Done, Failed }
 
@@ -67,16 +70,15 @@ fn note(l: *Loads, seat: u64, q: *const ev.Download) -> News {
     let settles = d.place == Place.Moving || (d.place == Place.There && was == ev.Load.Done)
     if ended(q.state) && !q.private && (fresh || was != q.state) { l.changed = true }
     if fresh || was != q.state || (!settles && !room.same(d.file,q.file)) { d.looked = false }
+    if !settles && (fresh || !room.same(d.file,q.file) || !room.same(d.error,q.error) || !room.same(d.address,q.address)) {
+        if !strings(d,q.file,q.error,q.address) { if fresh { drop(l,d) }; return News.None }
+    }
+    if pending(d) { l.pending -= 1 }
+    if was == ev.Load.Running { l.known[d.private as i64] = false }
     d.state = q.state; d.done = max_i64(0,q.done); d.total = q.total; d.speed = q.speed
     d.can_resume = q.can_resume; d.can_retry = q.can_retry; d.private = q.private
-    if !settles && (fresh || !room.same(d.file,q.file) || !room.same(d.error,q.error) || !room.same(d.address,q.address)) {
-        room.empty(&d.room)
-        d.file = room.copy(&d.room,q.file); d.error = room.copy(&d.room,q.error); d.address = room.copy(&d.room,q.address)
-        var name: room.Bytes
-        defer room.drop(&name)
-        filename.clean(&name,q.file)
-        d.name = room.copy(&d.room,room.all(&name))
-    }
+    if d.state == ev.Load.Running { l.known[d.private as i64] = false }
+    if pending(d) { l.pending += 1 }
     // Old ones come at every start, and nobody has to hear of them again.
     if fresh { if q.state == ev.Load.Running { return News.Began }; return News.None }
     if was == q.state { return News.None }
@@ -86,14 +88,38 @@ fn note(l: *Loads, seat: u64, q: *const ev.Download) -> News {
 }
 // Nothing about its place is open any more.
 fn settled(d: *const Load) -> bool { return d.place == Place.Engine || d.place == Place.There }
-fn put_file(l: *Loads, d: *Load, path: []const u8) {
-    d.file = room.copy(&d.room,path)
+// All four zero-ended strings share a small allocation, including after a move.
+fn strings(d: *Load, path: []const u8, error: []const u8, address: []const u8) -> bool {
     var name: room.Bytes
     defer room.drop(&name)
     filename.clean(&name,path)
-    d.name = room.copy(&d.room,room.all(&name))
+    var text: room.Bytes
+    room.add(&text,path); room.add_byte(&text,0)
+    let e = text.len
+    room.add(&text,error); room.add_byte(&text,0)
+    let a = text.len
+    room.add(&text,address); room.add_byte(&text,0)
+    let n = text.len
+    room.add(&text,room.all(&name)); room.add_byte(&text,0)
+    if name.bad || text.bad { room.drop(&text); return false }
+    room.drop(&d.text)
+    d.text = text
+    let bytes = room.all(&d.text)
+    d.file = bytes[..e-1]; d.error = bytes[e..a-1]; d.address = bytes[a..n-1]; d.name = bytes[n..text.len-1]
+    return true
+}
+fn put_file(l: *Loads, d: *Load, path: []const u8) {
+    if !strings(d,path,d.error,d.address) { return }
     d.looked = false
     if !d.private { l.changed = true }
+}
+fn pending(d: *const Load) -> bool {
+    return d.place == Place.Want && (d.state == ev.Load.Running || d.state == ev.Load.Paused || d.state == ev.Load.Done)
+}
+fn place(l: *Loads, d: *Load, to: Place) {
+    if pending(d) { l.pending -= 1 }
+    d.place = to
+    if pending(d) { l.pending += 1 }
 }
 // The newest is the first.
 fn put(l: *Loads, d: *Load) {
@@ -109,7 +135,9 @@ fn drop(l: *Loads, d: *Load) {
     if *at == null { return }
     *at = d.next
     l.count -= 1
-    room.empty(&d.room)
+    if pending(d) { l.pending -= 1 }
+    if d.state == ev.Load.Running { l.known[d.private as i64] = false }
+    room.drop(&d.text)
     room.drop(&d.target)
     heap_free(d as *u8)
 }
@@ -190,7 +218,9 @@ fn empty(l: *Loads) { while l.first != null { drop(l,l.first) } }
 
 struct Going { count: i64, percent: i64 }
 // All that run together, from 0 to 100. Below zero when no server says how much it is.
-fn going(l: *const Loads, private: bool) -> Going {
+fn going(l: *Loads, private: bool) -> Going {
+    let i = private as i64
+    if l.known[i] { return l.progress[i] }
     var g: Going
     var done = 0.0
     var total = 0.0
@@ -204,6 +234,8 @@ fn going(l: *const Loads, private: bool) -> Going {
     }
     g.percent = -1
     if total > 0.0 { g.percent = (done/total*100.0) as i64 }
+    l.progress[i] = g
+    l.known[i] = true
     return g
 }
 fn percent(d: *const Load) -> i64 {

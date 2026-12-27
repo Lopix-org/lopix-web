@@ -40,7 +40,7 @@ fn ours(s: *const browser.Seat, d: *const loads.Load) -> bool {
     return true
 }
 fn began(s: *browser.Seat, d: *loads.Load) {
-    if settings.flag(&s.of.settings,settings.Key.AskWhereToSave) && ours(s,d) { d.place = loads.Place.Want }
+    if settings.flag(&s.of.settings,settings.Key.AskWhereToSave) && ours(s,d) { loads.place(&s.of.loads,d,loads.Place.Want) }
 }
 // The file is complete. True when its message comes later.
 fn done(s: *browser.Seat, d: *loads.Load) -> bool {
@@ -87,18 +87,18 @@ fn next(b: *browser.Browser) {
         // Its window was closed.
         let old = loads.by_id(&b.loads,s.asked)
         s.asked = 0
-        if old != null { old.place = loads.Place.Want }
+        if old != null { loads.place(&b.loads,old,loads.Place.Want) }
     }
-    if b.asks.choosing { return }
+    if b.asks.choosing || b.loads.pending == 0 { return }
     var d: *loads.Load
     var x = b.loads.first
-    while x != null { if x.place == loads.Place.Want && (x.state == ev.Load.Running || x.state == ev.Load.Paused || x.state == ev.Load.Done) { d = x }; x = x.next }
+    while x != null { if loads.pending(x) { d = x }; x = x.next }
     if d == null { return }
     let f = downloads.window_for(b,d.private)
     if f == null { return }
     let ask = kit.FileAsk { title:"Save as",name:kit.text(f.w,d.name),folder:&b.downloads[0] }
     if !kit.save_file(f.w,frame.Id.LoadPlace as i64,&ask) { return }
-    d.place = loads.Place.Asking
+    loads.place(&b.loads,d,loads.Place.Asking)
     s.asked = d.id
     s.window = f.window
     b.turn += 1
