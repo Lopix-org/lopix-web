@@ -22,6 +22,7 @@ import lopix.ui.layout
 import lopix.ui.progress
 import lopix.ui.push_button
 import window.browser as browser
+import window.bookmark_jobs as bookmark_jobs
 import window.frame as frame
 import window.keep as keep
 import window.marks_bar as marks_bar
@@ -311,7 +312,7 @@ fn shown(f: *browser.Frame) -> bool { return own_pages.shown(f) == own_pages.Kin
 // The keyboard goes to what comes next, in each window that shows it.
 fn next(b: *browser.Browser, id: Id) { for f in b.frames[..b.frame_count] { if f.w != null && shown(f) { kit.focus(f.w,id as i64) } } }
 // The answer of the worker.
-fn came(b: *browser.Browser, j: *const worker.Job) {
+fn came(b: *browser.Browser, j: *worker.Job) {
     let s = &b.brought
     let t = &s.take
     b.worker.other = null
@@ -327,10 +328,8 @@ fn came(b: *browser.Browser, j: *const worker.Job) {
     s.step = Step.End
     let f = browser.any(b)
     if t.fault == foreign.Fault.None && s.marks && t.entry_count > 0 {
-        s.got = exchange.plant(&b.bookmarks,t.entries[..t.entry_count],title_of(t),browser.now())
-        // The empty folder goes again.
-        if s.got.links == 0 { if s.got.folder != 0 { let _ = bookmarks.undo(&b.bookmarks) } }
-        else if f != null {
+        s.got = bookmark_jobs.attach(&b.bookmarks,&j.tree)
+        if s.got.links > 0 && f != null {
             page_bookmarks.told(f,many(f.w,s.got.links,"1 bookmark imported"," bookmarks imported"))
             page_bookmarks.saved(f)
         }
@@ -338,10 +337,6 @@ fn came(b: *browser.Browser, j: *const worker.Job) {
     foreign.give_back(t)
     if t.brought.added > 0 { page_history.changed(b); page_new.ask(b) }
     next(b,Id.Done)
-}
-fn title_of(t: *const foreign.Take) -> []const u8 {
-    for name in ["Firefox","LibreWolf","Zen","Chromium","Chrome","Brave","Vivaldi","Edge"] { if str_equal(name,t.place.name) { return name[..str_len(name)] } }
-    return "Imported"[..]
 }
 fn act(f: *browser.Frame, a: *const kit.Action) {
     let b = f.of
@@ -387,21 +382,20 @@ fn picked(f: *browser.Frame, a: *const kit.Action) {
     f.of.brought.asker = f.window
     say(f,"Reading the file…",false)
 }
-fn file_came(b: *browser.Browser, j: *const worker.Job) {
+fn file_came(b: *browser.Browser, j: *worker.Job) {
     let s = &b.brought
     var f = browser.frame_of(b,s.asker)
     if f == null || f.w == null { f = browser.any(b) }
     if f == null { return }
     if !j.good { say(f,"This file could not be read. It may be gone, or larger than 64 MB.",true); return }
-    let got = exchange.read(&b.bookmarks,room.all(&j.more),"Imported"[..],browser.now())
+    let got = bookmark_jobs.attach(&b.bookmarks,&j.tree)
     if got.links == 0 {
-        // The empty folder goes again.
-        if got.folder != 0 { let _ = bookmarks.undo(&b.bookmarks) }
         say(f,"There are no bookmarks in this file. It must be the HTML file that a browser exports.",true)
         return
     }
     quiet(f)
-    page_bookmarks.follow(f,got.folder)
+    if f.own == own_pages.Kind.Bookmarks { page_bookmarks.follow(f,got.folder) }
+    else { f.marks.pending = got.folder }
     // Not in the middle of an import from a browser.
     if s.step == Step.List || s.step == Step.End {
         s.step = Step.End

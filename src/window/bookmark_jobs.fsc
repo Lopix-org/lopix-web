@@ -1,0 +1,83 @@
+// The parser owns a private tree. Only the window assigns permanent numbers,
+// since bookmarks may have changed while the parser was working.
+import std.math
+import std.mem
+import data.bookmarks as marks
+import data.exchange as exchange
+import data.foreign as foreign
+import data.room as room
+
+struct Tree { top: *marks.Node, got: exchange.Imported }
+
+fn prepare(tree: *Tree, html: []const u8, other: *foreign.Take, now: i64) -> bool {
+    var b = marks.Bookmarks { next:2 }
+    defer marks.close(&b)
+    b.root = marks.new_node(""[..],""[..],true,marks.ROOT,0)
+    if b.root == null || !marks.reserve(&b,1) { return false }
+    if other == null { tree.got = exchange.read(&b,html,"Imported"[..],now) }
+    else { tree.got = exchange.plant(&b,other.entries[..other.entry_count],title_of(other),now) }
+    if tree.got.folder == 0 { return false }
+    tree.top = b.root.first
+    marks.unlink(tree.top)
+    tree.top.parent = null
+    return true
+}
+fn title_of(t: *const foreign.Take) -> []const u8 {
+    for name in ["Firefox","LibreWolf","Zen","Chromium","Chrome","Brave","Vivaldi","Edge"] { if str_equal(name,t.place.name) { return name[..str_len(name)] } }
+    return "Imported"[..]
+}
+// The parser assigns consecutive numbers in input order. A folder that
+// no longer fits can only contain later entries.
+fn number(n: *marks.Node, offset: i64, end: i64, got: *exchange.Imported) {
+    n.id += offset
+    var c = n.first
+    while c != null {
+        let next = c.after
+        if c.id >= end { marks.unlink(c); marks.free_tree(c) }
+        else {
+            if c.folder { got.folders += 1 } else { got.links += 1 }
+            number(c,offset,end,got)
+        }
+        c = next
+    }
+}
+fn attach(b: *marks.Bookmarks, tree: *Tree) -> exchange.Imported {
+    let n = tree.top
+    let all = tree.got.links+tree.got.folders
+    var got = exchange.Imported { skipped:tree.got.skipped+all }
+    let take = min_i64(1+all,marks.MOST-b.count)
+    if n == null || tree.got.links == 0 || take < 2 || !marks.fits(b,b.root,null,marks.height(n)) || !marks.reserve(b,take) { return got }
+    let offset = b.next-n.id
+    let end = n.id+take
+    number(n,offset,end,&got)
+    if got.links == 0 { return got }
+    got.skipped -= got.links+got.folders
+    got.folder = n.id
+    if tree.got.bar > 0 && tree.got.bar < end { got.bar = tree.got.bar+offset }
+    tree.top = null
+    b.next += take
+    marks.link(n,b.root,null)
+    marks.list_tree(b,n,true)
+    marks.note(b,marks.Step { what:marks.What.Added,node:n })
+    return got
+}
+
+// Only the fields read by marks.write. No search keys, Undo or live pointers.
+fn snapshot(r: *room.Room, n: *const marks.Node) -> *marks.Node {
+    if n == null || r.bad { return null }
+    let p = room.take(r,sizeof(marks.Node)) as *marks.Node
+    if p == null { return null }
+    p.id = n.id; p.folder = n.folder; p.added = n.added
+    p.text.title = room.copy(r,n.text.title)
+    p.text.address = room.copy(r,n.text.address)
+    var at = &p.first
+    var c = n.first
+    while c != null {
+        let q = snapshot(r,c)
+        if q == null { return null }
+        *at = q
+        at = &q.after
+        c = c.after
+    }
+    return p
+}

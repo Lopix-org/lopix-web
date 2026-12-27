@@ -16,6 +16,7 @@ import engine.events as ev
 import lopix.app.kit as kit
 import sandbox
 import window.browser as browser
+import window.bookmark_jobs as bookmark_jobs
 import window.join as join
 import window.keep as keep
 import window.loads as loads
@@ -269,8 +270,28 @@ fn independent_lists() {
     test_expect(last != null && last.number != old && w.found == null,"a reused slot drops the old job")
     if last != null { page_history.came(b,last) }
 }
+fn import_edits() {
+    var b: bookmarks.Bookmarks
+    let _ = bookmarks.open(&b,"/tmp/home"[..])
+    defer bookmarks.close(&b)
+    var tree: bookmark_jobs.Tree
+    let html = "<A HREF=\"javascript:bad\">bad</A><A HREF=\"https://a.example/\">Good</A>"
+    test_expect(bookmark_jobs.prepare(&tree,html[..str_len(html)],null,10) && tree.got.links == 1 && tree.got.skipped == 1,"only validated links leave the parser")
+    let id = bookmarks.add(&b,0,0,"Mine"[..],"https://mine.example/"[..],11)
+    let got = bookmark_jobs.attach(&b,&tree)
+    test_expect(got.folder > id && tree.top == null && b.count == 5,"attach after an intervening edit")
+    var w = worker.Worker { runs:true,app:&app }
+    var receipt: worker.Receipt
+    test_expect(worker.save_marks(&w,&b,&receipt) && w.first.text.len == 0 && w.first.marks != null,"serialization waits for the worker")
+    test_expect(bookmarks.undo(&b) && b.count == 3 && bookmarks.get(&b,id) != null,"one Undo keeps the intervening edit")
+    test_expect(worker.one(&w,false) && receipt.done == 1,"the save owns its snapshot")
+    var copy: bookmarks.Bookmarks
+    defer bookmarks.close(&copy)
+    test_expect(bookmarks.open(&copy,"/tmp/home"[..]) == store.State.Good && copy.count == 5 && bookmarks.get(&copy,got.folder) != null,"the queued import survives Undo")
+}
 fn main() -> i64 {
     sandbox.only()
+    import_edits()
     independent_lists()
     evicted()
     put(CONFIG[..],"settings.json"[..],"{\"format\":1,\"restore_session\":false}"[..])

@@ -41,7 +41,7 @@ struct State {
     // The number of the bookmark or folder in each line, and which lines are folders.
     ids: room.Bytes, heads: room.Bytes, count: i64, head_count: i64,
     // Which bookmarks and words these lines were made of.
-    stamp: i64, made: bool,
+    stamp: i64, made: bool, pending: i64,
     // The panel: what it is for and about.
     panel: Panel, about: i64, name: FieldState, link: FieldState,
     // It hangs from this control of the bar, 0 for the middle of the window. A new folder comes before `before`.
@@ -124,6 +124,7 @@ fn line_of(s: *const State, id: i64) -> i64 {
 }
 // Keeps the keyboard on the same bookmark, wherever it went.
 fn follow(f: *browser.Frame, id: i64) {
+    f.marks.pending = 0
     make(f)
     let i = line_of(&f.marks,id)
     if i < 0 { return }
@@ -137,6 +138,7 @@ fn follow(f: *browser.Frame, id: i64) {
 fn place(f: *browser.Frame, box: Box) {
     let w = f.w
     let s = &f.marks
+    if s.pending != 0 { follow(f,s.pending) }
     make(f)
     let head = page_head.Head { kind:own_pages.Kind.Bookmarks,field:Id.Search as i64,words:"Search bookmarks",name:"Import…" }
     let rest = page_head.place(f,box,&head,&s.field)

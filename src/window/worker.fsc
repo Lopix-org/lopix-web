@@ -4,6 +4,7 @@ import std.math
 import std.mem
 import std.os
 import std.sync
+import data.bookmarks as bookmarks
 import data.filename as filename
 import data.foreign as foreign
 import data.history as history
@@ -15,6 +16,8 @@ import data.suggest as suggest
 import data.website_data as website_data
 import lopix.app.kit as kit
 import store.manifest as manifest
+import window.bookmark_jobs as bookmark_jobs
+import window.browser as browser
 import window.frame as frame
 
 const WAITING = 4096
@@ -36,6 +39,8 @@ struct Job {
     gone: Gone, until: i64,
     // Of File. Nobody else uses it while the thread runs.
     file: *store.File, receipt: *Receipt,
+    // A bookmark save owns a copy in room. An import owns the detached tree until attached.
+    marks: *bookmarks.Node, next_mark: i64, tree: bookmark_jobs.Tree, owner: *Worker,
     // Of Save: metadata in room and a reference to each eligible immutable history.
     snapshot: session.Session, held: []*session.Blob,
     // Of Manifest, which also uses `good`.
@@ -54,7 +59,7 @@ struct Worker {
     newest: i64,
     // One slot per History window. Jobs can outlive their frame, never the worker.
     lists: [kit.WINDOW_LIMIT]i64,
-    runs: bool, thread: Thread,
+    runs: bool, thread: Thread, parser: Thread,
     // The import that runs. Only the window's side asks.
     other: *foreign.Take,
     // Shared by both threads, under the lock.
@@ -83,6 +88,7 @@ fn stop(w: *Worker) {
         cond_notify_all(&w.wake)
         mutex_unlock(&w.lock)
         let _ = thread_join(&w.thread)
+        if thread_valid(w.parser) { let _ = thread_join(&w.parser) }
         w.runs = false
         history.close(&w.history)
     }
@@ -98,6 +104,7 @@ fn job(what: What, text: []const u8, more: []const u8) -> *Job {
     return j
 }
 fn free_job(@consume j: *Job) {
+    if j.tree.top != null { bookmarks.free_tree(j.tree.top) }
     room.drop(&j.text)
     room.drop(&j.more)
     for blob in j.held { session.release_blob(blob) }
@@ -206,6 +213,16 @@ fn save_file(w: *Worker, file: *store.File, bytes: *room.Bytes, receipt: *Receip
     if j != null { j.file = file; j.receipt = receipt; j.text = *bytes; *bytes = room.Bytes {} }
     return give(w,j)
 }
+fn save_marks(w: *Worker, b: *bookmarks.Bookmarks, receipt: *Receipt) -> bool {
+    let j = job(What.File,""[..],""[..])
+    if j == null { return false }
+    j.marks = bookmark_jobs.snapshot(&j.room,b.root)
+    if j.marks == null || j.room.bad { free_job(j); return false }
+    j.next_mark = b.next
+    j.file = &b.file
+    j.receipt = receipt
+    return give(w,j)
+}
 // A file that a person chose. Answer: the same. False when there will be none.
 fn read_file(w: *Worker, path: []const u8) -> bool { return give(w,job(What.ReadFile,path,""[..])) }
 enum Whose { Bookmarks, Certificate }
@@ -295,6 +312,20 @@ fn take(w: *Worker) -> *Job {
     mutex_unlock(&w.lock)
     return j
 }
+// At most one parser. Large HTML files must not keep the disk thread
+// from answering a search. It joins the parser before reusing it or stopping.
+fn parse(w: *Worker, j: *Job) {
+    if thread_valid(w.parser) { let _ = thread_join(&w.parser) }
+    j.owner = w
+    w.parser = thread_spawn(prepare,j)
+    if !thread_valid(w.parser) { prepare(j) }
+}
+fn prepare(j: *Job) {
+    j.good = bookmark_jobs.prepare(&j.tree,room.all(&j.more),j.other,browser.now())
+    room.drop(&j.more)
+    if !j.good && j.other != null { j.other.fault = foreign.Fault.Memory }
+    tell(j.owner,j)
+}
 // True when the job went back to the window.
 fn run(w: *Worker, j: *Job) -> bool {
     let h = &w.history
@@ -345,11 +376,18 @@ fn run(w: *Worker, j: *Job) -> bool {
             return true
         }
         What.File => {
+            if j.marks != null {
+                let copy = bookmarks.Bookmarks { root:j.marks,next:j.next_mark,file:*j.file }
+                bookmarks.write(&copy,&j.text)
+            }
             // A snapshot that cannot fit must wait for an edit, not a retry timer.
             if j.text.len > j.file.limit-2 { return false }
             j.good = store.save(j.file,&j.text)
         }
-        What.ReadFile => { j.good = read(text,&j.more); tell(w,j); return true }
+        What.ReadFile => {
+            if read(text,&j.more) { parse(w,j) } else { tell(w,j) }
+            return true
+        }
         What.WriteFile => {
             var path: store.Path
             j.good = !j.more.bad && whole(&path,text) && store.put(&path,room.all(&j.more))
@@ -375,7 +413,8 @@ fn run(w: *Worker, j: *Job) -> bool {
                     if history.damaged(h) { w.opened = history.replace(h) }
                 }
             }
-            tell(w,j)
+            if t.fault == foreign.Fault.None && t.marks && t.entry_count > 0 { parse(w,j) }
+            else { tell(w,j) }
             return true
         }
         What.Move => {
@@ -443,7 +482,7 @@ fn read(path: []const u8, out: *room.Bytes) -> bool {
     if fd < 0 { return false }
     var piece: [65536]u8
     var n = store.all_of(fd,&piece[0],65536)
-    while n > 0 && out.len <= FILE_LIMIT { room.add(out,(&piece[0] as *const u8)[..n]); n = store.all_of(fd,&piece[0],65536) }
+    while n > 0 && n <= FILE_LIMIT-out.len && !out.bad { room.add(out,(&piece[0] as *const u8)[..n]); n = store.all_of(fd,&piece[0],65536) }
     let _ = os_close(fd)
     return n == 0 && !out.bad
 }
