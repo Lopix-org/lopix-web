@@ -1,12 +1,15 @@
 // The desktop beside the window: what plays and how far downloads are. How the desktop hears it
 // is in lopix/extras, which knows nothing of windows and tabs.
 import std.os
+import std.mem
 import core.edit as edit
 import core.model as model
 import engine.desktop as desktop
 import engine.events as ev
 import lopix.app.kit as kit
+import lopix.bus as bus
 import lopix.extras as extras
+import lopix.player as player
 import window.browser as browser
 import window.frame as frame
 import window.join as join
@@ -20,12 +23,49 @@ fn round(b: *browser.Browser) {
     if f == null || b.ending || !b.opened { return }
     // A private download stays in its window.
     extras.progress(&b.extras,loads.going(&b.loads,false).percent)
-    let wait = extras.turn(&b.extras,os_clock_ns()/1000000)
+    let wait = turn(&b.extras,&b.published,os_clock_ns()/1000000)
     let fd = extras.fd(&b.extras)
     if fd >= 0 { let _ = kit.watch(f.w,frame.Id.Outside as i64,fd) } else { kit.unwatch(f.w,frame.Id.Outside as i64) }
     if wait >= 0 { let _ = kit.after(f.w,frame.Id.Outside as i64,wait) }
 }
 fn on_media(to: *void, p: *const ev.Playing) { let s = to as *browser.Seat; extras.playing(&s.of.extras,s.number,p); playing.on_song(s,p) }
+
+// Compare the selected source after all updates in a round. Position is
+// constant on the bus. The track number and the cover are part of Metadata.
+fn turn(x: *extras.Extras, last: *player.Source, now: i64) -> i64 {
+    let p = &x.player
+    if p.changed && x.bus.owned && last.used {
+        let s = player.shown(p)
+        if s != null {
+            let metadata = last.song != s.song || last.cover.sum != s.cover.sum || !str_equal(&last.cover.address[0],&s.cover.address[0]) ||
+                !str_equal(&last.title[0],&s.title[0]) || !str_equal(&last.artist[0],&s.artist[0]) || !str_equal(&last.album[0],&s.album[0])
+            // Same order and encoders as player.value. All later properties are constants.
+            let changed = [last.playing != s.playing,metadata,false,last.play != s.play,last.pause != s.pause,last.next != s.next,last.previous != s.previous]
+            var any = false
+            for yes in changed { if yes { any = true } }
+            if !any { p.changed = false }
+            else if bus.ready(&x.bus) {
+                var m: *void
+                if bus.sd_bus_message_new_signal(x.bus.bus,&m,player.PATH,player.PROPERTIES,"PropertiesChanged") >= 0 {
+                    bus.word(m,player.PLAYER)
+                    bus.begin(m,'a',"{sv}")
+                    for i, yes in changed { if yes { bus.begin(m,'e',"sv"); bus.word(m,player.name_of(i)); player.value(m,p,i); bus.end(m) } }
+                    bus.end(m)
+                    bus.begin(m,'a',"s"); bus.end(m)
+                    bus.send(&x.bus,m)
+                    p.changed = false
+                    *last = *s
+                }
+            }
+        }
+    }
+    // Let extras announce the whole state on a new connection or name.
+    let pending = p.changed || !last.used
+    let wait = extras.turn(x,now)
+    if !x.bus.owned { last.used = false }
+    else if pending && !p.changed { let s = player.shown(p); if s != null { *last = *s } }
+    return wait
+}
 
 fn act(to: *void, seat: u64, what: desktop.Play) {
     let b = to as *browser.Browser

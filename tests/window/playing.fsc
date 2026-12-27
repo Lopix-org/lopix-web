@@ -1,8 +1,16 @@
 // What the card of the player keeps of a song, without a window: when it comes back after a person sent it away,
 // whose page a song is of, and its small picture. The card itself: make window-sound
 import std.mem
+import std.env
+import std.os
+import std.process
 import std.testing
 import engine.events as ev
+import lopix.extras as extras
+import lopix.listen as listen
+import lopix.player as player
+import sandbox
+import window.outside as outside
 import window.playing as playing
 
 var n: playing.Song
@@ -10,7 +18,57 @@ var count: u64
 var dots: [12]u32 = [1,0xff000000,0xffffffff,2,3,0xff000000,0xffffffff,4,5,0xff000000,0xffffffff,6]
 var small: [9216]u32
 
+var x: extras.Extras
+var l: listen.Listener
+var published: player.Source
+fn heard(what: *const u8) -> bool {
+    for i in 0..500 {
+        let _ = outside.turn(&x,&published,os_clock_ns()/1000000)
+        listen.read(&l)
+        if listen.has(&l,what) { return true }
+        os_sleep_ms(2)
+    }
+    return false
+}
+fn signals() {
+    let _ = env_set("DBUS_SESSION_BUS_ADDRESS",listen.ADDRESS)
+    let daemon = listen.start_bus()
+    if daemon == null { test_expect(false,"private bus"); return }
+    defer { proc_kill(daemon); proc_close(daemon) }
+    test_expect(listen.open(&l),"listener")
+    defer listen.close(&l)
+    extras.begin(&x,null,null,null)
+    defer extras.end(&x)
+    var a = ev.Playing { any:true,playing:true,title:"First"[..] }
+    var b = ev.Playing { any:true,playing:true,title:"Second"[..] }
+    extras.playing(&x,1,&a); extras.playing(&x,2,&b)
+    test_expect(heard("xesam:title Second") && listen.has(&l,"CanControl"),"whole player on acquisition")
+    listen.clear(&l)
+    for i in 0..10 {
+        a.next = !a.next; b.at = i as f64
+        extras.playing(&x,1,&a); extras.playing(&x,2,&b)
+        let _ = outside.turn(&x,&published,os_clock_ns()/1000000)
+    }
+    b.playing = false
+    extras.playing(&x,2,&b)
+    test_expect(heard("PlaybackStatus Paused") && l.signals == 1 && !listen.has(&l,"Metadata"),"ten quiet rounds then only playback status")
+    listen.clear(&l)
+    b.previous = true
+    extras.playing(&x,2,&b)
+    test_expect(heard("CanGoPrevious 1") && !listen.has(&l,"PlaybackStatus"),"only the changed capability")
+    listen.clear(&l)
+    b.private = true
+    extras.playing(&x,2,&b)
+    test_expect(heard("xesam:title First") && !listen.has(&l,"Second"),"the other track takes over")
+    extras.gone(&x,1)
+    test_expect(heard("NameOwnerChanged"),"release")
+    listen.clear(&l)
+    extras.playing(&x,1,&a)
+    test_expect(heard("CanControl") && listen.has(&l,"xesam:title First"),"whole state again on reacquisition")
+}
 fn main() -> i64 {
+    sandbox.only()
+    signals()
     var q = ev.Playing { any:true,playing:true,pause:true,title:"Upper path"[..],artist:"North Ridge"[..] }
     test_expect(playing.heard(&n,&q,&count),"it begins")
     test_expect(n.used && n.playing && n.order == 1 && n.picture == 0 && n.title[0] == 'U' && n.artist[10] == 'e',"a song")
