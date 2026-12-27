@@ -56,20 +56,21 @@ fn enter(f: *browser.Frame) -> i64 { ask(f,true); return Id.Search as i64 }
 fn ask(f: *browser.Frame, again: bool) {
     let s = &f.history
     if !again && (s.waits || s.end || !s.there) { return }
-    if s.newest == null {
-        for &slot in f.of.worker.lists { if @atomic_load(slot,acquire) == 0 { s.newest = slot; break } }
-        if s.newest == null { return }
+    var token = s.newest
+    if token == null {
+        for &slot in f.of.worker.lists { if @atomic_load(slot,acquire) == 0 { token = slot; break } }
+        if token == null { return }
     }
     if again {
         // Numbers are unique even after the slot has gone to another window.
         f.of.history_asked += 1
         s.number = f.of.history_asked
-        @atomic_store(s.newest,s.number,release)
     }
-    var from = history.Ask { words:frame.field_text(&s.field),limit:history.PAGE,newest:s.newest,number:s.number }
+    var from = history.Ask { words:frame.field_text(&s.field),limit:history.PAGE,number:s.number }
     if again { from.limit = min_i64(AGAIN,max_i64(history.PAGE,s.count)) }
     else if s.count > 0 { let last = &rows(s)[s.count-1]; from.before = last.time; from.before_visit = last.visit }
-    s.waits = worker.list(&f.of.worker,&from,again)
+    s.waits = worker.list(&f.of.worker,&from,again,token)
+    if s.waits { s.newest = token }
     if !s.waits && again { s.there = false }
 }
 fn clear(s: *State) {

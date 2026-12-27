@@ -19,6 +19,8 @@ import window.browser as browser
 import window.join as join
 import window.keep as keep
 import window.loads as loads
+import window.own_pages as own_pages
+import window.page_history as page_history
 import window.worker as worker
 
 const DATA = "/tmp/home/.local/share/lopix-web"
@@ -232,8 +234,44 @@ fn evicted() {
     }
     for first in b.keep.past { test_expect(first == null,"one overflow releases every forgotten history") }
 }
+fn independent_lists() {
+    let b = heap_alloc_zeroed(sizeof(browser.Browser)) as *browser.Browser
+    if b == null { test_expect(false,"browser"); return }
+    defer heap_free(b as *u8)
+    let w = &b.worker
+    w.app = &app; w.runs = true
+    let a = browser.new_frame(b,1)
+    let c = browser.new_frame(b,2)
+    if a == null || c == null { test_expect(false,"two frames"); return }
+    defer browser.drop_frame(b,a)
+    defer browser.drop_frame(b,c)
+    own_pages.fill()
+    a.own = own_pages.Kind.History; c.own = a.own
+    page_history.changed(b)
+    test_expect(w.count == 2 && a.history.newest != c.history.newest,"two queued refreshes have independent lifetimes")
+    page_history.ask(a,true)
+    let generation = a.history.number
+    w.count = worker.WAITING
+    page_history.ask(a,true)
+    test_expect(!a.history.waits && *a.history.newest == generation,"rejection does not publish a generation")
+    w.count = 3
+    page_history.ask(a,true)
+    while worker.one(w,false) {}
+    var replies: i64
+    loop { let j = worker.take(w); if j == null { break }; replies += 1; page_history.came(b,j) }
+    test_expect(replies == 2 && a.history.there && c.history.there && !c.history.waits,"one reply per window after superseding only the first")
+    page_history.ask(a,true)
+    let old = a.history.number
+    page_history.leave(a)
+    page_history.ask(a,true)
+    while worker.one(w,false) {}
+    let last = worker.take(w)
+    test_expect(last != null && last.number != old && w.found == null,"a reused slot drops the old job")
+    if last != null { page_history.came(b,last) }
+}
 fn main() -> i64 {
     sandbox.only()
+    independent_lists()
     evicted()
     put(CONFIG[..],"settings.json"[..],"{\"format\":1,\"restore_session\":false}"[..])
     put(DATA[..],"running.json"[..],"{\"format\":1}"[..])

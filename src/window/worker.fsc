@@ -29,7 +29,7 @@ struct Receipt { sent: i64, done: i64, enabled: bool }
 struct Job {
     next: *Job, what: What, text: room.Bytes, more: room.Bytes, time: i64, search: suggest.Query,
     // Of List: the question with its words in `text`, and the answer in `room`. `again`: from the newest on.
-    number: i64, again: bool, ask: history.Ask, rows: []history.Row, room: room.Room,
+    number: i64, again: bool, ask: history.Ask, slot: *i64, rows: []history.Row, room: room.Room,
     // Of Often: as many as `number`.
     often: []history.Hit,
     // Of Forget. Of a time from `time` up to but without `until`.
@@ -138,6 +138,8 @@ fn give(w: *Worker, @consume j: *Job) -> bool {
     let old = displace(w,j.receipt)
     let full = w.count >= WAITING
     if !full {
+        // Publish only accepted searches, before this job can be taken.
+        if j.slot != null { @atomic_store(j.slot,j.number,release) }
         if j.receipt != null { j.receipt.sent += 1; j.number = j.receipt.sent }
         if w.last != null { w.last.next = j } else { w.first = j }
         w.last = j
@@ -170,11 +172,13 @@ fn look(w: *Worker, s: *const suggest.Search) -> bool {
     return give(w,j)
 }
 // Part of the history. Answer: the same, with `rows`. Gone when a newer question is there.
-fn list(w: *Worker, ask: *const history.Ask, again: bool) -> bool {
+fn list(w: *Worker, ask: *const history.Ask, again: bool, slot: *i64) -> bool {
     if !w.runs { return false }
     let j = job(What.List,ask.words,""[..])
     if j == null { return false }
     j.ask = *ask
+    j.slot = slot
+    j.ask.newest = slot
     j.ask.words = room.all(&j.text)
     j.number = ask.number
     j.again = again
