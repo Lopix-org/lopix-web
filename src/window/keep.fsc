@@ -272,7 +272,13 @@ fn forget_tab(b: *browser.Browser, tab: u64) {
 fn sweep(b: *browser.Browser) {
     for first in b.keep.past {
         var p = first
-        while p != null { let next = p.next; if model.find(&b.m,p.tab) == null { forget_tab(b,p.tab) }; p = next }
+        while p != null {
+            let next = p.next
+            // Detached tabs still belong to Undo, even when they have no page.
+            let n = model.find(&b.m,p.tab)
+            if n == null || n.kind != model.Kind.Tab { forget_tab(b,p.tab) }
+            p = next
+        }
     }
 }
 

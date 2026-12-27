@@ -6,6 +6,7 @@ import core.edit as edit
 import core.model as model
 import core.pages as pages
 import core.saved as saved
+import core.steps as steps
 import data.bookmarks as bookmarks
 import data.room as room
 import data.session as session
@@ -15,6 +16,7 @@ import engine.events as ev
 import lopix.app.kit as kit
 import sandbox
 import window.browser as browser
+import window.join as join
 import window.keep as keep
 import window.loads as loads
 import window.worker as worker
@@ -203,8 +205,36 @@ fn drain() {
     test_expect(mark > 0 && bookmarks.get(&next.bookmarks,mark) != null,"the bookmark came back")
     finish(next)
 }
+fn evicted() {
+    let b = heap_alloc_zeroed(sizeof(browser.Browser)) as *browser.Browser
+    if b == null { test_expect(false,"browser"); return }
+    b.keep.off = true; b.keep.lock = -1
+    defer finish(b)
+    let m = &b.m
+    let space = keep.part(model.Kind.Space,1,0)
+    test_expect(saved.start(m,1) && saved.add_part(m,&space),"a space for many sleeping tabs")
+    for i in 0..model.CHANGES+1 {
+        var t = keep.part(model.Kind.Tab,i+2,1)
+        t.address = "https://example.org/"[..]
+        test_expect(saved.add_part(m,&t) && keep.remember(b,t.id,"Back"[..]),"saved tab")
+    }
+    test_expect(saved.ready(m,false) && keep.remember(b,1,"obsolete"[..]),"also an ID that is no tab")
+    let clear = edit.clear_space(m,1)
+    join.follow(b)
+    test_expect(clear != 0 && keep.find(b,1) == null && keep.find(b,2) != null && model.tab(m,2) == null,"late, with Undo still possible")
+    test_expect(steps.undo(m,clear) && model.tab(m,2) != null && keep.past_of(b,2).len == 4,"Undo retains Back")
+    let _ = edit.clear_space(m,1)
+    join.follow(b)
+    for i in 0..model.STEPS {
+        let id = edit.open_tab(m,edit.Open { space:1,address:""[..] })
+        test_expect(edit.close_tab(m,id) != 0,"push the clear out of Undo")
+        join.follow(b)
+    }
+    for first in b.keep.past { test_expect(first == null,"one overflow releases every forgotten history") }
+}
 fn main() -> i64 {
     sandbox.only()
+    evicted()
     put(CONFIG[..],"settings.json"[..],"{\"format\":1,\"restore_session\":false}"[..])
     put(DATA[..],"running.json"[..],"{\"format\":1}"[..])
     put(DATA[..],"session.json"[..],"{\"format\":1,\"spaces\":["[..])
