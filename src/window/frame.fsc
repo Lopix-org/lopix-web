@@ -97,7 +97,7 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Bar, Mark, Find
     SiteCertificate, CertificateBack, CertificateRow, CertificateScroll, CertificateCopy, CertificateSave, Size, SizePanel,
     FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Drag, Outside, Signs, Direct,
     TopEdge, TopPeek, MoreMenu, ClosedMenu, Closed, Captured,
-    Arrange, Home, Zoom, ColourMenu, Colour, Tint, Fade, MoreSpaces, Several, SeveralSpaces, SeveralSpace, SeveralFolders, SeveralFolder, SplitButton, SplitSwap, Lists, Offers,
+    Arrange, Home, Zoom, ColourMenu, Colour, Tint, Fade, MoreSpaces, Several, SeveralSpaces, SeveralSpace, SeveralFolders, SeveralFolder, SplitButton, SplitSwap, Lists, Offers, AddSearch,
     // What plays: up to five cards, and their buttons, which stand together: playing.press.
     Playing, PlayingSecond, PlayingThird, PlayingFourth, PlayingFifth, PlayingPause, PlayingNext, PlayingMute, PlayingClose, Engine }
 const COMMANDS = 1000
@@ -394,7 +394,12 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
             if model.folder(m,a.row as u64) != null { let _ = commands.run(m,commands.Do.FolderToggle,f.window,a.row as u64) }
             else { let _ = edit.set_muted(m,a.row as u64,a.value == 1) }
         }
-        kit.ActionKind.Context => { if a.id == Id.Tabs { side.context(f,a.row) } else if a.id == Id.Divider { split.menu(f) } else if !marks_bar.context(f,a) { let _ = custom.context(f,a) } }
+        kit.ActionKind.Context => {
+            if a.id == Id.Tabs { side.context(f,a.row) }
+            else if a.id == Id.Divider { split.menu(f) }
+            else if a.id == Id.Address { if f.editing { menus.address_field(f) } else { menus.address_bar(f) } }
+            else if !marks_bar.context(f,a) { let _ = custom.context(f,a) }
+        }
         kit.ActionKind.Move => { if a.move.out { split.dropped(f,a) } else { side.move(f,&a.move) } }
         kit.ActionKind.Drop => { drag.dropped(f,a) }
         kit.ActionKind.Open => { top.open_word(f,a.text) }
@@ -550,6 +555,7 @@ fn press(f: *browser.Frame, a: *const kit.Action) {
         Id.AgainBeside,Id.ShutBeside => { split.crashed(f,a.id == Id.AgainBeside) }
         Id.Shut => { own_commands.run(f,commands.Do.CloseTab,0) }
         Id.Again => { if trouble.down(f) { trouble.start(f) } else { own_commands.run(f,commands.Do.Reload,0) } }
+        Id.AddSearch => { part_search.add_from_bar(f) }
         Id.Told => { trouble.told(b) }
         _ => {}
     }

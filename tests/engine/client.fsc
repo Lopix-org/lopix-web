@@ -348,6 +348,16 @@ fn reply(to: i64) {
         return
     }
     if has(&q[0],"GET /slow ") { slow(to); return }
+    if has(&q[0],"GET /opensearch ") {
+        send(to,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n<!doctype html><head><title>OpenSearch Site</title><link rel=\"search\" type=\"application/opensearchdescription+xml\" title=\"Meadow Search\" href=\"/opensearch.xml\"></head><body>Meadow</body>"[..])
+        return
+    }
+    if has(&q[0],"GET /opensearch.xml ") {
+        let f = os_open(ASKED,0x80441,384)
+        if f >= 0 { let _ = io_write_all(f,"opensearch.xml\n"[..].ptr,15); os_close(f) }
+        send(to,"HTTP/1.1 200 OK\r\nContent-Type: application/opensearchdescription+xml\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n<?xml version=\"1.0\" encoding=\"UTF-8\"?><OpenSearchDescription xmlns=\"http://a9.com/-/spec/opensearch/1.1/\"><ShortName>Meadow</ShortName><Url type=\"text/html\" method=\"get\" template=\"http://127.0.0.1:8080/meadow?q={searchTerms}\"/><Url type=\"application/x-suggestions+json\" template=\"http://127.0.0.1:8080/propose?q={searchTerms}\"/></OpenSearchDescription>"[..])
+        return
+    }
     if has(&q[0],"?q=") { search(to,q[..n]); return }
     // Says whether the browser wanted it from here and not out of any cache.
     if has(&q[0],"GET /fresh") {

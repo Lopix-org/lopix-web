@@ -10,10 +10,13 @@ import core.edit as edit
 import core.model as model
 import core.text as words
 import data.room as room
+import data.searches as searches
 import data.settings as settings
+import engine.engine as engine
 import engine.events as ev
 import lopix.app.input as input
 import lopix.app.kit as kit
+import lopix.app.menu as kit_menu
 import lopix.app.trial as trial
 import lopix.service.file_types as file_types
 import lopix.draw.canvas
@@ -36,6 +39,8 @@ import window.loads as loads
 import window.join as join
 import window.menus as menus
 import window.page as page
+import window.part_search as part_search
+import window.playing as playing
 import window.secret as secret
 import window.size as size
 import window.site as site
@@ -423,6 +428,113 @@ fn searching() {
     test_expect(trial.choose(w(),frame.Id.PageMenu as i64,menus.Do.Search as i64),"selected words can be searched")
     played.pump()
     test_expect(played.count() == n+1 && !room.starts(words.read(&browser.tab_of(f).face.address),"https://a.example"[..]),"in a new tab, and never as an address")
+    own_commands.run(f,commands.Do.CloseTab,0)
+    played.pump()
+    address_search()
+}
+fn menu_has_id(id: frame.Id, out_reason: **const u8) -> bool {
+    if !kit_menu.shown(w()) { return false }
+    let v = &w().app.menu.popup.views[0]
+    for i in 0..v.count {
+        if same_key(v.rows[i].item.target,kit.key(id as i64,1)) {
+            if out_reason != null { *out_reason = v.rows[i].item.reason }
+            return true
+        }
+    }
+    return false
+}
+fn address_search() {
+    let f = played.front()
+    let seat = f.placed.seat
+    let v = engine.find(seat.e,f.placed.view)
+    test_expect(v != null,"active tab has a view")
+    if v == null { return }
+    let vid = v.id
+    let d = &played.b.search.data
+    var reason: *const u8
+    // 1. Address bar at rest on a search results URL (?q=).
+    played.state(vid,"https://trails.example/search?q=ridge&lang=en","ridge - Trails",false,false)
+    played.pump()
+    frame.leave_address(f)
+    played.pump()
+    test_expect(trial.right_click(w(),frame.Id.Address as i64,1),"right-click address bar at rest")
+    played.pump()
+    test_expect(!f.editing && menu_has_id(frame.Id.AddSearch,&reason) && reason == null,"address menu offers Add as search engine")
+    test_expect(trial.choose(w(),frame.Id.AddSearch as i64,1),"choose Add as search engine")
+    played.pump()
+    test_expect(searches.used(d,"https://trails.example/search?q=%s&lang=en"[..]) != null,"search URL added immediately")
+    test_expect(trial.message(w()) != null && str_equal(trial.message(w()),"\xe2\x80\x9ctrails.example\xe2\x80\x9d was added as a search engine"),"confirmation notice shown")
+    // Right-clicking again shows it disabled as already added.
+    test_expect(trial.right_click(w(),frame.Id.Address as i64,1),"right-click address bar again")
+    played.pump()
+    reason = null
+    test_expect(menu_has_id(frame.Id.AddSearch,&reason) && reason != null,"already added shows disabled reason")
+    trial.key(w(),ESCAPE,0)
+    played.pump()
+
+    // 2. Address bar while editing (typed/pasted %s search engine URL).
+    trial.key(w(),'l',played.CTRL)
+    played.pump()
+    let _ = trial.write(w(),frame.Id.Address as i64,"https://lookup.example/search?q=%s"[..])
+    played.pump()
+    test_expect(f.editing,"editing address bar")
+    trial.key(w(),0xff67,0)
+    played.pump()
+    reason = null
+    test_expect(menu_has_id(frame.Id.AddSearch,&reason) && reason == null,"editing address menu extends with Add as search engine")
+    test_expect(trial.choose(w(),frame.Id.AddSearch as i64,1),"add from editing menu")
+    played.pump()
+    test_expect(searches.used(d,"https://lookup.example/search?q=%s"[..]) != null,"pasted template added immediately")
+    test_expect(trial.message(w()) != null && str_equal(trial.message(w()),"\xe2\x80\x9clookup.example\xe2\x80\x9d was added as a search engine"),"confirmation notice for pasted URL")
+    frame.leave_address(f)
+    played.pump()
+
+    // 3. OpenSearch <link> discovery and on-demand fetch round-trip.
+    played.state(vid,"https://wiki.example/Main_Page","Wiki Home",false,false)
+    part_search.arrived(f.placed)
+    played.pump()
+    test_expect(trial.right_click(w(),frame.Id.Address as i64,1),"right-click non-search page")
+    played.pump()
+    test_expect(!menu_has_id(frame.Id.AddSearch,null),"plain page does not show Add as search engine")
+    trial.key(w(),ESCAPE,0)
+    played.pump()
+    var msg: room.Bytes
+    defer room.drop(&msg)
+    room.add_number(&msg,vid as i64)
+    room.add(&msg,"/1/Wiki%20Search/https%3A%2F%2Fwiki.example%2Fopensearch.xml"[..])
+    part_search.discovered(seat,room.all(&msg))
+    test_expect(trial.right_click(w(),frame.Id.Address as i64,1),"right-click OpenSearch page")
+    played.pump()
+    reason = null
+    test_expect(menu_has_id(frame.Id.AddSearch,&reason) && reason == null,"OpenSearch page offers Add as search engine")
+    test_expect(trial.choose(w(),frame.Id.AddSearch as i64,1),"trigger on-demand OpenSearch fetch")
+    played.pump()
+    test_expect(f.placed.search.waiting && seat.orders.count > 0 && seat.orders.list[seat.orders.count-1].kind == playing.OrderKind.Search,"queues on-demand search fetch order")
+    seat.orders.count -= 1
+    msg.len = 0
+    room.add_number(&msg,vid as i64)
+    room.add(&msg,"/1/Wiki%20Search/https%3A%2F%2Fwiki.example%2Fw%3Fq%3D%25s/https%3A%2F%2Fwiki.example%2Fsug%3Fq%3D%25s"[..])
+    part_search.found(seat,room.all(&msg))
+    played.pump()
+    let wiki = searches.used(d,"https://wiki.example/w?q=%s"[..])
+    test_expect(wiki != null && room.same(room.all(&wiki.name),"Wiki Search"[..]) && room.same(room.all(&wiki.offers),"https://wiki.example/sug?q=%s"[..]),"OpenSearch engine and suggestions added")
+    test_expect(trial.message(w()) != null && str_equal(trial.message(w()),"\xe2\x80\x9cWiki Search\xe2\x80\x9d was added as a search engine"),"OpenSearch confirmation notice shown")
+    test_expect(trial.right_click(w(),frame.Id.Address as i64,1),"right-click OpenSearch page again")
+    played.pump()
+    reason = null
+    test_expect(menu_has_id(frame.Id.AddSearch,&reason) && reason != null,"OpenSearch engine now marked already added")
+    trial.key(w(),ESCAPE,0)
+    played.pump()
+
+    // 4. Plain pagination URL is not mistaken for search.
+    played.state(vid,"https://plain.example/article?p=2","Article",false,false)
+    part_search.arrived(f.placed)
+    played.pump()
+    test_expect(trial.right_click(w(),frame.Id.Address as i64,1),"right-click pagination URL")
+    played.pump()
+    test_expect(!menu_has_id(frame.Id.AddSearch,null),"pagination ?p=2 does not show Add as search engine")
+    trial.key(w(),ESCAPE,0)
+    played.pump()
 }
 fn download(d: *const t.DownloadState, what: *const u8) {
     wire.begin(&played.fake.out,from_hub.SIDE,played.number_of(what))

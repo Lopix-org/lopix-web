@@ -61,7 +61,8 @@ struct Told { tab: u64, now: Now, title: [LONG]u8, artist: [LONG]u8 }
 // again. `next`: it can go to the next one. The picture stays when the engine goes on to another tab, as long as the title does: `art_title`.
 struct Mine { now: Now, title: [LONG]u8, artist: [LONG]u8, since: u64, away: bool, again: bool, next: bool, art: *u32, picture: u64, art_title: u64 }
 // `poll`: the question of the helper that waits for the next one.
-struct Order { view: u64, pause: bool }
+enum OrderKind { Play, Pause, Search }
+struct Order { view: u64, kind: OrderKind }
 struct Orders { poll: u64, list: [ORDERS]Order, count: i64 }
 
 // ---- Without a window ----
@@ -190,10 +191,16 @@ fn waits(s: *browser.Seat, number: u64) {
     give(s)
 }
 fn order(p: *browser.Page, pause: bool) {
+    var kind = OrderKind.Play
+    if pause { kind = OrderKind.Pause }
+    enqueue(p,kind)
+}
+fn order_search(p: *browser.Page) { enqueue(p,OrderKind.Search) }
+fn enqueue(p: *browser.Page, kind: OrderKind) {
     let v = engine.find(p.seat.e,p.view)
     let o = &p.seat.orders
     if v == null || o.count == ORDERS { return }
-    o.list[o.count] = Order { view:v.id,pause:pause }
+    o.list[o.count] = Order { view:v.id,kind:kind }
     o.count += 1
     give(p.seat)
 }
@@ -202,7 +209,11 @@ fn give(s: *browser.Seat) {
     if o.poll == 0 || o.count == 0 { return }
     var line: room.Bytes
     defer room.drop(&line)
-    if o.list[0].pause { room.add(&line,"pause "[..]) } else { room.add(&line,"play "[..]) }
+    match o.list[0].kind {
+        OrderKind.Pause => { room.add(&line,"pause "[..]) }
+        OrderKind.Play => { room.add(&line,"play "[..]) }
+        OrderKind.Search => { room.add(&line,"search "[..]) }
+    }
     room.add_number(&line,o.list[0].view as i64)
     o.count -= 1
     for i in 0..o.count { o.list[i] = o.list[i+1] }

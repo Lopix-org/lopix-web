@@ -108,10 +108,64 @@ fn proposals() {
     for bad in ["","{}","[]","[\"a\"]","[\"a\",\"b\"]","[\"a\",{\"b\":\"c\"}]","[\"a\",[\"b\"","<html>","[[[[","null","[\"a\",[\"b\xff\"]]"] { suggest.read_offers(&o,all(bad),"a"[..],FIND[..]); check.ok(o.count == 0,bad) }
     suggest.drop_offers(&o)
 }
+fn discovery() {
+    var out: room.Bytes
+    defer room.drop(&out)
+    // Valid search templates and search results URLs.
+    check.ok(searches.from_url(&out,"https://example.org/?q=%s"[..]) && room.same(room.all(&out),"https://example.org/?q=%s"[..]),"template with %s")
+    check.ok(searches.from_url(&out,"example.org/find/%s"[..]) && room.same(room.all(&out),"https://example.org/find/%s"[..]),"scheme-less template")
+    check.ok(searches.from_url(&out,"https://www.kagi.com/search?q=lopix+web&r=us#top"[..]) && room.same(room.all(&out),"https://www.kagi.com/search?q=%s&r=us"[..]),"extracts q and strips fragment")
+    check.ok(searches.from_url(&out,"https://en.wikipedia.org/w/index.php?title=Special:Search&search=rivers"[..]) && room.same(room.all(&out),"https://en.wikipedia.org/w/index.php?title=Special:Search&search=%s"[..]),"extracts search param")
+    check.ok(searches.from_url(&out,"https://www.amazon.com/s?k=boots&ref=nb"[..]) && room.same(room.all(&out),"https://www.amazon.com/s?k=%s&ref=nb"[..]),"extracts k in /s context")
+    check.ok(searches.from_url(&out,"https://search.yahoo.com/search?p=trails"[..]) && room.same(room.all(&out),"https://search.yahoo.com/search?p=%s"[..]),"extracts p in search context")
+    check.ok(searches.from_url(&out,"example.org/search?query=cats"[..]) && room.same(room.all(&out),"https://example.org/search?query=%s"[..]),"scheme-less search results URL")
+    // Non-search and hostile URLs must be rejected.
+    for bad in ["","https://example.org/","https://example.org/article?p=2","https://example.org/page?s=1","https://example.org/search?q=",
+        "javascript:?q=cats","file:///tmp/?q=cats","https://%s.example/?q=cats","https://example.org/search?q=a b","example"] {
+        check.ok(!searches.from_url(&out,all(bad)),bad)
+    }
+    // Immediate add_quick: auto-naming, duplicate detection, optional offers.
+    var name: room.Bytes
+    defer room.drop(&name)
+    check.ok(searches.add_quick(&s,""[..],"https://www.quick.example/search?q=%s"[..],"https://www.quick.example/sug?q=%s"[..],&name) == searches.Added.Yes,"add_quick adds engine")
+    check.same(room.all(&name),"quick.example","auto-names from host without www.")
+    let qsite = searches.used(&s,"https://www.quick.example/search?q=%s"[..])
+    check.ok(qsite != null && room.same(room.all(&qsite.offers),"https://www.quick.example/sug?q=%s"[..]),"keeps valid offers")
+    check.ok(searches.add_quick(&s,""[..],"https://www.quick.example/search?q=%s"[..],""[..],&name) == searches.Added.AddressKnown,"rejects duplicate template")
+    check.ok(searches.add_quick(&s,""[..],"https://quick.example/other?q=%s"[..],"bad-offers"[..],&name) == searches.Added.Yes,"ignores bad offers and deduplicates name")
+    check.same(room.all(&name),"quick.example 2","appends number on name collision")
+    searches.remove(&s,searches.used(&s,"https://quick.example/other?q=%s"[..]).id)
+    searches.remove(&s,qsite.id)
+    // Helper OpenSearch message parsing.
+    var disc: searches.Discovered
+    check.ok(searches.read_discovered("12/1/My%20Search/https%3A%2F%2Fsearch.example%2Fopen.xml"[..],&disc) &&
+        disc.tab == 12 && disc.has && room.same(room.all(&disc.name),"My Search"[..]) && room.same(room.all(&disc.href),"https://search.example/open.xml"[..]),"read_discovered valid")
+    searches.drop_discovered(&disc)
+    check.ok(searches.read_discovered("12/0//"[..],&disc) && disc.tab == 12 && !disc.has,"read_discovered clear")
+    searches.drop_discovered(&disc)
+    for bad in ["","0/1/a/https%3A%2F%2Fa.example%2Fo.xml","12/2/a/https%3A%2F%2Fa.example%2Fo.xml","12/1/a/javascript%3Aalert(1)","12/1/a/https%3A%2F%2Fa.example%2F%ZZ","12/1/a"] {
+        check.ok(!searches.read_discovered(all(bad),&disc),bad)
+        searches.drop_discovered(&disc)
+    }
+    var fnd: searches.Found
+    check.ok(searches.read_found("9/1/Meadow/https%3A%2F%2Fmeadow.example%2F%3Fq%3D%25s/https%3A%2F%2Fmeadow.example%2Fsug%3Fq%3D%25s"[..],&fnd) &&
+        fnd.tab == 9 && fnd.ok && room.same(room.all(&fnd.name),"Meadow"[..]) && room.same(room.all(&fnd.address),"https://meadow.example/?q=%s"[..]) &&
+        room.same(room.all(&fnd.offers),"https://meadow.example/sug?q=%s"[..]),"read_found valid")
+    searches.drop_found(&fnd)
+    check.ok(searches.read_found("9/0///"[..],&fnd) && fnd.tab == 9 && !fnd.ok,"read_found failed")
+    searches.drop_found(&fnd)
+    check.ok(searches.read_found("9/1/Meadow/https%3A%2F%2Fmeadow.example%2F%3Fq%3D%25s/javascript%3A%25s"[..],&fnd) && fnd.ok && fnd.offers.len == 0,"read_found drops hostile offers")
+    searches.drop_found(&fnd)
+    for bad in ["","9/1/Meadow/https%3A%2F%2Fmeadow.example%2F/","9/1/Meadow/javascript%3A%25s/","9/1/Meadow/https%3A%2F%2F%25s.example%2F/"] {
+        check.ok(!searches.read_found(all(bad),&fnd),bad)
+        searches.drop_found(&fnd)
+    }
+}
 fn main() -> i64 {
     sandbox.only()
     let _ = fs_mkdir_p("/tmp/home/web",0x1C0)
     engines()
+    discovery()
     proposals()
     file()
     searches.close(&s)

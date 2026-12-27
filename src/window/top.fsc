@@ -14,9 +14,11 @@ import data.room as room
 import data.settings as settings
 import engine.events as ev
 import lopix.access.bridge as at
+import lopix.app.input as kit_input
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
 import lopix.app.links
+import lopix.app.menu as kit_menu
 import lopix.app.panels as panels
 import lopix.draw.canvas
 import lopix.draw.icons as icons
@@ -39,6 +41,7 @@ import window.frame as frame
 import window.icons as pictures
 import window.join as join
 import window.looks as looks
+import window.menus as menus
 import window.own_pages as own_pages
 import window.page_import as page_import
 import window.page_new as page_new
@@ -91,7 +94,7 @@ fn place(f: *browser.Frame, t: *const model.Tab, box: Box) {
         f.entered = kit.focused(w) == frame.Id.Address
         var hint = "Search or enter an address"
         if f.only_tabs { hint = "Find an open tab" }
-        kit.field_as(w,b,FieldSpec { key:kit.key(frame.Id.Address as i64,1),name:"Address",placeholder:hint,icon:field_icon(f,t) },&f.address)
+        kit.field_as(w,b,FieldSpec { key:kit.key(frame.Id.Address as i64,1),name:"Address",placeholder:hint,icon:field_icon(f,t),context:true },&f.address)
         suggestions.place(f)
     } else { at_rest(f,t,b) }
 }
@@ -219,9 +222,15 @@ fn enter(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
     let f = w.data as *browser.Frame
     match e.kind {
         kit.AreaKind.Move => { kit.still(w); return true }
-        kit.AreaKind.Down => { if e.button == 1 { frame.to_address(f) }; return true }
-        kit.AreaKind.Focus => { // Not when the page went away below the keyboard: its message must be seen.
-            if !f.left && !trouble.gone(f) { frame.to_address(f) }; return true }
+        kit.AreaKind.Down => {
+            if e.button == 1 { frame.to_address(f) }
+            else if e.button == 3 { menus.address_bar(f) }
+            return true
+        }
+        kit.AreaKind.Focus => { // Not when the page went away below the keyboard or its right-click menu is opening.
+            if !f.left && !trouble.gone(f) && w.want.kind == kit_input.PopupKind.None && !kit_menu.shown(w) { frame.to_address(f) }
+            return true
+        }
         _ => { return false }
     }
 }

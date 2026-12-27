@@ -1,5 +1,6 @@
 // A part of the settings: the search engines, their keywords, and whether one of them hears what is typed.
 // What they are lies in data/searches. Here: the page, its file, and what the engine needs to fetch proposals.
+import core.text as words
 import data.address as address
 import data.json as json
 import data.room as room
@@ -10,8 +11,10 @@ import engine.engine as engine
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
 import lopix.draw.canvas
+import lopix.draw.icons as icons
 import lopix.ui.collection
 import lopix.ui.fields
+import lopix.ui.menu as items
 import lopix.ui.push_button
 import std.math
 import std.mem
@@ -19,8 +22,11 @@ import window.browser as browser
 import window.frame as frame
 import window.join as join
 import window.keep as keep
+import window.own_pages as own_pages
 import window.page_settings as page_settings
 import window.part_blocking as part_blocking
+import window.playing as playing
+import window.suggestions as suggestions
 import window.top as top
 import window.worker as worker
 
@@ -31,6 +37,8 @@ struct State { form: i64, name: FieldState, address: FieldState, word: FieldStat
 const NEW = -1
 // `told`: what each engine heard last, as a sum.
 struct Shared { data: searches.Searches, told: [browser.SEATS]u64 }
+// OpenSearch link reported by helper/search.js for a loaded page. `template` and `offers` are filled on demand.
+struct Page { has: bool, waiting: bool, name: room.Bytes, href: room.Bytes, template: room.Bytes, offers: room.Bytes }
 // The engine fetches proposals only from an address in its own settings. This is its name there, whichever is used.
 const OURS = "Lopix Web"
 
@@ -289,4 +297,182 @@ fn act(f: *browser.Frame, a: *const kit.Action) -> bool {
         _ => {}
     }
     return true
+}
+
+// ---- Adding a search engine from the address bar ----
+
+fn arrived(p: *browser.Page) {
+    p.search.has = false
+    p.search.waiting = false
+    p.search.name.len = 0
+    p.search.href.len = 0
+    p.search.template.len = 0
+    p.search.offers.len = 0
+}
+fn drop(p: *browser.Page) {
+    room.drop(&p.search.name)
+    room.drop(&p.search.href)
+    room.drop(&p.search.template)
+    room.drop(&p.search.offers)
+    p.search = Page {}
+}
+fn discovered(s: *browser.Seat, path: []const u8) {
+    var d: searches.Discovered
+    if !searches.read_discovered(path,&d) { return }
+    defer searches.drop_discovered(&d)
+    let v = engine.seen(s.e,d.tab)
+    if v == null { return }
+    let p = join.of_view(s,v.number)
+    if p == null || p.private { return }
+    if !d.has { arrived(p); return }
+    let same_href = p.search.has && room.same(room.all(&p.search.href),room.all(&d.href))
+    p.search.has = true
+    p.search.name.len = 0
+    room.add(&p.search.name,room.all(&d.name))
+    if !same_href {
+        p.search.href.len = 0
+        room.add(&p.search.href,room.all(&d.href))
+        p.search.template.len = 0
+        p.search.offers.len = 0
+        p.search.waiting = false
+    }
+}
+fn found(s: *browser.Seat, path: []const u8) {
+    var q: searches.Found
+    if !searches.read_found(path,&q) { return }
+    defer searches.drop_found(&q)
+    let v = engine.seen(s.e,q.tab)
+    if v == null { return }
+    let p = join.of_view(s,v.number)
+    if p == null || p.private || !p.search.waiting { return }
+    p.search.waiting = false
+    var f = p.frame
+    if f == null || f.closed { f = browser.any(s.of) }
+    if f == null || f.w == null { return }
+    if q.ok {
+        p.search.template.len = 0
+        room.add(&p.search.template,room.all(&q.address))
+        p.search.offers.len = 0
+        room.add(&p.search.offers,room.all(&q.offers))
+        if q.name.len > 0 { p.search.name.len = 0; room.add(&p.search.name,room.all(&q.name)) }
+        finish_add(f,room.all(&p.search.name),room.all(&p.search.template),room.all(&p.search.offers))
+        return
+    }
+    // OpenSearch fetch failed: fall back to a search URL template from the page's address if possible.
+    let t = browser.tab_of(f)
+    if t != null && t.face.address.len > 0 {
+        var fallback: room.Bytes
+        defer room.drop(&fallback)
+        if searches.from_url(&fallback,words.read(&t.face.address)) {
+            finish_add(f,room.all(&p.search.name),room.all(&fallback),""[..])
+            return
+        }
+    }
+    let _ = kit.notice(f.w,frame.Id.Message as i64,"Could not read the search engine from this page",null)
+}
+
+struct Candidate { ok: bool, open_search: bool, name: room.Bytes, template: room.Bytes, reason: *const u8 }
+fn drop_candidate(c: *Candidate) { room.drop(&c.name); room.drop(&c.template); *c = Candidate {} }
+
+fn candidate(f: *browser.Frame, typed: []const u8, out: *Candidate) -> bool {
+    *out = Candidate {}
+    let d = &f.of.search.data
+    // When editing with a newly typed or pasted address, inspect that text directly.
+    if f.editing && typed.len > 0 && !suggestions.about_page(f) {
+        if !searches.from_url(&out.template,typed) { return false }
+        searches.host_name(&out.name,room.all(&out.template))
+        out.ok = true
+        set_reason(d,out)
+        return true
+    }
+    let t = browser.tab_of(f)
+    if t == null || t.face.address.len == 0 || t.face.crashed || own_pages.of_tab(t) != own_pages.Kind.None || join.is_source(t) { return false }
+    let addr = words.read(&t.face.address)
+    let p = browser.page_of(f)
+    var url_tpl: room.Bytes
+    defer room.drop(&url_tpl)
+    let has_url = searches.from_url(&url_tpl,addr)
+    let has_open = p != null && !p.private && p.search.has
+    if !has_url && !has_open { return false }
+    if has_open {
+        out.ok = true
+        out.open_search = true
+        if p.search.name.len > 0 { room.add(&out.name,room.all(&p.search.name)) }
+        else { searches.host_name(&out.name,addr) }
+        if p.search.template.len > 0 { room.add(&out.template,room.all(&p.search.template)) }
+        else if has_url { room.add(&out.template,room.all(&url_tpl)) }
+    } else {
+        out.ok = true
+        room.add(&out.template,room.all(&url_tpl))
+        searches.host_name(&out.name,room.all(&out.template))
+    }
+    set_reason(d,out)
+    return true
+}
+fn set_reason(d: *searches.Searches, c: *Candidate) {
+    if c.template.len > 0 {
+        let known = searches.used(d,room.all(&c.template))
+        if known != null {
+            c.name.len = 0
+            room.add(&c.name,room.all(&known.name))
+            c.reason = "It is in your search engines already"
+            return
+        }
+    }
+    if d.count >= searches.BUILT+searches.OWN { c.reason = wrong(searches.Added.Full) }
+}
+// Builds the "Add “<Name>” as search engine" menu item, or returns false if none applies.
+fn menu_item(f: *browser.Frame, typed: []const u8, out: *items.MenuItem) -> bool {
+    var c: Candidate
+    if !candidate(f,typed,&c) { drop_candidate(&c); return false }
+    defer drop_candidate(&c)
+    let label = layouts.join(f.w,"Add “",layouts.join(f.w,kit.text(f.w,room.all(&c.name)),"” as search engine"))
+    *out = items.MenuItem { target:kit.key(frame.Id.AddSearch as i64,1),name:label,icon:icons.Icon.Search as i64,reason:c.reason }
+    return true
+}
+fn add_from_bar(f: *browser.Frame) {
+    var typed = ""[..]
+    if f.editing { typed = frame.field_text(&f.address) }
+    var c: Candidate
+    if !candidate(f,typed,&c) { drop_candidate(&c); return }
+    defer drop_candidate(&c)
+    if c.reason != null { return }
+    if c.open_search {
+        let p = browser.page_of(f)
+        if p != null && p.search.template.len > 0 {
+            finish_add(f,room.all(&p.search.name),room.all(&p.search.template),room.all(&p.search.offers))
+            return
+        }
+        if p != null && join.runs(p.seat) {
+            p.search.waiting = true
+            playing.order_search(p)
+            return
+        }
+        if c.template.len > 0 { finish_add(f,room.all(&c.name),room.all(&c.template),""[..]) }
+        return
+    }
+    finish_add(f,""[..],room.all(&c.template),""[..])
+}
+fn finish_add(f: *browser.Frame, name_hint: []const u8, addr: []const u8, offers: []const u8) {
+    let b = f.of
+    let d = &b.search.data
+    var added_name: room.Bytes
+    defer room.drop(&added_name)
+    let r = searches.add_quick(d,name_hint,addr,offers,&added_name)
+    if r == searches.Added.Yes {
+        changed(b)
+        let msg = layouts.join(f.w,"“",layouts.join(f.w,kit.text(f.w,room.all(&added_name)),"” was added as a search engine"))
+        let _ = kit.notice(f.w,frame.Id.Message as i64,msg,null)
+        return
+    }
+    if r == searches.Added.AddressKnown {
+        let known = searches.used(d,addr)
+        var who = kit.text(f.w,name_hint)
+        if known != null { who = kit.text(f.w,room.all(&known.name)) }
+        let msg = layouts.join(f.w,"“",layouts.join(f.w,who,"” is already in your search engines"))
+        let _ = kit.notice(f.w,frame.Id.Message as i64,msg,null)
+        return
+    }
+    let why = wrong(r)
+    if why != null { let _ = kit.notice(f.w,frame.Id.Message as i64,why,null) }
 }

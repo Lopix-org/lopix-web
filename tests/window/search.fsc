@@ -13,7 +13,11 @@ import sandbox
 import window.desk as desk
 
 const FIRST = 0xff50u64
+const LAST = 0xff57u64
 const DOWN = 0xff54u64
+// The middle of the address bar, from the corner of the window.
+const ADDR_X = 640
+const ADDR_Y = 18
 // The part Search of the settings, its dropdown and its switch, from the corner of the window.
 const CHOICE_X = 1134
 const CHOICE_Y = 181
@@ -42,7 +46,18 @@ fn asked(word: *const u8) -> bool {
     return false
 }
 fn arrives(word: *const u8, what: *const u8) { for i in 0..800 { if asked(word) { break }; os_sleep_ms(10) }; check(asked(word),what) }
+fn saved_has(word: *const u8) -> bool {
+    let f = os_open("/tmp/home/lopix-web/search.json",0x80000,0)
+    if f < 0 { return false }
+    let n = store.all_of(f,&bytes[0],65535)
+    os_close(f)
+    let k = str_len(word)
+    for i in 0..n-k+1 { if mem_cmp_bytes(&bytes[i],word,k) == 0 { return true } }
+    return false
+}
+fn wait_saved(word: *const u8, what: *const u8) { for i in 0..800 { if saved_has(word) { break }; os_sleep_ms(10) }; check(saved_has(word),what) }
 fn click(x: i64, y: i64) { desk.click(left+x,top+y,1); os_sleep_ms(200) }
+fn rclick(x: i64, y: i64) { desk.click(left+x,top+y,3); os_sleep_ms(250) }
 fn types(s: *const u8) { desk.with(desk.CTRL,'l'); os_sleep_ms(200); desk.write(s); os_sleep_ms(LONG) }
 fn origin() { check(id != 0 && desk.active(id) && desk.place(id,130,74,1660,918),"a window"); os_sleep_ms(100); desk.origin(id,&left,&top) }
 fn main() -> i64 {
@@ -84,6 +99,27 @@ fn main() -> i64 {
     title("find paper+boat","a suggestion is searched")
     types("lx quiet"); types("me:secret"); types("http://127.0.0.1:8080/a"); types("me@home.example")
     check(!asked("quiet") && !asked("secret") && !asked("propose?q=me") && !asked("propose?q=http") && !asked("8080"),"no keyword, no password, no address")
+
+    // Right-click address bar on an OpenSearch page: no fetch on load, fetched and saved on click.
+    desk.with(desk.CTRL,'l'); os_sleep_ms(150); desk.line("http://127.0.0.1:8080/opensearch")
+    title("OpenSearch Site","the OpenSearch page loads")
+    os_sleep_ms(600)
+    check(!asked("opensearch.xml"),"no OpenSearch XML request on page load")
+    rclick(ADDR_X,ADDR_Y)
+    desk.shot("opensearch-menu")
+    desk.key(LAST); os_sleep_ms(100); desk.key(desk.ENTER)
+    arrives("opensearch.xml\n","OpenSearch XML fetched on demand")
+    wait_saved("http://127.0.0.1:8080/meadow?q=%s","OpenSearch engine saved to search.json")
+    check(saved_has("\"name\":\"Meadow\""),"OpenSearch ShortName saved")
+    desk.shot("opensearch-added")
+
+    // Right-click address bar on a search results URL (?q=).
+    desk.with(desk.CTRL,'l'); os_sleep_ms(150); desk.line("http://127.0.0.1:8080/direct?q=trees")
+    title("direct trees","a search results page loads")
+    os_sleep_ms(300)
+    rclick(ADDR_X,ADDR_Y)
+    desk.key(LAST); os_sleep_ms(100); desk.key(desk.ENTER)
+    wait_saved("http://127.0.0.1:8080/direct?q=%s","search results URL saved to search.json")
 
     desk.both('p')
     id = desk.window(2)

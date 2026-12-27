@@ -145,7 +145,18 @@ fn beginning() {
     let l = f().page_view
     let r = f().split.view
     test_expect(abs_i64(l.w-r.w) <= 1 && r.x-(l.x+l.w) == split.GAP+2 && l.y == r.y && l.h == r.h,"halves, as even as the width allows, with a gap of 8 between their frames")
+    let rl = tab_list.row_box(w(),frame.Id.Tabs as i64,ridge as i64)
+    let rr = tab_list.row_box(w(),frame.Id.Tabs as i64,huts as i64)
+    test_expect(rl.w > 0 && rr.w > 0 && rl.y == rr.y && rl.h == rr.h && rl.x+rl.w < rr.x,"split tabs combine into one row in the sidebar")
     play.picture("split")
+    mouse(InputKind.Move,rr.x+rr.w/2,rr.y+rr.h/2)
+    mouse(InputKind.Down,rr.x+rr.w/2,rr.y+rr.h/2)
+    mouse(InputKind.Up,rr.x+rr.w/2,rr.y+rr.h/2)
+    two(ridge,huts,huts,"clicking right half of split tab activates right tab")
+    mouse(InputKind.Move,rl.x+rl.w/2,rl.y+rl.h/2)
+    mouse(InputKind.Down,rl.x+rl.w/2,rl.y+rl.h/2)
+    mouse(InputKind.Up,rl.x+rl.w/2,rl.y+rl.h/2)
+    two(ridge,huts,ridge,"clicking left half of split tab activates left tab")
 }
 fn active() {
     play.log_len = 0
@@ -299,6 +310,9 @@ fn dividers_menu() {
     play.picture("split-divider-menu")
     test_expect(trial.choose(w(),frame.Id.SplitSwap as i64,1),"the menu of the divider")
     two(huts,ridge,ridge,"Swap sides")
+    let sl = tab_list.row_box(w(),frame.Id.Tabs as i64,huts as i64)
+    let sr = tab_list.row_box(w(),frame.Id.Tabs as i64,ridge as i64)
+    test_expect(sl.y == sr.y && sl.x+sl.w < sr.x,"Swap sides swaps halves in the combined split tab")
     test_expect(steps.undo(m(),0),"in one step")
     two(ridge,huts,ridge,"back")
     play.act(kit.ActionKind.Context,frame.Id.Divider,1)
@@ -465,6 +479,7 @@ fn ending() {
     tab_menu(huts)
     test_expect(trial.choose(w(),frame.id_of(commands.Do.EndSplit),menus.ABOUT),"End split view")
     one(ridge,"the active one stays")
+    test_expect(tab_list.row_box(w(),frame.Id.Tabs as i64,ridge as i64).y != tab_list.row_box(w(),frame.Id.Tabs as i64,huts as i64).y,"ending split returns to separate tab rows")
     test_expect(steps.undo(m(),0),"Undo")
     settle()
     two(ridge,huts,ridge,"brings the pair back")

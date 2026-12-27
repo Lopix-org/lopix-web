@@ -153,18 +153,58 @@ fn row_count(s: *model.Space) -> i64 {
     }
     return n
 }
+struct Skipped { ids: [64]u64, count: i64 }
+fn add_skip(s: *Skipped, id: u64) {
+    if s.count < 64 { s.ids[s.count] = id; s.count += 1 }
+}
+fn is_skipped(s: *const Skipped, out: []const SideRow, id: u64) -> bool {
+    for i in 0..s.count { if s.ids[i] == id { return true } }
+    if s.count < 64 { return false }
+    for &r in out { if r.kind == TabKind.Tab && r.row as u64 == id { return true } }
+    return false
+}
+// Partner in the same list, when both tabs combine into one split row.
+fn split_partner(f: *browser.Frame, t: *const model.Tab) -> *model.Tab {
+    if t.partner == 0 { return null }
+    let o = model.partner(&f.of.m,t)
+    if o == null || o.node.list != t.node.list { return null }
+    return o
+}
+fn add_tab(f: *browser.Frame, t: *model.Tab, inside: bool, skip: *Skipped, out: []SideRow, n: *i64) {
+    if t.partner != 0 && is_skipped(skip,out[..*n],t.node.id) { return }
+    let o = split_partner(f,t)
+    if o != null {
+        var left = t
+        var right = o
+        if t.right { left = o; right = t }
+        var rl = row(f,left,inside)
+        rl.split = true
+        out[*n] = rl
+        *n += 1
+        if *n < out.len {
+            out[*n] = row(f,right,inside)
+            *n += 1
+        }
+        add_skip(skip,o.node.id)
+        return
+    }
+    out[*n] = row(f,t,inside)
+    *n += 1
+}
 fn rows_of(f: *browser.Frame, s: *model.Space) -> []const SideRow {
     let out = kit.many[SideRow](f.w,row_count(s))
     var n: i64
+    var skip: Skipped
     var d = s.pinned.first
     while d != null && n < out.len {
         if d.kind == model.Kind.Folder {
             let folder = d as *model.Folder
             out[n] = SideRow { kind:TabKind.Folder,row:d.id as i64,name:kit.text(f.w,words.read(&folder.name)),open:folder.open }
             n += 1
+            var fskip: Skipped
             var t = folder.tabs.first
-            while folder.open && t != null && n < out.len { out[n] = row(f,t as *model.Tab,true); n += 1; t = t.next }
-        } else { out[n] = row(f,d as *model.Tab,false); n += 1 }
+            while folder.open && t != null && n < out.len { add_tab(f,t as *model.Tab,true,&fskip,out,&n); t = t.next }
+        } else { add_tab(f,d as *model.Tab,false,&skip,out,&n) }
         d = d.next
     }
     if lined(s) && n < out.len {
@@ -173,8 +213,9 @@ fn rows_of(f: *browser.Frame, s: *model.Space) -> []const SideRow {
         n += 1
     }
     if n < out.len { out[n] = SideRow { kind:TabKind.New,row:NEW,name:"New tab" }; n += 1 }
+    var oskip: Skipped
     d = s.open.first
-    while d != null && n < out.len { out[n] = row(f,d as *model.Tab,false); n += 1; d = d.next }
+    while d != null && n < out.len { add_tab(f,d as *model.Tab,false,&oskip,out,&n); d = d.next }
     return out[..n]
 }
 // One tab alone needs no line above it.
@@ -237,13 +278,38 @@ fn context(f: *browser.Frame, row: i64) {
     }
     else if model.folder(&f.of.m,row as u64) != null { menus.folder(f,row as u64) }
 }
+// Whichever of two same-list nodes appears earlier in the list.
+fn earlier(a: *const model.Node, b: *const model.Node) -> u64 {
+    var n = a.next
+    while n != null { if n == b { return a.id }; n = n.next }
+    return b.id
+}
 fn move(f: *browser.Frame, to: *const TabMove) {
     let s = browser.space_of(f)
     if s == null || !to.ok { return }
     // Above the line are the pinned ones. Without a line all are open tabs.
     var p = edit.Place { into:s.node.id,pinned:to.line == 0 && lined(s),before:edit.LAST }
     if to.folder != 0 { p.into = to.folder as u64 }
-    if to.before != 0 && to.before != LINE && to.before != NEW { p.before = to.before as u64 }
+    if to.before != 0 && to.before != LINE && to.before != NEW {
+        p.before = to.before as u64
+        let bt = model.tab(&f.of.m,p.before)
+        if bt != null {
+            let bo = split_partner(f,bt)
+            if bo != null { p.before = earlier(&bt.node,&bo.node) }
+        }
+    }
     if to.picked { let _ = choice.move_all(&f.of.m,s,p); return }
+    let t = model.tab(&f.of.m,to.row as u64)
+    if t != null {
+        let o = split_partner(f,t)
+        if o != null {
+            var left = t
+            var right = o
+            if t.right { left = o; right = t }
+            let _ = edit.move(&f.of.m,left.node.id,p)
+            let _ = edit.move(&f.of.m,right.node.id,p)
+            return
+        }
+    }
     let _ = edit.move(&f.of.m,to.row as u64,p)
 }

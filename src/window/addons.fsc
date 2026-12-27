@@ -39,6 +39,7 @@ import window.worker as worker
 import core.edit as edit
 import core.text as words
 import lopix.ui.layout
+import lopix.ui.state
 
 // Every control of the extensions.
 enum Id { First = 3000, Fetch, Tick, Button, Puzzle, List, ListPanel, Pin, RowMenu, MenuLine, Options, ToPin, Look, Manage, ToStore,
@@ -417,7 +418,7 @@ fn act(f: *browser.Frame, a: *const kit.Action) -> bool {
         kit.ActionKind.Change => { if a.id == Id.Search { page_store.typed(f) }; if a.id == Id.Choice { popup.pick(f,a.value) } }
         kit.ActionKind.Submit => { if a.id == Id.Search { page_store.paused(f,true) } }
         kit.ActionKind.File => { if a.id == Id.File && a.value == kit.FileEnd.Picked as i64 && a.files.len > 0 { let p = a.files[0]; add_file(b,p[..str_len(p)]) } }
-        kit.ActionKind.Context => { if a.id == Id.Button { buttons.open_menu(f,a.row) } else { let _ = custom.context(f,a) } }
+        kit.ActionKind.Context => { if a.id == Id.Button { buttons.open_menu(f,a.row,ControlKey {}) } else { let _ = custom.context(f,a) } }
         kit.ActionKind.Press => { press(f,a) }
         _ => {}
     }
@@ -430,7 +431,7 @@ fn press(f: *browser.Frame, a: *const kit.Action) {
         Id.List => { buttons.click(f,a.row) }
         Id.Puzzle => { buttons.open_list(f) }
         Id.Pin,Id.ToPin,Id.PagePin => { buttons.pin(f,a.row) }
-        Id.RowMenu,Id.PageMenu => { buttons.open_menu(f,a.row) }
+        Id.RowMenu,Id.PageMenu => { buttons.open_menu(f,a.row,a.key) }
         Id.MenuLine => { buttons.choose_line(f,a.row) }
         Id.Options => { buttons.options(f,a.row) }
         Id.Look,Id.PageLook => { buttons.look(f,a.row) }

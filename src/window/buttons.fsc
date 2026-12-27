@@ -10,6 +10,7 @@ import engine.events as ev
 import engine.extensions as extensions
 import engine.menu as page_menu
 import extensions.shelf as shelf
+import lopix.app.input as kit_input
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
 import lopix.app.panel_rows as rows
@@ -284,8 +285,8 @@ fn look(f: *browser.Frame, row: i64) {
 // ---- The menu of a button ----
 
 // The extension may have lines of its own there, which only the engine knows.
-struct Lines { room: room.Room, items: []ev.MenuItem, extension: []const u8, frame: *browser.Frame, view: u64, row: i64 }
-fn open_menu(f: *browser.Frame, row: i64) {
+struct Lines { room: room.Room, items: []ev.MenuItem, extension: []const u8, frame: *browser.Frame, view: u64, row: i64, anchor: ControlKey }
+fn open_menu(f: *browser.Frame, row: i64, anchor: ControlKey) {
     let b = at(f,row)
     let s = seat_of(f)
     let l = &f.of.addons.lines
@@ -295,6 +296,7 @@ fn open_menu(f: *browser.Frame, row: i64) {
     l.frame = f
     l.view = view_of(f)
     l.row = row
+    l.anchor = anchor
     if l.view == 0 || !join.runs(s) { show_menu(f); return }
     extensions.ask_menu(s.e,l.view,b.extension)
     browser.wake(f.of)
@@ -368,7 +370,8 @@ fn show_menu(f: *browser.Frame) {
     menus.line(&out)
     menus.add(&out,items.MenuItem { target:kit.key(addons.Id.Manage as i64,2),name:"Manage or remove…",icon:icons.Icon.Settings as i64 })
     f.of.turn += 1
-    kit.menu(w,0,out.items[..out.count])
+    if valid_key(l.anchor) { kit_input.want_menu(w,l.anchor,false,out.items[..out.count]) }
+    else { kit.menu(w,0,out.items[..out.count]) }
     submenus(f)
 }
 fn choose_line(f: *browser.Frame, id: i64) {

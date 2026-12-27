@@ -8,8 +8,12 @@ import std.testing
 import data.room as room
 import lopix.app.input as input
 import lopix.app.kit as kit
+import lopix.app.menu as kit_menu
 import lopix.app.trial as trial
+import lopix.draw.canvas
 import lopix.theme.index
+import lopix.ui.control
+import lopix.ui.state
 import protocol.types as t
 import protocol.to_hub as to_hub
 import sandbox
@@ -211,6 +215,17 @@ fn beside() {
     play.picture("ext-list")
     click(addons.Id.Pin,4)
     play.told("pin on style@northridge.example; ","the engine is told")
+    // Clicking the More button inside the popup anchors the menu at that button, not at a stale pointer spot.
+    let rb = trial.spot(f.w,addons.Id.RowMenu as i64,2)
+    f.w.drag.spot = Box { x:f.w.native.client.x+500,y:f.w.native.client.y+450,w:1,h:1 }
+    click(addons.Id.RowMenu,2)
+    play.pump()
+    let rmb = f.w.app.menu.popup.stack.entries[0].placement.bounds
+    let rma = f.w.app.menu.popup.request.anchor
+    test_expect(kit_menu.shown(f.w) && same_key(f.w.app.menu.anchor,kit.key(addons.Id.RowMenu as i64,2)),"RowMenu anchors its menu to the More button")
+    test_expect(rma.x == f.w.native.client.x+rb.x && rma.y == f.w.native.client.y+rb.y && abs_i64(rmb.y-(rma.y+rma.h)) < 80,"RowMenu opens beside the button, not at stale middle screen")
+    let _ = trial.key(f.w,play.ESCAPE,0)
+    play.pump()
     let _ = trial.key(f.w,play.ESCAPE,0)
     play.pump()
     let _ = trial.right_click(f.w,addons.Id.Button as i64,1)
@@ -421,6 +436,18 @@ fn updates() {
     file("quiet.json","/tests/store/answers/played/quiet-2.json")
     page_store.show(f,page_store.Chip.Installed)
     play.pump()
+    if has(addons.Id.PageMenu,1) {
+        let pb = trial.spot(f.w,addons.Id.PageMenu as i64,1)
+        f.w.drag.spot = Box { x:f.w.native.client.x+100,y:f.w.native.client.y+500,w:1,h:1 }
+        click(addons.Id.PageMenu,1)
+        play.pump()
+        let pmb = f.w.app.menu.popup.stack.entries[0].placement.bounds
+        let pma = f.w.app.menu.popup.request.anchor
+        test_expect(kit_menu.shown(f.w) && same_key(f.w.app.menu.anchor,kit.key(addons.Id.PageMenu as i64,1)),"PageMenu anchors its menu to the More button")
+        test_expect(pma.x == f.w.native.client.x+pb.x && pma.y == f.w.native.client.y+pb.y && abs_i64(pmb.y-(pma.y+pma.h)) < 80,"PageMenu opens beside its button")
+        let _ = trial.key(f.w,play.ESCAPE,0)
+        play.pump()
+    }
     play.log_len = 0
     click(addons.Id.UpdateAll,1)
     until(offered,"a newer version comes by itself")

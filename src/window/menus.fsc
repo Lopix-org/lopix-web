@@ -145,6 +145,27 @@ fn zoom_lines(f: *browser.Frame, l: *List) {
     command(f,l,commands.Do.ZoomOut,null,icons.Icon.Minus,false)
     command(f,l,commands.Do.ZoomNormal,null,icons.Icon.Reset,false)
 }
+// Right-click or Menu key on the address bar at rest.
+fn address_bar(f: *browser.Frame) {
+    var l: List
+    command(f,&l,commands.Do.CopyAddress,null,icons.Icon.Copy,false)
+    var add_item: items.MenuItem
+    if part_search.menu_item(f,""[..],&add_item) {
+        line(&l)
+        add(&l,add_item)
+    }
+    f.of.turn += 1
+    kit.menu(f.w,0,l.items[..l.count])
+}
+// Extra item appended to the field's own Edit menu while editing the address bar.
+fn address_field(f: *browser.Frame) {
+    var add_item: items.MenuItem
+    if !part_search.menu_item(f,frame.field_text(&f.address),&add_item) { return }
+    var extra: [2]items.MenuItem
+    extra[0] = items.MenuItem { role:items.MenuRole.Separator }
+    extra[1] = add_item
+    kit.extend_menu(f.w,extra[..])
+}
 fn tab(f: *browser.Frame, id: u64) {
     let t = model.tab(&f.of.m,id)
     if t == null { return }

@@ -105,16 +105,18 @@ fn adopt(s: *Searches, template: []const u8) {
     link(s)
     s.changed = true
 }
+// Clean host name for a website without "www.".
+fn host_name(out: *room.Bytes, template: []const u8) {
+    var host = address.split(template).host
+    if host.len > 4 && address.like(host[..4],"www."[..]) { host = host[4..] }
+    letters.clean(out,host,NAME+8)
+}
 // The name of the website when there is none, and with a number when somebody has it.
 fn free_name(s: *Searches, out: *room.Bytes, name: []const u8, template: []const u8) {
     var plain: room.Bytes
     defer room.drop(&plain)
     room.add(&plain,name)
-    if name.len == 0 {
-        var host = address.split(template).host
-        if host.len > 4 && address.like(host[..4],"www."[..]) { host = host[4..] }
-        letters.clean(&plain,host,NAME+8)
-    }
+    if name.len == 0 { host_name(&plain,template) }
     for i in 1..MOST+2 {
         out.len = 0
         room.add(out,room.all(&plain))
@@ -250,4 +252,207 @@ fn word_fits(s: *Searches, id: i64, word: []const u8) -> Added {
     if leads { return Added.WordAddress }
     for &x in s.sites[..s.count] { if x.id != id && room.same(room.all(&x.word),word) { return Added.WordKnown } }
     return Added.Yes
+}
+
+// ---- Discovering search engines from addresses and OpenSearch ----
+
+// Immediately adds a search engine with an automatic unique name. Optional suggestions URL is kept if valid.
+fn add_quick(s: *Searches, name: []const u8, addr: []const u8, offers: []const u8, out_name: *room.Bytes) -> Added {
+    var a: room.Bytes
+    if !whole(&a,addr) { room.drop(&a); return Added.NoAddress }
+    if used(s,room.all(&a)) != null { room.drop(&a); return Added.AddressKnown }
+    if s.count >= BUILT+OWN { room.drop(&a); return Added.Full }
+    var clean: room.Bytes
+    defer room.drop(&clean)
+    letters.clean(&clean,name,NAME+8)
+    var final: room.Bytes
+    free_name(s,&final,room.all(&clean),room.all(&a))
+    if final.len == 0 || final.bad { room.drop(&a); room.drop(&final); return Added.NoName }
+    var o: room.Bytes
+    let off = address.trim(offers)
+    if off.len > 0 && !whole(&o,off) { room.drop(&o); o = room.Bytes {} }
+    if a.bad || o.bad { room.drop(&a); room.drop(&final); room.drop(&o); return Added.Full }
+    if out_name != null { out_name.len = 0; room.add(out_name,room.all(&final)) }
+    s.sites[s.count] = Site { id:s.next,name:final,address:a,offers:o }
+    s.next += 1
+    s.count += 1
+    done(s)
+    return Added.Yes
+}
+fn bad_url_byte(c: u8) -> bool { return c <= ' ' || c == 127 || c == '"' || c == '\\' || c == '<' || c == '>' }
+fn contains_fold(hay: []const u8, needle: []const u8) -> bool {
+    if needle.len == 0 || hay.len < needle.len { return false }
+    for i in 0..hay.len-needle.len+1 { if address.like(hay[i..i+needle.len],needle) { return true } }
+    return false
+}
+// True when host or path looks like a search endpoint (used for short query keys like k, s, p, wd).
+fn search_context(host: []const u8, path: []const u8) -> bool {
+    if (host.len >= 7 && address.like(host[..7],"search."[..])) || contains_fold(host,".search."[..]) { return true }
+    if address.like(path,"/s"[..]) || address.like(path,"/s/"[..]) { return true }
+    for word in ["search"[..],"find"[..],"query"[..],"results"[..],"lookup"[..],"index.php"[..]] {
+        if contains_fold(path,word) { return true }
+    }
+    return false
+}
+fn is_search_param(key: []const u8, ctx: bool) -> bool {
+    for k in ["q"[..],"query"[..],"search"[..],"search_query"[..],"search_term"[..],"searchterm"[..],"searchtext"[..]] {
+        if address.like(key,k) { return true }
+    }
+    if !ctx { return false }
+    for k in ["k"[..],"s"[..],"p"[..],"wd"[..],"text"[..],"term"[..],"terms"[..],"keyword"[..],"keywords"[..],"find"[..]] {
+        if address.like(key,k) { return true }
+    }
+    return false
+}
+// Extracts a "%s" search template from a valid search template URL or search results URL.
+fn from_url(out: *room.Bytes, url: []const u8) -> bool {
+    out.len = 0
+    let t = address.trim(url)
+    if t.len == 0 || t.len > ADDRESS+256 { return false }
+    for c in t { if bad_url_byte(c) { return false } }
+    // Already a search template with "%s".
+    if room.find(t,"%s"[..]) >= 0 {
+        if whole(out,t) { return true }
+        out.len = 0
+        return false
+    }
+    var cand: room.Bytes
+    defer room.drop(&cand)
+    if room.find(t,"://"[..]) < 0 {
+        // Allow scheme-less URLs like "example.org/search?q=cats" typed in the address bar.
+        let slash = room.find_byte(t,'/')
+        let qmark = room.find_byte(t,'?')
+        var head = t.len
+        if slash >= 0 && slash < head { head = slash }
+        if qmark >= 0 && qmark < head { head = qmark }
+        if head < 3 || room.find_byte(t[..head],'.') < 1 { return false }
+        room.add(&cand,"https://"[..])
+    }
+    room.add(&cand,t)
+    if cand.bad { return false }
+    var raw = room.all(&cand)
+    let hash = room.find_byte(raw,'#')
+    if hash >= 0 { raw = raw[..hash] }
+    let p = address.split(raw)
+    if !p.web || !p.site || p.rest.len == 0 { return false }
+    let qoff = room.find_byte(p.rest,'?')
+    if qoff < 0 { return false }
+    let path = p.rest[..qoff]
+    let qpos = (raw.len-p.rest.len)+qoff
+    let ctx = search_context(p.host,path)
+    var pos = qpos+1
+    while pos < raw.len {
+        var end = pos
+        while end < raw.len && raw[end] != '&' { end += 1 }
+        let eq = room.find_byte(raw[pos..end],'=')
+        if eq > 0 {
+            let key = raw[pos..pos+eq]
+            let vstart = pos+eq+1
+            if end > vstart && is_search_param(key,ctx) {
+                room.add(out,raw[..vstart])
+                room.add(out,"%s"[..])
+                room.add(out,raw[end..])
+                if !out.bad && out.len <= ADDRESS && works(room.all(out)) { return true }
+                out.len = 0
+                return false
+            }
+        }
+        pos = end+1
+    }
+    return false
+}
+
+// Messages from the helper extension: untrusted page text, strictly decoded and validated.
+struct Discovered { tab: u64, has: bool, name: room.Bytes, href: room.Bytes }
+struct Found { tab: u64, ok: bool, name: room.Bytes, address: room.Bytes, offers: room.Bytes }
+fn drop_discovered(d: *Discovered) { room.drop(&d.name); room.drop(&d.href); *d = Discovered {} }
+fn drop_found(f: *Found) { room.drop(&f.name); room.drop(&f.address); room.drop(&f.offers); *f = Found {} }
+
+fn hex_digit(c: u8) -> i64 {
+    if c >= '0' && c <= '9' { return (c-'0') as i64 }
+    let low = c|32
+    if low >= 'a' && low <= 'f' { return (low-'a') as i64+10 }
+    return -1
+}
+fn decode_part(out: *room.Bytes, s: []const u8, limit: i64) -> bool {
+    var i: i64
+    while i < s.len {
+        if out.len >= limit { return false }
+        var c = s[i]
+        if c == '%' {
+            if i+2 >= s.len { return false }
+            let hi = hex_digit(s[i+1])
+            let lo = hex_digit(s[i+2])
+            if hi < 0 || lo < 0 { return false }
+            c = (hi*16+lo) as u8
+            i += 2
+        }
+        room.add_byte(out,c)
+        i += 1
+    }
+    return !out.bad && letters.valid(room.all(out))
+}
+fn parse_tab_id(s: []const u8, out: *u64) -> bool {
+    if s.len < 1 || s.len > 18 { return false }
+    var n: u64
+    for c in s { if c < '0' || c > '9' { return false }; n = n*10+(c-'0') as u64 }
+    if n == 0 { return false }
+    *out = n
+    return true
+}
+fn split_parts(path: []const u8, parts: [][]const u8) -> bool {
+    var at: i64
+    for i in 0..parts.len {
+        let from = at
+        while at < path.len && path[at] != '/' { at += 1 }
+        parts[i] = path[from..at]
+        if i+1 < parts.len && at == path.len { return false }
+        at += 1
+    }
+    return at > path.len
+}
+// "<tab>/<has>/<name>/<href>"
+fn read_discovered(path: []const u8, out: *Discovered) -> bool {
+    *out = Discovered {}
+    var part: [4][]const u8
+    if !split_parts(path,part[..]) || !parse_tab_id(part[0],&out.tab) { return false }
+    if room.same(part[1],"0"[..]) { out.has = false; return true }
+    if !room.same(part[1],"1"[..]) { return false }
+    out.has = true
+    var raw_name: room.Bytes
+    defer room.drop(&raw_name)
+    if !decode_part(&raw_name,part[2],NAME*4) { drop_discovered(out); return false }
+    letters.clean(&out.name,room.all(&raw_name),NAME+8)
+    if !decode_part(&out.href,part[3],ADDRESS) { drop_discovered(out); return false }
+    let href = room.all(&out.href)
+    let p = address.split(href)
+    if !p.web || !p.site { drop_discovered(out); return false }
+    for c in href { if bad_url_byte(c) { drop_discovered(out); return false } }
+    return !out.name.bad && !out.href.bad
+}
+// "<tab>/<ok>/<name>/<address>/<offers>"
+fn read_found(path: []const u8, out: *Found) -> bool {
+    *out = Found {}
+    var part: [5][]const u8
+    if !split_parts(path,part[..]) || !parse_tab_id(part[0],&out.tab) { return false }
+    if room.same(part[1],"0"[..]) { out.ok = false; return true }
+    if !room.same(part[1],"1"[..]) { return false }
+    out.ok = true
+    var raw_name: room.Bytes
+    defer room.drop(&raw_name)
+    if !decode_part(&raw_name,part[2],NAME*4) { drop_found(out); return false }
+    letters.clean(&out.name,room.all(&raw_name),NAME+8)
+    if !decode_part(&out.address,part[3],ADDRESS) { drop_found(out); return false }
+    let addr = room.all(&out.address)
+    for c in addr { if bad_url_byte(c) { drop_found(out); return false } }
+    if !works(addr) { drop_found(out); return false }
+    if part[4].len > 0 {
+        var off: room.Bytes
+        if decode_part(&off,part[4],ADDRESS) {
+            var bad = false
+            for c in room.all(&off) { if bad_url_byte(c) { bad = true } }
+            if !bad && works(room.all(&off)) { out.offers = off } else { room.drop(&off) }
+        } else { room.drop(&off) }
+    }
+    return !out.name.bad && !out.address.bad && !out.offers.bad
 }
