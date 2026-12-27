@@ -67,8 +67,8 @@ fn is_source(t: *const model.Tab) -> bool { return t != null && source_of(words.
 
 fn find(b: *browser.Browser, id: u64) -> *browser.Page {
     if id == 0 { return null }
-    var p = b.pages
-    while p != null && p.id != id { p = p.next }
+    var p = b.by_page[id as i64&(browser.PAGE_BUCKETS-1)]
+    while p != null && p.id != id { p = p.next_id }
     return p
 }
 fn of_view(s: *browser.Seat, number: u64) -> *browser.Page {
@@ -378,6 +378,9 @@ fn open(b: *browser.Browser, tab: u64, made: u64, by: *browser.Seat) -> *browser
         p.blank = address.len == 0
     }
     b.pages = p
+    let first = &b.by_page[p.id as i64&(browser.PAGE_BUCKETS-1)]
+    p.next_id = *first
+    *first = p
     if made == 0 && by == null && address.len > 0 {
         let old = keep.past_of(b,tab)
         let state = keep.take_state(b,tab,s.number)
@@ -401,6 +404,9 @@ fn drop(p: *browser.Page) {
     waiting.forgive(&b.asks.waiting,p.seat.number,p.view)
     page.unbind(p)
     room.drop(&p.source)
+    var at = &b.by_page[p.id as i64&(browser.PAGE_BUCKETS-1)]
+    while *at != p { at = &(*at).next_id }
+    *at = p.next_id
     if b.pages == p { b.pages = p.next }
     else { var q = b.pages; while q != null { if q.next == p { q.next = p.next }; q = q.next } }
     if p.private { part_websites.private_gone(p.seat) }

@@ -36,6 +36,7 @@ import window.join as join
 import window.loads as loads
 import window.menus as menus
 import window.several as several
+import window.side as side
 import window.sleep as sleep
 import window.suggestions as suggestions
 import window.window as play
@@ -194,6 +195,15 @@ fn finding() {
 
 fn unloading() {
     let b = play.b
+    let space = browser.space_of(f())
+    test_expect(side.row_count(space) == side.rows_of(f(),space).len && side.row_count(space) < b.m.tabs+b.m.folders+2,"space for only the current rows")
+    let id = model.tab(m(),map).face.node.id
+    let live = join.find(b,id)
+    test_expect(live != null && b.by_page[id as i64&(browser.PAGE_BUCKETS-1)] == live,"the live page is one lookup away")
+    live.about.crashed = true
+    test_expect(side.row(f(),model.tab(m(),map),false).crashed,"a live crash")
+    live.about.crashed = false
+    test_expect(!side.row(f(),model.tab(m(),map),false).crashed,"reload clears it without a model change")
     play.log_len = 0
     let v = view_of(map)
     test_expect(own_commands.why(f(),commands.Do.Unload,hut) != null,"not the one in front")
@@ -219,6 +229,7 @@ fn unloading() {
     state_kept(7)
     play.pump()
     test_expect(asleep(map),"its page is gone")
+    test_expect(join.find(b,id) == null,"unloading unlinks the old page number")
     test_expect(b.pages != null && join.find(b,model.tab(m(),map).face.node.id) == null,"an unloaded tab has no reported view")
     play.same(words.read(&model.tab(m(),map).face.address),"https://maps.example/ridge","the address is not")
     test_expect(own_commands.why(f(),commands.Do.Unload,map) != null,"once is enough")

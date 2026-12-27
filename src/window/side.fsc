@@ -143,9 +143,18 @@ fn after(s: *const model.Space, other: u64) -> bool {
     while n != null { if n.id == other { return true }; n = n.next }
     return false
 }
+fn row_count(s: *model.Space) -> i64 {
+    var n = s.open.count+s.pinned.count+1
+    if lined(s) { n += 1 }
+    var d = s.pinned.first
+    while d != null {
+        if d.kind == model.Kind.Folder && (d as *model.Folder).open { n += (d as *model.Folder).tabs.count }
+        d = d.next
+    }
+    return n
+}
 fn rows_of(f: *browser.Frame, s: *model.Space) -> []const SideRow {
-    let m = &f.of.m
-    let out = kit.many[SideRow](f.w,m.tabs+m.folders+2)
+    let out = kit.many[SideRow](f.w,row_count(s))
     var n: i64
     var d = s.pinned.first
     while d != null && n < out.len {
