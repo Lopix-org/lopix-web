@@ -19,7 +19,7 @@ enum Form { Middle, Below, Field, Files }
 enum Verdict { Wait, Yes, No }
 // Everything that it says is copied into its own room.
 struct Open {
-    next: *Open, number: u64, seat: u64, view: u64, ask: ev.Ask, room: room.Room,
+    next: *Open, number: u64, seat: u64, view: u64, ask: ev.Ask, room: room.Room, labels: room.Room,
     site: []const u8, text: []const u8, detail: []const u8, items: []ev.Item, many: bool, typed: bool, colour: u32, spot: ev.Rect,
     // When it came into sight, 0 while it is hidden.
     seen: i64,
@@ -78,7 +78,18 @@ fn find(w: *Waiting, seat: u64, number: u64) -> *Open {
 fn take(w: *Waiting, seat: u64, q: *const ev.Question, now: i64) -> Verdict {
     if q.again {
         let old = find(w,seat,q.number)
-        if old != null { old.items = copy(&old.room,q.items); old.spot = q.spot }
+        if old == null { return Verdict.No }
+        if old.ask != ev.Ask.Choice || old.view != q.view || q.ask != old.ask || q.items.len < 1 || q.items.len > ITEMS {
+            drop(w,seat,q.number)
+            return Verdict.No
+        }
+        var labels: room.Room
+        let items = copy(&labels,q.items)
+        if labels.bad { room.empty(&labels); drop(w,seat,q.number); return Verdict.No }
+        // The popup copies names. The long list asks by index during each draw.
+        var previous = old.labels
+        old.labels = labels; old.items = items; old.spot = q.spot; old.seen = 0
+        room.empty(&previous)
         return Verdict.Wait
     }
     // An alert has only one answer.
@@ -98,9 +109,9 @@ fn take(w: *Waiting, seat: u64, q: *const ev.Question, now: i64) -> Verdict {
     o.site = room.copy(&o.room,q.site)
     o.text = room.copy(&o.room,q.text)
     o.detail = room.copy(&o.room,q.detail)
-    o.items = copy(&o.room,q.items)
+    o.items = copy(&o.labels,q.items)
     // What cannot be shown whole is not asked.
-    if o.room.bad { free(o); return no }
+    if o.room.bad || o.labels.bad { free(o); return no }
     if w.first == null { w.first = o }
     else { var last = w.first; while last.next != null { last = last.next }; last.next = o }
     w.count += 1
@@ -111,7 +122,7 @@ fn copy(r: *room.Room, items: []const ev.Item) -> []ev.Item {
     for i in 0..out.len { out[i] = items[i]; out[i].text = room.copy(r,items[i].text) }
     return out
 }
-fn free(@consume o: *Open) { room.empty(&o.room); heap_free(o as *u8) }
+fn free(@consume o: *Open) { room.empty(&o.labels); room.empty(&o.room); heap_free(o as *u8) }
 // It was answered or taken back.
 fn drop(w: *Waiting, seat: u64, number: u64) {
     let o = find(w,seat,number)

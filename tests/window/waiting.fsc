@@ -83,6 +83,12 @@ fn lists() {
     q.items = items[..]
     waiting.take(&w,0,&q,1)
     test_expect(w.count == 1 && w.first.items.len == 2 && w.first.items[1].id == 8,"a list that changes stays the same question")
+    let used = w.first.labels.total+w.first.room.total
+    for i in 0..100 { waiting.show(w.first,100); let _ = waiting.take(&w,0,&q,1) }
+    test_expect(w.first.labels.total+w.first.room.total == used && w.first.seen == 0 && room.same(w.first.items[0].text,"One"[..]),"one live list after a hundred replacements")
+    var too_many: [waiting.ITEMS+1]ev.Item
+    q.items = too_many[..]
+    test_expect(waiting.take(&w,0,&q,1) == waiting.Verdict.No && w.count == 0,"oversized updates dismiss the question")
     waiting.empty(&w)
 }
 fn main() -> i64 { order(); guard(); flood(); lists(); return test_finish() }
