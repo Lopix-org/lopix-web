@@ -312,6 +312,7 @@ fn lists() {
 }
 fn colours() {
     let c = played.say("view_request_color_picker",1)
+    wire.put(c,7u64)
     wire.put(c,0xffd92b2bu32)
     end()
     ready()
@@ -319,6 +320,18 @@ fn colours() {
     test_expect(trial.write(w(),frame.Id.AskHex as i64,"#12aB3f"[..]) && played.front().asks.colour == 0x12ab3f,"a color by its number")
     press(frame.Id.AskNo)
     played.told("view_color_picker_update 1; ","no color")
+    // The frame that asked is gone.
+    let again = played.say("view_request_color_picker",1)
+    wire.put(again,8u64)
+    wire.put(again,0xffd92b2bu32)
+    end()
+    ready()
+    test_expect(kit.has(w(),frame.Id.AskHex as i64),"it asks again")
+    let _ = played.say("view_withdraw_color_picker",1)
+    end()
+    ready()
+    test_expect(!kit.has(w(),frame.Id.AskHex as i64),"and takes it back")
+    played.told("","nobody answers what was taken back")
 }
 fn files() {
     let c = played.say("app_ask_user_for_download_path",77)
@@ -331,6 +344,7 @@ fn files() {
     played.told("answer_download_path 77; ","the engine hears it")
     test_expect(!played.b.asks.choosing,"and the next one may ask")
     let q = played.say("view_request_file_picker",1)
+    wire.put(q,9u64)
     var all = [t.FileFilterEntry { which:2,extension:t.Extension { value:"tar.gz"[..] } },t.FileFilterEntry { which:2,extension:t.Extension { value:"odt"[..] } },t.FileFilterEntry { which:1,mime:t.MimeType { value:"image/png"[..] } }]
     let filter = t.FileFilter { filters:all[..] }
     t.write_FileFilter(q,&filter)

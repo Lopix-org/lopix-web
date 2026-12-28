@@ -249,6 +249,7 @@ struct Picked { files: i64, open: i64 }
 fn read_picked(to: *void, rd: *wire.Reader) -> bool {
     let p = to as *Picked
     let _ = wire.get[u64](rd)
+    let _ = wire.get[u64](rd)
     let list = wire.get_many[t.SelectedFile](rd,wire.get[u32](rd) as u64)
     for &f in list { t.read_SelectedFile(rd,f); if @syscall(72,f.content.file,1) >= 0 { p.open += 1 } }
     p.files = rd.files.len
@@ -279,15 +280,15 @@ fn sending() {
     var chosen: [128]t.SelectedFile
     for &f in chosen { *f = t.SelectedFile { name:"a"[..],content:t.FileOrContents { which:0,file:memory } } }
     let with = open_files()
-    test_expect(!to_hub.view_file_picker_closed(&ours.out,1,chosen[..]),"too many files are refused")
+    test_expect(!to_hub.view_file_picker_closed(&ours.out,1,1,chosen[..]),"too many files are refused")
     test_eq_i64(open_files(),with,"refused files are closed")
-    test_expect(to_hub.view_file_picker_closed(&ours.out,1,chosen[..127]) && link.flush(&ours),"many files are sent")
+    test_expect(to_hub.view_file_picker_closed(&ours.out,1,1,chosen[..127]) && link.flush(&ours),"many files are sent")
     test_eq_i64(open_files()-with,0,"sent files are closed")
     var p: Picked
     test_expect(link.ask(&engine,to_number("view_file_picker_closed"),read_picked,(&p) as *void,1000),"the engine reads them")
     test_expect(p.files == 127 && p.open == 127,"every file arrives")
     // Files that wait when the engine is gone.
-    let _ = to_hub.view_file_picker_closed(&ours.out,1,chosen[..5])
+    let _ = to_hub.view_file_picker_closed(&ours.out,1,1,chosen[..5])
     link.close(&engine)
     test_expect(link.flush(&ours) && ours.broken != null,"sending to an engine that is gone")
     stop()

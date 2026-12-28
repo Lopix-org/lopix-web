@@ -48,11 +48,11 @@ fn reply(e: *engine.Engine, q: *const Asked, a: *const ev.Answer) -> bool {
         if a.yes { secret = a.secret }
         return to_hub.view_authentication_closed(o,id,q.key,words,secret)
     }
-    ev.Ask.Files => { return send_files(e,id,a) }
+    ev.Ask.Files => { return send_files(e,id,q.key,a) }
     ev.Ask.Colour => {
         var c: wire.Optional[u32]
         if a.yes { c = wire.some(a.colour|0xff000000) }
-        return to_hub.view_color_picker_update(o,id,c,t.ColorPickerUpdateState.Closed)
+        return to_hub.view_color_picker_update(o,id,q.key,c,t.ColorPickerUpdateState.Closed)
     }
     ev.Ask.Choice => {
         var c: wire.Optional[u32]
@@ -75,11 +75,11 @@ fn reply(e: *engine.Engine, q: *const Asked, a: *const ev.Answer) -> bool {
     else if a.always { end = t.PromptOutcome.Block }
     return to_hub.view_answer_permission_request(o,id,q.key,end)
 }
-fn send_files(e: *engine.Engine, id: u64, a: *const ev.Answer) -> bool {
+fn send_files(e: *engine.Engine, id: u64, key: u64, a: *const ev.Answer) -> bool {
     var list: [files.MOST]t.SelectedFile
     var n: i64
     if a.yes { n = files.open(a.files,list[..]) }
-    let ok = to_hub.view_file_picker_closed(&e.h.link.out,id,list[..n])
+    let ok = to_hub.view_file_picker_closed(&e.h.link.out,id,key,list[..n])
     files.close(list[..n])
     return ok
 }
@@ -91,7 +91,10 @@ fn put(e: *engine.Engine, v: *engine.View, q: *ev.Question, key: u64) {
     var free: *Asked
     for &a in e.asked {
         if a.number == 0 { free = a; continue }
-        if a.view != mine.view || a.ask != mine.ask || a.key != key { continue }
+        if a.view != mine.view || a.ask != mine.ask { continue }
+        // A page may ask again while its picker is open. The engine then listens only to the newest number.
+        if q.ask == ev.Ask.Files || q.ask == ev.Ask.Colour { a.key = key }
+        if a.key != key { continue }
         if q.ask != ev.Ask.Choice { return } // The same question twice. The first one is still open.
         // The list of an open choice changed.
         q.number = a.number
@@ -146,6 +149,8 @@ fn hear(h: *from_hub.Heard) {
     h.view_cancel_permission_prompt = on_no_permission
     h.view_request_file_picker = on_files
     h.view_request_color_picker = on_colour
+    h.view_withdraw_file_picker = on_no_files
+    h.view_withdraw_color_picker = on_no_colour
     h.view_request_select_dropdown = on_choice
     h.view_close_select_dropdown = on_no_choice
     h.view_request_before_unload = on_leave
@@ -231,8 +236,9 @@ fn on_files(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestFilePicke
         }
         q.items = list
     }
-    put(e,v,&q,0)
+    put(e,v,&q,m.picker_id)
 }
+fn on_no_files(to: *void, rd: *wire.Reader, m: *const from_hub.ViewWithdrawFilePicker) { taken_back(to,m.view_id,ev.Ask.Files,0) }
 fn items(rd: *wire.Reader, count: i64) -> []ev.Item {
     var none: []ev.Item
     if count < 1 || count > ITEMS { return none }
@@ -245,8 +251,9 @@ fn on_colour(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestColorPic
     let v = engine.seen(e,m.view_id)
     if v == null { return }
     var q = ev.Question { ask:ev.Ask.Colour,site:site(v),colour:m.current_color }
-    put(e,v,&q,0)
+    put(e,v,&q,m.picker_id)
 }
+fn on_no_colour(to: *void, rd: *wire.Reader, m: *const from_hub.ViewWithdrawColorPicker) { taken_back(to,m.view_id,ev.Ask.Colour,0) }
 fn on_choice(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestSelectDropdown) {
     let e = to as *engine.Engine
     let v = engine.seen(e,m.view_id)

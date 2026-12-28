@@ -63,7 +63,7 @@ struct ViewRequestPermission { view_id: u64, answer_id: u64, request: t.Permissi
 struct ViewRequestPasskeyChoice { view_id: u64, answer_id: u64, kind: t.PasskeyChoiceKind, rp_id: []const u8, options: [][]const u8, }
 struct ViewRequestSecurityKeyPrompt { view_id: u64, answer_id: u64, kind: t.SecurityKeyPromptKind, rp_id: []const u8, qr_code: []const u8, }
 struct ViewRequestPin { view_id: u64, answer_id: u64, reason: t.PinPromptReason, rp_id: []const u8, }
-struct ViewRequestDatePicker { view_id: u64, input_type: []const u8, value: []const u8, minimum: []const u8, maximum: []const u8, }
+struct ViewRequestDatePicker { view_id: u64, picker_id: u64, input_type: []const u8, value: []const u8, minimum: []const u8, maximum: []const u8, }
 struct ViewOpenNewView { view_id: u64, new_view_id: u64, new_view_state: t.ViewState, activate_tab: t.ActivateTab, hints: t.WebViewHints, }
 struct ViewInstallBackingStores { view_id: u64, page_id: u64, bitmap_ids: []i32, backing_stores: []t.SharedImage, }
 struct ViewAddBackingStores { view_id: u64, bitmap_ids: []i32, backing_stores: []t.SharedImage, }
@@ -96,11 +96,13 @@ struct ViewRequestDismissDialog { view_id: u64, }
 struct ViewFullscreenWindow { view_id: u64, }
 struct ViewExitFullscreenWindow { view_id: u64, }
 struct ViewPointerLockChange { view_id: u64, locked: bool, host: []const u8, }
-struct ViewRequestColorPicker { view_id: u64, current_color: u32, }
+struct ViewRequestColorPicker { view_id: u64, picker_id: u64, current_color: u32, }
+struct ViewWithdrawColorPicker { view_id: u64, }
+struct ViewWithdrawFilePicker { view_id: u64, }
 struct ViewCancelPermissionPrompt { view_id: u64, request: t.PermissionPromptRequest, }
 struct ViewRequestPasteConfirmation { view_id: u64, answer_id: u64, }
 struct ViewCancelPasteConfirmation { view_id: u64, }
-struct ViewRequestFilePicker { view_id: u64, accepted_file_types: t.FileFilter, allow_multiple_files: t.AllowMultipleFiles, }
+struct ViewRequestFilePicker { view_id: u64, picker_id: u64, accepted_file_types: t.FileFilter, allow_multiple_files: t.AllowMultipleFiles, }
 struct ViewShowValidationMessage { view_id: u64, position: t.IntPoint, message: []const u8, }
 struct ViewCloseSelectDropdown { view_id: u64, }
 struct ViewRequestSelectDropdown { view_id: u64, request_id: u64, select_rect: t.IntRect, item_font_size: f32, items: []t.SelectItem, }
@@ -192,6 +194,8 @@ struct Heard {
     view_exit_fullscreen_window: fn(*void, *wire.Reader, *const ViewExitFullscreenWindow),
     view_pointer_lock_change: fn(*void, *wire.Reader, *const ViewPointerLockChange),
     view_request_color_picker: fn(*void, *wire.Reader, *const ViewRequestColorPicker),
+    view_withdraw_color_picker: fn(*void, *wire.Reader, *const ViewWithdrawColorPicker),
+    view_withdraw_file_picker: fn(*void, *wire.Reader, *const ViewWithdrawFilePicker),
     view_cancel_permission_prompt: fn(*void, *wire.Reader, *const ViewCancelPermissionPrompt),
     view_request_paste_confirmation: fn(*void, *wire.Reader, *const ViewRequestPasteConfirmation),
     view_cancel_paste_confirmation: fn(*void, *wire.Reader, *const ViewCancelPasteConfirmation),
@@ -295,16 +299,18 @@ fn deliver(rd: *wire.Reader, wr: *wire.Writer, number: i32, heard: *const Heard,
     172 => { return on_view_exit_fullscreen_window(rd,wr,heard,to) }
     173 => { return on_view_pointer_lock_change(rd,wr,heard,to) }
     174 => { return on_view_request_color_picker(rd,wr,heard,to) }
-    175 => { return on_view_cancel_permission_prompt(rd,wr,heard,to) }
-    176 => { return on_view_request_paste_confirmation(rd,wr,heard,to) }
-    177 => { return on_view_cancel_paste_confirmation(rd,wr,heard,to) }
-    179 => { return on_view_request_file_picker(rd,wr,heard,to) }
-    180 => { return on_view_show_validation_message(rd,wr,heard,to) }
-    181 => { return on_view_close_select_dropdown(rd,wr,heard,to) }
-    182 => { return on_view_request_select_dropdown(rd,wr,heard,to) }
-    184 => { return on_view_find_in_page(rd,wr,heard,to) }
-    186 => { return on_view_screen_wake_lock_state_changed(rd,wr,heard,to) }
-    187 => { return on_view_web_content_crashed(rd,wr,heard,to) }
+    175 => { return on_view_withdraw_color_picker(rd,wr,heard,to) }
+    177 => { return on_view_withdraw_file_picker(rd,wr,heard,to) }
+    178 => { return on_view_cancel_permission_prompt(rd,wr,heard,to) }
+    179 => { return on_view_request_paste_confirmation(rd,wr,heard,to) }
+    180 => { return on_view_cancel_paste_confirmation(rd,wr,heard,to) }
+    182 => { return on_view_request_file_picker(rd,wr,heard,to) }
+    183 => { return on_view_show_validation_message(rd,wr,heard,to) }
+    184 => { return on_view_close_select_dropdown(rd,wr,heard,to) }
+    185 => { return on_view_request_select_dropdown(rd,wr,heard,to) }
+    187 => { return on_view_find_in_page(rd,wr,heard,to) }
+    189 => { return on_view_screen_wake_lock_state_changed(rd,wr,heard,to) }
+    190 => { return on_view_web_content_crashed(rd,wr,heard,to) }
     1 => { return Outcome.Ignored } // crash_reports_changed
     7 => { return Outcome.Ignored } // view_page_dumps
     8 => { return Outcome.Ignored } // platform_features_description
@@ -389,13 +395,14 @@ fn deliver(rd: *wire.Reader, wr: *wire.Writer, number: i32, heard: *const Heard,
     168 => { return Outcome.Ignored } // view_resize_window
     169 => { return Outcome.Ignored } // view_maximize_window
     170 => { return Outcome.Ignored } // view_minimize_window
-    178 => { return Outcome.Ignored } // view_tab_indicator_change
-    183 => { return Outcome.Ignored } // view_picture_in_picture_control_activated
-    185 => { return Outcome.Ignored } // view_page_background_color_change
-    188 => { return Outcome.Ignored } // view_crash_overlay_state_change
-    189 => { return Outcome.Ignored } // view_crash_report_saved
-    190 => { return Outcome.Ignored } // view_performance_stats
-    191 => { return Outcome.Ignored } // view_compositor_layers_change
+    176 => { return Outcome.Ignored } // view_withdraw_date_picker
+    181 => { return Outcome.Ignored } // view_tab_indicator_change
+    186 => { return Outcome.Ignored } // view_picture_in_picture_control_activated
+    188 => { return Outcome.Ignored } // view_page_background_color_change
+    191 => { return Outcome.Ignored } // view_crash_overlay_state_change
+    192 => { return Outcome.Ignored } // view_crash_report_saved
+    193 => { return Outcome.Ignored } // view_performance_stats
+    194 => { return Outcome.Ignored } // view_compositor_layers_change
     _ => { return Outcome.Unknown }
     }
 }
@@ -1030,6 +1037,7 @@ fn on_view_request_pin(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, 
 fn on_view_request_date_picker(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
     var v: ViewRequestDatePicker
     v.view_id = wire.get[u64](rd)
+    v.picker_id = wire.get[u64](rd)
     v.input_type = wire.get_wide(rd)
     v.value = wire.get_wide(rd)
     v.minimum = wire.get_wide(rd)
@@ -1037,8 +1045,10 @@ fn on_view_request_date_picker(rd: *wire.Reader, wr: *wire.Writer, heard: *const
     if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
     var a_view_id: u64
     a_view_id = v.view_id
+    var a_picker_id: u64
+    a_picker_id = v.picker_id
     var a_picked_value: wire.Optional[[]const u8]
-    to_hub.view_date_picker_closed(wr,a_view_id,a_picked_value)
+    to_hub.view_date_picker_closed(wr,a_view_id,a_picker_id,a_picked_value)
     return Outcome.Refused
 }
 fn on_view_open_new_view(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
@@ -1357,10 +1367,27 @@ fn on_view_pointer_lock_change(rd: *wire.Reader, wr: *wire.Writer, heard: *const
 fn on_view_request_color_picker(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
     var v: ViewRequestColorPicker
     v.view_id = wire.get[u64](rd)
+    v.picker_id = wire.get[u64](rd)
     v.current_color = wire.get[u32](rd)
     if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
     if heard.view_request_color_picker == null { return Outcome.Unheard }
     heard.view_request_color_picker(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_withdraw_color_picker(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewWithdrawColorPicker
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_withdraw_color_picker == null { return Outcome.Unheard }
+    heard.view_withdraw_color_picker(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_withdraw_file_picker(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewWithdrawFilePicker
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_withdraw_file_picker == null { return Outcome.Unheard }
+    heard.view_withdraw_file_picker(to,rd,&v)
     return Outcome.Done
 }
 fn on_view_cancel_permission_prompt(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
@@ -1392,6 +1419,7 @@ fn on_view_cancel_paste_confirmation(rd: *wire.Reader, wr: *wire.Writer, heard: 
 fn on_view_request_file_picker(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
     var v: ViewRequestFilePicker
     v.view_id = wire.get[u64](rd)
+    v.picker_id = wire.get[u64](rd)
     t.read_FileFilter(rd,&v.accepted_file_types)
     v.allow_multiple_files = wire.get[i32](rd) as t.AllowMultipleFiles
     if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
@@ -1642,23 +1670,26 @@ fn name_of(number: i32) -> *const u8 {
     172 => { return "view_exit_fullscreen_window" }
     173 => { return "view_pointer_lock_change" }
     174 => { return "view_request_color_picker" }
-    175 => { return "view_cancel_permission_prompt" }
-    176 => { return "view_request_paste_confirmation" }
-    177 => { return "view_cancel_paste_confirmation" }
-    178 => { return "view_tab_indicator_change" }
-    179 => { return "view_request_file_picker" }
-    180 => { return "view_show_validation_message" }
-    181 => { return "view_close_select_dropdown" }
-    182 => { return "view_request_select_dropdown" }
-    183 => { return "view_picture_in_picture_control_activated" }
-    184 => { return "view_find_in_page" }
-    185 => { return "view_page_background_color_change" }
-    186 => { return "view_screen_wake_lock_state_changed" }
-    187 => { return "view_web_content_crashed" }
-    188 => { return "view_crash_overlay_state_change" }
-    189 => { return "view_crash_report_saved" }
-    190 => { return "view_performance_stats" }
-    191 => { return "view_compositor_layers_change" }
+    175 => { return "view_withdraw_color_picker" }
+    176 => { return "view_withdraw_date_picker" }
+    177 => { return "view_withdraw_file_picker" }
+    178 => { return "view_cancel_permission_prompt" }
+    179 => { return "view_request_paste_confirmation" }
+    180 => { return "view_cancel_paste_confirmation" }
+    181 => { return "view_tab_indicator_change" }
+    182 => { return "view_request_file_picker" }
+    183 => { return "view_show_validation_message" }
+    184 => { return "view_close_select_dropdown" }
+    185 => { return "view_request_select_dropdown" }
+    186 => { return "view_picture_in_picture_control_activated" }
+    187 => { return "view_find_in_page" }
+    188 => { return "view_page_background_color_change" }
+    189 => { return "view_screen_wake_lock_state_changed" }
+    190 => { return "view_web_content_crashed" }
+    191 => { return "view_crash_overlay_state_change" }
+    192 => { return "view_crash_report_saved" }
+    193 => { return "view_performance_stats" }
+    194 => { return "view_compositor_layers_change" }
     _ => { return "unknown" }
     }
 }
