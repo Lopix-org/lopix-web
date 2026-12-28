@@ -197,7 +197,7 @@ fn early() {
     heap_free(large)
     view.entries(&e,v,-1)
     pump()
-    is(&sent,"initialize; update_settings 1 60; ui_did_start 0; create_view; ","nothing goes to a view without a number")
+    is(&sent,"initialize; update_settings 1 188; ui_did_start 0; create_view; ","nothing goes to a view without a number")
     sent.len = 0
     created(7)
     pump()
@@ -304,6 +304,26 @@ fn states() {
     simple("view_close",99)
     pump()
     is(&told,"","an unknown view")
+    stop()
+}
+// The question about a certificate belongs to the website that failed, and only a yes marks that one.
+fn certificates() {
+    one()
+    let page = &engine.find(&e,names[0]).page
+    let failed = "Can\xe2\x80\x99t connect securely to a.example"
+    state(7,"https://a.example/",failed,false); state(7,"about:certificate","Untrusted Certificate",false)
+    pump()
+    test_expect(holds(&told,"address 1 https://a.example/; ") && !holds(&told,"about:certificate") && page.safety == ev.Safety.Broken,"the address stays")
+    state(7,"https://a.example/",failed,false); state(7,"https://a.example/","A",false)
+    pump()
+    test_expect(page.safety == ev.Safety.Safe,"after a no nothing is accepted")
+    told.len = 0
+    state(7,"about:certificate","Untrusted Certificate",false); state(7,"https://a.example/","A",false)
+    pump()
+    test_expect(holds(&told,"address 1 about:certificate; ") && page.safety == ev.Safety.Safe,"an old question says nothing about the website of before")
+    state(7,"https://a.example/",failed,false); state(7,"about:certificate","Untrusted Certificate",false); state(7,"https://a.example/","A",false)
+    pump()
+    test_expect(page.safety == ev.Safety.Doubted,"a yes")
     stop()
 }
 fn store(id: i32, page: u64, file: i64, width: i32) -> t.SharedImage {
@@ -810,7 +830,7 @@ fn main() -> i64 {
     early_fault()
     looks()
     closed()
-    states()
+    states(); certificates()
     ownership()
     card()
     lies()

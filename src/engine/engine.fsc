@@ -107,8 +107,9 @@ fn begin(e: *Engine, s: *const hub.Setup, on: *const ev.Events) {
     e.count = 0
     to_hub.initialize(&e.h.link.out)
     wait_for(e,to_hub.INITIALIZE_ANSWER,0,0)
-    // Before anything else: it would look for new versions of Ladybird at its second start.
-    change(e,"{\"backgroundNetworking\":{\"features\":{\"updateChecks\":false}}}"[..])
+    // Before anything else: it would look for new versions of Ladybird at its second start. And a wrong certificate
+    // is a question, not the end: the engine's own page warns, and a yes holds for this one until the engine ends.
+    change(e,"{\"backgroundNetworking\":{\"features\":{\"updateChecks\":false}},\"configVariables\":{\"security.certificates.offer_to_trust_self_signed\":true,\"security.certificates.offer_to_trust_invalid\":true}}"[..])
     // Here and not only at Ready: extensions and the engine itself may go to the network before any page does.
     if s.settings.len > 0 { change(e,s.settings) }
     to_hub.ui_did_start(&e.h.link.out)

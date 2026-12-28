@@ -80,14 +80,20 @@ fn sizes() {
 }
 fn is_safe(x: *client.Client) -> bool { return x.page.safety == ev.Safety.Safe }
 fn is_broken(x: *client.Client) -> bool { return x.page.safety == ev.Safety.Broken }
+// Loaded to the end: only then has the engine used up that it does not ask again about the page after a no.
+fn refused(x: *client.Client) -> bool { return !x.page.loading && client.has(&x.title.data[0],"connect securely to localhost") }
 // What the messages do not say, and view.safety sees in them. Another engine may use other words.
 fn certificates() {
     check(client.title_is(&c,"https://localhost:8441/","Secure",WAIT) && is_safe(&c),"a good certificate")
-    client.load(&c,"https://localhost:8442/")
-    check(client.until(&c,is_broken,WAIT) && client.has(&c.title.data[0],"connect securely to localhost"),"a bad one is not encrypted")
-    engine.change(&c.e,"{\"configVariables\":{\"security.certificates.offer_to_trust_self_signed\":true}}"[..])
-    check(client.title_is(&c,"https://localhost:8442/","Untrusted Certificate",WAIT) && is_broken(&c),"the engine asks a person")
-    // Tab goes from the no to the yes. The page listens only when it is painted.
+    check(client.title_is(&c,"https://localhost:8443/","Untrusted Certificate",WAIT) && is_broken(&c),"a person is asked about an expired one")
+    check(client.title_is(&c,"https://localhost:8442/","Untrusted Certificate",WAIT) && is_broken(&c),"and about one that is signed by itself")
+    check(client.has(&c.address.data[0],"https://localhost:8442/"),"the address is still that of the website")
+    // The no has the focus. The page listens only when it is painted.
+    client.until(&c,client.never,300)
+    key(0xff0d,36,"\r"[..])
+    check(client.until(&c,refused,WAIT) && is_broken(&c),"no leads to the page that failed")
+    check(client.title_is(&c,"https://localhost:8442/","Untrusted Certificate",WAIT) && is_broken(&c),"the next visit asks again")
+    // Tab goes from the no to the yes.
     client.until(&c,client.never,300)
     key(0xff09,23,""[..])
     key(0xff0d,36,"\r"[..])
@@ -123,7 +129,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     sandbox.only()
     if argc < 2 { return 2 }
     // Before any thread, because each is a process of its own.
-    if !secure.make() || !secure.serve(8441,"good") || !secure.serve(8442,"self") { io_println("no websites with certificates"); return 1 }
+    if !secure.make() || !secure.serve(8441,"good") || !secure.serve(8442,"self") || !secure.serve(8443,"expired") { io_println("no websites with certificates"); return 1 }
     if !client.serve() { io_println("no web server"); return 1 }
     defer client.stop(&c)
     let from = os_clock_ns()
