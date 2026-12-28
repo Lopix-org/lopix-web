@@ -44,17 +44,24 @@ struct Asking { number: i64, search: *suggest.Search, answer: suggest.Answer, ro
 fn ask(f: *browser.Frame, text: []const u8, longer: bool) {
     let b = f.of
     let a = &f.ask
-    stop(f)
-    if text.len == 0 && !f.only_tabs { return }
+    // What stands in the list stays there until something newer takes its place, or it would jump with every letter.
+    let old = a.search
+    a.search = null
+    end(f)
+    defer if old != null { suggest.clear(old); heap_free(old as *u8) }
+    if text.len == 0 && !f.only_tabs { suggest.drop_offers(&a.offers); return }
     let s = heap_alloc_zeroed(sizeof(suggest.Search)) as *suggest.Search
-    if s == null { return }
+    if s == null { suggest.drop_offers(&a.offers); return }
     var r: room.Room
     defer room.empty(&r)
     let how = suggest.Ask { number:a.number,text:text,complete:longer,now:browser.now(),home:browser.zero_ended(&b.home[0]),ways:part_search.ways(b),only_tabs:f.only_tabs }
     let open = tabs(f,&r)
     suggest.start(s,&how,open,&b.bookmarks)
     a.search = s
+    if old != null { suggest.carry(s,old) }
     suggest.finish(s,&a.answer)
+    // Those for other words, or for words that nobody may hear, are no help.
+    if f.only_tabs || old == null || !may_offer(f) || !same_start(s.typed.words,old.typed.words) { suggest.drop_offers(&a.offers) }
     if f.only_tabs { return }
     if may_offer(f) { let _ = kit.after(f.w,frame.Id.Offers as i64,PAUSE) }
     let _ = worker.look(&b.worker,s)
@@ -69,17 +76,23 @@ fn may_offer(f: *browser.Frame) -> bool {
 }
 fn tick(f: *browser.Frame) {
     let a = &f.ask
-    if a.sent { end_offers(f); return }
-    if !may_offer(f) { return }
+    if a.sent { end_offers(f); forget_offers(f); return }
+    if !may_offer(f) { forget_offers(f); return }
     let space = browser.space_of(f)
-    if space == null { return }
+    if space == null { forget_offers(f); return }
     let s = join.seat(f.of,space.engine)
-    if !join.runs(s) { return }
+    if !join.runs(s) { forget_offers(f); return }
     a.sent = true
     a.seat = s.number
     search.ask(s.e,a.number as u64,part_search.OURS[..],a.search.typed.words)
     let _ = kit.after(f.w,frame.Id.Offers as i64,PATIENCE)
     browser.wake(f.of)
+}
+// No newer ones will come.
+fn forget_offers(f: *browser.Frame) {
+    if f.ask.offers.count == 0 { return }
+    suggest.drop_offers(&f.ask.offers)
+    if f.w != null { kit.refresh(f.w) }
 }
 fn end_offers(f: *browser.Frame) {
     let a = &f.ask
@@ -182,11 +195,15 @@ fn choose(f: *browser.Frame) {
     let _ = kit.complete(&f.address,whole[..typed.len+more.len],typed.len)
 }
 fn stop(f: *browser.Frame) {
+    end(f)
+    suggest.drop_offers(&f.ask.offers)
+}
+// Nobody waits for an answer to the last text any more.
+fn end(f: *browser.Frame) {
     let a = &f.ask
     let newest = &f.of.worker.newest
     if @atomic_load(newest,acquire) == a.number { @atomic_store(newest,0,release) }
     end_offers(f)
-    suggest.drop_offers(&a.offers)
     // One counter for all windows, so that every text has a number of its own.
     f.of.asked += 1
     a.number = f.of.asked
@@ -243,12 +260,16 @@ fn place(f: *browser.Frame) {
             n += 1
             if i == 0 && a.lead == 0 { n = found(f,typed,out[..],n) }
         }
-        if a.offers.count > 0 && n < ROWS-1 {
+        // Offers for the text before may have what is typed now. That is the first row already.
+        var offers: i64
+        for &x in a.offers.rows[..a.offers.count] { if !like(x.title,address.trim(typed)) { offers += 1 } }
+        if offers > 0 && n < ROWS-1 {
             out[n] = DropRow { heading:true,name:layouts.join(w,"Suggestions of ",part_search.name(f)) }
             a.rows[n] = -1
             n += 1
             for i, &x in a.offers.rows[..a.offers.count] {
                 if n == ROWS { break }
+                if like(x.title,address.trim(typed)) { continue }
                 out[n] = DropRow { icon:icons.Icon.Search as i64,name:kit.text(w,x.title) }
                 a.rows[n] = OFFER+i
                 n += 1
@@ -281,6 +302,8 @@ fn by_name(f: *browser.Frame) -> bool {
 }
 fn is_name(c: *const commands.Command, typed: []const u8) -> bool { return like(c.title[..str_len(c.title)],typed) || like(c.name[..str_len(c.name)],typed) }
 fn small(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { return c+32 }; return c }
+// One goes on where the other ends: a letter came or went.
+fn same_start(a: []const u8, b: []const u8) -> bool { return a.len > 0 && b.len > 0 && (begins(a,b) || begins(b,a)) }
 fn like(a: []const u8, b: []const u8) -> bool { return a.len == b.len && begins(a,b) }
 fn begins(a: []const u8, b: []const u8) -> bool {
     if a.len < b.len { return false }

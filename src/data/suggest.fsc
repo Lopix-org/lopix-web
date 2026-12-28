@@ -95,6 +95,32 @@ fn start(s: *Search, ask: *const Ask, open: []const Tab, b: *const bookmarks.Boo
         for &x in s.pages[..s.page_count] { x.address = room.copy(r,x.address); x.title = room.copy(r,x.title) }
     }
 }
+// What the history said about the text before this one stays until it answers again, as far as it fits. Without that
+// every letter would empty the list and fill it a moment later. After `start`, and it empties `old`.
+fn carry(s: *Search, old: *Search) {
+    if s.ask.only_tabs || s.words.len == 0 { return }
+    room.empty(&s.history_room)
+    s.history_room = old.history_room
+    s.matches = old.matches
+    old.history_room = room.Room {}
+    old.matches = Query { number:0 }
+    var w: history.Words
+    var b: room.Bytes
+    defer room.drop(&b)
+    history.split_words(&b,s.words,&w)
+    var n: i64
+    for h in s.matches.hits {
+        var all: room.Bytes
+        history.add_words(&all,h.key,h.title)
+        if history.has_words(room.all(&all),room.all(&b),&w) { s.matches.hits[n] = h; n += 1 }
+        room.drop(&all)
+    }
+    s.matches.hits = s.matches.hits[..n]
+    n = 0
+    for h in s.matches.ends { if s.key.len > 0 && room.starts(h.key,s.key) { s.matches.ends[n] = h; n += 1 } }
+    s.matches.ends = s.matches.ends[..n]
+    if s.matches.hits.len == 0 && n == 0 { s.matches = Query { number:0 }; room.empty(&s.history_room) }
+}
 fn found(o: Tab, score: f64) -> Result { return Result { kind:Kind.Tab,tab:o.id,address:o.address,title:o.title,place:o.place,score:score } }
 // Only what is kept is copied, not every tab that fits.
 fn own_texts(s: *Search) {

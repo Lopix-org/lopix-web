@@ -94,10 +94,33 @@ fn test(b: *Bar) {
     check.ok(b.answer.count == 2 && b.answer.number == g_newest,"a first answer")
     g_newest += 1
     check.ok(!suggest.look(&b.search,&b.history,&g_newest),"old text is dropped")
+    typing(b)
     type_in(b,""[..])
     check.ok(!b.answer.chosen,"nothing typed, nothing chosen")
     type_in(b,"\xff\xfe"[..])
     check.ok(!b.answer.chosen && b.answer.count < suggest.ROWS,"damaged text")
+}
+// One more letter, or another text, before the history has answered: what it said before stays, as far as it fits.
+fn next(b: *Bar, text: []const u8) {
+    var none: []suggest.Tab
+    var s: suggest.Search
+    let ask = suggest.Ask { number:g_newest,text:text,complete:true,now:NOW,ways:address.Ways { template:"https://s.example/?q=%s"[..] } }
+    suggest.start(&s,&ask,none,&b.bookmarks)
+    suggest.carry(&s,&b.search)
+    suggest.finish(&s,&b.answer)
+    suggest.clear(&b.search)
+    b.search = s
+}
+fn typing(b: *Bar) {
+    type_in(b,"hu"[..])
+    next(b,"hut"[..])
+    check.same(b.answer.completion,"s.example","the completion does not come and go")
+    check.ok(place(b,"https://northridge.example/huts/forest"[..],suggest.Kind.Page) > 0,"pages that still fit stay")
+    check.ok(place(b,"https://www.hub.example/"[..],suggest.Kind.Page) < 0,"those that do not fit any more go")
+    next(b,"huts"[..])
+    check.ok(place(b,"https://northridge.example/huts/forest"[..],suggest.Kind.Page) > 0,"also after two letters")
+    next(b,"zoo"[..])
+    check.ok(b.answer.count == 2 && place(b,"https://zoo.example/"[..],suggest.Kind.Page) == 1 && b.answer.completion.len == 0,"nothing of an old text stays for other words")
 }
 fn enter_tabs(b: *Bar, text: []const u8) {
     g_newest += 1

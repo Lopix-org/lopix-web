@@ -2,6 +2,7 @@
 // a keyword, suggestions off and on, and a private window. The server writes down everything it is asked. make window-search
 import std.fs
 import std.io
+import std.math
 import std.mem
 import std.os
 import std.process
@@ -10,6 +11,8 @@ import data.finds as finds
 import data.store as store
 import engine.client as client
 import sandbox
+import lopix.x11.properties as prop
+import lopix.x11.windows as win
 import window.desk as desk
 
 const FIRST = 0xff50u64
@@ -60,6 +63,62 @@ fn click(x: i64, y: i64) { desk.click(left+x,top+y,1); os_sleep_ms(200) }
 fn rclick(x: i64, y: i64) { desk.click(left+x,top+y,3); os_sleep_ms(250) }
 fn types(s: *const u8) { desk.with(desk.CTRL,'l'); os_sleep_ms(200); desk.write(s); os_sleep_ms(LONG) }
 fn origin() { check(id != 0 && desk.active(id) && desk.place(id,130,74,1660,918),"a window"); os_sleep_ms(100); desk.origin(id,&left,&top) }
+// ---- The list while somebody types ----
+
+// The window of the list. It names the window that it belongs to.
+fn list_window() -> u32 {
+    var ids: [512]u32
+    var tree: win.Tree
+    if win.query_tree(&desk.d,desk.d.screen.root,ids[..],&tree) != 0 { return 0 }
+    for i in 0..tree.count {
+        var a: win.Attributes
+        var g: win.Geometry
+        var owner: [1]u32
+        if win.attributes(&desk.d,ids[i],&a) == 0 && a.override_redirect && a.map_state == 2 &&
+           prop.get32(&desk.d,ids[i],68,33,owner[..]) == 1 && owner[0] == id && // WM_TRANSIENT_FOR
+           win.geometry(&desk.d,ids[i],&g) == 0 && g.width > 300 { return ids[i] }
+    }
+    return 0
+}
+// Dots on the icon of the first row that are not of its ground. That row is there after every letter.
+fn icon_dots(g: *const win.Geometry) -> i64 {
+    let i = desk.XGetImage(desk.keys,desk.d.screen.root as u64,g.x as i32+16,g.y as i32+16,24,24,0xffffff,2)
+    if i == null { return -1 }
+    defer desk.XDestroyImage(i)
+    let ground = desk.XGetPixel(i,0,0)
+    var n: i64
+    for y in 0..24 { for x in 0..24 { if desk.XGetPixel(i,x as i32,y as i32) != ground { n += 1 } } }
+    return n
+}
+// Letters come faster than any answer. The list may take a new size once for each, is never away and never empty.
+fn steady(text: *const u8) {
+    var sizes: i64
+    var away: i64
+    var blank: i64
+    var looks: i64
+    var least = 100000
+    for k in 0..str_len(text) {
+        var one = [text[k],0u8]
+        desk.write(&one[0])
+        var last: i64
+        let from = os_clock_ns()
+        while os_clock_ns()-from < 420000000 {
+            let id_of = list_window()
+            var g: win.Geometry
+            if id_of == 0 || win.geometry(&desk.d,id_of,&g) != 0 { away += 1; continue }
+            looks += 1
+            if icon_dots(&g) == 0 { blank += 1 }
+            let h = g.height as i64
+            if last != 0 && h != last { sizes += 1 }
+            last = h
+            least = min_i64(least,h)
+        }
+    }
+    io_print("  typing: looks "); io_print_i64(looks); io_print(", new sizes "); io_print_i64(sizes); io_print(", away "); io_print_i64(away)
+    io_print(", empty "); io_print_i64(blank); io_print(", lowest "); io_print_i64(least); io_println("")
+    check(looks > 100 && away == 0 && blank == 0,"the list never goes away or empty while typing")
+    check(sizes <= str_len(text),"one new size for each letter at most")
+}
 fn main() -> i64 {
     sandbox.only()
     if !client.serve() || !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
@@ -94,6 +153,9 @@ fn main() -> i64 {
     types("paper b")
     arrives("propose?q=paper%20b\n","with them on it hears the words")
     os_sleep_ms(300); desk.shot("suggestions")
+    steady("oat")
+    desk.shot("typed-on")
+    types("paper b"); os_sleep_ms(300)
     // The first row is chosen, and a heading is none.
     desk.key(DOWN); desk.key(desk.ENTER)
     title("find paper+boat","a suggestion is searched")
