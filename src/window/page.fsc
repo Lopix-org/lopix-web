@@ -134,7 +134,10 @@ fn follow(f: *browser.Frame) {
 
 fn on_buffer(to: *void, number: u64, b: *const ev.Buffer) {
     let p = join.of_view(to as *browser.Seat,number)
-    if p == null || p.frame == null { return }
+    if p == null { return }
+    // The engine makes the buffers of a tab before anybody has chosen it, and only once. Without them the tab would stay dark.
+    if p.frame == null { let f = browser.home(p.seat.of,model.tab(&p.seat.of.m,p.tab)); if f != null { bind(p,f) } }
+    if p.frame == null { return }
     if b.card { direct.buffer(p,b); return }
     let s = stages.StageBuffer { number:b.number as i64,file:b.file,width:b.width as i64,height:b.height as i64,stride:b.stride as i64 }
     let _ = kit.stage_buffer(&p.stage,&s)

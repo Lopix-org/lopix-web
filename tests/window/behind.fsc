@@ -1,0 +1,68 @@
+// A link opened in a tab behind the one that is shown, with the real engine: when the tab is chosen, its page is
+// there, also when the page was loaded long before that. make window-behind
+import std.io
+import std.os
+import std.process
+import std.testing
+import engine.client as client
+import sandbox
+import window.desk as desk
+
+const ROW_X = 100
+const ROWS_Y = 191
+const ROW = 36
+// Something in dark.html. Its ground alone proves nothing: the window paints that without any picture, too.
+const SEEN = 0xee6633
+var id: u32
+var left: i64
+var top: i64
+
+fn check(ok: bool, what: *const u8) {
+    test_expect(ok,what)
+    if !ok { desk.shot("fault"); desk.close(); os_exit(test_finish()) }
+}
+fn row(n: i64) { desk.click(left+ROW_X,top+ROWS_Y+n*ROW,1) }
+fn seen(what: *const u8) {
+    for i in 0..300 { if desk.dot(left+1100,top+600) == SEEN { check(true,what); return }; os_sleep_ms(10) }
+    check(false,what)
+}
+// By the menu of the link, whose first line is chosen, or by the middle button.
+fn behind(y: i64, menu: bool, wait: i64, what: *const u8) {
+    if menu {
+        desk.click(left+900,top+y,3); os_sleep_ms(300)
+        desk.shot("menu")
+        desk.click(left+940,top+y+22,1)
+    } else { desk.click(left+900,top+y,2) }
+    os_sleep_ms(wait)
+    check(desk.is_titled(id,"Links"),"the page with the link stays")
+    desk.shot("behind")
+    row(1)
+    check(desk.titled(id,"Dark page"),"the tab behind it")
+    seen(what)
+    desk.with(desk.CTRL,'w')
+    check(desk.titled(id,"Links"),"back")
+    os_sleep_ms(300)
+}
+fn main() -> i64 {
+    sandbox.only()
+    if !client.serve() || !desk.open() { io_eprintln("the isolated desktop did not start"); return 1 }
+    let args = ["/suite/lopix-web","http://127.0.0.1:8080/behind.html"]
+    let p = proc_spawn(args[..],null)
+    if p == null { return 1 }
+    id = desk.window(1)
+    check(id != 0 && desk.active(id) && desk.place(id,130,74,1660,918),"a window")
+    os_sleep_ms(100)
+    desk.origin(id,&left,&top)
+    check(desk.titled(id,"Links"),"the page")
+    os_sleep_ms(300)
+    behind(200,true,1500,"by the menu, the same website")
+    behind(500,true,1500,"by the menu, another website")
+    behind(200,false,1500,"by the middle button")
+    behind(500,false,60,"chosen while it still loads")
+    desk.shot("end")
+    desk.ask_to_close(id)
+    check(desk.ended(p),"it ends")
+    proc_close(p)
+    desk.close()
+    return test_finish()
+}

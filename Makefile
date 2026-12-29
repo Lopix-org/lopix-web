@@ -30,7 +30,7 @@ SUITE = --ro-bind $(abspath $(BUILD)) /suite
 OWN_ROOTS = --bind $(abspath $(BUILD)/$(@F).pem) $(realpath /etc/ssl/certs/ca-certificates.crt)
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --setenv LOPIX_WEB_ENGINE /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-blocking blocking-try window-sound window-unseen window-rates window-tabs window-notices window-rights window-kept window-websites window-extensions window-popup window-helper helper-try window-drag window-paste window-look look-pages look-shortcuts look-import look-blocking look-marks look-custom look-tabs look-split window-split window-keys window-import window-custom window-pages window-dns window-search site-window install install-web install-engine window-installed
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-blocking blocking-try window-sound window-unseen window-rates window-tabs window-behind window-notices window-rights window-kept window-websites window-extensions window-popup window-helper helper-try window-drag window-paste window-look look-pages look-shortcuts look-import look-blocking look-marks look-custom look-tabs look-split window-split window-keys window-import window-custom window-pages window-dns window-search site-window install install-web install-engine window-installed
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 $(BUILD)/%.pem:
 	mkdir -p $(@D)
@@ -314,6 +314,10 @@ window-rates: $(BUILD)/tests/window/rates $(BUILD)/lopix-web
 window-tabs: $(BUILD)/tests/window/unload $(BUILD)/lopix-web
 	mkdir -p build/tabs
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/tabs) /output /usr/bin/timeout -k 3 90 /suite/tests/window/unload
+# A link opened behind the shown tab, which is chosen later. Pictures are in build/behind.
+window-behind: $(BUILD)/tests/window/behind $(BUILD)/lopix-web
+	mkdir -p build/behind
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) $(WITH_CARD) --bind $(abspath build/behind) /output /usr/bin/timeout -k 3 60 /suite/tests/window/behind
 # Two pages beside each other. Pictures are in build/split.
 window-split: $(BUILD)/tests/window/beside $(BUILD)/lopix-web
 	mkdir -p build/split
