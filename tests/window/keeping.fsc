@@ -350,6 +350,22 @@ fn lost_dns(text: *const u8, link: bool, what: *const u8) {
         heap_free(b as *u8)
     }
 }
+fn export() {
+    put("/tmp/home/lists"[..],"list.new"[..],"mine"[..])
+    let b = heap_alloc_zeroed(sizeof(browser.Browser)) as *browser.Browser
+    if b == null { test_expect(false,"browser"); return }
+    let w = &b.worker
+    w.app = &app; w.runs = true
+    var bytes: room.Bytes
+    room.add(&bytes,"list"[..])
+    test_expect(worker.write_file(w,"/tmp/home/lists/list"[..],&bytes,worker.Whose.Bookmarks) && worker.one(w,false),"an export")
+    let j = worker.take(w)
+    test_expect(j != null && j.good && has("/tmp/home/lists/list","list"),"is there")
+    if j != null { worker.free_job(j) }
+    test_expect(has("/tmp/home/lists/list.new","mine"),"and the file beside it, too")
+    w.runs = false
+    heap_free(b as *u8)
+}
 fn button() {
     let b = heap_alloc_zeroed(sizeof(browser.Browser)) as *browser.Browser
     if b == null { test_expect(false,"browser"); return }
@@ -375,6 +391,7 @@ fn main() -> i64 {
     sandbox.only()
     button()
     dns_file()
+    export()
     lost_dns("{\"format\":1,\"dns_server\":\"preset:quad9\",}",false,"a comma too many")
     lost_dns("{\"format\":1,\"dns_server\":\"preset:quad9\"}",true,"a link")
     lost_dns("{\"format\":1,\"dns_server\":\"ftp://dns.example\"}",false,"a server that cannot be used")

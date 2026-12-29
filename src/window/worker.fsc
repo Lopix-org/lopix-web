@@ -402,7 +402,7 @@ fn run(w: *Worker, j: *Job) -> bool {
         }
         What.WriteFile => {
             var path: store.Path
-            j.good = !j.more.bad && whole(&path,text) && store.put(&path,room.all(&j.more))
+            j.good = !j.more.bad && whole(&path,text) && write(&path,room.all(&j.more))
             tell(w,j)
             return true
         }
@@ -486,6 +486,15 @@ fn whole(p: *store.Path, text: []const u8) -> bool {
     p.text[text.len] = 0
     p.len = text.len
     return true
+}
+// Into a folder of the person: beside the file nothing may go away, whatever its name is.
+fn write(path: *const store.Path, bytes: []const u8) -> bool {
+    var name: [38]u8
+    mem_copy_bytes(&name[0],".lopix",6)
+    var n = path.len
+    while n > 1 && path.text[n-1] != '/' { n -= 1 }
+    var fresh: store.Path
+    return store.secret(name[6..]) && store.join(&fresh,(&path.text[0] as *const u8)[..n],name[..]) && store.put_as(path,&fresh,bytes,0x180)
 }
 // A whole file of a stranger, up to a limit.
 fn read(path: []const u8, out: *room.Bytes) -> bool {
