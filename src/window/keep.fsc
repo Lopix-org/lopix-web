@@ -79,9 +79,12 @@ fn open(b: *browser.Browser) -> bool {
     let n = env_get("HOME",b.home[..])
     if n <= 0 || n >= browser.PATH { b.home[0] = 0 }
     if !place_of("XDG_DATA_HOME",".local/share/lopix-web",b.data[..]) || !place_of("XDG_CONFIG_HOME",".config/lopix-web",b.config[..]) { return false }
-    let data = browser.folder_of(b)
     let config = browser.zero_ended(&b.config[0])
-    if !store.folder(data) || !store.folder(config) { return false }
+    if !store.folder(browser.folder_of(b)) || !store.folder(config) { return false }
+    // Once and for everybody, before the lock and before an engine gets its folder in it.
+    var there: store.Path
+    if store.real(browser.folder_of(b),&there) && there.len < browser.PATH { mem_copy_bytes(&b.data[0],&there.text[0],there.len+1) }
+    let data = browser.folder_of(b)
     k.off = !lock(k,data)
     own_pages.open(b,!k.off)
     let _ = settings.open(&b.settings,config)

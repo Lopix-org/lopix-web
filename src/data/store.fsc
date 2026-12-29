@@ -50,6 +50,24 @@ fn folder(path: []const u8) -> bool {
     if fs_mkdir_p(&p.text[0],0x1C0) != 0 && !fs_exists(&p.text[0]) { return false }
     return @syscall(90,&p.text[0],0x1C0) == 0 // chmod 0700
 }
+// The same folder without a link in its path. SQLite refuses one anywhere in it, not only at the end.
+fn real(path: []const u8, out: *Path) -> bool {
+    var p: Path
+    if !join(&p,path,""[..]) { return false }
+    let fd = os_open(&p.text[0],0x290000,0) // PATH, DIRECTORY, CLOEXEC
+    if fd < 0 { return false }
+    defer os_close(fd)
+    var name: room.Bytes
+    defer room.drop(&name)
+    room.add(&name,"/proc/self/fd/"[..])
+    room.add_number(&name,fd)
+    room.add_byte(&name,0)
+    if name.bad { return false }
+    out.len = @syscall(89,name.data,&out.text[0],PATH-1) // readlink
+    if out.len <= 0 || out.text[0] != '/' { out.len = 0; return false }
+    out.text[out.len] = 0
+    return true
+}
 fn file(f: *File, folder: []const u8, name: []const u8, format: i64, limit: i64) -> bool {
     *f = File { format:format,limit:limit }
     return join(&f.path,folder,name)

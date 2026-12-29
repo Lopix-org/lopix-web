@@ -9,6 +9,7 @@ import core.pages as pages
 import core.saved as saved
 import core.steps as steps
 import data.bookmarks as bookmarks
+import data.history as history
 import data.room as room
 import data.session as session
 import data.settings as settings
@@ -391,6 +392,20 @@ fn tried_again() {
     addons.leave(b)
     finish(b)
 }
+// The folder for data lies on another disk, behind a link.
+fn linked_folder() {
+    let home = "/tmp/home/.local/share"
+    test_expect(fs_rename("/tmp/home/.local/share","/tmp/home/other-disk") == 0 || fs_mkdir_p("/tmp/home/other-disk",0x1C0) == 0,"another disk")
+    let _ = fs_mkdir_p("/tmp/home/.local",0x1C0)
+    test_expect(@syscall(88,"/tmp/home/other-disk",home) == 0,"a link")
+    let b = heap_alloc_zeroed(sizeof(browser.Browser)) as *browser.Browser
+    if b == null { test_expect(false,"browser"); return }
+    b.app = &app
+    test_expect(keep.open(b),"opens")
+    test_expect(b.worker.opened == history.Opened.New || b.worker.opened == history.Opened.Good,"with its history")
+    finish(b)
+    test_expect(fs_unlink(home) == 0 && fs_rename("/tmp/home/other-disk",home) == 0,"as before")
+}
 fn button() {
     let b = heap_alloc_zeroed(sizeof(browser.Browser)) as *browser.Browser
     if b == null { test_expect(false,"browser"); return }
@@ -418,6 +433,7 @@ fn main() -> i64 {
     dns_file()
     export()
     tried_again()
+    linked_folder()
     lost_dns("{\"format\":1,\"dns_server\":\"preset:quad9\",}",false,"a comma too many")
     lost_dns("{\"format\":1,\"dns_server\":\"preset:quad9\"}",true,"a link")
     lost_dns("{\"format\":1,\"dns_server\":\"ftp://dns.example\"}",false,"a server that cannot be used")
