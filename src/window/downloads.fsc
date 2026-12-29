@@ -5,12 +5,14 @@ import std.math
 import std.mem
 import std.os
 import core.commands as commands
+import core.model as model
 import data.layout as order
 import data.placing as placing
 import data.room as room
 import data.settings as settings
 import data.store as store
 import engine.downloads as calls
+import engine.engine as engine
 import engine.events as ev
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
@@ -67,6 +69,28 @@ fn window_for(b: *browser.Browser, private: bool) -> *browser.Frame {
     if front != null && browser.private(front) == private { return front }
     for f in b.frames[..b.frame_count] { if f.w != null && !f.closed && browser.private(f) == private { return f } }
     return null
+}
+// In every round. A page without its window may still be ending, and a window without a page gets one.
+fn private_over(b: *browser.Browser) {
+    if !b.private_used { return }
+    var n = b.m.windows.first
+    while n != null { if (n as *model.Window).private { return }; n = n.next }
+    var p = b.pages
+    while p != null { if p.private { return }; p = p.next }
+    b.private_used = false
+    loads.drop_private(&b.loads)
+    for &s in b.seats { if join.runs(s) { engine.end_private(s.e) } }
+    browser.wake(b)
+}
+// True when this window is the last private one and its downloads have not ended. Then the person is asked first.
+fn holds_window(f: *browser.Frame) -> bool {
+    let b = f.of
+    if f.sure || !browser.private(f) || !loads.runs_private(&b.loads) { return false }
+    for g in b.frames[..b.frame_count] { if g != f && !g.closed && browser.private(g) { return false } }
+    let buttons = ["Cancel","Close window"]
+    let q = kit.Question { title:"Close the last private window?",body:"A download in it has not ended. It stops, and private windows keep no list of it.",buttons:buttons[..] }
+    kit.ask(f.w,frame.Id.LoadsEnd as i64,&q)
+    return true
 }
 // The ending of a name says what it is, so it is cut before that.
 fn short(name: []const u8) -> []const u8 {
