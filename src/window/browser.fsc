@@ -111,6 +111,8 @@ struct Page {
     // It shows the source of another page: "view-source:" and the address of that one.
     source: room.Bytes,
     about: ev.Page,
+    // It had the keyboard when another website asked to sign in and its cover came: page.cover.
+    had_keys: bool,
     // It has shown something, so there is a picture to switch to.
     painted: bool, fine_until: i64,
     // The engine was told to draw it, and how often its monitor shows a picture. 0: not told.
@@ -412,6 +414,7 @@ fn pump(b: *Browser) -> bool {
         if !engine.only_pictures(s.e) { b.loud = true }
         if engine.deciding(s.e) { slow = true; if heard { watch(b) }; continue }
         if engine.wants_write(s.e) { write = true }
+        if engine.holds(s.e) { slow = true }
         join.tidy(s)
     }
     if !b.ending { follow(b) }
@@ -427,7 +430,7 @@ fn pump(b: *Browser) -> bool {
     if f == null { return quiet }
     // The engine does not read now.
     if write { b.armed = kit.after(f.w,frame.Id.Pump as i64,4) }
-    // An engine ends, and its program tells nobody when it has.
+    // An engine ends, and its program tells nobody when it has. Or an address waits: engine.holds.
     else if slow || join.leaving(b) { b.armed = kit.after(f.w,frame.Id.Pump as i64,LEFT_MS) }
     let due = steps.due(&b.m)
     if due > 0 { let _ = kit.after(f.w,frame.Id.Due as i64,max_i64(1,due-now())) }

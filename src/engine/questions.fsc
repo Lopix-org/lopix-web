@@ -88,6 +88,7 @@ fn send_files(e: *engine.Engine, id: u64, key: u64, a: *const ev.Answer) -> bool
 fn put(e: *engine.Engine, v: *engine.View, q: *ev.Question, key: u64) {
     var mine = Asked { ask:q.ask,key:key }
     if v != null { mine.view = v.number }
+    if v != null && v.page.covered && of_sight(q.ask) { let no = ev.Answer { yes:false }; reply(e,&mine,&no); return }
     var free: *Asked
     for &a in e.asked {
         if a.number == 0 { free = a; continue }
@@ -122,6 +123,9 @@ fn drop_all(e: *engine.Engine, v: *engine.View) { for &a in e.asked { if a.numbe
 // Another page is there. A "no" without a key would hit a question of that page.
 fn drop_old(e: *engine.Engine, v: *engine.View) { for &a in e.asked { if a.number != 0 && a.view == v.number { end(e,a,a.key != 0) } } }
 fn is_dialog(a: ev.Ask) -> bool { return a == ev.Ask.Alert || a == ev.Ask.Confirm || a == ev.Ask.Text }
+// These stand in the middle or at a place of the page. A covered page cannot ask them.
+fn of_sight(a: ev.Ask) -> bool { return is_dialog(a) || a == ev.Ask.Choice }
+fn cover(e: *engine.Engine, v: *engine.View) { for &a in e.asked { if a.number != 0 && a.view == v.number && of_sight(a.ask) { end(e,a,true) } } }
 fn drop_dialogs(to: *void, id: u64) {
     let e = to as *engine.Engine
     let v = engine.seen(e,id)

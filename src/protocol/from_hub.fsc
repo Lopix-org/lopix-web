@@ -90,6 +90,7 @@ struct ViewRequestConfirm { view_id: u64, message: []const u8, }
 struct ViewRequestPrompt { view_id: u64, message: []const u8, default_value: []const u8, }
 struct ViewRequestAuthentication { view_id: u64, request_id: u64, url: t.URL, navigates_top_level_traversable: bool, }
 struct ViewCancelAuthenticationRequest { view_id: u64, request_id: u64, }
+struct ViewPageCoverChange { view_id: u64, is_covered: bool, }
 struct ViewBeforeBrowserInitiatedNavigation { view_id: u64, }
 struct ViewRequestAcceptDialog { view_id: u64, }
 struct ViewRequestDismissDialog { view_id: u64, }
@@ -187,6 +188,7 @@ struct Heard {
     view_request_prompt: fn(*void, *wire.Reader, *const ViewRequestPrompt),
     view_request_authentication: fn(*void, *wire.Reader, *const ViewRequestAuthentication),
     view_cancel_authentication_request: fn(*void, *wire.Reader, *const ViewCancelAuthenticationRequest),
+    view_page_cover_change: fn(*void, *wire.Reader, *const ViewPageCoverChange),
     view_before_browser_initiated_navigation: fn(*void, *wire.Reader, *const ViewBeforeBrowserInitiatedNavigation),
     view_request_accept_dialog: fn(*void, *wire.Reader, *const ViewRequestAcceptDialog),
     view_request_dismiss_dialog: fn(*void, *wire.Reader, *const ViewRequestDismissDialog),
@@ -292,6 +294,7 @@ fn deliver(rd: *wire.Reader, wr: *wire.Writer, number: i32, heard: *const Heard,
     153 => { return on_view_request_prompt(rd,wr,heard,to) }
     155 => { return on_view_request_authentication(rd,wr,heard,to) }
     156 => { return on_view_cancel_authentication_request(rd,wr,heard,to) }
+    157 => { return on_view_page_cover_change(rd,wr,heard,to) }
     158 => { return on_view_before_browser_initiated_navigation(rd,wr,heard,to) }
     159 => { return on_view_request_accept_dialog(rd,wr,heard,to) }
     160 => { return on_view_request_dismiss_dialog(rd,wr,heard,to) }
@@ -384,7 +387,6 @@ fn deliver(rd: *wire.Reader, wr: *wire.Writer, number: i32, heard: *const Heard,
     147 => { return Outcome.Ignored } // view_input_method_state_change
     150 => { return Outcome.Ignored } // view_content_blocking_change
     154 => { return Outcome.Ignored } // view_request_set_prompt_text
-    157 => { return Outcome.Ignored } // view_page_cover_change
     161 => { return Outcome.Ignored } // view_request_website_issue_report
     162 => { return Outcome.Ignored } // view_request_screenshot
     163 => { return Outcome.Ignored } // view_accessibility_tree_received
@@ -1312,6 +1314,15 @@ fn on_view_cancel_authentication_request(rd: *wire.Reader, wr: *wire.Writer, hea
     if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
     if heard.view_cancel_authentication_request == null { return Outcome.Unheard }
     heard.view_cancel_authentication_request(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_page_cover_change(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewPageCoverChange
+    v.view_id = wire.get[u64](rd)
+    v.is_covered = wire.get_bool(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_page_cover_change == null { return Outcome.Unheard }
+    heard.view_page_cover_change(to,rd,&v)
     return Outcome.Done
 }
 fn on_view_before_browser_initiated_navigation(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {

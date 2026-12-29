@@ -41,6 +41,8 @@ struct View {
     dragged: bool,
     // The last website with encryption, as a sum. See view.safety.
     secure: u64,
+    // The address of another website than that of the page, until it is known whether the page is covered. See view.hold.
+    held: wire.Room, next: []const u8, held_at: i64,
 }
 // An answer that has to come, in the order of the questions.
 struct Waiting { number: i32, view: u64, extra: i64 }
@@ -170,6 +172,7 @@ fn round(e: *Engine) -> bool {
     link.flush(l)
     e.inside = true
     let more = link.receive(l)
+    view.let_go(e)
     if l.broken != null && !e.ending { ended(e) }
     e.inside = false
     if e.gone > 0 {
@@ -204,6 +207,8 @@ fn ended(e: *Engine) {
     e.stage = s
     if e.on.stage != null { e.on.stage(e.on.to,s) }
 }
+// An address waits for the word whether its page is covered: call `round` again soon, not for the file.
+fn holds(e: *const Engine) -> bool { for v in e.views[..e.used] { if v != null && !v.gone && v.held_at != 0 { return true } }; return false }
 // For the log: why the connection ended, or null.
 fn trouble(e: *const Engine) -> *const u8 { return e.h.link.broken }
 
@@ -254,6 +259,7 @@ fn drop_view(e: *Engine, v: *View) -> bool {
     return true
 }
 fn free_view(v: *View) {
+    wire.room_free(&v.held)
     if v.early != null { wire.writer_free(v.early); heap_free(v.early as *u8) }
     heap_free(v as *u8)
 }

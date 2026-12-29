@@ -20,9 +20,11 @@ const ALT = 8u32
 const SUPER = 64u32
 
 // ---- Calls ----
+// Nothing that a person does reaches a covered page.
+fn hears(e: *engine.Engine, number: u64) -> *engine.View { let v = engine.find(e,number); if v != null && v.page.covered { return null }; return v }
 // Moves are kept until the next other input or the end of the round: only the last one counts.
 fn mouse(e: *engine.Engine, number: u64, m: *const ev.Mouse) {
-    let v = engine.find(e,number)
+    let v = hears(e,number)
     if v == null { return }
     if m.press == ev.Press.Move { v.moved = true; v.move = *m; return }
     flush_view(e,v)
@@ -61,7 +63,7 @@ fn send_mouse(e: *engine.Engine, v: *engine.View, m: *const ev.Mouse) {
     to_hub.view_enqueue_mouse_event(engine.out(e,v),v.id,next(e,v.number,What.Nothing).id,&w)
 }
 fn wheel(e: *engine.Engine, number: u64, m: *const ev.Wheel) {
-    let v = engine.find(e,number)
+    let v = hears(e,number)
     if v == null { return }
     flush_view(e,v)
     var w = t.MouseEvent { type_:t.MouseEventType.MouseWheel,position:point(m.x,m.y),screen_position:point(m.screen_x,m.screen_y),modifiers:modifiers(m.state) }
@@ -90,7 +92,7 @@ fn wheel(e: *engine.Engine, number: u64, m: *const ev.Wheel) {
 // no plain file among them.
 fn drag(e: *engine.Engine, number: u64, d: *const ev.Drag) -> bool {
     let v = engine.find(e,number)
-    if v == null { return false }
+    if v == null || (v.page.covered && d.step != ev.DragStep.Leave) { return false }
     flush_view(e,v)
     let was = v.dragged
     v.dragged = d.step == ev.DragStep.Over
@@ -117,7 +119,7 @@ fn send_drag(e: *engine.Engine, v: *engine.View, d: *const ev.Drag, what: t.Drag
     to_hub.view_enqueue_drag_event(engine.out(e,v),v.id,next(e,v.number,What.Nothing).id,&w)
 }
 fn key(e: *engine.Engine, number: u64, k: *const ev.Key) {
-    let v = engine.find(e,number)
+    let v = hears(e,number)
     if v == null { return }
     flush_view(e,v)
     let s = next(e,v.number,What.Key)
@@ -140,11 +142,11 @@ fn key(e: *engine.Engine, number: u64, k: *const ev.Key) {
 }
 // Text of an input method that is not finished. Empty text ends it.
 fn compose(e: *engine.Engine, number: u64, s: []const u8) {
-    let v = engine.find(e,number)
+    let v = hears(e,number)
     if v != null { to_hub.view_set_marked_text_from_input_method(engine.out(e,v),v.id,s) }
 }
 fn commit(e: *engine.Engine, number: u64, s: []const u8) {
-    let v = engine.find(e,number)
+    let v = hears(e,number)
     if v != null { to_hub.view_commit_text_from_input_method(engine.out(e,v),v.id,s,0,0) }
 }
 

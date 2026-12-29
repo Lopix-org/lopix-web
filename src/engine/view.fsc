@@ -2,6 +2,7 @@
 // itself. A view can be used at once after `open`. Calls for a view that is gone do nothing.
 import std.math
 import std.mem
+import std.os
 import engine.address as address
 import engine.engine as engine
 import engine.events as ev
@@ -18,6 +19,8 @@ import protocol.types as t
 import wire.wire as wire
 
 const HISTORY_LIMIT = 16777216
+// The engine says at once whether it covers the page, but in a message of its own.
+const HOLD_NS = 10000000
 
 // `rate`: see `rate` below. 0: 60 Hz.
 struct Open { width: i32, height: i32, scale: f64, private: bool, rate: u32 }
@@ -113,7 +116,8 @@ fn follow(e: *engine.Engine, view: u64, start: []const u8) {
 }
 fn act(e: *engine.Engine, view: u64, what: Act) {
     let v = engine.find(e,view)
-    if v == null { return }
+    // These are about what stands in the page.
+    if v == null || (v.page.covered && what as i64 >= Act.SelectAll as i64 && what as i64 <= Act.Selection as i64) { return }
     let o = engine.out(e,v)
     match what {
     Act.Reload => { to_hub.view_reload(o,v.id,t.BypassCache.No) }
@@ -307,6 +311,7 @@ fn hear(h: *from_hub.Heard) {
     h.view_state_changed = on_state
     h.view_top_level_navigation_commit = on_commit
     h.view_web_content_crashed = on_crash
+    h.view_page_cover_change = on_cover
     h.view_favicon_change = on_icon
     h.view_link_hover = on_link
     h.view_link_unhover = on_no_link
@@ -381,8 +386,13 @@ fn state(e: *engine.Engine, v: *engine.View, rd: *wire.Reader, s: *const t.ViewS
     if address != v.address || title != v.title { p.safety = safety(e,v,s.displayed_url.text,s.title) }
     if address != v.address {
         v.address = address
-        if !asks { engine.tell(e,v,ev.Change.Address,text.tidy(rd.room,s.displayed_url.text,text.LONG)) }
+        if !asks {
+            let next = text.tidy(rd.room,s.displayed_url.text,text.LONG)
+            v.held_at = 0
+            if v.page.covered || !foreign(rd.room,s) || !hold(v,next) { engine.tell(e,v,ev.Change.Address,next) }
+        }
     }
+    else if v.held_at != 0 && !foreign(rd.room,s) { release(e,v) }
     if title != v.title { v.title = title; engine.tell(e,v,ev.Change.Title,text.tidy(rd.room,s.title,text.SHORT)) }
     let none = ""[..]
     if sites.learn(v,s) { engine.tell(e,v,ev.Change.Grants,text.origin(rd.room,&s.permission_origin.value)) }
@@ -396,6 +406,40 @@ fn state(e: *engine.Engine, v: *engine.View, rd: *wire.Reader, s: *const t.ViewS
     if p.blocked != old.blocked { engine.tell(e,v,ev.Change.Blocked,none) }
     if p.crashed != old.crashed { engine.tell(e,v,ev.Change.Crashed,none) }
     if p.typing != old.typing || p.secret != old.secret || p.caret.x != old.caret.x || p.caret.y != old.caret.y || p.caret.height != old.caret.height { engine.tell(e,v,ev.Change.Typing,none) }
+}
+// The address is that of another website than the page. An empty page has none, and most tabs begin with it.
+fn foreign(room: *wire.Room, s: *const t.ViewState) -> bool {
+    let now = text.site(room,s.url.text)
+    let next = text.site(room,s.displayed_url.text)
+    return now.len > 0 && next.len > 0 && !text.same(now,next)
+}
+// The new address never stands above the page of before: it waits a moment for on_cover.
+fn hold(v: *engine.View, s: []const u8) -> bool {
+    wire.room_free(&v.held)
+    let p = wire.room_take(&v.held,max_i64(1,s.len))
+    if p == null { return false }
+    mem_copy_bytes(p,s.ptr,s.len)
+    v.next = p[..s.len]
+    v.held_at = os_clock_ns()
+    return true
+}
+fn release(e: *engine.Engine, v: *engine.View) {
+    if v.held_at == 0 { return }
+    v.held_at = 0
+    engine.tell(e,v,ev.Change.Address,v.next)
+}
+fn let_go(e: *engine.Engine) {
+    for i in 0..e.used { let v = e.views[i]; if v != null && !v.gone && v.held_at != 0 && os_clock_ns()-v.held_at >= HOLD_NS { release(e,v) } }
+}
+// The page of before stays and still runs, while the address is that of the website that asks to sign in.
+fn on_cover(to: *void, rd: *wire.Reader, m: *const from_hub.ViewPageCoverChange) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v == null || v.page.covered == m.is_covered { return }
+    v.page.covered = m.is_covered
+    if v.page.covered { v.moved = false; questions.cover(e,v); if e.menu.view == v.number { menu.forget(e) } }
+    engine.tell(e,v,ev.Change.Covered,""[..])
+    release(e,v)
 }
 // The engine tells a host again for each kind of thing, up to 100 lines in all.
 fn hosts(list: []const t.BlockedResource) -> i64 {

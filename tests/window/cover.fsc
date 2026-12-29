@@ -1,0 +1,118 @@
+// While a website asks to sign in the page before stays in the engine, and the address is already the next one. Nobody may
+// see or use the old page then. Against the played Hub of tests/window/window.fsc.
+import std.mem
+import std.os
+import std.testing
+import engine.view as view_of
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import lopix.theme.index
+import protocol.types as t
+import sandbox
+import wire.wire as wire
+import window.asks as asks
+import window.browser as browser
+import window.cards as cards
+import window.commands as own_commands
+import window.frame as frame
+import window.page as page
+import window.steady as film
+import window.window as play
+import core.commands as commands
+import core.text as words
+import lopix.app.stage as stages
+
+const OLD = "https://evil.example/"
+const NEW = "https://bank.example/account"
+var calls: i64
+var no: i64
+fn heard(name: *const u8, rd: *wire.Reader) -> bool {
+    if str_equal(name,"view_enqueue_key_event") || str_equal(name,"view_enqueue_mouse_event") || str_equal(name,"view_paste") || str_equal(name,"view_commit_text_from_input_method") { calls += 1; return true }
+    if str_equal(name,"view_alert_closed") || str_equal(name,"view_confirm_closed") { no += 1; return true }
+    return false
+}
+fn w() -> *kit.Window { return play.front().w }
+fn end() { test_expect(wire.end(&play.fake.out),"a message of the Hub") }
+// Where the page comes from, and what the engine wants to have above it.
+fn state_of(from: *const u8, shown: *const u8) {
+    let s = t.ViewState { url:t.URL { text:from[..str_len(from)] },displayed_url:t.URL { text:shown[..str_len(shown)] },title:"Bank"[..],zoom_level:1.0,page_mute_state:t.MuteState.Unmuted,page_background_color:0xfffbf9f4 }
+    t.write_ViewState(play.say("view_state_changed",1),&s)
+    end()
+}
+fn cover(on: bool) { wire.put_bool(play.say("view_page_cover_change",1),on); end() }
+fn address(want: *const u8, what: *const u8) { play.same(words.read(&browser.tab_of(play.front()).face.address),want,what) }
+fn seen() -> bool { return kit.has(w(),frame.Id.Page as i64) }
+fn press() {
+    let p = play.front().placed
+    var e = stages.StageEvent { kind:stages.StageKind.KeyDown,sym:'a',data:p as *void }
+    let _ = page.hear(null,w(),&e)
+    e.kind = stages.StageKind.Down; e.button = 1
+    let _ = page.hear(null,w(),&e)
+    e.kind = stages.StageKind.Commit; e.text = "secret"[..]
+    let _ = page.hear(null,w(),&e)
+    view_of.act(p.seat.e,p.view,view_of.Act.Paste)
+    play.pump()
+}
+fn main() -> i64 {
+    sandbox.only()
+    play.scale = 100
+    test_expect(resolve(Appearance { scale:100,reduced_motion:true },&play.style.theme),"a theme")
+    let _ = play.open()
+    play.more = heard
+    let f = play.front()
+    frame.go(f,OLD[..str_len(OLD)],0)
+    state_of(OLD,OLD)
+    play.pump()
+    film.buffers(1,1); film.shot(1)
+    play.pump()
+    test_expect(seen() && f.placed != null && f.placed.painted,"a page is on the screen")
+    frame.to_page(f)
+    play.pump()
+    press()
+    test_expect(calls > 3,"and hears what a person does")
+
+    // The address alone: the word about the cover is still on its way.
+    state_of(OLD,NEW)
+    play.pump()
+    test_expect(!seen() || words.same(words.read(&browser.tab_of(f).face.address),OLD[..str_len(OLD)]),"never the old page below the new address")
+    cover(true)
+    wire.put_wide(play.say("view_request_alert",1),"Hello"[..]); end()
+    let u = t.URL { text:NEW[..str_len(NEW)] }
+    wire.put(play.say("view_request_authentication",1),9u64); t.write_URL(&play.fake.out,&u); wire.put_bool(&play.fake.out,true); end()
+    play.pump(); play.pump()
+    address(NEW,"the address of who asks")
+    test_expect(!seen(),"the old page is not in the picture")
+    let o = asks.current(f)
+    test_expect(o != null && o.ask as i64 == 3 && no == 1,"its message is answered, and the question to sign in is there")
+    test_expect(kit.focused(w()) == frame.Id.AskName,"with the keyboard")
+    calls = 0
+    press()
+    test_expect(calls == 0,"it hears nothing")
+    let shot = cards.shot(play.b,browser.tab_of(f),240,150)
+    test_expect(shot == null,"no picture for its tab")
+    play.log_len = 0
+    own_commands.run(f,commands.Do.Picture,0)
+    play.told("","and none as a file")
+
+    // The answer is on its way. The question is gone, the cover is not.
+    wire.put(play.say("view_cancel_authentication_request",1),9u64); end()
+    play.pump()
+    test_expect(asks.current(f) == null && !seen(),"the cover stays longer than the question")
+    state_of(NEW,NEW); cover(false)
+    play.pump(); play.pump()
+    test_expect(seen(),"then the page is there again")
+    test_expect(kit.focused(w()) == frame.Id.Page,"and has the keyboard")
+    calls = 0
+    press()
+    test_expect(calls > 3,"and hears again")
+
+    // An address that waits for no cover comes all the same.
+    state_of(NEW,OLD)
+    play.pump()
+    os_sleep_ms(12)
+    play.pump()
+    address(OLD,"an address without a cover")
+    test_expect(seen(),"above the page, as the engine wants it")
+    play.close()
+    return test_finish()
+}

@@ -100,7 +100,7 @@ fn give_back(p: *browser.Page, number: u64) { if join.runs(p.seat) { pictures.fr
 
 // Without a picture there would be a flash.
 fn not_yet(f: *const browser.Frame, p: *browser.Page) -> bool {
-    return p != null && p != f.placed && p != f.split.other && !p.painted && !p.blank && own_pages.of_page(p) == own_pages.Kind.None
+    return p != null && p != f.placed && p != f.split.other && !p.painted && !p.blank && !p.about.covered && own_pages.of_page(p) == own_pages.Kind.None
 }
 // Which pages stand in the window: the chosen one and the one beside it, both at once, as soon as they have a picture.
 fn follow(f: *browser.Frame) {
@@ -179,12 +179,29 @@ fn heard(p: *browser.Page, what: ev.Change) {
         ev.Change.Grants,ev.Change.Uses,ev.Change.Zoom => { kit.refresh(f.w) }
         ev.Change.FullScreen => {
             if !p.about.full { if f.full_of == p.id { end_full(f) } else { view.full(p.seat.e,p.view,false) }; return }
-            let on = browser.page_of(f) == p && begin_full(f,p)
+            let on = browser.page_of(f) == p && !p.about.covered && begin_full(f,p)
             view.full(p.seat.e,p.view,on)
             kit.refresh(f.w)
         }
         _ => {}
     }
+}
+// Another website asks to sign in, and its address is shown already. Until its page is there a plain ground has the
+// place of the old one, in every picture of it: frame.one and beside, cards.shot, capture.take.
+fn cover(p: *browser.Page) {
+    let f = p.frame
+    p.seat.of.loud = true
+    if f == null || f.w == null { return }
+    kit.refresh(f.w)
+    if f.hover_of == p.id { f.hover.len = 0 }
+    if p.about.covered {
+        if f.full_of == p.id { end_full(f) }
+        p.had_keys = p == f.placed && split.is_page(kit.focused(f.w))
+        if join.runs(p.seat) { view.focus(p.seat.e,p.view,false) }
+        return
+    }
+    if p.had_keys && p == f.placed && !f.editing && f.w.panel.id == 0 { frame.to_page(f) }
+    p.had_keys = false
 }
 // A page wants the whole screen for itself, such as for a video.
 fn begin_full(f: *browser.Frame, p: *browser.Page) -> bool {
@@ -232,7 +249,7 @@ fn toggle_full(f: *browser.Frame) {
 }
 fn over_link(p: *browser.Page, s: []const u8) {
     let f = p.frame
-    if f == null || f.w == null || (f.placed != p && f.split.other != p) { return }
+    if f == null || f.w == null || p.about.covered || (f.placed != p && f.split.other != p) { return }
     // The one that the pointer has left says so after the other one has begun.
     if s.len == 0 && f.hover_of != p.id { return }
     var r: room.Room
@@ -265,6 +282,8 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
     if e.kind == stages.StageKind.NoGraphics { direct.fail(b); return true }
     if !join.runs(p.seat) { return false }
     let g = p.seat.e
+    // What was on its way when the cover came is not for the page below it.
+    if p.about.covered && e.kind != stages.StageKind.Size { return false }
     match e.kind {
         stages.StageKind.Size => { fit(p,Box { w:e.width,h:e.height },e.percent) }
         // What a move changes in the window asks for its picture itself: over_link, and `mouse` for the place of the link.
