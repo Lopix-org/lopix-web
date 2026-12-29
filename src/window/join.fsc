@@ -467,7 +467,11 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
     match what {
         ev.Change.Address => {
             p.refused = false
-            if p.source.len > 0 && (s.len == 0 || words.same(s,INSIDE[..]) || words.same(s,NOTHING[..])) { show_source(p); return }
+            if p.source.len > 0 {
+                if s.len == 0 || words.same(s,INSIDE[..]) || words.same(s,NOTHING[..]) { show_source(p); return }
+                // Something else is there now, and its empty pages are no source.
+                room.drop(&p.source)
+            }
             // A new view first tells of the empty page in it.
             if (s.len == 0 || words.same(s,NOTHING[..])) && !p.arrived { return }
             p.arrived = true
@@ -601,6 +605,8 @@ fn on_opened(to: *void, o: *const ev.Opened) {
     let p = open(b,id,o.view,s)
     if p == null { if o.view != 0 { view.close(s.e,o.view) }; return }
     p.blank = false
+    // A page may write into the empty one that it opened, so that one has an address and a title from the start.
+    if from != null && source.len == 0 && (o.address.len == 0 || words.same(o.address,NOTHING[..])) { p.arrived = true; let _ = pages.set_address(&b.m,p.id,NOTHING[..]) }
     if source.len > 0 { room.add(&p.source,room.all(&source)); show_source(p) }
     if o.called { notices.bring(b,id,0) }
     if beside && from.frame != null { split.pair(from.frame,from.tab,id) }
