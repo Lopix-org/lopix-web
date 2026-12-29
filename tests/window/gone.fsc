@@ -1,0 +1,149 @@
+// What a window, a tab or an engine leaves behind when it goes. Against the played Hub of tests/window/window.fsc.
+import std.mem
+import std.testing
+import core.edit as edit
+import core.text as words
+import data.room as room
+import engine.engine as engine
+import engine.events as ev
+import lopix.app.aside as aside
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import lopix.theme.index
+import sandbox
+import window.addons as addons
+import window.asks as asks
+import window.browser as browser
+import window.downloads as downloads
+import window.frame as frame
+import window.install as install
+import window.join as join
+import window.own_pages as own_pages
+import window.page_downloads as page_downloads
+import window.window as play
+import wire.wire as wire
+
+var reset: i64
+fn heard(name: *const u8, rd: *wire.Reader) -> bool { if str_equal(name,"reset_private_browsing_session") { reset += 1; return true }; return false }
+fn seat() -> *browser.Seat { return &play.b.seats[0] }
+fn window(private: bool) -> *browser.Frame {
+    let b = play.b
+    // Without a display it is made here and not by the kit.
+    b.opened = false
+    let f = browser.new_frame(b,edit.new_window(&b.m,private))
+    browser.first_tab(f)
+    b.opened = true
+    var p = frame.program()
+    p.style = &play.style
+    trial.open(&play.app,&p,f as *void,900,700)
+    browser.settle(b); play.pump()
+    return f
+}
+fn close(f: *browser.Frame) { let w = f.w; let _ = edit.close_window(&play.b.m,f.window); browser.settle(play.b); aside.forget(w); trial.close(w); play.pump() }
+fn load(number: u64, private: bool) {
+    let d = ev.Download { number:number,state:ev.Load.Running,address:"https://a.example/x"[..],file:"/tmp/home/Downloads/a.pdf"[..],total:9,time:number as i64,private:private }
+    downloads.on_download(seat() as *void,&d)
+    play.pump()
+}
+fn ask(f: *browser.Frame, number: u64) {
+    let q = ev.Question { number:number,view:browser.page_of(f).view,ask:ev.Ask.Files,site:"https://a.example"[..],text:""[..],detail:""[..] }
+    asks.on_question(seat() as *void,&q)
+    browser.settle(play.b); play.pump()
+}
+fn file_windows() {
+    let b = play.b
+    let f = window(false)
+    ask(f,50)
+    test_expect(b.asks.choosing,"a page wants a file")
+    close(f)
+    test_expect(!b.asks.choosing && !browser.waits(b),"with its window the file window is over")
+    ask(play.front(),51)
+    test_expect(b.asks.choosing,"and the next page can ask")
+    var none = ["/tmp/none"]
+    test_expect(trial.answer_file(play.front().w,kit.FileEnd.Cancelled,none[..0]),"in a window of its own")
+    play.pump()
+}
+fn private_end() {
+    let b = play.b
+    let f = window(true)
+    load(20,true); load(21,false)
+    test_eq_i64(b.loads.count,2,"two downloads")
+    test_expect(!browser.may_close(f) && !f.closed,"the last private window asks before a download stops")
+    play.pump()
+    test_expect(trial.question(f.w) != null,"in words")
+    reset = 0
+    close(f)
+    test_expect(b.loads.count == 1 && !b.loads.first.private,"nothing of it stays in the list")
+    test_eq_i64(reset,1,"and the engine ends that session")
+    play.pump()
+    test_eq_i64(reset,1,"once")
+}
+fn menu_line() {
+    let b = play.b
+    let f = play.front()
+    own_pages.show(f,own_pages.Kind.Downloads)
+    browser.settle(b); play.pump()
+    f.loaded.lines.chosen = 2
+    page_downloads.menu(f,b.loads.first)
+    load(22,false)
+    play.pump()
+    play.log_len = 0
+    play.act(kit.ActionKind.Press,page_downloads.Id.Entry as i64,page_downloads.Entry.Stop as i64)
+    play.told("cancel_download 21; ","the menu is still about the download that was clicked")
+    test_eq_i64(f.loaded.lines.chosen,3,"and the line went down with it")
+}
+fn empty_pages() {
+    let b = play.b
+    let f = play.front()
+    let _ = edit.open_tab(&b.m,edit.Open { window:f.window,address:"https://a.example/"[..] })
+    browser.settle(b); play.pump()
+    let p = browser.page_of(f)
+    room.add(&p.source,"view-source:https://a.example/"[..])
+    var about = p.about
+    join.on_page(seat() as *void,p.view,ev.Change.Address,&about,"about:srcdoc"[..])
+    play.same(words.read(&browser.tab_of(f).face.address),"view-source:https://a.example/","a source")
+    join.on_page(seat() as *void,p.view,ev.Change.Address,&about,"https://b.example/"[..])
+    join.on_page(seat() as *void,p.view,ev.Change.Address,&about,"about:blank"[..])
+    play.same(words.read(&browser.tab_of(f).face.address),"about:blank","an empty page of another website is no source")
+    let o = ev.Opened { view:77,from:p.view,address:""[..],front:true }
+    join.on_opened(seat() as *void,&o)
+    browser.settle(b); play.pump()
+    play.same(words.read(&browser.tab_of(f).face.address),"about:blank","what a page has opened empty has an address")
+}
+fn given_up() {
+    let b = play.b
+    let s = &b.seats[1]
+    *s = browser.Seat { of:b,used:true,number:5,e:heap_alloc_zeroed(sizeof(engine.Engine)) as *engine.Engine }
+    let q = ev.Question { number:9,ask:ev.Ask.Allow,site:""[..],text:"An extension"[..],detail:""[..] }
+    test_expect(install.keep(b,addons.request_of(s,9),&q),"a question of an extension")
+    join.leave_engine(b,5)
+    var open: i64
+    for x in b.addons.open { if x.request != 0 { open += 1 } }
+    test_eq_i64(open,0,"goes with its engine")
+}
+fn pastes() {
+    let b = play.b
+    let old = play.front()
+    let _ = window(false)
+    b.paste = 0
+    join.on_paste(seat() as *void,7,false)
+    b.paste = 7 // As long as another program has the text.
+    close(old)
+    join.on_paste(seat() as *void,8,false)
+    test_expect(b.paste != 7,"the next paste does not wait for a window that is gone")
+}
+fn main() -> i64 {
+    sandbox.only()
+    play.scale = 100
+    test_expect(resolve(Appearance { scale:100,reduced_motion:true },&play.style.theme),"a theme")
+    let _ = play.open()
+    play.more = heard
+    file_windows()
+    private_end()
+    menu_line()
+    empty_pages()
+    given_up()
+    pastes()
+    play.close()
+    return test_finish()
+}
