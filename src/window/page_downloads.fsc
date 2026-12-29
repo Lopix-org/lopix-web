@@ -29,7 +29,10 @@ enum Entry { Open = 1, Folder, Copy, Stop, Go, Remove }
 
 // `rows` has the numbers of the downloads that are shown, `heads` where a day begins. Both are
 // made anew with every picture, because a download can change or go at any time.
-struct State { field: FieldState, lines: lines.Lines, rows: room.Bytes, heads: room.Bytes, count: i64, head_count: i64 }
+struct State { field: FieldState, lines: lines.Lines, rows: room.Bytes, heads: room.Bytes, count: i64, head_count: i64,
+    // The download that the menu is about. New ones move the lines while it is open.
+    about: i64,
+}
 
 fn rows(s: *const State) -> []const i64 { return (s.rows.data as *const i64)[..s.count] }
 fn heads(s: *const State) -> []const i64 { return (s.heads.data as *const i64)[..s.head_count] }
@@ -46,6 +49,9 @@ fn put(to: *room.Bytes, n: i64) { var v = n; room.add(to,((&v) as *const u8)[..s
 fn gather(f: *browser.Frame) {
     let s = &f.loaded
     let words = frame.field_text(&s.field)
+    // The chosen line stays with its download.
+    let chosen = row_of(f,s.lines.chosen-1)
+    let on_head = lines.is_head(heads(s),s.lines.chosen-1)
     s.rows.len = 0; s.heads.len = 0; s.count = 0; s.head_count = 0
     var day = -1
     var d = f.of.loads.first
@@ -54,6 +60,7 @@ fn gather(f: *browser.Frame) {
             let now = history.day_of(d.time)
             if now != day || s.count == 0 { put(&s.heads,s.count+s.head_count); s.head_count += 1; day = now }
             put(&s.rows,d.id)
+            if d == chosen && !on_head { s.lines.chosen = s.count+s.head_count+1 }
             s.count += 1
         }
         d = d.next
@@ -113,7 +120,7 @@ fn act(f: *browser.Frame, a: *const kit.Action) {
                 let q = kit.Question { title:"Clear the list of downloads?",body:"The files stay where they are. What is still running goes on.",buttons:buttons[..] }
                 kit.ask(f.w,Id.Sure as i64,&q)
             }
-            if a.id == Id.Entry { entry(f,row_of(f,s.lines.chosen-1),a.row as Entry) }
+            if a.id == Id.Entry { entry(f,loads.by_id(&f.of.loads,s.about),a.row as Entry) }
         }
         kit.ActionKind.Answer => { if a.id == Id.Sure && a.value == 1 { clear(f) } }
         _ => {}
@@ -142,6 +149,7 @@ fn menu(f: *browser.Frame, d: *loads.Load) {
     var l: [6]items.MenuItem
     var n: i64
     let row = Id.Entry as i64
+    f.loaded.about = d.id
     downloads.look(d)
     if d.state == ev.Load.Done && !d.look.missing {
         l[n] = items.MenuItem { target:kit.key(row,Entry.Open as i64),name:"Open",icon:icons.Icon.File as i64 }; n += 1
