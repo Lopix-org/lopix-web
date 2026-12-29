@@ -271,8 +271,8 @@ fn home_face(t: *const Tab) -> *Face {
 }
 fn keep_face(m: *Model, step: *Step, t: *Tab, f: *Face) {
     record(m,step,Did.Faced,t.node.id).face = t.face
+    hold_page(m,step,t.face)
     t.face = f
-    step.held = true
     tell_of(m,What.Changed,&t.node,TITLE|ADDRESS|ICON|STATE)
 }
 // Also takes away a pinned tab.
@@ -577,7 +577,10 @@ fn close_window(m: *Model, id: u64) -> bool {
     var t = first_tab(&w.node)
     while t != null { count += 1; t = next_tab(t,&w.node) }
     let step = begin(m,Act.CloseWindow,&w.node,count)
-    if w.space != own_id(w) { record(m,step,Did.Rest,w.space) }
+    if w.space != own_id(w) {
+        record(m,step,Did.Rest,w.space)
+        hold_pages(m,step,find(m,w.space))
+    }
     hide(m,w)
     take_out(m,step,&w.node)
     settle(m)

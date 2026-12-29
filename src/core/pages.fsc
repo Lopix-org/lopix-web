@@ -54,6 +54,11 @@ fn set_loading(m: *Model, id: u64, loading: bool, progress: i64) -> bool {
 fn set_sound(m: *Model, id: u64, sound: bool) -> bool {
     let f = page(m,id)
     if f == null { return false }
+    // Playback can start after close, including on the old page of a pin.
+    if sound {
+        let t = tab(m,f.tab)
+        if t == null || t.face != f { page_end(m,f); return false }
+    }
     if f.sound != sound { f.sound = sound; news(m,f,STATE) }
     return true
 }

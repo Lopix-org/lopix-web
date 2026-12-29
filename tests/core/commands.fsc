@@ -144,6 +144,47 @@ fn spaces(m: *Model) {
     close_window(m,p)
     expect(m,find(m,x) == null && last_closing(m,w) == null,"nothing of a private window remains")
 }
+fn closing_sound(m: *Model) {
+    let w = first_window(m)
+    let a = open_from(m,0,"music",false)
+    let p = tab(m,a).face.node.id
+    set_sound(m,p,true)
+    let b = open_from(m,0,"quiet",false)
+    expect(m,page(m,p) != null && page(m,p).sound,"another tab leaves the music playing")
+    var at = m.change_count
+    close_tab(m,a)
+    var c: Change
+    var ended = false
+    while next_change(m,&at,&c) == News.Change {
+        if c.what == What.PageEnd && c.page == p { ended = true }
+    }
+    expect(m,ended && page(m,p) == null && shown(m,w) == b,"closing a background player ends its page at once")
+    expect(m,reopen(m,w) && shown(m,w) == a && tab(m,a).face.node.id > p && !tab(m,a).face.sound,"Undo reloads the player")
+    let q = tab(m,a).face.node.id
+    pin(m,a)
+    close_tab(m,a)
+    set_sound(m,q,true)
+    expect(m,page(m,q) == null && tab(m,a).face.node.id == 0,"a pinned page that starts playing after close ends too")
+    choose(m,w,a)
+    let r = tab(m,a).face.node.id
+    set_sound(m,r,true)
+    close_tab(m,a)
+    expect(m,page(m,r) == null,"closing a playing pin ends its old page")
+    let d = open_from(m,0,"video",false)
+    let video = tab(m,d).face.node.id
+    let quiet = tab(m,b).face.node.id
+    set_sound(m,video,true)
+    clear_space(m,window(m,w).space)
+    expect(m,page(m,video) == null && page(m,quiet) != null,"a group close keeps only the quiet page live for Undo")
+    set_sound(m,quiet,true)
+    expect(m,page(m,quiet) == null,"a delayed sound report ends the closed page")
+    let v = new_window(m,false)
+    let e = open_from(m,0,"radio",false)
+    let radio = tab(m,e).face.node.id
+    set_sound(m,radio,true)
+    close_window(m,w)
+    expect(m,page(m,radio) == null && window(m,v) != null,"closing a window also stops playback in its listed space")
+}
 fn page_life(m: *Model) {
     let w = first_window(m)
     var at = m.change_count
@@ -225,6 +266,7 @@ fn main() -> i64 {
     each(tabs)
     each(pinned_tabs)
     each(spaces)
+    each(closing_sound)
     each(page_life)
     each(names)
     return failures

@@ -67,7 +67,7 @@ fn take_out(m: *Model, s: *Step, n: *Node) {
     note_place(record(m,s,Did.Removed,n.id),n)
     tell_all(m,What.Removed,n)
     unlink(n)
-    s.held = true
+    hold_pages(m,s,n)
 }
 
 // ---- Pairs ----
@@ -175,6 +175,22 @@ fn page_end(m: *Model, f: *Face) {
     f.sound = false
     f.attention = false
     f.crashed = false
+}
+// Keep quiet pages live for a quick Undo. A player must stop as soon as
+// its tab closes, even in a folder or a group of tabs.
+fn hold_page(m: *Model, s: *Step, f: *Face) {
+    if f.sound { page_end(m,f) }
+    else if f.node.id != 0 { s.held = true }
+}
+fn hold_pages(m: *Model, s: *Step, top: *Node) {
+    var t = first_tab(top)
+    while t != null {
+        let playing = t.face.sound
+        hold_page(m,s,t.face)
+        // A listed space survives the window that showed it.
+        if playing && alive(&t.node) { tell_of(m,What.Changed,&t.node,STATE) }
+        t = next_tab(t,top)
+    }
 }
 // Pages of another engine know nothing about this space's logins.
 fn fit_engine(m: *Model, top: *Node) {
