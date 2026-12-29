@@ -61,7 +61,7 @@ const OURS = 0x4000000000000000u64
 struct Asks {
     waiting: waiting.Waiting,
     // The question whose file window is open.
-    file_seat: u64, file: u64, choosing: bool,
+    file_seat: u64, file: u64, choosing: bool, window: u64,
     ours: u64,
 }
 // The question that this window shows, and what is typed into it.
@@ -192,7 +192,16 @@ fn leave(s: *Shown) {
 // One file window at a time. Without a page it is a download that wants its place.
 fn next_file(b: *browser.Browser) {
     let k = &b.asks
-    if k.choosing || b.saving.asked != 0 { return }
+    if k.choosing {
+        let g = browser.frame_of(b,k.window)
+        if g != null && !g.closed { return }
+        // Its window was closed, and then nobody hears of the file window any more. The page gets no file.
+        k.choosing = false
+        let old = waiting.find(&k.waiting,k.file_seat,k.file)
+        let none = ev.Answer { yes:false }
+        if old != null { finish(b,old,&none) }
+    }
+    if b.saving.asked != 0 { return }
     var o: *waiting.Open
     for &s in b.seats { if s.used && o == null { o = waiting.front(&k.waiting,s.number,0) } }
     var f = browser.front(b)
@@ -221,6 +230,7 @@ fn next_file(b: *browser.Browser) {
     }
     if !started { return }
     k.choosing = true
+    k.window = f.window
     b.turn += 1
     k.file = o.number
     k.file_seat = o.seat
