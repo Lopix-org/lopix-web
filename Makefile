@@ -381,6 +381,7 @@ install-engine: $(ENGINE)/ENGINE
 	mkdir -p $(SHARE)/licenses/lopix-web
 	brotli -dc $(ENGINE_HOME).new/share/Lagom/ladybird/LICENSES.txt.br >$(SHARE)/licenses/lopix-web/engine.txt
 	chmod 644 $(SHARE)/licenses/lopix-web/engine.txt
+	install -m644 data/fonts.txt $(SHARE)/licenses/lopix-web/fonts.txt
 	rm -rf $(ENGINE_HOME)
 	mv $(ENGINE_HOME).new $(ENGINE_HOME)
 # Installs below build/ and starts that, with nothing of the checkout in sight. Pictures are in build/installed.

@@ -18,6 +18,8 @@ quick-run/window/addons: $(BUILD)/tests/store/played
 quick-run/store/fetch: $(BUILD)/fetch/lopix-web-fetch $(BUILD)/tests/store/helper
 quick-run/store/certificate: $(BUILD)/fetch/lopix-web-fetch $(BUILD)/certificate.pem
 quick-run/store/certificate: ROOTS = $(OWN_ROOTS)
+# Lopix Web may be installed on this computer, and this test begins without its desktop file.
+quick-run/window/imported: ROOTS = --setenv XDG_DATA_DIRS /tmp/none
 # Measure the time needed to load history.
 measure: $(BUILD)/tests/data/measure
 	@$(ISOLATE) --chdir /tmp/home /usr/bin/timeout 60 /suite/tests/data/measure
