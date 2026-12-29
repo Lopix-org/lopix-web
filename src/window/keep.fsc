@@ -26,6 +26,7 @@ import window.own_pages as own_pages
 import window.page_settings as page_settings
 import window.part_blocking as part_blocking
 import window.part_search as part_search
+import window.unread as unread
 import window.worker as worker
 
 const SAVE_MS = 3000
@@ -47,6 +48,7 @@ struct Keep {
     saved: worker.Receipt, downloads: worker.Receipt, preferences: worker.Receipt, marks: worker.Receipt,
     // These save at once after a change, and by the timer only after a failure.
     search: worker.Receipt, blocking: worker.Receipt, ledger: worker.Receipt,
+    unread: unread.Unread,
     // Another copy has the profile, or the files cannot be used: nothing is written.
     off: bool,
     // There was never a session here, and no history either.
@@ -118,6 +120,7 @@ fn open(b: *browser.Browser) -> bool {
     // Another copy has the files, and the marker is about its run.
     if k.off { return true }
     worker.start(&b.worker,data,&k.keeper,b.app)
+    unread.look(b)
     page_settings.forget_old(b)
     k.first = last.spaces.len == 0 && b.worker.opened == history.Opened.New
     k.video = settings.flag(&b.settings,settings.Key.VideoOnCard)
@@ -481,7 +484,8 @@ fn close(b: *browser.Browser) {
             room.drop(&bytes)
             room.empty(&r)
         }
-        if good || k.keeper.now.state == store.State.Newer { session.ended(&k.keeper) }
+        // A list that may not be written is no crash.
+        if good || k.keeper.now.state == store.State.Newer || k.keeper.now.state == store.State.Failed { session.ended(&k.keeper) }
         let _ = bookmarks.save(&b.bookmarks)
         let _ = settings.save(&b.settings)
         if b.loads.changed || failed(&k.downloads) { let _ = loads.save(&b.loads) }

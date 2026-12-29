@@ -1,0 +1,51 @@
+// Which of our files could not be read at the start, in words. What a person adds to one of them may be gone at the end,
+// and a damaged one lies beside its place under another name. The bar of window/trouble shows one after the other.
+import std.fs
+import data.history as history
+import data.store as store
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import window.browser as browser
+
+const MOST = 8
+struct File { title: *const u8, state: store.State, link: bool, path: store.Path }
+// `at` is the one that is shown.
+struct Unread { list: [MOST]File, count: i64, at: i64 }
+
+fn note(b: *browser.Browser, title: *const u8, state: store.State, path: *const store.Path, aside: *const store.Path) {
+    let u = &b.keep.unread
+    if u.count == MOST || (state != store.State.Damaged && state != store.State.Newer && state != store.State.Failed) { return }
+    let q = &u.list[u.count]
+    u.count += 1
+    q.title = title
+    q.state = state
+    q.path = *path
+    if state == store.State.Damaged { q.path = *aside; return }
+    var st: FsStat
+    q.link = fs_lstat(&path.text[0],&st) == 0 && st.kind == FS_KIND_SYMLINK
+}
+fn file(b: *browser.Browser, title: *const u8, f: *const store.File) { note(b,title,f.state,&f.path,&f.aside) }
+// All but the list of extensions, which is read later.
+fn look(b: *browser.Browser) {
+    file(b,"Your settings could not be read",&b.settings.file)
+    file(b,"Your bookmarks could not be read",&b.bookmarks.file)
+    // The bar about an unexpected end says it as well.
+    if !b.keep.start.crashed || !b.keep.start.older { file(b,"Your tabs of the last time could not be read",&b.keep.keeper.now) }
+    file(b,"Your search engines could not be read",&b.search.data.file)
+    file(b,"Your choices for blocking could not be read",&b.blocking.data.file)
+    file(b,"The list of downloads could not be read",&b.loads.file)
+    let h = &b.worker.history
+    var state = store.State.Good
+    if b.worker.opened == history.Opened.Replaced { state = store.State.Damaged }
+    if b.worker.opened == history.Opened.Newer { state = store.State.Newer }
+    if b.worker.opened == history.Opened.Failed { state = store.State.Failed }
+    note(b,"Your history could not be read",state,&h.path,&h.aside)
+}
+fn shown(b: *browser.Browser) -> *const File { let u = &b.keep.unread; if u.at >= u.count { return null }; return &u.list[u.at] }
+fn words(w: *kit.Window, q: *const File) -> *const u8 {
+    var text = "Changes are not kept until this file can be read: "
+    if q.link { text = "This file is a link, which Lopix Web does not follow. Changes are not kept: " }
+    if q.state == store.State.Newer { text = "This file is from a newer Lopix Web. Changes are not kept: " }
+    if q.state == store.State.Damaged { text = "A new one was started. The damaged file is still there: " }
+    return layouts.join(w,text,kit.text(w,q.path.text[..q.path.len]))
+}

@@ -20,6 +20,7 @@ import window.downloads as downloads
 import window.frame as frame
 import window.join as join
 import window.page_settings as page_settings
+import window.unread as unread
 
 const HIGH = 52
 const GAP = 8
@@ -67,6 +68,8 @@ fn what(f: *browser.Frame, out: *Bar) -> bool {
         return true
     }
     if asks_for_dns(f) { lost(out,"The one that you used last still counts for pages. The store for extensions waits until you choose again."); return true }
+    let q = unread.shown(f.of)
+    if q != null { *out = Bar { title:q.title,text:unread.words(f.w,q),bad:true }; return true }
     if !f.back { return false }
     let start = &f.of.keep.start
     *out = Bar { title:"Lopix Web ended unexpectedly",text:"Your spaces and tabs are back. Pages load when you open them." }
@@ -150,4 +153,7 @@ fn came_back(b: *browser.Browser) {
     if !b.keep.start.crashed || !b.keep.had_tabs { return }
     for f in b.frames[..b.frame_count] { f.back = true }
 }
-fn told(b: *browser.Browser) { for f in b.frames[..b.frame_count] { f.back = false } }
+fn told(b: *browser.Browser) {
+    if unread.shown(b) != null { b.keep.unread.at += 1; browser.refresh(b); return }
+    for f in b.frames[..b.frame_count] { f.back = false }
+}
