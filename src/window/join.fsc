@@ -55,6 +55,8 @@ import window.waiting as waiting
 import window.wishes as wishes
 import window.worker as worker
 
+// The window that was asked for the clipboard may have closed, or the program that has the text may hang.
+const PASTE_MS = 5000
 const NOTHING = "about:blank"
 // The engine puts the text of a source into a page with this address, whatever page it is of.
 const INSIDE = "about:srcdoc"
@@ -184,6 +186,7 @@ fn tidy(s: *browser.Seat) {
 fn lost(s: *browser.Seat) {
     let b = s.of
     leave(s)
+    if b.paste_from == s { b.paste = 0 }
     addons.engine_ended(s)
     drop_pages(s)
     notices.drop_seat(s)
@@ -306,6 +309,7 @@ fn leave_engine(b: *browser.Browser, number: u64) {
     leave(s)
     for &l in b.leaving { if l.number == number { l.again = false } }
     for &n in b.clearing.again { if *n == number+1 { *n = 0 } }
+    if b.paste_from == s { b.paste = 0 }
     drop_pages(s)
     notices.drop_seat(s)
     waiting.drop_seat(&b.asks.waiting,number)
@@ -627,10 +631,17 @@ fn on_copied(to: *void, s: []const u8, selected: bool) {
 }
 fn on_paste(to: *void, number: u64, selected: bool) {
     let s = to as *browser.Seat
-    let f = browser.any(s.of)
-    if f == null || s.of.paste != 0 { desktop.clipboard(s.e,number,""[..]); return }
-    s.of.paste_from = s
-    s.of.paste = number
+    let b = s.of
+    let f = browser.any(b)
+    if b.paste != 0 {
+        let g = browser.frame_of(b,b.paste_window)
+        if g == null || g.closed || kit.now()-b.paste_at > PASTE_MS { frame.pasted(b,""[..]) }
+    }
+    if f == null || b.paste != 0 { desktop.clipboard(s.e,number,""[..]); return }
+    b.paste_from = s
+    b.paste = number
+    b.paste_window = f.window
+    b.paste_at = kit.now()
     if selected { kit.paste_selected(f.w,frame.Id.Clipboard as i64) } else { kit.paste(f.w,frame.Id.Clipboard as i64) }
 }
 fn on_message(to: *void, title: []const u8, s: []const u8) {
