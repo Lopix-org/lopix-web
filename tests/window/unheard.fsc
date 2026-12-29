@@ -1,0 +1,79 @@
+// Nobody knows which DNS server the person chose, or an engine cannot be told: it does not start and ask the system
+// instead, the window says so, and a new choice ends it. Against the played Hub of tests/window/window.fsc.
+import std.env
+import std.fs
+import std.mem
+import std.os
+import std.testing
+import data.dns as dns
+import data.room as room
+import data.settings as settings
+import data.store as store
+import engine.events as ev
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import lopix.theme.index
+import sandbox
+import window.browser as browser
+import window.frame as frame
+import window.join as join
+import window.own_pages as own_pages
+import window.page_settings as page_settings
+import window.part_network as network
+import window.trouble as trouble
+import window.window as play
+
+fn put(folder: []const u8, name: []const u8, text: *const u8) {
+    var path: store.Path
+    test_expect(store.folder(folder) && store.join(&path,folder,name) && store.put(&path,text[..str_len(text)]),"test file")
+}
+fn bar(want: *const u8, what: *const u8) {
+    play.pump()
+    var s: trouble.Bar
+    let there = trouble.what(play.front(),&s)
+    test_expect((there && str_equal(s.title,want)) || (!there && want[0] == 0),what)
+}
+fn main() -> i64 {
+    sandbox.only()
+    play.scale = 100
+    test_expect(resolve(Appearance { scale:100,reduced_motion:true },&play.style.theme),"a theme")
+    put("/tmp/home/lopix-web"[..],"settings.json"[..],"{\"format\":1,\"dns_server\":\"ftp://dns.example\"}")
+    let _ = play.open()
+    let b = play.b
+    let f = play.front()
+    let w = f.w
+    test_expect(b.settings.dns_lost,"the choice is lost")
+    bar("Your choice of a DNS server could not be read","the window says it")
+    // An engine that was never told anything.
+    test_expect(!join.start(b,3) && join.seat(b,3).unheard && join.seat(b,3).stage == ev.Stage.Failed,"a new engine does not start")
+    test_expect(!fs_exists("/tmp/home/.local/share/lopix-web/engine-3/config/Settings.json"),"and has no choice in its file")
+    trial.click(w,frame.Id.Again as i64,1)
+    play.pump()
+    test_expect(f.own == own_pages.Kind.Settings && f.set.part == page_settings.Part.Network,"the button leads to the choice")
+    play.pump()
+    play.act_with(kit.ActionKind.Change,network.Id.Server as i64,dns.OWN+1)
+    test_expect(b.settings.dns_lost,"what is shown instead is no choice")
+    let g = &b.addons.fetch
+    test_expect(g.dns_bad,"our own program asks nobody")
+    // The system is a choice, too.
+    play.update.len = 0
+    play.act_with(kit.ActionKind.Change,network.Id.Server as i64,0)
+    play.pump()
+    test_expect(!b.settings.dns_lost && !g.dns_bad,"now it is known")
+    play.same(room.all(&play.update),"{\"dnsSettings\":{\"mode\":\"system\",\"exceptions\":[]}}","and told")
+    test_expect(!join.seat(b,3).unheard,"the engine that waited may start")
+    bar("","nothing to say any more")
+
+    // A server is chosen, and the profile of an engine cannot take it.
+    play.act_with(kit.ActionKind.Change,network.Id.Server as i64,1)
+    play.pump()
+    let _ = fs_unlink("/tmp/home/.local/share/lopix-web/engine-4/config")
+    test_expect(store.folder("/tmp/home/.local/share/lopix-web/engine-4"[..]),"a profile")
+    test_expect(store.folder("/tmp/home/.local/share/lopix-web/engine-4/config/Settings.json"[..]),"with a folder in the place of its file")
+    test_expect(!join.start(b,4) && join.seat(b,4).unheard,"it does not start either")
+    settings.set_number(&b.settings,settings.Key.DnsSigned,0)
+    let _ = settings.set_text(&b.settings,settings.Key.DnsServer,""[..])
+    test_expect(network.before(b,"/tmp/home/.local/share/lopix-web/engine-4"[..]),"with the system there is no reason to wait")
+    play.close()
+    return test_finish()
+}

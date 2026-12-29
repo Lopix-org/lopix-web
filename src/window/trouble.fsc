@@ -19,6 +19,7 @@ import window.browser as browser
 import window.downloads as downloads
 import window.frame as frame
 import window.join as join
+import window.page_settings as page_settings
 
 const HIGH = 52
 const GAP = 8
@@ -54,6 +55,7 @@ fn count(s: *browser.Seat) {
 fn what(f: *browser.Frame, out: *Bar) -> bool {
     if down(f) {
         let s = seat_of(f)
+        if s.unheard { unheard(f,out); return true }
         *out = Bar { title:"The web engine has stopped",text:"Your tabs are safe and will load again. Downloads that were running need a new start.",button:"Start it again",bad:true }
         if s.again { out.title = "The web engine has stopped twice within a minute"; out.text = "One of the open pages may be the reason. After this start a page loads only when you choose it."; out.button = "Start without pages" }
         match s.stage {
@@ -64,6 +66,7 @@ fn what(f: *browser.Frame, out: *Bar) -> bool {
         }
         return true
     }
+    if asks_for_dns(f) { lost(out,"The one that you used last still counts for pages. The store for extensions waits until you choose again."); return true }
     if !f.back { return false }
     let start = &f.of.keep.start
     *out = Bar { title:"Lopix Web ended unexpectedly",text:"Your spaces and tabs are back. Pages load when you open them." }
@@ -71,6 +74,14 @@ fn what(f: *browser.Frame, out: *Bar) -> bool {
     if start.older { out.text = "The newest list of tabs could not be read. These are the tabs of the time before." }
     return true
 }
+// A page that crashed has the same button for itself.
+fn asks_for_dns(f: *browser.Frame) -> bool { return f.of.settings.dns_lost && !f.of.keep.off && !gone(f) }
+// Encrypted DNS never becomes the system's by itself. So no engine starts that would ask the system, and none says why but we.
+fn unheard(f: *browser.Frame, out: *Bar) {
+    if f.of.settings.dns_lost { lost(out,"Pages load as soon as you have chosen one."); return }
+    *out = Bar { title:"The web engine was not started",text:"Your DNS server could not be written into its files, and it would have used the one of the system. The disk may be full.",button:"Try again",bad:true }
+}
+fn lost(out: *Bar, text: *const u8) { *out = Bar { title:"Your choice of a DNS server could not be read",text:text,button:"Choose again",bad:true } }
 // Takes its room from the page.
 fn place(f: *browser.Frame, page: *Box) {
     var s: Bar
@@ -105,7 +116,13 @@ fn draw_ground(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.Area
     let t = v.theme
     edge_fill(c,v.box,v.percent,t.radius,1,wash(t,t.face,Wash.Line),t.face)
 }
-// The button of the bar.
+// The button of the bar. False when there is none.
+fn press(f: *browser.Frame) -> bool {
+    let is_down = down(f)
+    if asks_for_dns(f) || (is_down && f.of.settings.dns_lost && seat_of(f).unheard) { page_settings.show(f,page_settings.Part.Network); return true }
+    if is_down { start(f) }
+    return is_down
+}
 fn start(f: *browser.Frame) {
     let s = seat_of(f)
     if s == null || join.runs(s) { return }

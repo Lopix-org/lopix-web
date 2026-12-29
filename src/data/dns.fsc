@@ -179,6 +179,20 @@ fn write(out: *room.Bytes, choice: []const u8, signed: bool, apart: []const u8) 
     json.close(out,'}')
     return !out.bad && !list.bad
 }
+// Whether the engine takes this for a choice, as it stands in its own file. Anything else would be the system for it.
+fn is_choice(n: *const json.Node) -> bool {
+    if n == null || n.kind != json.Kind.Object { return false }
+    let mode = json.get(n,"mode"[..])
+    if mode == null || mode.kind != json.Kind.Text { return false }
+    if room.same(mode.text,"system"[..]) { return true }
+    let way = json.get(n,"type"[..])
+    let host = json.get(n,"server"[..])
+    let path = json.get(n,"path"[..])
+    if !room.same(mode.text,"custom"[..]) || way == null || way.kind != json.Kind.Text || host == null || host.kind != json.Kind.Text || host.text.len == 0 { return false }
+    if json.number(n,"port"[..],0,1,65535) == 0 { return false }
+    if room.same(way.text,"https"[..]) { return path != null && path.kind == json.Kind.Text && path.text.len > 0 && path.text[0] == '/' }
+    return room.same(way.text,"tls"[..]) || room.same(way.text,"udp"[..])
+}
 
 // ---- For lopix-web-fetch ----
 // The first line is empty for the system, an address for libcurl, or NOBODY: libcurl can only do https, and

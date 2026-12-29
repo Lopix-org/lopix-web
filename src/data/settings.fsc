@@ -102,7 +102,12 @@ fn rule(k: Key) -> Rule {
         Key.LopixHistory => { return Rule { name:"lopix_history",kind:json.Kind.Flag,most:1,text:"" } }
     }
 }
-struct Settings { file: store.File, room: room.Room, root: *json.Node, numbers: [COUNT]i64, texts: [COUNT]room.Bytes, keys: shortcuts.Table, buttons: layout.Layout, changed: bool }
+struct Settings { file: store.File, room: room.Room, root: *json.Node, numbers: [COUNT]i64, texts: [COUNT]room.Bytes, keys: shortcuts.Table, buttons: layout.Layout, changed: bool,
+    // Nobody can say which DNS server the person chose. Empty text means the system, and that would be a false answer.
+    dns_lost: bool,
+}
+// Stands in the file for a lost choice, so that the next start knows it too. No server can have this name.
+const LOST = "?"
 
 // Usable in any case. The state says whether the user should hear about the file.
 fn open(s: *Settings, folder: []const u8) -> store.State {
@@ -110,7 +115,7 @@ fn open(s: *Settings, folder: []const u8) -> store.State {
     for i in 0..COUNT { reset(s,i as Key) }
     layout.usual(&s.buttons)
     s.changed = false
-    if !store.file(&s.file,folder,"settings.json"[..],FORMAT,FILE_LIMIT) { return store.State.Failed }
+    if !store.file(&s.file,folder,"settings.json"[..],FORMAT,FILE_LIMIT) { s.dns_lost = true; return store.State.Failed }
     s.root = store.read(&s.file,&s.room)
     for i in 0..COUNT {
         let u = rule(i as Key)
@@ -118,6 +123,7 @@ fn open(s: *Settings, folder: []const u8) -> store.State {
         let n = json.get(s.root,name)
         // It was a switch before: always, or never.
         if n != null && i == Key.BookmarksBar as i64 && n.kind == json.Kind.Flag { if !n.flag { s.numbers[i] = u.most }; continue }
+        if n != null && i == Key.DnsServer as i64 { s.dns_lost = n.kind != u.kind || !set_text(s,Key.DnsServer,n.text); continue }
         // A value of the wrong kind is as good as none.
         if n == null || n.kind != u.kind { continue }
         match n.kind {
@@ -130,6 +136,9 @@ fn open(s: *Settings, folder: []const u8) -> store.State {
     shortcuts.load(&s.keys,json.get(s.root,SHORTCUTS[..]))
     layout.load(&s.buttons,json.get(s.root,BUTTONS[..]))
     s.changed = false
+    if s.file.state != store.State.Good && s.file.state != store.State.Missing { s.dns_lost = true }
+    // The damaged file has gone aside. Without a new one the next start would find none, and that means the system.
+    if s.file.state == store.State.Damaged { s.changed = !save(s); return store.State.Damaged }
     return s.file.state
 }
 fn close(s: *Settings) {
@@ -177,6 +186,7 @@ fn set_text(s: *Settings, k: Key, v: []const u8) -> bool {
     t.len = 0
     room.add(t,v)
     s.changed = true
+    if k == Key.DnsServer && !t.bad { s.dns_lost = false }
     return !t.bad
 }
 @must_use
@@ -194,6 +204,11 @@ fn write(s: *const Settings, out: *room.Bytes) {
     for i in 0..COUNT {
         let u = rule(i as Key)
         let name = u.name[..length(u.name)]
+        if i == Key.DnsServer as i64 && s.dns_lost {
+            let was = json.get(s.root,name)
+            if was != null { json.put_node(out,name,was) } else { json.put_text(out,name,LOST[..]) }
+            continue
+        }
         match u.kind {
             json.Kind.Flag => { json.put_flag(out,name,s.numbers[i] != 0) }
             json.Kind.Number => { json.put_number(out,name,s.numbers[i]) }

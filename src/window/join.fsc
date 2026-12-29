@@ -107,7 +107,9 @@ fn start(b: *browser.Browser, number: u64) -> bool {
     if !profile(b,number,&folder) { s.stage = ev.Stage.Failed; return false }
     part_search.prepare(b,s)
     part_blocking.prepare(b,s,folder.text[..folder.len])
-    part_network.before(b,folder.text[..folder.len])
+    // Every engine asks the system about names until it hears otherwise.
+    s.unheard = !part_network.before(b,folder.text[..folder.len])
+    if s.unheard { s.stage = ev.Stage.Failed; return false }
     var spoken: Spoken
     let _ = read_look(b)
     var how = setup(b,&spoken,&folder.text[0])

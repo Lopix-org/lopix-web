@@ -33,7 +33,9 @@ enum Id { First = 2900, Server, Address, Signed, Apart, Said }
 // of the address cannot be used, `bad_apart`: that of the domains.
 struct State { address: FieldState, apart: FieldState, other: bool, bad: bool, bad_apart: bool }
 
+// Empty is the system, or a lost choice: `lost`.
 fn choice(b: *const browser.Browser) -> []const u8 { return settings.text(&b.settings,settings.Key.DnsServer) }
+fn lost(b: *const browser.Browser) -> bool { return b.settings.dns_lost }
 // The page Settings was opened.
 fn enter(f: *browser.Frame) {
     let s = &f.set.network
@@ -60,11 +62,13 @@ fn line(f: *browser.Frame, r: *Box, id: i64, text: *const u8, ink: layouts.Ink) 
 }
 // What counts now, as a name in a sentence.
 fn name_of(f: *browser.Frame, i: i64) -> *const u8 {
+    if lost(f.of) { return "the one that you used last" }
     if i == 0 { return "the system" }
     if i < dns.OWN { return dns.preset(i).name }
     return kit.text(f.w,address.trim(choice(f.of)))
 }
 fn meaning(f: *browser.Frame, i: i64, way: dns.Way) -> *const u8 {
+    if lost(f.of) { return "Your choice could not be read. Until you choose again, pages use the server that you used last, and the store for extensions does nothing." }
     if i == 0 { return "The network you are in finds the addresses of websites. It can see and change which websites you look for." }
     var what = " finds the addresses of websites instead of the network you are in, and sees which ones you look for. The questions are encrypted. When it does not answer, pages do not load."
     if way == dns.Way.Udp { what = " finds the addresses of websites. The questions are not encrypted: the network you are in can still see and change them. When it does not answer, pages do not load." }
@@ -84,12 +88,16 @@ fn place(f: *browser.Frame, r: *Box) {
     let way = dns.server(&rooms,choice(f.of)).way
     var shown = i
     if s.other { shown = dns.OWN }
-    var l: [dns.OWN+1]CollectionItem
-    l[0] = CollectionItem { name:"Like the system",checked:shown == 0 }
+    var l: [dns.OWN+2]CollectionItem
+    let nobody = lost(f.of) && shown == 0
+    l[0] = CollectionItem { name:"Like the system",checked:shown == 0 && !nobody }
     for k in 1..dns.OWN { l[k] = CollectionItem { name:dns.preset(k).name,checked:shown == k } }
     l[dns.OWN] = CollectionItem { name:"Another one",checked:shown == dns.OWN }
+    // Only there to be shown. Choosing it does nothing.
+    var count = dns.OWN+1
+    if nobody { l[count] = CollectionItem { name:"Not known",checked:true }; count += 1 }
     let wide = page_settings.control(r)
-    kit.dropdown(w,Id.Server as i64,page_settings.row(f,r,Id.Server as i64,"Secure DNS",meaning(f,i,way),wide),"Secure DNS",l[..])
+    kit.dropdown(w,Id.Server as i64,page_settings.row(f,r,Id.Server as i64,"Secure DNS",meaning(f,i,way),wide),"Secure DNS",l[..count])
     if shown == dns.OWN {
         var wrong: *const u8
         if s.bad { wrong = "This is no address of a DNS server" }
@@ -146,13 +154,13 @@ fn act(f: *browser.Frame, a: *const kit.Action) -> bool {
     return true
 }
 fn take(b: *browser.Browser, k: settings.Key, text: []const u8) -> bool {
-    if room.same(text,settings.text(&b.settings,k)) { return true }
+    if room.same(text,settings.text(&b.settings,k)) && !(k == settings.Key.DnsServer && lost(b)) { return true }
     if !settings.set_text(&b.settings,k,text) { return false }
     all(b)
     return true
 }
 fn all(b: *browser.Browser) {
-    for &s in b.seats { if join.runs(s) { tell(b,s) } }
+    for &s in b.seats { if join.runs(s) { tell(b,s) } else if s.used && s.unheard { let _ = join.start(b,s.number) } }
     tell_helper(b)
     browser.wake(b)
     keep.changed(b)
@@ -161,23 +169,30 @@ fn all(b: *browser.Browser) {
 
 // ---- Who hears of it ----
 
-// The settings for an engine that starts, valid until the next call. Empty without memory, and then the engine
-// keeps what it was told the last time.
+// The settings for an engine that starts, valid until the next call. Empty without memory or with a lost choice, and
+// then the engine keeps what it was told the last time.
 fn told(b: *browser.Browser) -> []const u8 {
     b.names.len = 0
+    if lost(b) { return ""[..] }
     if !dns.write(&b.names,choice(b),settings.flag(&b.settings,settings.Key.DnsSigned),settings.text(&b.settings,settings.Key.DnsApart)) { return ""[..] }
     return room.all(&b.names)
 }
 // An engine looks for new versions and lists as soon as it starts, before it hears a word of ours. So the choice is
-// also in its own file by then. On a full disk it starts all the same: no page is faster than our first words.
-fn before(b: *browser.Browser, profile: []const u8) {
+// also in its own file by then. False: it may not start, because it would ask the system, and the person did not choose
+// that, or nobody knows what they chose.
+fn before(b: *browser.Browser, profile: []const u8) -> bool {
+    // The system is what an engine asks by itself. There a full disk is no reason to have no pages.
+    return write(b,profile) || (!lost(b) && dns.chosen(choice(b)) == 0)
+}
+// True when the file of the engine says what counts.
+fn write(b: *browser.Browser, profile: []const u8) -> bool {
     var folder: store.Path
     var f: store.File
-    if !store.join(&folder,profile,"config"[..]) || !store.folder(folder.text[..folder.len]) || !store.file(&f,folder.text[..folder.len],"Settings.json"[..],0,ENGINE_FILE) { return }
+    if !store.join(&folder,profile,"config"[..]) || !store.folder(folder.text[..folder.len]) || !store.file(&f,folder.text[..folder.len],"Settings.json"[..],0,ENGINE_FILE) { return false }
     var r: room.Room
     defer room.empty(&r)
     let ours = json.read(&r,told(b))
-    if ours == null { return }
+    if ours == null && !lost(b) { return false }
     // Keep the exact bytes from the same no-follow descriptor used for parsing.
     var old: *json.Node
     var previous: []const u8
@@ -186,16 +201,18 @@ fn before(b: *browser.Browser, profile: []const u8) {
         defer os_close(fd)
         // Linux fstat: link count, mode and uid, size. Only our own 0600 file can stay.
         var st: [18]u64
-        if @syscall(5,fd,&st[0]) != 0 || (st[3]&0xf000) != 0x8000 { return }
+        if @syscall(5,fd,&st[0]) != 0 || (st[3]&0xf000) != 0x8000 { return false }
         let size = st[6] as i64
         if size > 0 && size <= ENGINE_FILE {
             let bytes = room.take(&r,size+1)
-            if bytes == null || store.all_of(fd,bytes,size+1) != size { return }
+            if bytes == null || store.all_of(fd,bytes,size+1) != size { return false }
             old = json.read(&r,bytes[..size])
-            if r.bad { return }
+            if r.bad { return false }
             if old != null && st[2] == 1 && (st[3]&0xfff) == 0x180 && st[3]>>32 == @syscall(107) as u64 { previous = bytes[..size] }
         }
-    } else if fd != -2 { return }
+    } else if fd != -2 { return false }
+    // What it was told last still counts, when it was told anything.
+    if lost(b) { return dns.is_choice(json.get(old,"dnsSettings"[..])) }
     var out: room.Bytes
     defer room.drop(&out)
     room.add_byte(&out,'{')
@@ -204,7 +221,21 @@ fn before(b: *browser.Browser, profile: []const u8) {
     var n = ours.first
     while n != null { json.put_node(&out,n.name,n); n = n.next }
     room.add_byte(&out,'}')
-    if !out.bad && !room.same(previous,room.all(&out)) { let _ = store.put(&f.path,room.all(&out)) }
+    if out.bad { return false }
+    return room.same(previous,room.all(&out)) || store.put(&f.path,room.all(&out)) || same_choice(old,ours)
+}
+// The disk may be full, and the file be right already.
+fn same_choice(old: *const json.Node, ours: *const json.Node) -> bool {
+    let name = "dnsSettings"[..]
+    let was = json.get(old,name)
+    if was == null { return false }
+    var a: room.Bytes
+    defer room.drop(&a)
+    var c: room.Bytes
+    defer room.drop(&c)
+    json.put_node(&a,name,was)
+    json.put_node(&c,name,json.get(ours,name))
+    return !a.bad && !c.bad && room.same(room.all(&a),room.all(&c))
 }
 // An engine is ready, or something changed. Private windows share the common engine, spaces with logins of their own have another.
 fn tell(b: *browser.Browser, s: *browser.Seat) {
@@ -215,11 +246,12 @@ fn tell(b: *browser.Browser, s: *browser.Seat) {
 fn tell_helper(b: *browser.Browser) {
     var text: room.Bytes
     defer room.drop(&text)
-    if dns.write_helper(&text,choice(b),settings.text(&b.settings,settings.Key.DnsApart)) { fetch.set_dns(&b.addons.fetch,&text) } else { fetch.set_dns(&b.addons.fetch,null) }
+    if !lost(b) && dns.write_helper(&text,choice(b),settings.text(&b.settings,settings.Key.DnsApart)) { fetch.set_dns(&b.addons.fetch,&text) } else { fetch.set_dns(&b.addons.fetch,null) }
 }
 fn stops_helper(b: *const browser.Browser) -> bool {
     var r: room.Room
     defer room.empty(&r)
+    if lost(b) { return true }
     let i = dns.chosen(choice(b))
     return i != 0 && dns.server(&r,choice(b)).way != dns.Way.Https
 }
