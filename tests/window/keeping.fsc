@@ -24,6 +24,8 @@ import window.keep as keep
 import window.loads as loads
 import window.own_pages as own_pages
 import window.page_history as page_history
+import window.part_blocking as part_blocking
+import window.part_search as part_search
 import window.part_network as network
 import window.worker as worker
 
@@ -366,6 +368,29 @@ fn export() {
     w.runs = false
     heap_free(b as *u8)
 }
+// The disk is full for a moment: a folder in the place of the new file does the same.
+fn tried_again() {
+    let b = heap_alloc_zeroed(sizeof(browser.Browser)) as *browser.Browser
+    if b == null { test_expect(false,"browser"); return }
+    b.app = &app
+    test_expect(keep.open(b) && b.worker.runs,"writer thread")
+    addons.open(b)
+    let blocked = ["/tmp/home/lopix-web/blocking.json.new","/tmp/home/lopix-web/search.json.new","/tmp/home/.local/share/lopix-web/extensions.json.new"]
+    for p in blocked { test_expect(fs_mkdir_p(p,0x1C0) == 0,"no place for the new file") }
+    part_blocking.save(b); part_search.save(b); addons.save(&b.addons)
+    for i in 0..500 { if b.worker.count == 0 { break }; os_sleep_ms(1) }
+    os_sleep_ms(100)
+    let files = ["/tmp/home/lopix-web/blocking.json","/tmp/home/lopix-web/search.json","/tmp/home/.local/share/lopix-web/extensions.json"]
+    for p in files { test_expect(!fs_exists(p),"nothing is written") }
+    for p in blocked { test_expect(@syscall(84,p) == 0,"now there is room") }
+    keep.retry(b)
+    test_expect(b.keep.due != 0,"it is tried again")
+    keep.save(b)
+    for i in 0..500 { if fs_exists(files[0]) && fs_exists(files[1]) && fs_exists(files[2]) { break }; os_sleep_ms(1) }
+    for p in files { test_expect(fs_exists(p),p) }
+    addons.leave(b)
+    finish(b)
+}
 fn button() {
     let b = heap_alloc_zeroed(sizeof(browser.Browser)) as *browser.Browser
     if b == null { test_expect(false,"browser"); return }
@@ -392,6 +417,7 @@ fn main() -> i64 {
     button()
     dns_file()
     export()
+    tried_again()
     lost_dns("{\"format\":1,\"dns_server\":\"preset:quad9\",}",false,"a comma too many")
     lost_dns("{\"format\":1,\"dns_server\":\"preset:quad9\"}",true,"a link")
     lost_dns("{\"format\":1,\"dns_server\":\"ftp://dns.example\"}",false,"a server that cannot be used")

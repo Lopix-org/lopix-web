@@ -92,6 +92,7 @@ fn open(b: *browser.Browser) {
     let data = browser.folder_of(b)
     ledger.open(&a.ledger,data)
     b.worker.ledger = a.ledger.file
+    b.keep.ledger.enabled = store.may_save(&a.ledger.file)
     a.on = store.join(&a.folder,data,"store"[..]) && store.folder(a.folder.text[..a.folder.len])
     queue.begin(&a.queue,&a.ledger,browser.now())
     // Without it the button beside the address does the same.
@@ -200,7 +201,14 @@ fn save(a: *Addons) {
     var bytes: room.Bytes
     ledger.pack(&a.ledger,&bytes)
     a.ledger.changed = false
-    if a.on && !bytes.bad { worker.ledger(&a.of.worker,&bytes) }
+    if a.on && !bytes.bad { worker.ledger(&a.of.worker,&bytes,&a.of.keep.ledger) }
+    room.drop(&bytes)
+}
+// The worker has ended, and its last try has failed.
+fn save_last(b: *browser.Browser) {
+    var bytes: room.Bytes
+    ledger.pack(&b.addons.ledger,&bytes)
+    let _ = store.save(&b.worker.ledger,&bytes)
     room.drop(&bytes)
 }
 // Extensions of the store go to the engine that the spaces share.

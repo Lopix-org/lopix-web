@@ -234,9 +234,9 @@ fn write_file(w: *Worker, path: []const u8, bytes: *room.Bytes, whose: Whose) ->
     return give(w,j)
 }
 // The bytes of extensions.json.
-fn ledger(w: *Worker, bytes: *room.Bytes) {
+fn ledger(w: *Worker, bytes: *room.Bytes, receipt: *Receipt) {
     let j = job(What.Ledger,""[..],""[..])
-    if j != null { j.text = *bytes; *bytes = room.Bytes {} }
+    if j != null { j.receipt = receipt; j.text = *bytes; *bytes = room.Bytes {} }
     let _ = give(w,j)
 }
 // Answer: Id.Found and the job, with `number` in `time`. Unpacking and checksums take a while.
@@ -412,7 +412,7 @@ fn run(w: *Worker, j: *Job) -> bool {
             j.good = session.save(w.keeper,&j.text)
         }
         What.Steady => { session.steady(w.keeper) }
-        What.Ledger => { let _ = store.save(&w.ledger,&j.text) }
+        What.Ledger => { j.good = store.save(&w.ledger,&j.text) }
         What.Profiles => { foreign.profiles(j.other); tell(w,j); return true }
         What.Foreign => {
             let t = j.other

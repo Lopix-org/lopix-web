@@ -21,6 +21,7 @@ import lopix.ui.text_edit
 import window.browser as browser
 import window.frame as frame
 import window.join as join
+import window.keep as keep
 import window.page_settings as page_settings
 import window.worker as worker
 
@@ -57,7 +58,7 @@ fn open(b: *browser.Browser, folder: []const u8) { let _ = blocking.open(&b.bloc
 // The worker has ended.
 fn close(b: *browser.Browser) {
     let d = &b.blocking.data
-    if d.changed && !b.keep.off {
+    if (d.changed || keep.failed(&b.keep.blocking)) && !b.keep.off {
         var bytes: room.Bytes
         blocking.write(d,&bytes)
         let _ = store.save(&d.file,&bytes)
@@ -68,10 +69,10 @@ fn close(b: *browser.Browser) {
 fn save(b: *browser.Browser) {
     let d = &b.blocking.data
     // Without the worker `close` does it.
-    if b.keep.off || !b.worker.runs { return }
+    if b.keep.off || !b.worker.runs || !b.keep.blocking.enabled { return }
     var bytes: room.Bytes
     blocking.write(d,&bytes)
-    if worker.save_file(&b.worker,&d.file,&bytes,null) { d.changed = false }
+    if worker.save_file(&b.worker,&d.file,&bytes,&b.keep.blocking) { d.changed = false }
     room.drop(&bytes)
 }
 

@@ -17,6 +17,7 @@ import data.settings as settings
 import data.store as store
 import engine.view as view
 import lopix.app.kit as kit
+import window.addons as addons
 import window.browser as browser
 import window.frame as frame
 import window.join as join
@@ -44,6 +45,8 @@ struct Keep {
     // Changes since the last submission. The other files have their own changed bits.
     dirty: bool, due: i64, steady_at: i64,
     saved: worker.Receipt, downloads: worker.Receipt, preferences: worker.Receipt, marks: worker.Receipt,
+    // These save at once after a change, and by the timer only after a failure.
+    search: worker.Receipt, blocking: worker.Receipt, ledger: worker.Receipt,
     // Another copy has the profile, or the files cannot be used: nothing is written.
     off: bool,
     // There was never a session here, and no history either.
@@ -95,6 +98,8 @@ fn open(b: *browser.Browser) -> bool {
         k.downloads.enabled = store.may_save(&b.loads.file)
         k.preferences.enabled = store.may_save(&b.settings.file)
         k.marks.enabled = store.may_save(&b.bookmarks.file)
+        k.search.enabled = store.may_save(&b.search.data.file)
+        k.blocking.enabled = store.may_save(&b.blocking.data.file)
         if k.keeper.crashes > 0 && store.may_save(&k.keeper.marker) { k.steady_at = kit.now()+STEADY_MS }
     }
     // What could not be read whole stays on the disk. The browser still opens, with nothing in it.
@@ -310,7 +315,7 @@ fn session_changed(b: *browser.Browser) {
 fn changed(b: *browser.Browser) {
     let k = &b.keep
     if k.off || !b.worker.runs || k.due != 0 { return }
-    if !k.dirty && !(b.loads.changed && k.downloads.enabled) && !(b.settings.changed && k.preferences.enabled) && !(b.bookmarks.changed && k.marks.enabled) { return }
+    if !k.dirty && !(b.loads.changed && k.downloads.enabled) && !(b.settings.changed && k.preferences.enabled) && !(b.bookmarks.changed && k.marks.enabled) && !waits(&k.search) && !waits(&k.blocking) && !waits(&k.ledger) { return }
     k.due = kit.now()+SAVE_MS
     again(b)
 }
@@ -332,6 +337,8 @@ fn steady(b: *browser.Browser) {
 fn failed(r: *worker.Receipt) -> bool {
     return r.sent > 0 && @atomic_load(&r.done,acquire) == -r.sent
 }
+// It failed, and a next try makes sense.
+fn waits(r: *worker.Receipt) -> bool { return r.enabled && failed(r) }
 fn retry(b: *browser.Browser) {
     let k = &b.keep
     if failed(&k.saved) { k.dirty = true }
@@ -357,6 +364,9 @@ fn save(b: *browser.Browser) {
         room.drop(&prefs)
     }
     if b.bookmarks.changed { save_marks(b) }
+    if waits(&k.search) { part_search.save(b) }
+    if waits(&k.blocking) { part_blocking.save(b) }
+    if waits(&k.ledger) { addons.save(&b.addons) }
     changed(b)
 }
 // Bookmarks go straight to the worker. Only a retry needs the timer.
@@ -473,6 +483,7 @@ fn close(b: *browser.Browser) {
         let _ = settings.save(&b.settings)
         if b.loads.changed || failed(&k.downloads) { let _ = loads.save(&b.loads) }
     }
+    if !k.off && waits(&k.ledger) { addons.save_last(b) }
     part_search.close(b)
     part_blocking.close(b)
     bookmarks.close(&b.bookmarks)

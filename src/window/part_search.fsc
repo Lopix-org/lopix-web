@@ -63,7 +63,7 @@ fn open(b: *browser.Browser, folder: []const u8) {
 // The worker has ended.
 fn close(b: *browser.Browser) {
     let d = &b.search.data
-    if d.changed && !b.keep.off {
+    if (d.changed || keep.failed(&b.keep.search)) && !b.keep.off {
         var bytes: room.Bytes
         searches.write(d,&bytes)
         let _ = store.save(&d.file,&bytes)
@@ -74,10 +74,10 @@ fn close(b: *browser.Browser) {
 fn save(b: *browser.Browser) {
     let d = &b.search.data
     // Without the worker `close` does it.
-    if b.keep.off || !b.worker.runs { return }
+    if b.keep.off || !b.worker.runs || !b.keep.search.enabled { return }
     var bytes: room.Bytes
     searches.write(d,&bytes)
-    if worker.save_file(&b.worker,&d.file,&bytes,null) { d.changed = false }
+    if worker.save_file(&b.worker,&d.file,&bytes,&b.keep.search) { d.changed = false }
     room.drop(&bytes)
 }
 
