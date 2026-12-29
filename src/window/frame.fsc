@@ -50,6 +50,7 @@ import window.custom as custom
 import window.direct as direct
 import window.downloads as downloads
 import window.drag as drag
+import window.hosts as hosts
 import window.install as install
 import window.finding as finding
 import window.icons as pictures
@@ -322,7 +323,10 @@ fn link(f: *browser.Frame, area: Box) {
     var page = area
     if f.split.on { page = split.view_of(f,p) }
     if f.hover.len == 0 || f.peek || f.out || page.w < 200 || page.h < 100 { return }
-    let text = kit.text(w,room.all(&f.hover))
+    let all = room.all(&f.hover)
+    if f.hover_site[1] > all.len { return } // Without memory.
+    let shown = address.Shown { text:all,before:all[..f.hover_site[0]],site:all[f.hover_site[0]..f.hover_site[1]],after:all[f.hover_site[1]..] }
+    let text = hosts.text(w,&shown,TypeRole.Auxiliary,page.w*2/3-22)
     let wide = min_i64(page.w*2/3,layouts.measure(w,text,TypeRole.Auxiliary,4000).w+22)
     var x = 8
     if f.aside { x = page.w-8-wide }

@@ -1,0 +1,52 @@
+// A name so long that it does not fit still shows whose website it is. Against the played Hub of tests/window/window.fsc.
+import std.mem
+import std.testing
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.app.parts as parts
+import lopix.app.trial as trial
+import lopix.theme.index
+import lopix.theme.metrics
+import sandbox
+import window.browser as browser
+import window.cards as cards
+import window.frame as frame
+import window.site as site
+import window.top as top
+import window.window as play
+import core.text as words
+import lopix.app.tab_list
+
+const LONG = "https://accounts.google.com.signin.v2.identifier.service.continue.accounts.google.com.signin.v2.identifier.service.continue.accounts.google.com.signin.v2.identifier.service.continue.and.more.of.the.same.evil.example/"
+fn ends(s: *const u8, with: *const u8) -> bool { let n = str_len(s); let m = str_len(with); return n >= m && str_equal(s+(n-m),with) }
+fn main() -> i64 {
+    sandbox.only()
+    play.scale = 100
+    test_expect(resolve(Appearance { scale:100,reduced_motion:true },&play.style.theme),"a theme")
+    let _ = play.open()
+    let f = play.front()
+    let w = f.w
+    frame.go(f,LONG[..str_len(LONG)],0)
+    play.state(1,LONG,"Sign in",false,false)
+    for width in [640,1280] {
+        let _ = trial.resize(w,width,700)
+        play.pump()
+        let c = parts.of(w,kit.key(frame.Id.Address as i64,1))
+        test_expect(c != null,"the address is there")
+        if c == null { continue }
+        let d = c.area.data as *const top.Rest
+        test_expect(str_equal(d.site,"evil.example"),"who owns the name is whole")
+        let all = layouts.join(w,d.before,d.site)
+        test_expect(layouts.measure(w,all,TypeRole.Body,0).w <= c.box.logical.w-60,"and has room")
+        test_expect(str_len(d.before) > 10 && d.before[0] == 0xe2,"a piece of the rest is before it")
+    }
+    let head = site.host(w,LONG[..str_len(LONG)])
+    test_expect(ends(head,"evil.example") && layouts.measure(w,head,TypeRole.Emphasis,0).w <= 275,"the panel of the website")
+    var card = TabCard { wide:240,high:150 }
+    cards.fill(f as *void,w,browser.tab_of(f).node.id as i64,&card)
+    test_expect(ends(card.place,"evil.example") && layouts.measure(w,card.place,TypeRole.Auxiliary,0).w <= 241,"the card of the tab")
+    let short = "https://lopix.github.io/"
+    test_expect(str_equal(site.host(w,short[..str_len(short)]),"lopix.github.io"),"a name with room stays whole")
+    play.close()
+    return test_finish()
+}

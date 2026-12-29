@@ -18,6 +18,7 @@ import lopix.app.layouts as layouts
 import lopix.app.reel
 import lopix.app.stage as stages
 import lopix.draw.canvas
+import lopix.theme.metrics
 import lopix.ui.layout
 import window.asks as asks
 import window.browser as browser
@@ -25,10 +26,10 @@ import window.cards as cards
 import window.commands as commands
 import window.direct as direct
 import window.frame as frame
+import window.hosts as hosts
 import window.join as join
 import window.own_pages as own_pages
 import window.page_new as page_new
-import window.site as site
 import window.split as split
 
 // How long the page before stays while the new one has no picture yet. This avoids a flash.
@@ -211,7 +212,7 @@ fn begin_full(f: *browser.Frame, p: *browser.Page) -> bool {
     f.full_seen = f.full_before
     // It could draw a desktop or a browser with another address.
     let t = browser.tab_of(f)
-    if t != null { let _ = kit.notice(f.w,frame.Id.Message as i64,layouts.join(f.w,site.host(f.w,words.read(&t.face.address))," fills the screen. Escape ends it."),null) }
+    if t != null { let _ = kit.notice(f.w,frame.Id.Message as i64,layouts.join(f.w,hosts.of(f.w,words.read(&t.face.address),TypeRole.Body,300)," fills the screen. Escape ends it."),null) }
     kit.refresh(f.w)
     return true
 }
@@ -256,11 +257,13 @@ fn over_link(p: *browser.Page, s: []const u8) {
     defer room.empty(&r)
     var n = min_i64(LINK_BYTES,s.len)
     while n > 0 && n < s.len && (s[n]&0xc0) == 0x80 { n -= 1 }
-    let text = address.show(&r,s[..n]).text
+    let shown = address.show(&r,s[..n])
+    let text = shown.text
     if words.same(text,room.all(&f.hover)) && f.hover_of == p.id { return }
     f.hover_of = p.id
     f.hover.len = 0
     room.add(&f.hover,text)
+    f.hover_site = [shown.before.len,shown.before.len+shown.site.len]
     kit.refresh(f.w)
 }
 fn pointer_name(p: ev.Pointer) -> *const u8 {

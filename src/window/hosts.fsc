@@ -1,0 +1,50 @@
+// The name of a website in a place that may be too narrow for it. Who owns it stands at its end:
+// "accounts.google.com.sign.in.evil.example" is evil.example. So it is cut at its start.
+import std.mem
+import data.address as address
+import data.room as room
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.theme.metrics
+
+struct Host { before: *const u8, site: *const u8 }
+
+fn wide(w: *kit.Window, s: *const u8, role: TypeRole) -> i64 { return layouts.measure(w,s,role,0).w }
+// The longest end of it that has room, behind a "…".
+fn end_of(w: *kit.Window, s: *const u8, role: TypeRole, width: i64) -> *const u8 {
+    if s[0] == 0 || wide(w,s,role) <= width { return s }
+    let n = str_len(s)
+    var low = 1
+    var high = n
+    var best = ""
+    while low < high {
+        let at = (low+high)/2
+        var from = at
+        while from < n && (s[from]&0xc0) == 0x80 { from += 1 }
+        let cut = layouts.join(w,"…",s+from)
+        if wide(w,cut,role) <= width { best = cut; high = at } else { low = at+1 }
+    }
+    return best
+}
+// The registered name first, and before it as much of the rest as there is room for.
+fn fit(w: *kit.Window, before: *const u8, site: *const u8, role: TypeRole, width: i64) -> Host {
+    if before[0] == 0 { return Host { before:"",site:end_of(w,site,role,width) } }
+    let whole = end_of(w,site,role,width)
+    if whole != site { return Host { before:"",site:whole } }
+    return Host { before:end_of(w,before,role,width-wide(w,site,role)),site:site }
+}
+// In one piece, with what comes behind it. That may be cut at its end by who draws it.
+fn text(w: *kit.Window, s: *const address.Shown, role: TypeRole, width: i64) -> *const u8 {
+    if s.site.len == 0 { return kit.text(w,s.text) }
+    let h = fit(w,kit.text(w,s.before),kit.text(w,s.site),role,width)
+    return layouts.join(w,layouts.join(w,h.before,h.site),kit.text(w,s.after))
+}
+// Only the name.
+fn of(w: *kit.Window, from: []const u8, role: TypeRole, width: i64) -> *const u8 {
+    var r: room.Room
+    defer room.empty(&r)
+    var s = address.show(&r,from)
+    if s.site.len == 0 { return "This page" }
+    s.after = ""[..]
+    return text(w,&s,role,width)
+}
