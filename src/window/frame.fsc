@@ -15,6 +15,7 @@ import data.room as room
 import data.settings as settings
 import data.suggest as suggest
 import engine.desktop as desktop
+import engine.files as files
 import engine.engine as engine
 import engine.view as view_of
 import lopix.access.bridge as at
@@ -96,7 +97,7 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Bar, Mark, Find
     Site, SitePanel, SiteCamera, SitePlace, SiteMicrophone, SiteNotices, SiteChoice, SiteBlock, SiteDark,
     LoadsPanel, LoadsFolder, Load, LoadShow, LoadStop, LoadGo, LoadForget, LoadPlace,
     SiteCertificate, CertificateBack, CertificateRow, CertificateScroll, CertificateCopy, CertificateSave, Size, SizePanel,
-    FindAt, Trouble, Told, Clipboard, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Drag, Outside, Signs, Direct,
+    FindAt, Trouble, Told, Clipboard, ClipboardFiles, ClipboardPicture, Message, Found, Begin, Pump, Due, Save, Steady, Hold, Drag, Outside, Signs, Direct,
     TopEdge, TopPeek, MoreMenu, ClosedMenu, Closed, Captured, LoadsEnd,
     Arrange, Home, Zoom, ColourMenu, Colour, Tint, Fade, MoreSpaces, Several, SeveralSpaces, SeveralSpace, SeveralFolders, SeveralFolder, SplitButton, SplitSwap, Lists, Offers, AddSearch,
     // What plays: up to five cards, and their buttons, which stand together: playing.press.
@@ -409,7 +410,11 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         kit.ActionKind.Move => { if a.move.out { split.dropped(f,a) } else { side.move(f,&a.move) } }
         kit.ActionKind.Drop => { drag.dropped(f,a) }
         kit.ActionKind.Open => { top.open_word(f,a.text) }
-        kit.ActionKind.Paste => { if a.id == Id.Clipboard { pasted(b,a.text) }; if a.id == Id.AskSecret { secret.pasted(w,a.id,a.text) } }
+        kit.ActionKind.Image => { if a.id == Id.ClipboardPicture { pasted_picture(b,a) } }
+        kit.ActionKind.Paste => {
+            if a.id == Id.ClipboardFiles { pasted_files(f,a) }
+            if a.id == Id.Clipboard { if a.text.len == 0 && b.paste != 0 && b.paste_item { kit.paste_picture(w,Id.ClipboardPicture as i64) } else { pasted(b,a.text) } }
+            if a.id == Id.AskSecret { secret.pasted(w,a.id,a.text) } }
         kit.ActionKind.File => { if a.id == Id.AskFile { asks.file_chosen(b,a) }; if a.id == Id.LoadPlace { saving.chosen(f,a) }; if a.id == Id.CertificateSave { certificate.file(f,a) }; if a.id == Id.LoadShow { downloads.say(f,kit.text(w,a.text)) } }
         kit.ActionKind.Answer => { if a.id == Id.LoadsEnd && a.value == 1 { f.sure = true; kit.close(w) } }
         kit.ActionKind.Notified => { notices.act(f,a) }
@@ -507,6 +512,27 @@ fn found(b: *browser.Browser) {
 }
 fn pasted(b: *browser.Browser, s: []const u8) {
     if b.paste != 0 && join.runs(b.paste_from) { desktop.clipboard(b.paste_from.e,b.paste,s) }
+    b.paste = 0
+}
+fn pasted_picture(b: *browser.Browser, a: *const kit.Action) {
+    if a.value != kit.ImageNews.Taken as i64 || b.paste == 0 || !join.runs(b.paste_from) { pasted(b,""[..]); return }
+    let kind = a.data as *const u8
+    desktop.clipboard_picture(b.paste_from.e,b.paste,kind[..str_len(kind)],a.text)
+    b.paste = 0
+}
+fn pasted_files(f: *browser.Frame, a: *const kit.Action) {
+    let b = f.of
+    if a.files.len == 0 { kit.paste(f.w,Id.Clipboard as i64); return }
+    if b.paste == 0 || !join.runs(b.paste_from) { b.paste = 0; return }
+    let n = min_i64(a.files.len,files.MOST)
+    var paths: [files.MOST][]const u8
+    var size: i64
+    for i in 0..n { paths[i] = a.files[i][..str_len(a.files[i])]; size += paths[i].len+1 }
+    // A field for words gets the paths, as other programs do it.
+    let all = kit.many[u8](f.w,size)
+    var at: i64
+    if all.ptr != null { for i in 0..n { if i > 0 { all[at] = '\n'; at += 1 }; mem_copy_bytes(&all[at],paths[i].ptr,paths[i].len); at += paths[i].len } }
+    desktop.clipboard_files(b.paste_from.e,b.paste,paths[..n],all[..at])
     b.paste = 0
 }
 fn press(f: *browser.Frame, a: *const kit.Action) {

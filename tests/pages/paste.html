@@ -1,0 +1,22 @@
+<!doctype html><meta charset=utf-8><title>Paste</title><style>body{margin:0;background:#fff}textarea,button{position:absolute;left:20px;width:300px;height:80px}</style>
+<button id=copy style="top:20px">Copy a picture</button><textarea id=field style="top:140px"></textarea><img id=shown style="position:absolute;left:400px;top:20px"><script>
+// The title is what a website such as a network for short messages learns from Ctrl+V.
+let turn = 0
+addEventListener('paste', async e => {
+    const words = e.clipboardData.getData('text/plain').replaceAll('\n', '|')
+    const files = [...e.clipboardData.files], n = ++turn
+    const all = []
+    for (const f of files) {
+        let size = ''
+        if (f.type.startsWith('image/')) { try { const p = await createImageBitmap(f); size = ` ${p.width}x${p.height}`; shown.src = URL.createObjectURL(f) } catch { size = ' broken' } }
+        all.push(`${f.name} ${f.type} ${f.size}${size}`)
+    }
+    setTimeout(() => document.title = `${n} [${all.join(', ')}] ${words} = ${field.value.replaceAll('\n', '|')}`, 50)
+})
+copy.onclick = async () => {
+    const c = new OffscreenCanvas(40, 30), g = c.getContext('2d')
+    g.fillStyle = '#c02020'; g.fillRect(0, 0, 40, 30)
+    try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': await c.convertToBlob() })]); document.title = 'Copied' }
+    catch (e) { document.title = 'Not copied ' + e }
+}
+</script>

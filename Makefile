@@ -30,7 +30,7 @@ SUITE = --ro-bind $(abspath $(BUILD)) /suite
 OWN_ROOTS = --bind $(abspath $(BUILD)/$(@F).pem) $(realpath /etc/ssl/certs/ca-certificates.crt)
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --setenv LOPIX_WEB_ENGINE /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
-.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-blocking blocking-try window-sound window-unseen window-rates window-tabs window-notices window-rights window-kept window-websites window-extensions window-popup window-helper helper-try window-drag window-look look-pages look-shortcuts look-import look-blocking look-marks look-custom look-tabs look-split window-split window-keys window-import window-custom window-pages window-dns window-search site-window install install-web install-engine window-installed
+.PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-web run window window-crash window-ask window-essentials window-secure window-blocking blocking-try window-sound window-unseen window-rates window-tabs window-notices window-rights window-kept window-websites window-extensions window-popup window-helper helper-try window-drag window-paste window-look look-pages look-shortcuts look-import look-blocking look-marks look-custom look-tabs look-split window-split window-keys window-import window-custom window-pages window-dns window-search site-window install install-web install-engine window-installed
 all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-web-fetch
 $(BUILD)/%.pem:
 	mkdir -p $(@D)
@@ -259,6 +259,10 @@ helper-try: $(BUILD)/tests/window/in_page $(BUILD)/lopix-web
 	mkdir -p build/helper
 	$(ISOLATE) --share-net --ro-bind-try /run/systemd/resolve /run/systemd/resolve $(WITH_ENGINE) $(DESK) --bind $(abspath build/helper) /output \
 		/usr/bin/timeout -k 3 60 /suite/tests/window/in_page $(ADDRESS)
+# Pictures and files of another program, pasted into a page, and a picture that a page copies. Pictures are in build/pasted.
+window-paste: $(BUILD)/tests/engine/pasted $(BUILD)/lopix-web
+	mkdir -p build/pasted
+	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/pasted) /output /usr/bin/timeout -k 3 60 /suite/tests/engine/pasted
 # Files and links of another program, dropped on a page, the tabs and the bookmarks. Pictures are in build/dropped.
 window-drag: $(BUILD)/tests/engine/dropped $(BUILD)/lopix-web
 	mkdir -p build/dropped

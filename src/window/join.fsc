@@ -245,7 +245,7 @@ fn events(s: *browser.Seat) -> ev.Events {
     return ev.Events { to:s as *void,stage:on_stage,settings:part_permissions.on_settings,page:on_page,icon:on_icon,opened:on_opened,wanted:on_wanted,found:on_found,
         history:on_history,visited:on_visited,buffer:popup.on_buffer,buffer_gone:popup.on_buffer_gone,card_refused:direct.on_refused,picture:popup.on_picture,
         unused_key:popup.on_unused_key,buttons:buttons.on_buttons,button_menu:buttons.on_button_menu,shortcuts:buttons.on_shortcuts,popup:popup.on_popup,question:asks.on_question,question_gone:asks.on_question_gone,menu:menus.on_menu,
-        download:downloads.on_download,window:wishes.on_window,copied:on_copied,paste:on_paste,notice:notices.on_notice,notice_gone:notices.on_gone,saved:capture.saved,media:outside.on_media,message:on_message,offered:suggestions.offered,program:asks.on_program }
+        download:downloads.on_download,window:wishes.on_window,copied:on_copied,copied_data:on_copied_data,paste:on_paste,notice:notices.on_notice,notice_gone:notices.on_gone,saved:capture.saved,media:outside.on_media,message:on_message,offered:suggestions.offered,program:asks.on_program }
 }
 fn on_stage(to: *void, stage: ev.Stage) { let s = to as *browser.Seat; s.stage = stage; s.of.loud = true; if stage == ev.Stage.Ready { page_settings.tell(s.of,s); store_button.started(&s.of.addons.page.button,s.number as i64) }; browser.refresh(s.of) }
 
@@ -638,7 +638,13 @@ fn on_copied(to: *void, s: []const u8, selected: bool) {
     if f == null { return }
     if selected { let _ = kit.copy_selected(f.w,s) } else { let _ = kit.copy(f.w,s) }
 }
-fn on_paste(to: *void, number: u64, selected: bool) {
+// Of a page, or "Copy picture" in its menu.
+fn on_copied_data(to: *void, kind: []const u8, s: []const u8) {
+    let f = browser.any((to as *browser.Seat).of)
+    if f != null && words.same(kind,"image/png"[..]) { let _ = kit.copy_png(f.w,s) }
+}
+// Files come first, then words, then a picture: a table is copied as words and as a picture of them.
+fn on_paste(to: *void, number: u64, selected: bool, item: bool) {
     let s = to as *browser.Seat
     let b = s.of
     let f = browser.any(b)
@@ -651,7 +657,10 @@ fn on_paste(to: *void, number: u64, selected: bool) {
     b.paste = number
     b.paste_window = f.window
     b.paste_at = kit.now()
-    if selected { kit.paste_selected(f.w,frame.Id.Clipboard as i64) } else { kit.paste(f.w,frame.Id.Clipboard as i64) }
+    b.paste_item = item
+    if selected { kit.paste_selected(f.w,frame.Id.Clipboard as i64) }
+    else if item { kit.paste_files(f.w,frame.Id.ClipboardFiles as i64) }
+    else { kit.paste(f.w,frame.Id.Clipboard as i64) }
 }
 fn on_message(to: *void, title: []const u8, s: []const u8) {
     capture.failed(to as *browser.Seat)

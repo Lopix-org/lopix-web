@@ -1,0 +1,123 @@
+// A screenshot, files and words of another program, pasted into a page with the real engine, and a
+// picture that the page copies. The other program is this one. Pictures go to /output. make window-paste
+import std.io
+import std.mem
+import std.os
+import std.process
+import std.testing
+import engine.client as client
+import lopix.pictures.decoder as decoder
+import lopix.platform.file_clipboard
+import lopix.platform.picture_clipboard
+import lopix.x11.core as x
+import lopix.x11.events as ev
+import lopix.x11.properties as prop
+import sandbox
+import window.desk as desk
+
+const PAGE = "127.0.0.1:8080/paste.html"
+const DOT: [70]u8 = [0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0,0,0,0x0d,0x49,0x48,0x44,0x52,0,0,0,1,0,0,0,1,8,6,0,0,0,0x1f,0x15,0xc4,0x89,
+    0,0,0,0x0d,0x49,0x44,0x41,0x54,0x78,0xda,0x63,0x64,0xf8,0xcf,0x50,0x0f,0,3,0x86,1,0x80,0x5a,0x34,0x7d,0x6b,0,0,0,0,0x49,0x45,0x4e,0x44,0xae,0x42,0x60,0x82]
+// More than one part, and more than fits into a message to the engine.
+var large: [400000]u8
+var pictures: PictureClipboard
+var files: FileClipboard
+var window: u32
+var id: u32
+var bad: bool
+
+fn check(ok: bool, what: *const u8) {
+    if bad { return }
+    test_expect(ok,what)
+    if ok { io_print("ok    "); io_println(what) } else { bad = true; desk.shot("fault") }
+}
+fn now() -> i64 { return os_clock_ns()/1000000 }
+fn heard(e: *const ev.Event) {
+    if !picture_clipboard_event(&pictures,e,now()) { file_clipboard_event(&files,e,now()) }
+}
+// The other program answers until the page has this title.
+fn titled(want: *const u8, what: *const u8) {
+    if bad { return }
+    let end = now()+8000
+    while now() < end {
+        var e: ev.Event
+        while ev.next(&desk.d,false,&e) > 0 { heard(&e) }
+        if desk.is_titled(id,want) { check(true,what); return }
+        os_sleep_ms(5)
+    }
+    check(desk.titled(id,want),what)
+}
+fn time() -> u32 {
+    prop.put8(&desk.d,window,prop.atom(&desk.d,"WM_NAME"[..]),31,"x"[..])
+    var e: ev.Event
+    while ev.next(&desk.d,true,&e) > 0 { if e.kind == 28 && e.window == window { return e.time }; heard(&e) }
+    return 0
+}
+fn offer(png: []const u8) -> bool {
+    let f = decoder.picture_bytes(png.ptr,png.len)
+    if f < 0 { return false }
+    let ok = picture_clipboard_give(&pictures,f+1,png.len,null,0,0,time())
+    os_close(f)
+    return ok
+}
+fn paste() { desk.with(desk.CTRL,'v') }
+
+fn use() {
+    let args = ["/suite/lopix-web",PAGE]
+    let p = proc_spawn(args[..],null)
+    if p == null { return }
+    id = desk.window(1)
+    check(id != 0 && desk.active(id) && desk.place(id,130,74,1660,918),"a window")
+    var left: i64
+    var top: i64
+    desk.origin(id,&left,&top)
+    window = x.window(&desk.d,desk.d.screen.root,0,0,1,1,0,ev.PROPERTY,true)
+    check(window != 0 && picture_clipboard_open(&pictures,&desk.d) && file_clipboard_open(&files,&desk.d,now()),"another program")
+    titled("Paste","a page")
+    os_sleep_ms(300)
+
+    // Only a place on the page has the focus, as on a website that listens everywhere.
+    desk.click(left+900,top+600,1)
+    check(offer(DOT[..]),"a small screenshot")
+    paste()
+    titled("1 [image.png image/png 70 1x1] =","arrives as a file")
+    mem_copy_bytes(&large,&DOT,70)
+    check(offer(large[..]),"a large one")
+    desk.click(left+450,top+290,1)
+    paste()
+    titled("2 [image.png image/png 400000 1x1] =","arrives in a field, too, and leaves no words there"); desk.shot("picture")
+
+    let two = ["/tmp/one.PNG","/tmp/two words.txt"]
+    check(file_clipboard_give(&files,two[..],false,time()),"two files from a file manager")
+    paste()
+    titled("3 [one.PNG image/png 70 1x1, two words.txt text/plain 1] /tmp/one.PNG|/tmp/two words.txt = /tmp/one.PNG|/tmp/two words.txt","arrive as files, and as their paths in a field")
+    desk.shot("files")
+
+    // The page copies. This program has the clipboard no more, and asks for what is there.
+    desk.click(left+450,top+140,1)
+    titled("Copied","a page copies a picture")
+    picture_clipboard_ask(&pictures,0,now())
+    let end = now()+5000
+    while !pictures.arrived && now() < end { var e: ev.Event; while ev.next(&desk.d,false,&e) > 0 { heard(&e) }; picture_clipboard_tick(&pictures,now()); os_sleep_ms(5) }
+    var head: [24]u8
+    let read = pictures.file > 0 && @syscall(17,pictures.file-1,&head,24,0) == 24
+    check(read && mem_cmp_bytes(&head,&DOT,8) == 0 && head[19] == 40 && head[23] == 30,"and every other program can paste it")
+    picture_clipboard_done(&pictures)
+    picture_clipboard_close(&pictures)
+    file_clipboard_close(&files)
+    desk.ask_to_close(id)
+    check(desk.ended(p),"it ends")
+    proc_close(p)
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    sandbox.only()
+    if !client.serve() { return 1 }
+    let f = os_open("/tmp/one.PNG",0x80241,384)
+    let _ = os_write(f as i64,&DOT,70)
+    os_close(f)
+    client.write("/tmp/two words.txt","2")
+    if !desk.open() { io_eprintln("no desktop"); return 1 }
+    use()
+    desk.close()
+    return test_finish()
+}
