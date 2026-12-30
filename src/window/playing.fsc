@@ -26,6 +26,7 @@ import lopix.theme.roles
 import lopix.ui.layout
 import lopix.ui.paint
 import lopix.ui.push_button
+import window.background as background
 import window.browser as browser
 import window.frame as frame
 import window.icons as pictures
@@ -52,7 +53,7 @@ const ORDERS = 8
 // What one engine plays. `picture`: another number is another picture, 0 is none.
 struct Song {
     used: bool, private: bool, playing: bool, play: bool, pause: bool, next: bool, order: u64,
-    title: [LONG]u8, artist: [LONG]u8, picture: u64, art: [ART*ART]u32,
+    title: [LONG]u8, artist: [LONG]u8, picture: u64, ticket: u64, art: [ART*ART]u32,
 }
 // What the helper says about a tab. Silent: a film without sound. None also when there is no helper.
 enum Now { None, Pause, Silent, Play }
@@ -78,7 +79,7 @@ fn heard(n: *Song, q: *const ev.Playing, count: *u64) -> bool {
     player.cut(&n.title[0],q.title)
     player.cut(&n.artist[0],q.artist)
     n.picture = 0
-    if shrink(&q.picture,n.art[..]) { *count += 1; n.picture = *count }
+    n.ticket = 0
     return begins
 }
 // The middle of a picture as a square, each dot the mean of those that fall on it.
@@ -157,8 +158,46 @@ fn digit(c: u8) -> i64 {
 // ---- What is told ----
 
 fn whole(s: *const u8) -> []const u8 { return browser.zero_ended(s) }
+// Engine pixels are borrowed for the callback only, already decoded and
+// capped by engine.text. Copy them once, leaving the exact box filter to
+// the worker. A new song, a private session or engine loss retires the ticket.
+struct Artwork { seat: u64, ticket: u64, image: ev.Image, art: [ART*ART]u32, good: bool }
+fn scale(j: *background.Job) {
+    let a = j.data as *Artwork
+    a.good = shrink(&a.image,a.art[..])
+}
+fn scaled(b: *browser.Browser, j: *background.Job) {
+    let a = j.data as *Artwork
+    let s = join.seat(b,a.seat)
+    if s == null || s.song.ticket != a.ticket { return }
+    s.song.ticket = 0
+    if !a.good || !s.song.used || s.song.private { return }
+    s.song.art = a.art
+    b.plays += 1
+    s.song.picture = b.plays
+}
+fn artwork(s: *browser.Seat, i: *const ev.Image) {
+    let b = s.of
+    if b.previews == null || !s.song.used || s.song.private || i.pixels == null ||
+        i.width < 1 || i.height < 1 || i.width > addresses.ICON_SIDE || i.height > addresses.ICON_SIDE { return }
+    let j = background.job[Artwork](scale,scaled)
+    if j == null { return }
+    let size = i.width as i64*i.height as i64*4
+    if size < 4 || size > 4194304 { background.free(j); return }
+    j.bytes = heap_alloc(size)
+    if j.bytes == null { background.free(j); return }
+    mem_copy_bytes(j.bytes,i.pixels as *const u8,size)
+    let a = j.data as *Artwork
+    b.request += 1
+    a.ticket = b.request
+    a.seat = s.number
+    a.image = ev.Image { width:i.width,height:i.height,pixels:j.bytes as *const u32 }
+    if background.give(b.previews,j) { s.song.ticket = b.request }
+}
 fn on_song(s: *browser.Seat, q: *const ev.Playing) {
-    if !heard(&s.song,q,&s.of.plays) { return }
+    let first = heard(&s.song,q,&s.of.plays)
+    artwork(s,&q.picture)
+    if !first { return }
     let p = page_of(s)
     if p != null { p.card.away = false; if p.card.now == Now.None { p.card.again = true } }
 }

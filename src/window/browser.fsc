@@ -186,7 +186,7 @@ struct Browser {
     join_at: u64, frame_at: u64,
     // Folders, each ending in zero.
     data: [PATH]u8, config: [PATH]u8, engine: [PATH]u8, home: [PATH]u8, downloads: [PATH]u8,
-    metadata: *background.Queue, request: u64,
+    metadata: *background.Queue, previews: *background.Queue, request: u64,
     past: choices.Past, settings: settings.Settings, bookmarks: bookmarks.Bookmarks, icons: pictures.Icons, worker: worker.Worker,
     keep: keep.Keep, asks: asks.Asks, loads: loads.Loads, notices: notices.Notices, mark: own_pages.Mark, history_asked: i64, fresh: page_new.State, brought: page_import.State,
     capture: capture.Capture, saving: saving.State, clearing: clearing.Work, addons: addons.Addons, popup: popup.Popup, wishes: wishes.Wishes, fetch: [PATH]u8,
@@ -517,6 +517,7 @@ fn open(b: *Browser) -> bool {
     downloads.find_folder(b)
     b.read = true
     b.metadata = background.begin(b.app,128)
+    b.previews = background.begin(b.app,8)
     addons.open(b)
     b.join_at = b.m.change_count
     b.frame_at = b.m.change_count
@@ -553,6 +554,8 @@ fn leave(b: *Browser) {
     b.ending = true
     room.empty(&b.keep.arguments)
     if b.keep.retry_until != 0 { keep.unlock(b); b.keep.retry_until = 0 }
+    background.end(b.previews)
+    b.previews = null
     background.end(b.metadata)
     b.metadata = null
     extras.end(&b.extras)

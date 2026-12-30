@@ -98,7 +98,10 @@ fn leave(f: *browser.Frame) {
     f.placed = null
     f.split.other = null
 }
-fn give_back(p: *browser.Page, number: u64) { if join.runs(p.seat) { pictures.free(p.seat.e,p.view,number) } }
+fn give_back(p: *browser.Page, number: u64) {
+    cards.releasing(p,number)
+    if join.runs(p.seat) { pictures.free(p.seat.e,p.view,number) }
+}
 
 // Without a picture there would be a flash.
 fn not_yet(f: *const browser.Frame, p: *browser.Page) -> bool {
@@ -145,7 +148,7 @@ fn on_buffer(to: *void, number: u64, b: *const ev.Buffer) {
 }
 fn on_buffer_gone(to: *void, number: u64, buffer: u64) {
     let p = join.of_view(to as *browser.Seat,number)
-    if p != null && p.frame != null { let _ = kit.stage_drop_buffer(&p.stage,buffer as i64) }
+    if p != null && p.frame != null { cards.releasing(p,buffer); let _ = kit.stage_drop_buffer(&p.stage,buffer as i64) }
 }
 // The page stands in its window and has been seen there, and its card would show nothing else than before.
 fn in_place(p: *const browser.Page) -> bool {

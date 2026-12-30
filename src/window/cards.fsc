@@ -9,6 +9,8 @@ import data.room as room
 import data.settings as settings
 import engine.text as text
 import lopix.app.kit as kit
+import lopix.app.stage as stages
+import window.background as background
 import lopix.app.layouts as layouts
 import lopix.app.tab_list
 import lopix.theme.metrics
@@ -27,7 +29,24 @@ const DOTS = 960*600
 
 // Of this tab, while it was at this website. `page` and `number` say which picture of the page it was made from.
 struct Shot { tab: u64, site: u64, page: u64, number: i64, made: i64, dots: *u32, room: i64, wide: i64, high: i64 }
-struct Shots { list: [MOST]Shot, made: i64 }
+struct Request { ticket: u64, tab: u64, page: u64, site: u64, number: i64, buffer: i64, leaving: bool }
+struct Shots { list: [MOST]Shot, made: i64, pending: [8]Request }
+struct Preview { ticket: u64, stage: stages.Stage, wide: i64, high: i64, good: bool }
+fn pending(all: *Shots, tab: u64) -> *Request {
+    for &q in all.pending { if q.tab == tab { return q } }
+    return null
+}
+// Duplicating the descriptor keeps the bytes accessible, but does not stop
+// the engine writing to them. Discard the job before releasing that buffer.
+// A completed unload retires the view and its backing stores altogether.
+fn releasing(p: *browser.Page, number: u64) {
+    let q = pending(&p.seat.of.shots,p.tab)
+    if q != null && q.page == p.id && q.buffer as u64 == number { *q = Request {} }
+}
+fn dropped(p: *browser.Page) {
+    let q = pending(&p.seat.of.shots,p.tab)
+    if q != null && q.page == p.id && !q.leaving { *q = Request {} }
+}
 
 // The website of an address, as one number: scheme, name and port. All of it when it has no name.
 fn site(s: []const u8) -> u64 {
@@ -45,8 +64,14 @@ fn of(all: *Shots, tab: u64) -> *Shot {
     for &q in all.list { if q.tab == tab && tab != 0 { return q } }
     return null
 }
-fn forget(all: *Shots, tab: u64) { let q = of(all,tab); if q != null { free(q) } }
-fn empty(all: *Shots) { for &q in all.list { free(q) } }
+fn forget(all: *Shots, tab: u64) {
+    let q = of(all,tab); if q != null { free(q) }
+    let r = pending(all,tab); if r != null { *r = Request {} }
+}
+fn empty(all: *Shots) {
+    for &q in all.list { free(q) }
+    for &r in all.pending { *r = Request {} }
+}
 fn count(all: *const Shots) -> i64 { var n: i64; for &q in all.list { if q.tab != 0 { n += 1 } }; return n }
 // Null when there is none, or it was of another website: then it is gone.
 fn find(all: *Shots, tab: u64, at: u64) -> *Shot {
@@ -99,6 +124,11 @@ fn painted(p: *browser.Page) {
 }
 // Something was closed or went elsewhere.
 fn sweep(b: *browser.Browser) {
+    for &q in b.shots.pending {
+        if q.tab == 0 { continue }
+        let t = model.tab(&b.m,q.tab)
+        if t == null || site(words.read(&t.face.address)) != q.site { *q = Request {} }
+    }
     for &q in b.shots.list {
         if q.tab == 0 { continue }
         let t = model.tab(&b.m,q.tab)
@@ -115,18 +145,77 @@ fn shot(b: *browser.Browser, t: *const model.Tab, wide: i64, high: i64) -> *Shot
     // Before the first picture of this website what the kit holds shows another one.
     if p == null || p.about.covered || p.pictured != at { return old }
     if old != null && old.page == p.id && old.number == p.pictures && old.wide == wide && old.high == high { return old }
-    let q = make(&b.shots,t.node.id,at,wide,high)
-    if q == null { return null }
-    q.page = p.id
-    q.number = p.pictures
-    if kit.stage_small(&p.stage,q.dots[..q.room],wide,high) { return q }
-    free(q)
-    return null
+    schedule(b,p,t.node.id,at,wide,high)
+    return old
 }
-// The page ends and the row stays, so this is the last moment.
+fn schedule(b: *browser.Browser, p: *browser.Page, tab: u64, at: u64, wide: i64, high: i64) {
+    if b.previews == null || wide < 1 || high < 1 || wide > 960 || high > 600 { return }
+    var q = pending(&b.shots,tab)
+    if q != null && q.page == p.id && q.site == at && q.number == p.pictures { return }
+    if q == null { q = pending(&b.shots,0) }
+    if q == null { return }
+    let r = &p.stage.reel
+    var i = r.next
+    var w = r.next_width
+    var h = r.next_height
+    if i == 0 { i = r.front; w = r.width; h = r.height }
+    if i == 0 { return }
+    let slot = &r.slots[i-1]
+    if slot.file <= 0 || !slot.held || slot.gone { return }
+    let j = background.job[Preview](reduce,ready)
+    if j == null { return }
+    let fd = @syscall(72,slot.file-1,1030,0) // F_DUPFD_CLOEXEC
+    if fd < 0 { background.free(j); return }
+    j.file = fd+1
+    let a = j.data as *Preview
+    b.request += 1
+    a.ticket = b.request
+    a.wide = wide; a.high = high
+    // Only the selected slot, never the live surface, window or other fds.
+    a.stage.reel.front = 1
+    a.stage.reel.width = w
+    a.stage.reel.height = h
+    a.stage.reel.slots[0] = *slot
+    a.stage.reel.slots[0].file = j.file
+    if background.give(b.previews,j) {
+        *q = Request { ticket:b.request,tab:tab,site:at,page:p.id,number:p.pictures,buffer:slot.number }
+    }
+}
+fn reduce(j: *background.Job) {
+    let a = j.data as *Preview
+    if a.wide < 1 || a.high < 1 || a.wide > 960 || a.high > 600 { return }
+    let n = a.wide*a.high
+    if n < 1 || n > DOTS { return }
+    j.bytes = heap_alloc(n*4)
+    if j.bytes != null { a.good = kit.stage_small(&a.stage,(j.bytes as *u32)[..n],a.wide,a.high) }
+}
+fn ready(b: *browser.Browser, j: *background.Job) {
+    let a = j.data as *Preview
+    for &q in b.shots.pending {
+        if q.ticket != a.ticket { continue }
+        let r = *q
+        *q = Request {}
+        if !a.good || !on(b) { return }
+        let t = model.tab(&b.m,r.tab)
+        if t == null || site(words.read(&t.face.address)) != r.site { return }
+        if !r.leaving || t.face.node.id != 0 {
+            let p = join.find(b,t.face.node.id)
+            if p == null || p.id != r.page || p.pictures != r.number || p.pictured != r.site || p.about.covered { return }
+        }
+        let out = make(&b.shots,r.tab,r.site,a.wide,a.high)
+        if out == null { return }
+        out.page = r.page; out.number = r.number
+        mem_copy_bytes(out.dots as *u8,j.bytes,a.wide*a.high*4)
+        return
+    }
+}
+// The engine has acknowledged unload. Keep the descriptor through teardown.
 fn keep(b: *browser.Browser, t: *const model.Tab) {
     let f = browser.any(b)
-    if f != null { let _ = shot(b,t,snap_edge(240,f.w.view.percent),snap_edge(150,f.w.view.percent)) }
+    if f == null { return }
+    let _ = shot(b,t,snap_edge(240,f.w.view.percent),snap_edge(150,f.w.view.percent))
+    let q = pending(&b.shots,t.node.id)
+    if q != null && q.page == t.face.node.id { q.leaving = true }
 }
 
 // ---- The card ----

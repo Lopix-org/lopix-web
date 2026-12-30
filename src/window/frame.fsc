@@ -436,7 +436,13 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         kit.ActionKind.Ready => { if a.id == Id.Signs { unseen(f); return }; if a.id == Id.Outside { outside.round(b) }; if a.id >= Id.Engine { pump(f); return } }
         kit.ActionKind.Timer => { timer(f,a.id); return }
         // If the message ring was full, an earlier message also picks up failed writes.
-        kit.ActionKind.Message => { background.collect(b,b.metadata); if a.id == Id.Found || b.addons.preparing { found(b) }; keep.retry(b); return }
+        kit.ActionKind.Message => {
+            background.collect(b,b.metadata)
+            background.collect(b,b.previews)
+            if a.id == Id.Found || b.addons.preparing { found(b) }
+            keep.retry(b)
+            return
+        }
         kit.ActionKind.Undo => { if a.id == Id.Captured { capture.show(f) } else { own_commands.undo(f) } }
         _ => {}
     }

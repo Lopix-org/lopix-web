@@ -10,7 +10,7 @@ import window.browser as browser
 import window.frame as frame
 
 struct Job {
-    next: *Job, room: room.Room, data: *void, file: i64,
+    next: *Job, room: room.Room, data: *void, file: i64, bytes: *u8,
     run: fn(*Job), came: fn(*browser.Browser,*Job),
 }
 struct Queue {
@@ -28,6 +28,7 @@ fn job[T](run: fn(*Job), came: fn(*browser.Browser,*Job)) -> *Job {
 }
 fn free(@consume j: *Job) {
     if j.file > 0 { @syscall(3,j.file-1) }
+    if j.bytes != null { heap_free(j.bytes) }
     room.empty(&j.room)
     heap_free(j as *u8)
 }

@@ -17,6 +17,8 @@ import wire.wire as wire
 import link.link as link
 import window.asks as asks
 import window.browser as browser
+import window.cards as cards
+import window.background as background
 import window.commands as own_commands
 import window.frame as frame
 import window.join as join
@@ -32,6 +34,7 @@ var views: [2]i64
 var back: i64
 var next: i64
 var film: t.ViewState
+var previews: background.Queue
 // Moves and wheels that the engine got, and the number of the last one.
 var inputs: i64
 var input_id: u64
@@ -137,6 +140,38 @@ fn pictures() {
     test_expect(views[0] == 1,"what was asked for before still comes")
     rest()
 }
+fn preview() {
+    let b = play.b
+    let t = browser.tab_of(play.front())
+    let p = browser.page_of(play.front())
+    if t == null || p == null { test_expect(false,"a page for its card"); return }
+    let normal = b.previews
+    b.previews = &previews
+    defer restore(b,normal)
+    previews.limit = 2
+    p.pictured = cards.site(FILM[..])
+    test_expect(cards.shot(b,t,24,15) == null,"the first hover does not read the backing file on the UI thread")
+    let _ = cards.shot(b,t,24,15)
+    test_expect(previews.count == 1 && previews.first != null,"a repeating hover has just one job")
+    if previews.first == null { return }
+    let j = background.next(&previews)
+    j.run(j)
+    j.came(b,j)
+    background.free(j)
+    let q = cards.shot(b,t,24,15)
+    test_expect(q != null && q.wide == 24 && q.high == 15 && previews.first == null,"the small picture is reused")
+    cards.empty(&b.shots)
+    let _ = cards.shot(b,t,24,15)
+    if previews.first == null { test_expect(false,"a second job"); return }
+    let old = background.next(&previews)
+    old.run(old)
+    let r = cards.pending(&b.shots,t.node.id)
+    if r != null { cards.releasing(p,r.buffer as u64) }
+    old.came(b,old)
+    background.free(old)
+    test_expect(cards.count(&b.shots) == 0,"a picture returned to the engine cannot be published")
+}
+fn restore(b: *browser.Browser, q: *background.Queue) { b.previews = q }
 fn news() {
     film.title = "Two"[..]; tell(1); shot(1)
     paints("a title between the pictures")
@@ -314,6 +349,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     damage()
     start(argc,argv)
     pictures()
+    preview()
     news()
     motion(w(),1)
     question()
