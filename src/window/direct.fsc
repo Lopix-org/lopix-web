@@ -1,5 +1,5 @@
 // Finished pictures that stay in the memory of the graphics card: the engine paints, and the display shows the same memory (DRI3 and
-// Present, by the kit). A trial that is off, see data/card_trial, and only for one page that has a whole full screen for itself.
+// Present, by the kit). A trial that is off, see data/card_trial, for every placed page.
 // Everything else goes through main memory. So does all of it, until the browser ends, after the first thing that went wrong.
 import std.mem
 import engine.engine as engine
@@ -25,10 +25,9 @@ const RENDER = 128u32
 const INVALID = 0x00ffffffffffffffu64
 const OVER = "The graphics card could not show a page directly. Until Lopix Web is started again, pictures go through main memory."
 
-// `on`: the engines are told of the card. `page`: whose pictures come that way now.
+// `on`: the engines are told of the card. Each view requests its own buffers.
 struct Direct {
     name: [card_trial.NAME_BYTES]u8, on: bool, node: [memory.NODE_BYTES]u8, major: u32, minor: u32, layouts: [engine.LAYOUTS]u64, count: i64,
-    page: u64, wait: Wait,
 }
 // What the display still owes, and since when.
 struct Wait { serial: u32, number: i64, since: i64 }
@@ -71,65 +70,67 @@ fn tiled(layout: u64) -> bool { return layout != memory.LINEAR && layout != INVA
 
 // ---- When ----
 
-// In every picture of the window: the page that has all of it, or null.
-fn place(f: *browser.Frame, p: *browser.Page, whole: bool) {
-    let before = f.filled_by
-    f.filled_by = 0
-    if p != null && whole { f.filled_by = p.id }
-    // Another size: the next picture that has it begins again.
-    let same = before == f.filled_by && p != null && p.box.w == f.w.area.w && p.box.h == f.w.area.h && p.percent == f.percent
-    if before != 0 && before == f.of.direct.page && !same { stop(join.find(f.of,before)) }
+// Track the actual surfaces, including a pane that changed sides or is
+// covered by a page of our own. A page may have moved to another frame.
+fn placed(f: *browser.Frame, previous: [2]u64) {
+    for id in previous {
+        if id == 0 || id == f.surfaces[0] || id == f.surfaces[1] { continue }
+        let p = join.find(f.of,id)
+        if p != null && p.frame == f { stop(p) }
+    }
 }
 // After a picture in main memory of the right size, so the engine knows that size and there is something to show until the first of the card.
 fn start(p: *browser.Page, i: *const ev.Picture) {
     let b = p.seat.of
     let d = &b.direct
     let f = p.frame
-    if !d.on || d.page != 0 || f == null || f.filled_by != p.id || !p.drawn { return }
-    if i.width as i64 != p.box.w || i.height as i64 != p.box.h || p.box.w != f.w.area.w || p.box.h != f.w.area.h { return }
+    if !d.on || p.on_card || f == null || !p.drawn || f.own_signs.out || holds(p,i.number) { return }
+    if f.surfaces[0] != p.id && f.surfaces[1] != p.id { return }
+    if i.width as i64 != p.box.w || i.height as i64 != p.box.h || p.percent != f.percent { return }
     // The display may have another card by now, or none.
     let o = kit.stage_graphics(&p.stage)
     if o == null || !str_equal(&o.node[0],&d.node[0]) { fail(b); return }
     for m in d.layouts[..d.count] { if !memory.graphics_offers(o,m) { fail(b); return } }
     if !view.on_card(p.seat.e,p.view,true) { return }
-    d.page = p.id
-    d.wait = Wait {}
+    p.on_card = true
+    p.waiting_for = Wait {}
     let _ = kit.after(f.w,frame.Id.Direct as i64,LOOK_MS)
     browser.arm(b)
 }
 // Back to main memory without a fault. What the window shows stays until the engine has painted anew.
 fn stop(p: *browser.Page) {
-    if p == null || p.seat.of.direct.page != p.id { return }
-    p.seat.of.direct.page = 0
+    if p == null || !p.on_card { return }
+    p.on_card = false
     if join.runs(p.seat) { let _ = view.on_card(p.seat.e,p.view,false); browser.arm(p.seat.of) }
 }
 // Once, and for good: no page tries it again, and no engine that starts later hears of the card.
 fn fail(b: *browser.Browser) {
     if !b.direct.on { return }
     b.direct.on = false
-    stop(join.find(b,b.direct.page))
+    var p = b.pages
+    while p != null { stop(p); p = p.next }
     downloads.say(browser.any(b),OVER)
 }
 fn engine_ended(s: *browser.Seat) {
-    let p = join.find(s.of,s.of.direct.page)
-    if p != null && p.seat == s { fail(s.of) }
+    var p = s.of.pages
+    while p != null { if p.on_card && p.seat == s { fail(s.of); return }; p = p.next }
 }
 fn on_refused(to: *void, number: u64) {
     let s = to as *browser.Seat
     let p = join.of_view(s,number)
-    if p != null && p.id == s.of.direct.page { fail(s.of) }
+    if p != null && p.on_card { fail(s.of) }
 }
 
 // ---- Buffers ----
 
 // The engine layer has checked the numbers. The kit has descriptors of its own for the display, so these stay the link's.
 fn buffer(p: *browser.Page, b: *const ev.Buffer) {
-    if p.seat.of.direct.page != p.id { return }
+    if !p.on_card { return }
     var g = memory.GraphicsBuffer { number:b.number as i64,width:b.width as i64,height:b.height as i64,format:b.format,modifier:b.layout,count:b.plane_count }
     for i in 0..b.plane_count { g.planes[i] = memory.GraphicsPlane { file:b.planes[i].file,offset:b.planes[i].offset as i64,stride:b.planes[i].stride as i64 } }
     if !kit.stage_graphics_buffer(&p.stage,&g) { fail(p.seat.of) }
 }
-// Such a picture always counts as a whole one. Else the display would only copy its parts.
+// Only a page alone in full screen needs whole pictures for a possible flip.
 fn holds(p: *const browser.Page, number: u64) -> bool {
     let i = reel_find(&p.stage.reel,number as i64)
     return i >= 0 && p.stage.reel.slots[i].pixmap != 0
@@ -137,30 +138,37 @@ fn holds(p: *const browser.Page, number: u64) -> bool {
 
 // ---- Answers that do not come ----
 
-// Also after a page has left: the kit waits for the answer before it shows anything else in that place.
-fn look(b: *browser.Browser) {
-    let d = &b.direct
-    let p = join.find(b,d.page)
-    let f = browser.any(b)
-    let owed = owes(b.app,p)
-    let nothing = owed.serial == 0 && owed.number == 0
-    if f == null || (p == null && nothing) { return }
-    let now = kit.now()
-    // Out of sight a display may take its time.
-    if nothing || (p != null && !p.drawn) { d.wait = Wait {} }
-    else if d.wait.since == 0 || owed.serial != d.wait.serial || owed.number != d.wait.number { d.wait = owed; d.wait.since = now }
-    else if now-d.wait.since >= PATIENCE_MS {
-        fail(b)
-        for &h in b.app.stages.hosts { h.flying = false }
-        return
+// Each pane has its own progress. A playing page beside a hung one
+// cannot keep extending the latter's deadline.
+fn look(f: *browser.Frame) {
+    let b = f.of
+    var again = false
+    for id in f.surfaces {
+        let p = join.find(b,id)
+        if p == null || p.frame != f { continue }
+        let owed = owes(p)
+        let waiting = &p.waiting_for
+        let nothing = owed.serial == 0 && owed.number == 0
+        if p.on_card || !nothing { again = true }
+        if nothing || !p.drawn || f.own_signs.out { *waiting = Wait {}; continue }
+        let now = kit.now()
+        if waiting.since == 0 || owed.serial != waiting.serial || owed.number != waiting.number {
+            *waiting = owed
+            waiting.since = now
+        } else if now-waiting.since >= PATIENCE_MS {
+            fail(b)
+            for &h in b.app.stages.hosts { h.flying = false }
+            return
+        }
     }
-    let _ = kit.after(f.w,frame.Id.Direct as i64,LOOK_MS)
+    if again { let _ = kit.after(f.w,frame.Id.Direct as i64,LOOK_MS) }
 }
-// The picture that was not shown yet, or else a buffer of the page that nobody shows and that the display has not given back.
-fn owes(a: *const kit.App, p: *const browser.Page) -> Wait {
-    for h in a.stages.hosts { if h.flying { return Wait { serial:h.serial } } }
-    if p == null { return Wait {} }
+// The server may still be showing the front buffer. Only older readers
+// or a picture awaiting completion need an answer.
+fn owes(p: *browser.Page) -> Wait {
     let r = &p.stage.reel
     for i, q in r.slots { if q.used && q.reader != 0 && i+1 != r.front && i+1 != r.next { return Wait { number:q.number } } }
+    let h = stages.host_of(&p.stage)
+    if h != null && h.flying { return Wait { serial:h.serial } }
     return Wait {}
 }

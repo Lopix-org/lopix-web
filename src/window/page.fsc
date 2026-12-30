@@ -46,6 +46,7 @@ fn scale(percent: i64) -> f64 { if percent == 0 { return 1.0 }; return percent a
 // The engine hears of a size once, however often the window says it.
 fn fit(p: *browser.Page, b: Box, percent: i64) {
     if p.box.w == b.w && p.box.h == b.h && p.percent == percent { return }
+    direct.stop(p)
     p.box = Box { w:b.w,h:b.h }
     p.percent = percent
     if join.runs(p.seat) { view.resize(p.seat.e,p.view,side(b.w),side(b.h),scale(percent)); browser.wake(p.seat.of) }
@@ -160,7 +161,7 @@ fn on_picture(to: *void, number: u64, i: *const ev.Picture) {
     let d = i.damage
     let damage = [Box { x:d.x as i64,y:d.y as i64,w:d.width as i64,h:d.height as i64 }]
     var list = damage[..]
-    if d.width < 1 || d.height < 1 || !p.painted || direct.holds(p,i.number) { list = damage[..0] }
+    if d.width < 1 || d.height < 1 || !p.painted || (p.frame != null && p.frame.filled_by == p.id && direct.holds(p,i.number)) { list = damage[..0] }
     // A picture that cannot be shown goes back at once, or the engine waits for ever.
     if p.frame == null || !kit.stage_present(&p.stage,i.number as i64,i.width as i64,i.height as i64,list) { give_back(p,i.number); p.seat.of.loud = true; return }
     if !p.painted { p.painted = true; follow(p.frame); kit.refresh(p.frame.w) }

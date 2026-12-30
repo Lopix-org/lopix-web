@@ -133,6 +133,10 @@ fn active(w: *const kit.Window) -> bool { return w.native.active }
 fn view(data: *void, w: *kit.Window) {
     let f = data as *browser.Frame
     f.w = w
+    let previous = f.surfaces
+    f.surfaces = [0u64,0]
+    f.filled_by = 0
+    defer direct.placed(f,previous)
     join.follow_look(f.of)
     looks.fade(f)
     bar.begin(f)
@@ -145,8 +149,7 @@ fn view(data: *void, w: *kit.Window) {
     // The desktop has ended it, or it has just begun. Core hears nothing of that.
     if f.full_of != 0 && f.full_seen != whole { let _ = kit.after(w,Id.Due as i64,0) }
     let alone = p != null && ((whole && p.id == f.full_of) || (page.leaving(f) && p == browser.page_of(f)))
-    if alone && !p.blank && !p.about.covered && p.frame == f && own_pages.shown(f) == own_pages.Kind.None { f.out = false; f.over = false; f.split.on = false; measure(f,w.area); direct.place(f,p,whole); surface_of(f,p,w.area,0); return }
-    direct.place(f,null,false)
+    if alone && !p.blank && !p.about.covered && p.frame == f && own_pages.shown(f) == own_pages.Kind.None { f.out = false; f.over = false; f.split.on = false; measure(f,w.area); if whole { f.filled_by = p.id }; surface_of(f,p,w.area,0); return }
     // While the settings wait for new keys, none of them may act.
     if !page_settings.waits(f) { own_commands.place(f); buttons.shortcuts(f) }
     var room = w.area
@@ -308,6 +311,7 @@ fn surface_of(f: *browser.Frame, p: *browser.Page, b: Box, round: i64) {
     // Its surface says nothing when it had this size the last time, but the engine may have heard another one since.
     page.fit(p,snapped(b,f.percent),f.percent)
     kit.stage(f.w,id,b,&p.stage)
+    if id == Id.PageRight { f.surfaces[1] = p.id } else { f.surfaces[0] = p.id }
     drag.on_page(f.w,id)
 }
 fn loading(f: *browser.Frame, t: *const model.Tab, page: Box) {
@@ -472,7 +476,7 @@ fn timer(f: *browser.Frame, id: i64) {
         Id.Begin => { browser.start(b) }
         Id.Pump => { pump(f) }
         Id.Signs => { unseen(f) }
-        Id.Direct => { direct.look(b); kit.still(f.w) }
+        Id.Direct => { direct.look(f); kit.still(f.w) }
         Id.Due => { browser.settle(b) }
         // Core has no news then, so settle alone would not look.
         Id.Hold => { page.follow(f); kit.refresh(f.w); browser.settle(b) }

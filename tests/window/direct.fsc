@@ -4,6 +4,7 @@ import std.fs
 import std.mem
 import std.os
 import std.testing
+import core.edit as edit
 import data.card_trial as card_trial
 import data.settings as settings
 import engine.view as view_of
@@ -31,6 +32,8 @@ const XR24 = 0x34325258u32
 const CARD = "00112233-4455-6677-8899-aabbccddeeff 0f0e0d0c-0b0a-0908-0706-050403020100"
 // What the engine was asked for: 1 memory of the card, 0 main memory, -1 nothing new. And the buffers that came back.
 var wish: i64
+var second: i64
+var target: u64 = 1
 var back: i64
 var views: i64
 var node: i64
@@ -39,6 +42,7 @@ fn heard(name: *const u8, rd: *wire.Reader) -> bool {
     if str_equal(name,"release_backing_store") { back += 1; return true }
     if !str_equal(name,"view_set_presents_from_cpu_memory") { return false }
     if wire.get[u64](rd) == 1 { wish = !wire.get_bool(rd) as i64 }
+    else { second = !wire.get_bool(rd) as i64 }
     return true
 }
 fn view(data: *void, w: *kit.Window) { views += 1; frame.view(data,w) }
@@ -81,8 +85,8 @@ fn until(ready: fn() -> bool, ms: i64) -> bool {
 
 fn install(card: bool, images: []const t.SharedImage) {
     let o = &play.fake.out
-    play.say("view_install_backing_stores",1)
-    wire.put(o,1u64); wire.put(o,images.len as u32)
+    play.say("view_install_backing_stores",target)
+    wire.put(o,target); wire.put(o,images.len as u32)
     for i in 0..images.len { wire.put(o,i as i32+1) }
     wire.put(o,images.len as u32)
     for &i in images { t.write_SharedImage(o,i) }
@@ -116,10 +120,12 @@ var next: i64
 fn shot() {
     let o = &play.fake.out
     next = next%2+1
-    play.say("view_present_backing_store",1)
-    wire.put(o,1u64); wire.put(o,next as i32); wire.put(o,w().area.w as i32); wire.put(o,w().area.h as i32); wire.put(o,1.0)
+    var p = on()
+    if target != 1 { p = play.front().split.other }
+    play.say("view_present_backing_store",target)
+    wire.put(o,target); wire.put(o,next as i32); wire.put(o,p.box.w as i32); wire.put(o,p.box.h as i32); wire.put(o,1.0)
     end()
-    play.say("view_accept_presented_backing_store",1)
+    play.say("view_accept_presented_backing_store",target)
     wire.put(o,next as i32); wire.put(o,0i32); wire.put(o,0i32); wire.put(o,8i32); wire.put(o,8i32)
     end()
 }
@@ -188,7 +194,7 @@ fn run() {
     begin(true)
     fill()
     main_memory(); shot(); turn(); turn()
-    test_expect(wish == 1 && d().page == on().id,"the engine is asked after a picture of the right size")
+    test_expect(wish == 1 && on().on_card,"the engine is asked after a picture of the right size")
 }
 fn started() { run(); card_memory(good()); shot(); turn(); turn(); test_expect(screen.played.pixmaps == 2 && screen.played.shown == 1,"the first picture of the card") }
 fn works() -> bool { let r = &on().stage.reel; return r.front != 0 && r.slots[r.front-1].file > 0 }
@@ -198,13 +204,13 @@ fn said() -> bool { return str_equal(&play.app.aside.text,direct.OVER) }
 fn fell(what: *const u8) {
     // What was written meanwhile goes to the engine.
     turn()
-    test_expect(!d().on && d().page == 0 && wish == 0,what)
+    test_expect(!d().on && !on().on_card && wish == 0,what)
     test_expect(said(),"a person hears of it")
     test_expect(!join.setup(play.b,&spoken,null).card,"an engine that starts now is not told of a card")
     main_memory()
     for i in 0..4 { shot(); turn() }
     test_expect(works(),"pictures in main memory show again")
-    test_expect(wish == 0 && d().page == 0,"and it is not tried again")
+    test_expect(wish == 0 && !on().on_card,"and it is not tried again")
 }
 
 // ---- What is tried ----
@@ -215,7 +221,7 @@ fn off() {
     fill()
     main_memory()
     for i in 0..4 { shot(); turn() }
-    test_expect(wish == -1 && d().page == 0 && works() && screen.played.pixmaps == 0,"nothing is asked for")
+    test_expect(wish == -1 && !on().on_card && works() && screen.played.pixmaps == 0,"nothing is asked for")
     // A page that sends such memory nevertheless.
     card_memory(good()); shot(); turn()
     test_expect(screen.played.pixmaps == 0 && works() && !said(),"nor taken")
@@ -236,7 +242,7 @@ fn all_right() {
     test_expect(files() == open && screen.played.files == 4,"two planes of two buffers, and nothing stays open")
     // Nothing moves for longer than the patience.
     os_sleep_ms(300); turn(); os_sleep_ms(1100); turn(); turn()
-    test_expect(d().on && d().page != 0,"a page that rests owes nothing")
+    test_expect(d().on && on().on_card,"a page that rests owes nothing")
     // Alone, because other timers may arrange the window.
     views = 0
     parts.act(w(),kit.Action { kind:kit.ActionKind.Timer,id:frame.Id.Direct as i64 })
@@ -250,7 +256,7 @@ fn all_right() {
     whole(false)
     kit.refresh(w()); let _ = trial.settle(w())
     turn_away()
-    test_expect(wish == 0 && d().page == 0 && d().on && !said(),"back to main memory without a fault")
+    test_expect(wish == 0 && !on().on_card && d().on && !said(),"back to main memory without a fault")
     // Memory of the card that was still on its way.
     let had = screen.played.pixmaps
     card_memory(good()); turn_away()
@@ -266,16 +272,19 @@ fn sizes() {
     kit.refresh(w())
     // The kit measures again, so the size is only of this one picture.
     let f = play.front()
-    direct.place(f,on(),true)
-    test_expect(d().page == 0 && d().on,"another size begins anew")
+    page.fit(on(),w().area,f.percent)
+    test_expect(!on().on_card && d().on,"another size begins anew")
     finish()
     started()
-    direct.place(play.front(),null,false)
-    test_expect(d().page == 0 && d().on,"another page in its place")
+    let before = play.front().surfaces
+    play.front().surfaces = [0u64,0]
+    direct.placed(play.front(),before)
+    test_expect(!on().on_card && d().on,"another page in its place")
     finish()
     started()
-    page.unbind(on())
-    test_expect(d().page == 0 && d().on,"a page that goes to another window")
+    let p = on()
+    page.unbind(p)
+    test_expect(!p.on_card && d().on,"a page that goes to another window")
     finish()
 }
 fn faults() {
@@ -321,7 +330,42 @@ fn faults() {
     finish()
     started()
     direct.engine_ended(&play.b.seats[0])
-    test_expect(!d().on && d().page == 0,"an engine that ends meanwhile counts, too")
+    test_expect(!d().on && !on().on_card,"an engine that ends meanwhile counts, too")
+    finish()
+}
+fn panes() {
+    begin(true)
+    kit.refresh(w())
+    turn()
+    main_memory(); shot(); turn()
+    test_expect(wish == 1,"windowed page asks for card pictures")
+    card_memory(good()); shot(); turn(); shot(); turn()
+    test_expect(screen.played.shown == 2 && screen.played.update != 0,"windowed pictures carry damage")
+    let f = play.front()
+    let first = on().tab
+    let id = edit.open_tab(&play.b.m,edit.Open { window:f.window,address:"https://second.example/"[..],background:true })
+    turn()
+    play.state(2,"https://second.example/","Two",false,false)
+    turn()
+    let _ = edit.pair(&play.b.m,first,id,first)
+    browser.settle(play.b)
+    let p = browser.pane_page(f,1)
+    if p == null { test_expect(false,"second pane"); finish(); return }
+    p.painted = true
+    page.follow(f); kit.refresh(w()); turn()
+    test_expect(f.split.on && wish == 0,"each resized pane starts in main memory")
+    second = -1
+    let had = screen.played.shown
+    for i in 1..3 {
+        target = i as u64
+        main_memory(); shot(); turn()
+        card_memory(good()); shot(); turn(); shot(); turn()
+    }
+    test_expect(wish == 1 && second == 1 && screen.played.shown == had+4,"two independent Present streams")
+    target = 1
+    direct.fail(play.b); turn()
+    test_expect(wish == 0 && second == 0,"a fault stops both panes")
+    page.unbind(p)
     finish()
 }
 fn ended() -> bool { return !d().on }
@@ -344,6 +388,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     devices()
     off()
     all_right()
+    panes()
     sizes()
     faults()
     os_close(node)

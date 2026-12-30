@@ -20,7 +20,7 @@ struct Control { size: i64, level: i32, kind: i32, files: [6]i32 }
 // `greedy`: no buffer comes back. `node`: the descriptor that names the card.
 struct Screen {
     refuse: bool, fault: bool, dark: bool, greedy: bool, node: i64,
-    socket: i64, sequence: u16, files: i64, pixmaps: i64, freed: i64, shown: i64, update: u32, options: u32, waiting: [2]u32, thread: Thread, about: x.Screen,
+    socket: i64, sequence: u16, files: i64, pixmaps: i64, freed: i64, shown: i64, update: u32, options: u32, waiting: [8][2]u32, thread: Thread, about: x.Screen,
 }
 var played: Screen
 
@@ -103,9 +103,12 @@ fn present(p: *Screen, b: *const u8) {
     e[0] = 35; e[1] = PRESENT; e[8] = 1
     word(&e[0],4,words(b,1)); word(&e[0],5,words(b,3))
     if !p.dark { put(p,&e[0],40) }
-    let before = p.waiting
-    p.waiting = [words(b,1),words(b,2)]
-    if before[1] == 0 || before[1] == p.waiting[1] || p.greedy || p.dark { return }
+    // One pane never retires the other pane's buffer.
+    var at = 0
+    while at < 7 && p.waiting[at][0] != 0 && p.waiting[at][0] != words(b,1) { at += 1 }
+    let before = p.waiting[at]
+    p.waiting[at] = [words(b,1),words(b,2)]
+    if before[1] == 0 || before[1] == p.waiting[at][1] || p.greedy || p.dark { return }
     e[4] = 0; e[8] = 2
     word(&e[0],4,before[0]); word(&e[0],5,p.shown as u32); word(&e[0],6,before[1])
     put(p,&e[0],32)
