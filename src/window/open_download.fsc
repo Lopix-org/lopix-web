@@ -1,0 +1,70 @@
+// Only the explicit Open action enters here. No row, icon or earlier answer
+// can authorize a launch. Hold the file across handler discovery, read its
+// type again and check the pathname immediately before handing it to GIO.
+import std.mem
+import std.os
+import data.filename as filename
+import data.room as room
+import lopix.files.handlers as handlers
+import lopix.files.looks as looks
+import window.loads as loads
+import window.programs as programs
+
+// Linux struct stat, as in part_network. The open descriptor pins the inode.
+// Reading may advance atime. A write, rename or chmod invalidates the check.
+struct Identity { fields: [18]u64 }
+fn same(a: *const Identity, b: *const Identity) -> bool {
+    for i in [0,1,3,6,11,12,13,14] { if a.fields[i] != b.fields[i] { return false } }
+    return true
+}
+fn matches(path: *const u8, before: *const Identity) -> bool {
+    var now: Identity
+    return @syscall(6,path,&now.fields[0]) == 0 && same(before,&now)
+}
+fn safe_type(name: *const u8, bytes: *const u8, n: i64) -> bool {
+    let kind = looks.g_content_type_guess(name,bytes,n,null)
+    if kind == null { return false }
+    defer looks.g_free(kind as *void)
+    return !loads.risky_type(kind[..str_len(kind)])
+}
+// Check both ways. An unambiguous extension can mask the type of the bytes.
+fn allowed(fd: i64, before: *const Identity, path: []const u8) -> bool {
+    let name = filename.last(path)
+    var display: room.Bytes
+    defer room.drop(&display)
+    filename.clean(&display,path)
+    if name.len == 0 || display.bad || loads.risky_name(name) || loads.risky_name(room.all(&display)) { return false }
+    let kind = before.fields[3]&0xf000
+    if kind == 0x4000 { return matches(path.ptr,before) }
+    if kind != 0x8000 { return false }
+    var head: [1024]u8
+    let n = @syscall(17,fd,&head[0],1024,0)
+    if n < 0 || (n < 1024 && n as u64 != before.fields[6]) { return false }
+    if room.starts(head[..n],"#!"[..]) || room.starts(head[..n],"\x7fELF"[..]) { return false }
+    return safe_type(name.ptr,&head[0],n) && (n == 0 || safe_type(null,&head[0],n)) && matches(path.ptr,before)
+}
+fn open(path: []const u8) -> handlers.Result {
+    if path.len < 2 || path[0] != '/' || room.find_byte(path,0) >= 0 { return handlers.Result.Invalid }
+    let fd = os_open(path.ptr,0xA0800,0) // NOFOLLOW, CLOEXEC, NONBLOCK
+    if fd < 0 { return handlers.Result.Invalid }
+    defer os_close(fd)
+    var before: Identity
+    if @syscall(5,fd,&before.fields[0]) != 0 { return handlers.Result.Invalid }
+    if !allowed(fd,&before,path) { return handlers.Result.Refused }
+    let a = handlers.local(path.ptr)
+    if !handlers.valid(&a) { return handlers.Result.Invalid }
+    if loads.risky_type((&a.key[0] as *const u8)[..str_len(&a.key[0])]) { return handlers.Result.Refused }
+    var p: programs.Program
+    if !programs.best(&a,&p) { return handlers.Result.Unavailable }
+    let app = handlers.resolve(&a,&p.id[0])
+    if app == null { return handlers.Result.Unavailable }
+    defer handlers.g_object_unref(app)
+    let file = handlers.g_file_new_for_path(path.ptr)
+    if file == null { return handlers.Result.Invalid }
+    defer handlers.g_object_unref(file)
+    let files = handlers.Node { data:file }
+    let current = handlers.local(path.ptr)
+    if !str_equal(&current.key[0],&a.key[0]) || !allowed(fd,&before,path) { return handlers.Result.Refused }
+    if handlers.g_app_info_launch(app,&files,null,null) == 0 { return handlers.Result.LaunchFailed }
+    return handlers.Result.Ok
+}

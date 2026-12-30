@@ -27,6 +27,9 @@ import lopix.ui.layout
 import lopix.ui.paint
 import lopix.ui.push_button
 import lopix.ui.state
+import window.background as background
+import lopix.files.looks as looks
+import lopix.files.pictures as pictures
 import window.bar as bar
 import window.browser as browser
 import window.commands as own_commands
@@ -35,6 +38,7 @@ import window.join as join
 import window.keep as keep
 import window.loads as loads
 import window.programs as programs
+import window.open_download as open_download
 import window.saving as saving
 
 const WIDE = 348
@@ -150,10 +154,31 @@ fn open(f: *browser.Frame) {
     kit.open_panel(f.w,frame.Id.LoadsPanel as i64,bar.anchor(f,order.Own.Downloads),frame.Id.LoadsFolder as i64)
 }
 // A file may have gone since the last time.
-fn look_again(l: *loads.Loads) { var d = l.first; while d != null { d.looked = false; d = d.next } }
-fn look(d: *loads.Load) {
-    if d.looked { return }
-    d.look = kit.file_look(d.file.ptr)
+fn look_again(l: *loads.Loads) { var d = l.first; while d != null { loads.invalidate(d); d = d.next } }
+struct Row { id: i64, ticket: u64, path: []const u8, look: looks.Look }
+fn look(b: *browser.Browser, d: *loads.Load) {
+    if d.looked || d.looking != 0 { return }
+    d.look.thing = pictures.Thing.Document
+    if b.metadata == null { return }
+    let j = background.job[Row](read,came)
+    if j == null { return }
+    b.request += 1
+    let q = j.data as *Row
+    q.id = d.id
+    q.ticket = b.request
+    q.path = room.copy(&j.room,d.file)
+    if background.give(b.metadata,j) { d.looking = b.request }
+}
+fn read(j: *background.Job) {
+    let q = j.data as *Row
+    q.look = looks.file(q.path.ptr)
+}
+fn came(b: *browser.Browser, j: *background.Job) {
+    let q = j.data as *Row
+    let d = loads.by_id(&b.loads,q.id)
+    if d == null || d.looking != q.ticket || !room.same(d.file,q.path) { return }
+    d.looking = 0
+    d.look = q.look
     d.looked = true
 }
 fn mine(f: *browser.Frame, d: *const loads.Load) -> bool { return d.private == browser.private(f) }
@@ -173,7 +198,7 @@ fn place(f: *browser.Frame) {
     var d = f.of.loads.first
     while d != null && n <= SHOWN {
         if mine(f,d) {
-            look(d)
+            look(f.of,d)
             of[n-1] = d
             list[n] = rows.PanelRow { name:kit.text(w,d.name),note:words(w,d),look:&d.look,side:PICTURE,tall:true,tail:BUTTON,bad:d.state == ev.Load.Failed }
             if d.state == ev.Load.Running || d.state == ev.Load.Paused { list[n].meter = loads.percent(d) }
@@ -255,17 +280,13 @@ fn tell(f: *browser.Frame, d: *loads.Load, what: calls.Act) {
 // Opens the file with the program for it. For a program or script it opens the folder.
 fn start(f: *browser.Frame, d: *loads.Load) {
     kit.close_panel(f.w)
-    // Its first bytes are read now, not those of the time when the list was drawn.
-    d.looked = false
-    look(d)
-    if d.look.missing { say(f,"This file was moved or deleted"); return }
-    if loads.risky(d) {
-        show(f,d)
-        say(f,"Programs are not started from here. This is their folder.")
-        return
-    }
-    if d.look.folder { say(f,open_folder(f,d.file)); return }
-    match programs.open_file(d.file.ptr) {
+    loads.invalidate(d)
+    match open_download.open(d.file) {
+        handlers.Result.Invalid => { say(f,"This file was moved or deleted") }
+        handlers.Result.Refused => {
+            show(f,d)
+            say(f,"Programs are not started from here. This is their folder.")
+        }
         handlers.Result.Ok => {}
         handlers.Result.Unavailable => { say(f,"No program can open this kind of file") }
         _ => { say(f,"This file cannot be opened") }

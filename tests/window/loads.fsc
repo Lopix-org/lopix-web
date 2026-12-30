@@ -1,10 +1,20 @@
 // The list of downloads: order, words, what is not opened.
 import std.mem
+import std.os
+import std.fs
+import window.open_download as open_download
+import lopix.files.handlers as handlers
 import data.check as check
 import data.room as room
 import engine.events as ev
 import sandbox
 import window.loads as loads
+import window.downloads as downloads
+import window.background as background
+import window.browser as browser
+
+var b: browser.Browser
+var queue: background.Queue
 
 fn says(d: *const loads.Load, want: *const u8, what: *const u8) {
     var b: room.Bytes
@@ -42,8 +52,23 @@ fn kept() {
     check.ok(n.changed,"forgetting changes the file, too")
     loads.empty(&n)
 }
+fn action() {
+    let path = "/tmp/home/photo.txt"[..]
+    let fd = os_open(path.ptr,0xA00C2,0x180)
+    if fd < 0 { check.ok(false,"a plain note"); return }
+    defer os_close(fd)
+    var before: open_download.Identity
+    check.ok(os_write(fd,"note",4) == 4 && @syscall(5,fd,&before.fields[0]) == 0 && open_download.allowed(fd,&before,path),"the original plain note")
+    check.ok(fs_rename(path.ptr,"/tmp/home/before") == 0,"the file moved while the handler was sought")
+    let replacement = os_open(path.ptr,0xA00C2,0x180)
+    if replacement < 0 { check.ok(false,"a replacement"); return }
+    defer os_close(replacement)
+    check.ok(os_write(replacement,"#!/bin/sh",9) == 9 && !open_download.allowed(fd,&before,path),"the old file descriptor cannot approve its replacement")
+    check.ok(open_download.open(path) == handlers.Result.Refused,"fresh content beats a safe extension and a previous answer")
+}
 fn main() -> i64 {
     kept()
+    action()
     var l: loads.Loads
     var q = ev.Download { number:1,state:ev.Load.Done,address:"https://a.example/x"[..],file:"/tmp/home/Downloads/old.pdf"[..],done:6800000,total:6800000,time:10 }
     check.ok(loads.note(&l,0,&q) == loads.News.None,"an old one is no news")
@@ -51,6 +76,24 @@ fn main() -> i64 {
     check.ok(loads.note(&l,0,&q) == loads.News.Began && l.first.number == 2,"a new one is news, and comes first")
     says(l.first,"14 of 23 MB, 8 seconds left","how far")
     check.ok(loads.going(&l,false).percent == 61 && loads.going(&l,true).count == 0,"all together, without private ones")
+    queue.limit = 1
+    b.metadata = &queue
+    b.loads = l
+    downloads.look(&b,l.first)
+    downloads.look(&b,l.first)
+    check.ok(!l.first.looked && queue.count == 1,"a row never reads file metadata in the window")
+    if queue.first == null { return 1 }
+    let old = background.next(&queue)
+    if old != null {
+        old.run(old)
+        loads.invalidate(l.first)
+        old.came(&b,old)
+        check.ok(!l.first.looked,"a delayed result for the same filename was invalidated")
+        b.loads.first = null
+        old.came(&b,old)
+        background.free(old)
+    }
+    b.metadata = null
     let head = l.first
     l.first = null
     check.ok(loads.going(&l,false).percent == 61,"a quiet round does not read any rows")

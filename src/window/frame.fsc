@@ -38,6 +38,7 @@ import lopix.ui.paint
 import lopix.ui.splitter
 import lopix.ui.tab_rows
 import window.addons as addons
+import window.background as background
 import window.asks as asks
 import window.badge as badge
 import window.bar as bar
@@ -93,7 +94,7 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Bar, Mark, Find
     ZoomMenu, SpaceMenu, ToSpace, Title, TitleMenu, PageMenu, Tabs, Space, NewSpace, Edge, Peek, Split, Link,
     // `Page` is also the only one. What ends with Beside is about the page that is not the active one.
     Page, PageRight, Divider, DividerLine, SplitMenu, SplitWith, Again, Shut, AgainBeside, ShutBeside, Text,
-    AskPanel, AskNo, AskYes, AskAlways, AskQuiet, AskName, AskSecret, AskHex, AskColour, AskText, AskScroll, AskSpot, AskList, AskFile, AskTurn, AskClose,
+    AskPanel, AskNo, AskYes, AskAlways, AskQuiet, AskName, AskSecret, AskHex, AskColour, AskText, AskScroll, AskSpot, AskList, AskFile, AskTurn, AskClose, AskProgram,
     Site, SitePanel, SiteCamera, SitePlace, SiteMicrophone, SiteNotices, SiteChoice, SiteBlock, SiteDark,
     LoadsPanel, LoadsFolder, Load, LoadShow, LoadStop, LoadGo, LoadForget, LoadPlace,
     SiteCertificate, CertificateBack, CertificateRow, CertificateScroll, CertificateCopy, CertificateSave, Size, SizePanel,
@@ -435,7 +436,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         kit.ActionKind.Ready => { if a.id == Id.Signs { unseen(f); return }; if a.id == Id.Outside { outside.round(b) }; if a.id >= Id.Engine { pump(f); return } }
         kit.ActionKind.Timer => { timer(f,a.id); return }
         // If the message ring was full, an earlier message also picks up failed writes.
-        kit.ActionKind.Message => { if a.id == Id.Found || b.addons.preparing { found(b) }; keep.retry(b); return }
+        kit.ActionKind.Message => { background.collect(b,b.metadata); if a.id == Id.Found || b.addons.preparing { found(b) }; keep.retry(b); return }
         kit.ActionKind.Undo => { if a.id == Id.Captured { capture.show(f) } else { own_commands.undo(f) } }
         _ => {}
     }
@@ -509,6 +510,7 @@ fn timer(f: *browser.Frame, id: i64) {
         Id.Outside => { outside.round(b); browser.settle(b) }
         Id.Save => { keep.save(b) }
         Id.AskTurn => { asks.turned_away(f); browser.settle(b) }
+        Id.AskProgram => { browser.settle(b) }
         Id.AskClose => { asks.close_late(b); browser.settle(b) }
         Id.Drag => { drag.look(f) }
         Id.Lists => { part_blocking.tick(b) }

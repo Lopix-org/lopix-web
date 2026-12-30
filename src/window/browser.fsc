@@ -27,6 +27,7 @@ import lopix.extras as extras
 import lopix.player as player
 import lopix.ui.fields
 import window.addons as addons
+import window.background as background
 import window.asks as asks
 import window.capture as capture
 import window.cards as cards
@@ -185,6 +186,7 @@ struct Browser {
     join_at: u64, frame_at: u64,
     // Folders, each ending in zero.
     data: [PATH]u8, config: [PATH]u8, engine: [PATH]u8, home: [PATH]u8, downloads: [PATH]u8,
+    metadata: *background.Queue, request: u64,
     past: choices.Past, settings: settings.Settings, bookmarks: bookmarks.Bookmarks, icons: pictures.Icons, worker: worker.Worker,
     keep: keep.Keep, asks: asks.Asks, loads: loads.Loads, notices: notices.Notices, mark: own_pages.Mark, history_asked: i64, fresh: page_new.State, brought: page_import.State,
     capture: capture.Capture, saving: saving.State, clearing: clearing.Work, addons: addons.Addons, popup: popup.Popup, wishes: wishes.Wishes, fetch: [PATH]u8,
@@ -386,6 +388,7 @@ fn follow(b: *Browser) {
     wishes.answer(b)
     // Also when core has no news: after a start the tab was there before the window.
     for f in b.frames[..b.frame_count] { own_pages.follow(f); looks.follow(f) }
+    asks.pending(b)
     for f in b.frames[..b.frame_count] { page.follow_full(f); asks.follow(f) }
     downloads.private_over(b)
     asks.next_file(b)
@@ -513,6 +516,7 @@ fn open(b: *Browser) -> bool {
     if !keep.open(b) { b.keep.off = true; return false }
     downloads.find_folder(b)
     b.read = true
+    b.metadata = background.begin(b.app,128)
     addons.open(b)
     b.join_at = b.m.change_count
     b.frame_at = b.m.change_count
@@ -549,6 +553,8 @@ fn leave(b: *Browser) {
     b.ending = true
     room.empty(&b.keep.arguments)
     if b.keep.retry_until != 0 { keep.unlock(b); b.keep.retry_until = 0 }
+    background.end(b.metadata)
+    b.metadata = null
     extras.end(&b.extras)
     signs.end(b)
     addons.leave(b)

@@ -1,0 +1,120 @@
+// Bounded, optional work that never owns a window. A job owns its input,
+// output and (if any) duplicate descriptor until the UI consumes or drops it.
+// The worker may outlive the browser if a file never answers. The only
+// reference to the app is cleared under the lock before shutdown returns.
+import std.mem
+import std.sync
+import data.room as room
+import lopix.app.kit as kit
+import window.browser as browser
+import window.frame as frame
+
+struct Job {
+    next: *Job, room: room.Room, data: *void, file: i64,
+    run: fn(*Job), came: fn(*browser.Browser,*Job),
+}
+struct Queue {
+    lock: Mutex, wake: CondVar, app: *kit.App, ending: bool,
+    first: *Job, last: *Job, done: *Job, tail: *Job, limit: i64, count: i64,
+}
+fn job[T](run: fn(*Job), came: fn(*browser.Browser,*Job)) -> *Job {
+    let j = heap_alloc_zeroed(sizeof(Job)) as *Job
+    if j == null { return null }
+    j.data = room.take(&j.room,sizeof(T)) as *void
+    if j.data == null { free(j); return null }
+    j.run = run
+    j.came = came
+    return j
+}
+fn free(@consume j: *Job) {
+    if j.file > 0 { @syscall(3,j.file-1) }
+    room.empty(&j.room)
+    heap_free(j as *u8)
+}
+fn begin(app: *kit.App, limit: i64) -> *Queue {
+    let q = heap_alloc_zeroed(sizeof(Queue)) as *Queue
+    if q == null { return null }
+    q.app = app
+    q.limit = limit
+    var t = thread_spawn(work,q)
+    if !thread_valid(t) { heap_free(q as *u8); return null }
+    let _ = thread_detach(&t)
+    return q
+}
+fn discard(first: *Job) {
+    var j = first
+    while j != null { let next = j.next; free(j); j = next }
+}
+fn end(q: *Queue) {
+    if q == null { return }
+    mutex_lock(&q.lock)
+    q.ending = true
+    q.app = null
+    let waiting = q.first
+    let done = q.done
+    q.first = null
+    q.done = null
+    cond_notify_one(&q.wake)
+    mutex_unlock(&q.lock)
+    discard(waiting)
+    discard(done)
+}
+// Count includes running jobs and replies. Saturation leaves the fallback
+// in place. An unrelated save or history lookup never waits on this queue.
+fn give(q: *Queue, @consume j: *Job) -> bool {
+    if q == null || j.room.bad { free(j); return false }
+    mutex_lock(&q.lock)
+    let ok = !q.ending && q.count < q.limit
+    if ok {
+        if q.last == null { q.first = j } else { q.last.next = j }
+        q.last = j
+        q.count += 1
+        cond_notify_one(&q.wake)
+    }
+    mutex_unlock(&q.lock)
+    if !ok { free(j) }
+    return ok
+}
+fn next(q: *Queue) -> *Job {
+    mutex_lock(&q.lock)
+    while q.first == null && !q.ending { cond_wait(&q.wake,&q.lock) }
+    let j = q.first
+    if j != null {
+        q.first = j.next
+        j.next = null
+        if q.first == null { q.last = null }
+    }
+    mutex_unlock(&q.lock)
+    return j
+}
+fn work(q: *Queue) {
+    loop {
+        let j = next(q)
+        if j == null { break }
+        j.run(j)
+        mutex_lock(&q.lock)
+        if q.ending { mutex_unlock(&q.lock); free(j); break }
+        if q.tail == null { q.done = j } else { q.tail.next = j }
+        q.tail = j
+        let m = kit.Message { id:frame.Id.Found as i64 }
+        if q.app != null { let _ = kit.post(q.app,&m) }
+        mutex_unlock(&q.lock)
+    }
+    heap_free(q as *u8)
+}
+fn collect(b: *browser.Browser, q: *Queue) {
+    if q == null { return }
+    mutex_lock(&q.lock)
+    var j = q.done
+    q.done = null
+    q.tail = null
+    var p = j
+    while p != null { q.count -= 1; p = p.next }
+    mutex_unlock(&q.lock)
+    while j != null {
+        let after = j.next
+        j.came(b,j)
+        free(j)
+        j = after
+    }
+}

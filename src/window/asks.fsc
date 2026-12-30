@@ -35,6 +35,7 @@ import lopix.ui.long_pick
 import lopix.ui.long_rows as long
 import lopix.ui.push_button
 import window.addons as addons
+import window.background as background
 import window.browser as browser
 import window.capture as capture
 import window.frame as frame
@@ -70,8 +71,6 @@ struct Shown {
     // Its panel was on the screen, so when it is gone the person has closed it.
     open: bool,
     name: FieldState, secret: secret.Secret, list: long.LongState, colour: u32, scroll: i64,
-    // For a link that another program opens.
-    program: programs.Program,
 }
 
 // ---- What the engine asks ----
@@ -89,12 +88,12 @@ fn on_question(to: *void, q: *const ev.Question) {
         a.yes = q.ask == ev.Ask.Alert
         // Proposals come with every key, and typing works without them.
         if !q.typed { popup.unasked(s,q.view) }
-    } else if q.ask == ev.Ask.Program && !known(s,q.text) {}
+    } else if q.ask == ev.Ask.Program && !programs.may_leave(q.text) { tell(s as *void,"No program was found for this link") }
     // A private window shows no notifications, so nobody is asked.
     else if q.ask == ev.Ask.Notifications && join.of_view(s,q.view).private {}
     else {
         match waiting.take(&b.asks.waiting,s.number,q,kit.now()) {
-            waiting.Verdict.Wait => { arrived(s,q); browser.refresh(b); return }
+            waiting.Verdict.Wait => { if q.ask == ev.Ask.Program { resolve(s,q) }; arrived(s,q); browser.refresh(b); return }
             waiting.Verdict.Yes => { a.yes = true }
             waiting.Verdict.No => {}
         }
@@ -147,7 +146,7 @@ fn follow(f: *browser.Frame) {
         kit.refresh(w)
     }
     // Something that the person opened stays. The question comes after it.
-    if o == null || w.panel.id != 0 { return }
+    if o == null || o.ticket != 0 || w.panel.id != 0 { return }
     s.number = o.number
     s.seat = o.seat
     // A key that was on its way to the page is no answer.
@@ -157,7 +156,6 @@ fn follow(f: *browser.Frame) {
     page.end_full(f)
     match waiting.form(o.ask) {
         waiting.Form.Middle => {
-            if o.ask == ev.Ask.Program { let _ = programs.for_link(o.text,&s.program) }
             var first = frame.Id.AskYes
             if o.ask == ev.Ask.Text { first = frame.Id.AskName; frame.put(&s.name,cut(o.detail)); let _ = edits.edit_select_all(&s.name.edit) }
             if o.ask == ev.Ask.Leave || o.ask == ev.Ask.Program { first = frame.Id.AskNo }
@@ -412,7 +410,10 @@ fn place(f: *browser.Frame) -> bool {
     if o == null {
         // It waited for a panel that has gone now.
         let p = f.placed
-        if p != null && w.panel.id == 0 && browser.page_of(f) == p && waiting.front(&f.of.asks.waiting,p.seat.number,p.view) != null { let _ = kit.after(w,frame.Id.AskTurn as i64,0) }
+        if p != null && w.panel.id == 0 && browser.page_of(f) == p {
+            let next = waiting.front(&f.of.asks.waiting,p.seat.number,p.view)
+            if next != null && next.ticket == 0 { let _ = kit.after(w,frame.Id.AskTurn as i64,0) }
+        }
         return false
     }
     let form = waiting.form(o.ask)
@@ -547,7 +548,7 @@ fn middle(f: *browser.Frame, o: *waiting.Open) {
     let w = f.w
     var s = says(w,o,false)
     var picture: i64
-    if o.ask == ev.Ask.Program { s = program(w,o,&f.asks.program); picture = PICTURE+14 }
+    if o.ask == ev.Ask.Program { s = program(w,o,&o.handler.program); picture = PICTURE+14 }
     let pad = 24
     var around = w.area
     if f.split.on { around = f.page_view }
@@ -569,7 +570,7 @@ fn middle(f: *browser.Frame, o: *waiting.Open) {
     var top = Box { x:x,y:y,w:inner,h:head }
     if picture > 0 {
         let look = kit.take[looks.Look](w)
-        if look != null { *look = kit.app_look(&f.asks.program.id[0]); kit.icon(w,Box { x:kit.cut_start(w,&top,PICTURE).x,y:y,w:PICTURE,h:PICTURE },look) }
+        if look != null { *look = o.handler.icon; kit.icon(w,Box { x:kit.cut_start(w,&top,PICTURE).x,y:y,w:PICTURE,h:PICTURE },look) }
         kit.cut_start(w,&top,14)
         top.y += (head-8-title_high)/2
         top.h = title_high
@@ -604,11 +605,74 @@ fn middle(f: *browser.Frame, o: *waiting.Open) {
 
 // ---- Links for other programs ----
 
-fn known(s: *browser.Seat, address: []const u8) -> bool {
-    var p: programs.Program
-    if programs.for_link(address,&p) { return true }
-    tell(s as *void,"No program was found for this link")
-    return false
+// Keep only a display name and icon candidates with the question. Starting
+// an application still resolves the live association at the time of the action.
+struct Lookup { seat: u64, number: u64, ticket: u64, link: []const u8, info: programs.Handler, good: bool }
+fn missing(b: *browser.Browser, o: *waiting.Open) {
+    let s = join.seat(b,o.seat)
+    if s != null { tell(s as *void,"No program was found for this link") }
+    let no = ev.Answer { yes:false }
+    finish(b,o,&no)
+    browser.wake(b)
+}
+fn resolve(s: *browser.Seat, q: *const ev.Question) {
+    let b = s.of
+    let o = waiting.find(&b.asks.waiting,s.number,q.number)
+    if o == null { return }
+    let j = background.job[Lookup](find_program,found)
+    if j == null { missing(b,o); return }
+    let l = j.data as *Lookup
+    b.request += 1
+    l.seat = s.number
+    l.number = q.number
+    l.ticket = b.request
+    // Only the scheme is needed, never send the contents of a mail link.
+    l.link = room.copy(&j.room,q.text[..programs.scheme(q.text).len+1])
+    o.ticket = l.ticket
+    o.due = kit.now()+5000
+    if !background.give(b.metadata,j) { missing(b,o) }
+}
+fn find_program(j: *background.Job) {
+    let l = j.data as *Lookup
+    l.good = programs.for_link(l.link,&l.info.program)
+    if !l.good { return }
+    let app = handlers.g_desktop_app_info_new(&l.info.program.id[0])
+    if app != null {
+        looks.extract_app_icon_candidates(app,&l.info.icon)
+        handlers.g_object_unref(app)
+    }
+}
+fn found(b: *browser.Browser, j: *background.Job) {
+    let l = j.data as *Lookup
+    let o = waiting.find(&b.asks.waiting,l.seat,l.number)
+    if o == null || o.ticket != l.ticket { return }
+    if l.good && kit.now() < o.due { o.handler = room.take(&o.room,sizeof(programs.Handler)) as *programs.Handler }
+    if o.handler == null { missing(b,o); return }
+    *o.handler = l.info
+    o.ticket = 0
+    browser.wake(b)
+}
+// A stalled desktop database must never leave the engine waiting for us.
+fn pending(b: *browser.Browser) {
+    var o = b.asks.waiting.first
+    let now = kit.now()
+    var next: i64
+    while o != null {
+        let after = o.next
+        if o.ticket != 0 {
+            if o.due <= now { missing(b,o) }
+            else if next == 0 || next > o.due { next = o.due }
+        }
+        o = after
+    }
+    let f = browser.any(b)
+    if next == 0 || f == null || kit.after(f.w,frame.Id.AskProgram as i64,next-now) { return }
+    o = b.asks.waiting.first
+    while o != null {
+        let after = o.next
+        if o.ticket != 0 { missing(b,o) }
+        o = after
+    }
 }
 // The engine asks through on_question first, but not for a mail link that was clicked. Nothing
 // from the web starts a program without a yes, so then the question is our own.
@@ -617,12 +681,12 @@ fn on_program(to: *void, address: []const u8) {
     let b = s.of
     if programs.scheme(address).len != 6 || !room.starts(address,"mailto:"[..]) { hand_over(b,address); return }
     let f = browser.front(b)
-    if !known(s,address) || f == null || f.placed == null || f.placed.seat != s { return }
+    if f == null || f.placed == null || f.placed.seat != s { return }
     let t = browser.tab_of(f)
     if t == null { return }
     b.asks.ours += 1
     let q = ev.Question { number:OURS+b.asks.ours,view:f.placed.view,ask:ev.Ask.Program,site:words.read(&t.face.address),text:address }
-    let _ = waiting.take(&b.asks.waiting,s.number,&q,kit.now())
+    if waiting.take(&b.asks.waiting,s.number,&q,kit.now()) == waiting.Verdict.Wait { resolve(s,&q) }
     browser.refresh(b)
 }
 fn hand_over(b: *browser.Browser, address: []const u8) {

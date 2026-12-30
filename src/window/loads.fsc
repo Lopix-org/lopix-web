@@ -29,7 +29,7 @@ struct Load {
     name: []const u8, address: []const u8, file: []const u8, error: []const u8,
     done: i64, total: i64, speed: i64, time: i64, can_resume: bool, can_retry: bool, private: bool,
     // What the disk says about the file, read when it was looked at for the first time.
-    look: looks.Look, looked: bool,
+    look: looks.Look, looked: bool, looking: u64,
     // `over`: the person said that the file there may be replaced. `ino` tells the complete file from another one.
     place: Place, target: room.Bytes, over: bool, ino: u64,
 }
@@ -46,6 +46,7 @@ fn find(l: *const Loads, seat: u64, number: u64) -> *Load {
     while d != null && (d.number != number || d.seat != seat) { d = d.next }
     return d
 }
+fn invalidate(d: *Load) { d.looked = false; d.looking = 0; d.look = looks.Look {} }
 fn by_id(l: *const Loads, id: i64) -> *Load {
     var d = l.first
     while d != null && d.id != id { d = d.next }
@@ -69,7 +70,7 @@ fn note(l: *Loads, seat: u64, q: *const ev.Download) -> News {
     // The engine does not know that the file was moved.
     let settles = d.place == Place.Moving || (d.place == Place.There && was == ev.Load.Done)
     if ended(q.state) && !q.private && (fresh || was != q.state) { l.changed = true }
-    if fresh || was != q.state || (!settles && !room.same(d.file,q.file)) { d.looked = false }
+    if fresh || was != q.state || (!settles && !room.same(d.file,q.file)) { invalidate(d) }
     if !settles && (fresh || !room.same(d.file,q.file) || !room.same(d.error,q.error) || !room.same(d.address,q.address)) {
         if !strings(d,q.file,q.error,q.address) { if fresh { drop(l,d) }; return News.None }
     }
@@ -110,7 +111,7 @@ fn strings(d: *Load, path: []const u8, error: []const u8, address: []const u8) -
 }
 fn put_file(l: *Loads, d: *Load, path: []const u8) {
     if !strings(d,path,d.error,d.address) { return }
-    d.looked = false
+    invalidate(d)
     if !d.private { l.changed = true }
 }
 fn pending(d: *const Load) -> bool {
