@@ -418,17 +418,15 @@ fn pump(b: *Browser) -> bool {
     let changes = b.m.change_count
     if waits(b) { b.loud = true }
     var more = false
-    var write = false
-    var news = false
+    let until = os_clock_ns()+4000000
     var slow = join.follow_left(b)
     for &s in b.seats {
         if !s.used { continue }
         let heard = seat_fd(s) >= 0
         // Bounded, so that a loud page does not stop the window.
-        for i in 0..64 { if !engine.round(s.e) { break }; if i == 63 { more = true } }
+        if engine.round_until(s.e,until) { more = true }
         if !engine.only_pictures(s.e) { b.loud = true }
         if engine.deciding(s.e) { slow = true; if heard { watch(b) }; continue }
-        if engine.wants_write(s.e) { write = true }
         if engine.holds(s.e) { slow = true }
         join.tidy(s)
     }
@@ -436,17 +434,29 @@ fn pump(b: *Browser) -> bool {
     let quiet = !b.loud && !waits(b) && b.m.change_count == changes
     b.loud = false
     b.armed = false
-    for &s in b.seats { if s.used && engine.wants_write(s.e) { news = true } }
-    if more || (news && !write) { arm(b) }
+    let f = any(b)
+    if f == null { return quiet }
+    var stall = 0
+    for i, &s in b.seats {
+        let id = frame.Id.Engine as i64+SEATS+i
+        if s.used && engine.blocked(s.e) && !engine.deciding(s.e) {
+            let fd = engine.writable(s.e)
+            var due = engine.deadline(s.e)
+            if fd < 0 || !kit.watch(f.w,id,fd) { due = kit.now()+100 }
+            if stall == 0 || due < stall { stall = due }
+        } else {
+            kit.unwatch(f.w,id)
+            if s.used && seat_fd(s) >= 0 && engine.wants_write(s.e) { more = true }
+        }
+    }
+    if stall > 0 { let _ = kit.after(f.w,frame.Id.Stall as i64,max_i64(1,stall-kit.now())) }
+    else { kit.cancel(f.w,frame.Id.Stall as i64) }
+    if more { arm(b) }
     // The desktop can choose a tab at the very end, after everybody has heard what is new.
     if !b.ending && (b.join_at != b.m.change_count || b.frame_at != b.m.change_count) { wake(b) }
     if more { return quiet }
-    let f = any(b)
-    if f == null { return quiet }
-    // The engine does not read now.
-    if write { b.armed = kit.after(f.w,frame.Id.Pump as i64,4) }
     // An engine ends, and its program tells nobody when it has. Or an address waits: engine.holds.
-    else if slow || join.leaving(b) { b.armed = kit.after(f.w,frame.Id.Pump as i64,LEFT_MS) }
+    if slow || join.leaving(b) { b.armed = kit.after(f.w,frame.Id.Pump as i64,LEFT_MS) }
     let due = steps.due(&b.m)
     if due > 0 { let _ = kit.after(f.w,frame.Id.Due as i64,max_i64(1,due-now())) }
     return quiet

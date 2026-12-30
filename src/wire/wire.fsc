@@ -162,10 +162,10 @@ fn get_many[T](r: *Reader, count: u64) -> []T {
 // ---- Writing ----
 // Finished messages wait here until the socket takes them.
 // The numbers of its files stand behind the bytes, four bytes each.
-struct Frame { data: *u8, len: i64, sent: i64, count: i64 }
+struct Frame { cost: i64, data: *u8, len: i64, sent: i64, count: i64 }
 struct Body { data: *u8, len: i64, cap: i64 }
 // `early`: nothing is sent from here. Large messages stay as they are until hand_on, because something in them is still missing.
-struct Writer { body: Body, files: [FILES_OUT]i32, count: i64, bad: bool, frames: *Frame, first: i64, len: i64, cap: i64, early: bool }
+struct Writer { queued: i64, full: bool, body: Body, files: [FILES_OUT]i32, count: i64, bad: bool, frames: *Frame, first: i64, len: i64, cap: i64, early: bool }
 
 fn put[T](w: *Writer, value: T) {
     var v = value
@@ -262,6 +262,8 @@ fn end(w: *Writer) -> bool {
     var kind: u8
     let size = w.body.len
     var inside = size
+    // Charge the memory behind descriptors as well as inline payloads.
+    if size > MESSAGE_LIMIT-w.queued || w.len-w.first >= QUEUE_LIMIT { w.full = true; w.bad = true }
     if !w.bad && size > INLINE_LIMIT && !w.early {
         let memory = sealed("message",w.body.data[0..size],MESSAGE_SEALS)
         if memory < 0 { w.bad = true }
@@ -279,7 +281,8 @@ fn end(w: *Writer) -> bool {
     mem_copy_bytes(data,(&head[0]) as *const u8,HEAD)
     if inside > 0 { mem_copy_bytes(data+HEAD,w.body.data,inside) }
     if w.count > 0 { mem_copy_bytes(data+HEAD+inside,(&w.files[0]) as *const u8,w.count*4) }
-    w.frames[w.len] = Frame { data:data,len:HEAD+inside,count:w.count }
+    w.frames[w.len] = Frame { data:data,len:HEAD+inside,count:w.count,cost:size }
+    w.queued += size
     w.len += 1
     w.count = 0
     return true
@@ -288,6 +291,7 @@ fn end(w: *Writer) -> bool {
 @must_use
 fn hand_on(early: *Writer, w: *Writer) -> bool {
     let f = early.frames+early.first
+    if f.cost > MESSAGE_LIMIT-w.queued || w.len-w.first >= QUEUE_LIMIT { w.full = true; return false }
     if !more_frames(w) { return false }
     if f.len > HEAD+INLINE_LIMIT {
         let memory = sealed("message",(f.data as *const u8)[HEAD..f.len],MESSAGE_SEALS)
@@ -300,8 +304,10 @@ fn hand_on(early: *Writer, w: *Writer) -> bool {
         mem_copy_bytes(data+HEAD,f.data+f.len,f.count*4)
         mem_copy_bytes(data+HEAD+f.count*4,(&last) as *const u8,4)
         heap_free(f.data)
-        *f = Frame { data:data,len:HEAD,count:f.count+1 }
+        *f = Frame { data:data,len:HEAD,count:f.count+1,cost:f.cost }
     }
+    w.queued += f.cost
+    early.queued -= f.cost
     w.frames[w.len] = *f
     w.len += 1
     early.first += 1

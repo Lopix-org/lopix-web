@@ -2,6 +2,7 @@
 // Never waits, except in `ask`.
 import std.env
 import std.io
+import std.fs
 import std.math
 import std.mem
 import std.os
@@ -12,10 +13,15 @@ import wire.wire as wire
 const BUFFER = 262144
 const FILES = 512
 // Work for one round of the window, so that a busy page cannot hold it up.
-const ROUND = 256
+const ROUND = 32
+const STALL_NS = 8000000000
 const NESTED = 8
 
 struct Link {
+    // Write readiness for a loop that watches only readable files.
+    writable: i64, blocked: i64,
+    // Only for a shared message that cannot safely be mapped.
+    copy: *u8, copied: i64,
     socket: i64, pid: i64, out: wire.Writer,
     // What came and nobody has read yet: from `from` to `len`.
     into: *u8, from: i64, len: i64, files: [FILES]i64, count: i64,
@@ -49,6 +55,9 @@ fn open(l: *Link, theirs: *i64) -> bool {
     return true
 }
 fn close(l: *Link) {
+    if l.writable > 0 { os_close(l.writable); l.writable = 0 }
+    l.blocked = 0
+    if l.copy != null { heap_free(l.copy); l.copy = null; l.copied = 0 }
     if l.socket > 0 { os_close(l.socket) }
     l.socket = 0
     for i in 0..l.count { os_close(l.files[i]) }
@@ -62,10 +71,28 @@ fn close(l: *Link) {
 fn fail(l: *Link, why: *const u8) { if l.broken == null { l.broken = why } }
 
 // ---- Out ----
+// Level triggered. A watch is installed by the window only during EAGAIN.
+// The epoll file belongs to this socket and goes away with it.
+fn write_watch(l: *Link) -> i64 {
+    if l.writable == 0 {
+        let fd = @syscall(291,0x80000) // epoll_create1(CLOEXEC)
+        if fd < 0 { return -1 }
+        let event = [4u32,0,0] // EPOLLOUT
+        if fd == 0 || @syscall(233,fd,1,l.socket,&event) != 0 { os_close(fd); return -1 }
+        l.writable = fd
+    }
+    // Clear a notification left from a previous full socket.
+    var ready: [3]u32
+    @syscall(232,l.writable,&ready,1,0)
+    return l.writable
+}
 // True when nothing waits any more. Otherwise try again when the socket has room.
 fn flush(l: *Link) -> bool {
     let w = &l.out
+    if w.full { fail(l,"the engine has too many messages waiting") }
+    var sent = 0
     while w.first < w.len && l.broken == null {
+        if sent == ROUND { return false }
         let f = w.frames+w.first
         var vector = Vector { data:f.data+f.sent,len:f.len-f.sent }
         var control: [16+wire.FILES_OUT*4]u8
@@ -80,12 +107,20 @@ fn flush(l: *Link) -> bool {
         }
         let n = @syscall(46,l.socket,&p,0x4040) // DONTWAIT, NOSIGNAL
         if n == -4 { continue }
-        if n == -11 { return false }
+        if n == -11 {
+            let now = os_clock_ns()
+            if l.blocked == 0 { l.blocked = now }
+            if now-l.blocked < STALL_NS { return false }
+            fail(l,"the engine stopped reading")
+            return true
+        }
+        l.blocked = 0
+        sent += 1
         if n < 0 { fail(l,"the engine does not listen any more"); return true }
         // They went with the first byte.
         wire.close_files(f)
         f.sent += n
-        if f.sent == f.len { heap_free(f.data); w.first += 1 }
+        if f.sent == f.len { w.queued -= f.cost; heap_free(f.data); w.first += 1 }
     }
     return true
 }
@@ -147,32 +182,55 @@ fn one(l: *Link) -> bool {
     if shared { inside = 0 }
     if l.len-l.from < wire.HEAD+inside { return false }
     if l.count < files { fail(l,"files of a message are missing"); return false }
-    // The message gets its own copy. A function that asks the engine something comes back here.
+    // Dispatch can nest. Detach the payload and files before calling out.
+    // Only immutable, non-shrinking files may be read in place. Other
+    // senders get a snapshot in bounded pieces, in wire order.
+    var mapped: *u8
+    if shared {
+        let file = l.files[files-1]
+        if l.copy == null {
+            var info: FsStat
+            let seals = @syscall(72,file,1034)
+            if fs_fstat(file,&info) != 0 || info.kind != FS_KIND_FILE || info.size < size {
+                fail(l,"short shared message")
+                return false
+            }
+            if seals >= 0 && (seals & wire.MESSAGE_SEALS) == wire.MESSAGE_SEALS {
+                let p = @syscall(9,0,size,1,2,file,0) // read only, private
+                if p > 0 { mapped = p as *u8 }
+            }
+            if mapped == null { l.copy = wire.grab(size) }
+        }
+        if mapped == null {
+            if l.copy == null { fail(l,"no memory for a message"); return false }
+            let n = @syscall(17,file,l.copy+l.copied,min_i64(BUFFER,size-l.copied),l.copied)
+            if n == -4 { return true }
+            if n <= 0 { fail(l,"a message could not be read"); return false }
+            l.copied += n
+            if l.copied != size { return true }
+        }
+    }
     var room: wire.Room
     defer wire.room_free(&room)
     var mine: [wire.FILE_LIMIT]i64
     for i in 0..files { mine[i] = l.files[i] }
     for i in files..l.count { l.files[i-files] = l.files[i] }
     l.count -= files
-    let data = wire.room_take(&room,size)
-    var whole = data != null
+    var data = mapped
     var own = files
-    if whole && shared { own -= 1; whole = read_shared(mine[own],data,size) }
-    if whole && !shared { mem_copy_bytes(data,next+wire.HEAD,size) }
-    drop_front(l,wire.HEAD+inside)
-    if whole { hand_over(l,data[0..size],mine[..own],&room) }
-    else { fail(l,"a message could not be read") }
-    for i in 0..files { if mine[i] >= 0 { os_close(mine[i]) } }
-    return true
-}
-fn read_shared(file: i64, to: *u8, size: i64) -> bool {
-    var at: i64
-    while at < size {
-        let n = @syscall(17,file,to+at,size-at,at)
-        if n == -4 { continue }
-        if n <= 0 { return false }
-        at += n
+    if shared {
+        own -= 1
+        if mapped == null { data = l.copy; l.copy = null; l.copied = 0 }
+    } else {
+        data = wire.room_take(&room,size)
+        if data != null { mem_copy_bytes(data,next+wire.HEAD,size) }
     }
+    drop_front(l,wire.HEAD+inside)
+    if data != null { hand_over(l,data[0..size],mine[..own],&room) }
+    else { fail(l,"a message could not be read") }
+    if mapped != null { @syscall(11,mapped,size) }
+    else if shared && data != null { heap_free(data) }
+    for i in 0..files { if mine[i] >= 0 { os_close(mine[i]) } }
     return true
 }
 fn hand_over(l: *Link, data: []const u8, files: []i64, room: *wire.Room) {
@@ -213,9 +271,11 @@ fn note(what: *const u8, name: *const u8, size: i64) {
     io_eprintln("")
 }
 // Everything that is there, but at most one round. True when more waits: come back at once.
-fn receive(l: *Link) -> bool {
+fn receive(l: *Link) -> bool { return receive_until(l,0) }
+fn receive_until(l: *Link, until: i64) -> bool {
     for i in 0..ROUND {
-        if one(l) { continue }
+        if i > 0 && until != 0 && os_clock_ns() >= until { return true }
+        if one(l) { if l.copy != null { return true }; continue }
         if l.broken != null { return false }
         let n = fill(l)
         if n == -4 { continue }

@@ -25,6 +25,7 @@ var engine: link.Link
 var memory: i64
 
 fn on_title(to: *void, rd: *wire.Reader, v: *const from_hub.ViewRequestAlert) {
+    if v.message.len == LARGE { test_expect(rd.room.total < LARGE,"sealed message is borrowed without a payload copy") }
     seen.titles += 1
     seen.last = v.message.len
     seen.plain = same(v.message,"Local page"[..])
@@ -201,6 +202,11 @@ fn whole_messages() {
 fn many_messages() {
     let before = open_files()
     start()
+    for i in 0..128 { title() }
+    test_expect(link.receive(&ours) && seen.titles > 0 && seen.titles <= 32,"noisy engine yields within one batch")
+    hear()
+    test_eq_i64(seen.titles,128,"the rest of the batch stays in order")
+    seen.titles = 0
     let size_of_one = 12+TITLE_SIZE
     for i in 0..128 { title() }
     test_eq_i64(link.fill(&ours),128*size_of_one,"all come with one read")
@@ -256,6 +262,7 @@ fn read_picked(to: *void, rd: *wire.Reader) -> bool {
     return !rd.bad && rd.at == rd.data.len
 }
 // What the engine gets of us.
+fn hear_engine() { while link.receive(&engine) {} }
 fn sending() {
     let before = open_files()
     start()
@@ -270,12 +277,17 @@ fn sending() {
         test_expect(to_hub.view_load_html(&ours.out,i as u64,text[0..size]),"a message is made")
     }
     test_expect(!link.flush(&ours) && ours.broken == null,"a full socket is no fault")
+    let wake = link.write_watch(&ours)
+    var pfd = link.Poll { fd:wake as i32,events:1 }
+    test_expect(ours.blocked != 0 && wake >= 0 && @syscall(7,&pfd,1,0) == 0,"full socket sleeps until writable")
     engine.asked[0] = link.Question { number:to_number("view_load_html"),read:read_html,to:(&html) as *void }
     engine.asking = 1
+    hear_engine()
+    test_expect(@syscall(7,&pfd,1,0) == 1,"draining the peer signals the read-only watch")
     for i in 0..1000 { link.flush(&ours); link.receive(&engine); if html.count == 40 { break } }
     engine.asking = 0
     test_expect(html.count == 40 && html.good == 40,"all messages arrive in order")
-    test_expect(link.flush(&ours),"nothing waits any more")
+    test_expect(link.flush(&ours) && ours.blocked == 0 && ours.out.queued == 0,"progress cancels the write deadline")
     // As many files as one message can hold, and one more.
     var chosen: [128]t.SelectedFile
     for &f in chosen { *f = t.SelectedFile { name:"a"[..],content:t.FileOrContents { which:0,file:memory } } }
@@ -293,6 +305,13 @@ fn sending() {
     test_expect(link.flush(&ours) && ours.broken != null,"sending to an engine that is gone")
     stop()
     test_eq_i64(open_files(),before,"sending leaves no file")
+    start()
+    for i in 1..17 { let _ = to_hub.view_load_html(&ours.out,i as u64,text[0..60000]) }
+    test_expect(!link.flush(&ours) && ours.blocked > 0,"a second stuck peer")
+    ours.blocked -= link.STALL_NS
+    test_expect(link.flush(&ours) && ours.broken != null,"no progress by the deadline ends the connection")
+    stop()
+    test_eq_i64(open_files(),before,"a timed out writer closes its watch")
 }
 fn to_number(name: *const u8) -> i32 {
     for i in 1..1000 { if str_same(to_hub.name_of(i as i32),name) { return i as i32 } }

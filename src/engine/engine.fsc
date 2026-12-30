@@ -171,13 +171,19 @@ fn flush(e: *Engine) -> bool {
     return link.flush(&e.h.link) && e.h.link.broken == null
 }
 // A bounded amount of work. True when more is there already: come back after other work.
-fn round(e: *Engine) -> bool {
+fn round(e: *Engine) -> bool { return round_until(e,0) }
+// A blocked socket has its own readable notification and a fixed deadline
+// since the last progress. A missed watch gets a slow retry.
+fn blocked(e: *const Engine) -> bool { return e.h.link.blocked != 0 && e.h.link.broken == null && fd(e) >= 0 }
+fn writable(e: *Engine) -> i64 { return link.write_watch(&e.h.link) }
+fn deadline(e: *const Engine) -> i64 { return (e.h.link.blocked+link.STALL_NS)/1000000+1 }
+fn round_until(e: *Engine, until: i64) -> bool {
     if e.inside || fd(e) < 0 { return false }
     input.flush(e)
     let l = &e.h.link
     link.flush(l)
     e.inside = true
-    let more = link.receive(l)
+    let more = link.receive_until(l,until)
     view.let_go(e)
     if l.broken != null && !e.ending { ended(e) }
     e.inside = false
@@ -187,7 +193,7 @@ fn round(e: *Engine) -> bool {
     }
     if e.ending { stop(e); return false }
     link.flush(l)
-    return more
+    return more || (l.broken != null && !deciding(e) && fd(e) >= 0)
 }
 // Whether everything that came since the last call only brought finished pictures and the ends of inputs. Those say so themselves
 // (`steady`), so a message that nobody thought of is never one of them. With each picture the engine also tells the
