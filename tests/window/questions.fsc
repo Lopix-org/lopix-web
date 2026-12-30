@@ -10,6 +10,9 @@ import data.suggest as suggest
 import lopix.app.kit as kit
 import sandbox
 import window.browser as browser
+import engine.events as ev
+import window.asks as asks
+import window.waiting as waiting
 import window.frame as frame
 import window.page_history as page_history
 import window.suggestions as suggestions
@@ -141,6 +144,17 @@ INSERT INTO visits(page,time,day,how) SELECT (SELECT id FROM pages WHERE host='o
     test_expect(other.history.count == 2*history.PAGE && other.history.lines.chosen == 310 && other.history.lines.offset == 9000,"back to the keyboard row and scroll offset")
     page_history.leave(&front); page_history.leave(&other)
 }
+fn reused() {
+    let w = &b.asks.waiting
+    let q = ev.Question { number:11,ask:ev.Ask.Program,text:"mailto:test@example.org"[..] }
+    test_expect(waiting.take(w,2,&q,0) == waiting.Verdict.Wait,"a new program question")
+    // Its predecessor used the same number and has not left the panel yet.
+    front.asks.seat = 2; front.asks.number = 11
+    w.first.ticket = 37; w.first.due = 1
+    test_expect(asks.current(&front) == null,"an old panel cannot display a pending handler for a recycled question number")
+    waiting.empty(w)
+    asks.leave(&front.asks)
+}
 fn main() -> i64 {
     sandbox.only()
     let folder = "/tmp/home/questions"[..]
@@ -153,6 +167,7 @@ fn main() -> i64 {
     b.worker.runs = true
     front.of = &b; front.w = &window
     b.frames[0] = &front; b.frame_count = 1
+    reused()
     address()
     lists()
     settings.close(&b.settings)

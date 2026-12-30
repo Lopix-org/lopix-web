@@ -67,7 +67,7 @@ struct Asks {
 }
 // The question that this window shows, and what is typed into it.
 struct Shown {
-    seat: u64, number: u64,
+    seat: u64, number: u64, ticket: u64,
     // Its panel was on the screen, so when it is gone the person has closed it.
     open: bool,
     name: FieldState, secret: secret.Secret, list: long.LongState, colour: u32, scroll: i64,
@@ -124,7 +124,9 @@ fn on_question_gone(to: *void, number: u64) {
 
 fn current(f: *browser.Frame) -> *waiting.Open {
     if f.asks.number == 0 { return null }
-    return waiting.find(&f.of.asks.waiting,f.asks.seat,f.asks.number)
+    let o = waiting.find(&f.of.asks.waiting,f.asks.seat,f.asks.number)
+    if o == null || o.ticket != f.asks.ticket || (o.ask == ev.Ask.Program && o.handler == null) { return null }
+    return o
 }
 // One hangs below the address and is about the website there.
 fn below_address(f: *browser.Frame) -> bool { let o = current(f); return o != null && waiting.form(o.ask) == waiting.Form.Below }
@@ -137,8 +139,8 @@ fn follow(f: *browser.Frame) {
     let p = f.placed
     var o: *waiting.Open
     if p != null && browser.page_of(f) == p { o = waiting.front(all,p.seat.number,p.view) }
-    if o != null && s.number == o.number && s.seat == o.seat { return }
     let old = current(f)
+    if o != null && o == old { return }
     if old != null { waiting.hide(old) }
     if s.number != 0 {
         if s.open { kit.close_panel(w) }
@@ -146,7 +148,8 @@ fn follow(f: *browser.Frame) {
         kit.refresh(w)
     }
     // Something that the person opened stays. The question comes after it.
-    if o == null || o.ticket != 0 || w.panel.id != 0 { return }
+    if o == null || (o.ask == ev.Ask.Program && o.handler == null) || w.panel.id != 0 { return }
+    s.ticket = o.ticket
     s.number = o.number
     s.seat = o.seat
     // A key that was on its way to the page is no answer.
@@ -184,6 +187,7 @@ fn leave(s: *Shown) {
     s.name = FieldState { scroll:0 }
     long.long_close(&s.list)
     s.number = 0
+    s.ticket = 0
     s.open = false
     s.scroll = 0
 }
@@ -412,7 +416,7 @@ fn place(f: *browser.Frame) -> bool {
         let p = f.placed
         if p != null && w.panel.id == 0 && browser.page_of(f) == p {
             let next = waiting.front(&f.of.asks.waiting,p.seat.number,p.view)
-            if next != null && next.ticket == 0 { let _ = kit.after(w,frame.Id.AskTurn as i64,0) }
+            if next != null && next.due == 0 { let _ = kit.after(w,frame.Id.AskTurn as i64,0) }
         }
         return false
     }
@@ -645,11 +649,11 @@ fn find_program(j: *background.Job) {
 fn found(b: *browser.Browser, j: *background.Job) {
     let l = j.data as *Lookup
     let o = waiting.find(&b.asks.waiting,l.seat,l.number)
-    if o == null || o.ticket != l.ticket { return }
+    if o == null || o.ticket != l.ticket || o.due == 0 { return }
     if l.good && kit.now() < o.due { o.handler = room.take(&o.room,sizeof(programs.Handler)) as *programs.Handler }
     if o.handler == null { missing(b,o); return }
     *o.handler = l.info
-    o.ticket = 0
+    o.due = 0
     browser.wake(b)
 }
 // A stalled desktop database must never leave the engine waiting for us.
@@ -659,7 +663,7 @@ fn pending(b: *browser.Browser) {
     var next: i64
     while o != null {
         let after = o.next
-        if o.ticket != 0 {
+        if o.due != 0 {
             if o.due <= now { missing(b,o) }
             else if next == 0 || next > o.due { next = o.due }
         }
@@ -670,7 +674,7 @@ fn pending(b: *browser.Browser) {
     o = b.asks.waiting.first
     while o != null {
         let after = o.next
-        if o.ticket != 0 { missing(b,o) }
+        if o.due != 0 { missing(b,o) }
         o = after
     }
 }
