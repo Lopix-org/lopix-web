@@ -32,6 +32,7 @@ import protocol.to_hub as to_hub
 import protocol.types as t
 import sandbox
 import window.browser as browser
+import window.background as background
 import window.commands as own_commands
 import window.drag as drag
 import window.frame as frame
@@ -178,6 +179,20 @@ fn pump() {
     for i in 0..4 { browser.pump(b); link.flush(&fake); while link.receive(&fake) {} }
     browser.pump(b)
     for f in b.frames[..b.frame_count] { if f.w != null { trial.settle(f.w) } }
+}
+// trial.settle does not dispatch cross-thread messages. Run the normal
+// callback until it has collected all replies to this interaction.
+fn posted(q: *background.Queue) {
+    if q == null { test_expect(false,"the worker started"); return }
+    if q.count == 0 { return }
+    let a = kit.Action { kind:kit.ActionKind.Message,id:frame.Id.Found as i64 }
+    for i in 0..1000 {
+        if q.count == 0 { break }
+        frame.act(front() as *void,front().w,&a)
+        if q.count > 0 { os_sleep_ms(1) }
+    }
+    test_expect(q.count == 0,"the worker replied")
+    pump()
 }
 fn front() -> *browser.Frame { return b.frames[0] }
 // The seat of the common engine, with the played Hub in place of a process.

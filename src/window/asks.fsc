@@ -93,7 +93,7 @@ fn on_question(to: *void, q: *const ev.Question) {
     else if q.ask == ev.Ask.Notifications && join.of_view(s,q.view).private {}
     else {
         match waiting.take(&b.asks.waiting,s.number,q,kit.now()) {
-            waiting.Verdict.Wait => { if q.ask == ev.Ask.Program { resolve(s,q) }; arrived(s,q); browser.refresh(b); return }
+            waiting.Verdict.Wait => { if q.ask == ev.Ask.Program { lookup_program(s,q) }; arrived(s,q); browser.refresh(b); return }
             waiting.Verdict.Yes => { a.yes = true }
             waiting.Verdict.No => {}
         }
@@ -615,7 +615,7 @@ fn missing(b: *browser.Browser, o: *waiting.Open) {
     finish(b,o,&no)
     browser.wake(b)
 }
-fn resolve(s: *browser.Seat, q: *const ev.Question) {
+fn lookup_program(s: *browser.Seat, q: *const ev.Question) {
     let b = s.of
     let o = waiting.find(&b.asks.waiting,s.number,q.number)
     if o == null { return }
@@ -686,7 +686,7 @@ fn on_program(to: *void, address: []const u8) {
     if t == null { return }
     b.asks.ours += 1
     let q = ev.Question { number:OURS+b.asks.ours,view:f.placed.view,ask:ev.Ask.Program,site:words.read(&t.face.address),text:address }
-    if waiting.take(&b.asks.waiting,s.number,&q,kit.now()) == waiting.Verdict.Wait { resolve(s,&q) }
+    if waiting.take(&b.asks.waiting,s.number,&q,kit.now()) == waiting.Verdict.Wait { lookup_program(s,&q) }
     browser.refresh(b)
 }
 fn hand_over(b: *browser.Browser, address: []const u8) {
