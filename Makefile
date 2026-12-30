@@ -13,10 +13,13 @@ SOURCES = $(shell find src fetch -name '*.fsc') $(wildcard helper/*)
 # engine/pin.tsv is the only place that names the engine.
 pin = $(shell sed -n 's/^$(1)\t//p' engine/pin.tsv)
 ENGINE_VERSION := $(call pin,version)
-# Engines and their sources are large. Every worktree uses those of the main checkout.
-ENGINES ?= $(dir $(shell git rev-parse --path-format=absolute --git-common-dir))build/engine
-# The other programs of Lopix beside the main checkout.
-SIBLINGS := $(abspath $(dir $(shell git rev-parse --path-format=absolute --git-common-dir))..)/
+# Share the engine cache across Git worktrees. An unpacked archive has its own cache.
+CHECKOUT := $(CURDIR)
+ifneq ($(wildcard .git),)
+CHECKOUT := $(abspath $(dir $(shell git rev-parse --path-format=absolute --git-common-dir)))
+endif
+ENGINES ?= $(CHECKOUT)/build/engine
+SIBLINGS := $(abspath $(CHECKOUT)/..)/
 ENGINE := $(ENGINES)/$(ENGINE_VERSION)
 ENGINE_SOURCE := $(ENGINES)/source-$(ENGINE_VERSION)
 unexport DISPLAY XAUTHORITY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
@@ -129,7 +132,8 @@ define fetch_extensions
 		echo "$$sum  $$file" | sha256sum -c --quiet - || exit 1; sleep 3; done
 	touch $@
 endef
-# Thirty of the store's most used extensions, three engines at once, in about a minute. No network. What each
+# Download missing fixtures, then test extensions offline. Output goes to build/tried.
+# make tried ONLY="ublock-origin vimium-ff"
 TABLE ?= tests/engine/tried.tsv
 tried: $(BUILD)/tests/engine/tried $(EXTENSIONS)/.tried
 	rm -rf build/tried
@@ -177,7 +181,7 @@ WITHOUT_CARD = bwrap --die-with-parent --bind / / --dev /dev --bind /dev/shm /de
 run: $(BUILD)/lopix-web $(ENGINE)/ENGINE
 	$(if $(filter no,$(CARD)),$(WITHOUT_CARD)) env DISPLAY='$(DISPLAY)' XAUTHORITY='$(XAUTHORITY)' DBUS_SESSION_BUS_ADDRESS='$(DBUS_SESSION_BUS_ADDRESS)' \
 		LOPIX_WEB_ENGINE='$(ENGINE)' $< $(OPEN)
-# Pictures of the window without a display and without pages, to compare with design/screens.
+# Render the browser controls offscreen with an empty page.
 DRAWN = window addons panels
 window-look: $(DRAWN:%=$(BUILD)/tests/window/%) $(BUILD)/tests/store/played
 	rm -rf build/look
@@ -225,17 +229,16 @@ look-split: $(LOOKS:%=look-split/%)
 look-split/%: $(BUILD)/tests/window/split
 	mkdir -p build/look-split/$*
 	$(ISOLATE) --bind $(abspath build/look-split) /look /suite/tests/window/split /look/$* $(subst -, ,$*)
-# The browser as a person uses it, on an isolated software server with a window manager:
+# make window uses an isolated software display and saves images in build/window.
 SERVER ?= $(SIBLINGS)lopix-server/build/lopix-server
 WM ?= $(SIBLINGS)lopix-desktop/build/lopix-wm
 DESK = --ro-bind $(SERVER) /server --ro-bind $(WM) /wm --perms 1777 --dir /tmp/.X11-unix
-# RENDER=/dev/dri/renderD128 gives the engine a real graphics card, but never a screen. Only the
-# lead does that: board .
+# Hardware tests require an explicit render node. Leave RENDER unset for software rendering.
 WITH_CARD = $(if $(RENDER),--dev-bind $(RENDER) $(RENDER))
 window: $(BUILD)/tests/window/live $(BUILD)/lopix-web
 	mkdir -p build/window
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) $(WITH_CARD) --bind $(abspath build/window) /output /usr/bin/timeout -k 3 100 /suite/tests/window/live
-# Extensions in the window with the real engine and signed ones. The store is played. Pictures are
+# Test signed extensions with a simulated store. Output goes to build/extended.
 window-extensions: $(BUILD)/tests/engine/extended $(BUILD)/tests/store/played $(BUILD)/lopix-web $(EXTENSIONS)/.ready
 	mkdir -p build/extended
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --ro-bind $(abspath $(EXTENSIONS)) /extensions --ro-bind $(abspath tests) /tests \
