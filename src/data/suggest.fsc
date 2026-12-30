@@ -9,6 +9,7 @@ import data.history as history
 import data.json as json
 import data.letters as letters
 import data.room as room
+import data.spelling as spelling
 
 const ROWS = 10
 const MOST = 32
@@ -24,14 +25,14 @@ struct Ask {
     now: i64,
     home: []const u8,      // the user's folder, for "~/"
     ways: address.Ways,    // which search engine gets the words
-    only_tabs: bool,       // nothing else is searched, and Enter goes to the first one
+    only_tabs: bool,       // Enter takes the first direct tab match
     private: bool,         // neither read nor remember choices
 }
 // Offer: words that the search engine proposes.
 enum Kind { Open, Search, Tab, Page, Offer }
 struct Result {
     kind: Kind, address: []const u8, title: []const u8, tab: i64, bookmark: i64,
-    time: i64, icon: i64, score: f64, key: []const u8, place: []const u8,
+    time: i64, icon: i64, score: f64, key: []const u8, place: []const u8, close: bool,
     // Of a search with a keyword: the name of its engine.
     engine: []const u8,
 }
@@ -46,7 +47,7 @@ struct Search {
 }
 // Only the history needs these. All texts and rows belong to the room of the question.
 struct Query {
-    number: i64, text: []const u8, words: []const u8, key: []const u8, now: i64, personal: bool,
+    number: i64, text: []const u8, words: []const u8, key: []const u8, now: i64, personal: bool, correct: bool,
     hits: []history.Hit, ends: []history.Hit, picks: []history.Hit,
 }
 
@@ -88,11 +89,14 @@ fn start(s: *Search, ask: *const Ask, open: []const Tab, b: *const bookmarks.Boo
         // The key may hold capital letters.
         var small: room.Bytes
         letters.fold(&small,room.all(&all))
-        if history.has_words(room.all(&small),s.words,&w) {
+        let how = history.match_words(room.all(&small),s.words,&w,can_correct(s))
+        if how != history.Match.None {
             var score = fit(room.all(&small),s.words,&w,s.key)
             if o.current { score += 1.5 }
             if o.pinned { score += 1.0 }
-            keep(s.tabs[..],&s.tab_count,found(o,score))
+            var x = found(o,score)
+            x.close = how == history.Match.Close
+            keep(s.tabs[..],&s.tab_count,x)
         }
         room.drop(&small)
     }
@@ -122,7 +126,8 @@ fn carry(s: *Search, old: *Search) {
     for h in s.matches.hits {
         var all: room.Bytes
         history.add_words(&all,h.key,h.title)
-        if history.has_words(room.all(&all),room.all(&b),&w) { s.matches.hits[n] = h; n += 1 }
+        let how = history.match_words(room.all(&all),room.all(&b),&w,can_correct(s))
+        if how != history.Match.None { s.matches.hits[n] = h; s.matches.hits[n].close = how == history.Match.Close; n += 1 }
         room.drop(&all)
     }
     s.matches.hits = s.matches.hits[..n]
@@ -142,18 +147,25 @@ fn look_in(s: *Search, folder: *const bookmarks.Node, w: *const history.Words) {
     var n = folder.first
     while n != null {
         if n.folder { look_in(s,n,w) }
-        else if history.has_words(n.text.words,s.words,w) {
-            keep_page(s,s.pages[..],&s.page_count,Result { kind:Kind.Page,bookmark:n.id,address:n.text.address,title:n.text.title,
-                score:2.0+fit(n.text.words,s.words,w,s.key) })
+        else {
+            let how = history.match_words(n.text.words,s.words,w,can_correct(s))
+            if how != history.Match.None {
+                keep_page(s,s.pages[..],&s.page_count,Result { kind:Kind.Page,bookmark:n.id,address:n.text.address,title:n.text.title,
+                    score:2.0+fit(n.text.words,s.words,w,s.key),close:how == history.Match.Close })
+            }
         }
         n = n.after
     }
+}
+fn can_correct(s: *const Search) -> bool {
+    return s.ask.only_tabs || (s.typed.meaning == address.Meaning.Search && s.typed.engine.len == 0)
 }
 fn personal(s: *const Search) -> bool {
     return !s.ask.private && !s.ask.only_tabs && s.typed.engine.len == 0 && history.learnable(s.words) && history.learnable(s.ask.text)
 }
 fn query(s: *const Search, r: *room.Room) -> Query {
-    return Query { number:s.ask.number,text:room.copy(r,s.ask.text),words:room.copy(r,s.words),key:room.copy(r,s.key),now:s.ask.now,personal:personal(s) }
+    return Query { number:s.ask.number,text:room.copy(r,s.ask.text),words:room.copy(r,s.words),key:room.copy(r,s.key),
+        now:s.ask.now,personal:personal(s),correct:can_correct(s) }
 }
 // When the caller owns both the search and the history.
 fn look(s: *Search, h: *history.History, newest: *const i64) -> bool {
@@ -168,7 +180,7 @@ fn lookup(q: *Query, r: *room.Room, h: *history.History, newest: *const i64) -> 
     // own index lookup, independent of how popular those titles are.
     let hits = room.many[history.Hit](r,MOST*3+2*ROWS)
     if r.bad { return false }
-    var n = history.by_words(h,q.words,r,hits[..MOST*3],newest,q.number)
+    var n = history.by_words(h,q.words,r,hits[..MOST*3],newest,q.number,q.correct)
     if @atomic_load(newest,acquire) != q.number { return false }
     if q.key.len > 0 && !address.spaced(q.text) {
         let home = room.find_byte(q.key,'/') < 0
@@ -181,8 +193,16 @@ fn lookup(q: *Query, r: *room.Room, h: *history.History, newest: *const i64) -> 
         if q.personal {
             let picks = room.many[history.Hit](r,ROWS)
             q.picks = picks[..history.preferred(h,q.words,q.now,r,picks)]
+            var all: room.Bytes
+            defer room.drop(&all)
             for x in q.picks {
-                hits[n] = x; n += 1
+                // Learning can promote a spelling suggestion within its
+                // group. It cannot turn a correction into a literal match.
+                all.len = 0
+                history.add_words(&all,x.key,x.title)
+                hits[n] = x
+                hits[n].close = room.find(room.all(&all),q.words) < 0
+                n += 1
                 if room.starts(x.key,q.key) { ends[last] = x; last += 1 }
             }
         }
@@ -198,23 +218,35 @@ fn lookup(q: *Query, r: *room.Room, h: *history.History, newest: *const i64) -> 
 fn fit(all: []const u8, text: []const u8, w: *const history.Words, key: []const u8) -> f64 {
     var score = 0.0
     if key.len > 0 && room.starts(all,key) { score = 6.0 }
+    let gap = room.find_byte(all,' ')
+    if gap >= 0 && text.len > 0 {
+        let title = all[gap+1..]
+        if room.same(title,text) { score += 4.0 }
+        else if room.starts(title,text) { score += 2.0 }
+        else if w.count > 1 && room.find(title,text) >= 0 { score += 1.0 }
+    }
     for i in 0..w.count {
         let word = text[w.from[i]..w.to[i]]
         for k in 0..all.len-word.len+1 {
-            if (k == 0 || !letter(all[k-1])) && all[k] == word[0] && room.same(all[k..k+word.len],word) { score += 2.0; break }
+            if (k == 0 || !spelling.part(all[k-1])) && all[k] == word[0] && room.same(all[k..k+word.len],word) {
+                score += 2.0
+                if k+word.len == all.len || !spelling.part(all[k+word.len]) { score += 1.0 }
+                break
+            }
         }
     }
     return score
 }
-fn letter(c: u8) -> bool { return address.letter(c) || address.digit(c) || c > 127 }
+// A correction never displaces a direct hit, even a very old one.
+fn better(x: *const Result, y: *const Result) -> bool {
+    if x.close != y.close { return !x.close }
+    if x.score != y.score { return x.score > y.score }
+    return x.kind == Kind.Tab && x.time > y.time
+}
 // Keeps the best, in order.
 fn keep(rows: []Result, count: *i64, x: Result) {
     var at = *count
-    while at > 0 {
-        let before = &rows[at-1]
-        if before.score > x.score || (before.score == x.score && (x.kind != Kind.Tab || before.time >= x.time)) { break }
-        at -= 1
-    }
+    while at > 0 && better(&x,&rows[at-1]) { at -= 1 }
     if at >= rows.len { return }
     if *count < rows.len { *count += 1 }
     for i in at+1..*count rev { rows[i] = rows[i-1] }
@@ -226,24 +258,31 @@ fn site(a: []const u8) -> []const u8 {
     if host.len > 4 && address.like(host[..4],"www."[..]) { return host[4..] }
     return host
 }
+fn limited(host: []const u8, key: []const u8) -> bool {
+    if host.len == 0 { return false }
+    if key.len < host.len || !address.like(host,key[..host.len]) { return true }
+    return key.len > host.len && key[host.len] != '/' && key[host.len] != ':' && key[host.len] != ' '
+}
 // Reserve one extra candidate in case it becomes the Enter row. With a
 // complete host or a path the person wants to see more of that site.
 fn keep_page(s: *const Search, rows: []Result, count: *i64, x: Result) {
-    if *count == rows.len && rows[*count-1].score >= x.score { return }
+    if *count == rows.len && !better(&x,&rows[*count-1]) { return }
     let host = site(x.address)
-    let limit = host.len > 0 && !address.like(host,s.key) && room.find_byte(s.key,'/') < 0
+    let limit = limited(host,s.key)
     var same: i64
     for i in 0..*count {
-        if room.same(rows[i].address,x.address) { return }
-        if limit && address.like(site(rows[i].address),host) {
-            same += 1
-            if same > PER_SITE {
-                if rows[i].score >= x.score { return }
-                for k in i+1..*count { rows[k-1] = rows[k] }
-                *count -= 1
-                break
-            }
+        if room.same(rows[i].address,x.address) {
+            if !rows[i].close || x.close { return }
         }
+        else {
+            if !limit || !address.like(site(rows[i].address),host) { continue }
+            same += 1
+            if same <= PER_SITE { continue }
+        }
+        if !better(&x,&rows[i]) { return }
+        for k in i+1..*count { rows[k-1] = rows[k] }
+        *count -= 1
+        break
     }
     keep(rows,count,x)
 }
@@ -266,15 +305,23 @@ fn finish(s: *Search, out: *Answer) {
         x.score = h.rank-s.ask.now as f64/history.HALF+fit(room.all(&t),s.words,&w,s.key)+preference(s,h.address)
         // The bookmark's own name is the one that the user knows.
         for b in s.pages[..s.page_count] {
-            if room.same(b.address,h.address) { x.bookmark = b.bookmark; x.title = b.title; x.score += 2.0; break }
+            if room.same(b.address,h.address) {
+                x.bookmark = b.bookmark; x.title = b.title; x.score += 2.0
+                if x.close && !b.close { x.close = false; x.score = b.score+preference(s,h.address) }
+                break
+            }
         }
         keep_page(s,pages[..],&count,x)
     }
     for b in s.pages[..s.page_count] {
         keep_page(s,pages[..],&count,b)
     }
-    // Whoever asked for a tab gets the best one with Enter. Nobody else goes to a tab without choosing it.
-    if s.ask.only_tabs { for x in s.tabs[..s.tab_count] { out.chosen = true; if !put(out,x) { break } }; return }
+    // In Find Tab only a direct hit may be chosen automatically.
+    if s.ask.only_tabs {
+        out.chosen = s.tab_count > 0 && !s.tabs[0].close
+        for x in s.tabs[..s.tab_count] { if !put(out,x) { break } }
+        return
+    }
     choose(s,out,pages[..count])
     var tabs: [TABS]Result
     var tab_count: i64
@@ -283,20 +330,21 @@ fn finish(s: *Search, out: *Answer) {
         tab.score += preference(s,x.address)
         keep(tabs[..],&tab_count,tab)
     }
-    for x in tabs[..tab_count] { let _ = put(out,x) }
-    let first_page = out.count
-    for x in pages[..count] {
-        if out.chosen && room.same(x.address,out.rows[0].address) { continue }
-        let host = site(x.address)
-        var same: i64
-        if host.len > 0 && !address.like(host,s.key) && room.find_byte(s.key,'/') < 0 {
-            for y in out.rows[first_page..out.count] { if address.like(site(y.address),host) { same += 1 } }
+    for close in [false,true] {
+        for x in tabs[..tab_count] { if x.close == close && !put(out,x) { return } }
+        for x in pages[..count] {
+            if x.close != close || (out.chosen && room.same(x.address,out.rows[0].address)) { continue }
+            let host = site(x.address)
+            var same: i64
+            if limited(host,s.key) {
+                for y in out.rows[..out.count] { if y.kind == Kind.Page && address.like(site(y.address),host) { same += 1 } }
+            }
+            if same < PER_SITE && !put(out,x) { return }
         }
-        if same < PER_SITE && !put(out,x) { break }
     }
 }
 fn page(h: history.Hit) -> Result {
-    return Result { kind:Kind.Page,address:h.address,title:h.title,time:h.time,icon:h.icon,key:h.key }
+    return Result { kind:Kind.Page,address:h.address,title:h.title,time:h.time,icon:h.icon,key:h.key,close:h.close }
 }
 @must_use
 fn put(out: *Answer, x: Result) -> bool {

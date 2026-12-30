@@ -6,6 +6,7 @@ import std.mem
 import data.address as address
 import data.letters as letters
 import data.room as room
+import data.spelling as spelling
 import data.sqlite as sqlite
 import data.store as store
 
@@ -455,10 +456,11 @@ fn list(h: *History, r: *room.Room, ask: *const Ask) -> []Row {
     if cancelled(ask) { return none }
     return rows[..n]
 }
-struct Words { from: [WORDS]i64, to: [WORDS]i64, count: i64 }
+struct Words { from: [WORDS]i64, to: [WORDS]i64, count: i64, correct: [WORDS]bool, plain: bool }
 // Adds the text in small letters and notes where its words are.
 fn split_words(b: *room.Bytes, text: []const u8, w: *Words) {
     w.count = 0
+    w.plain = text.len <= 128
     var t = text
     if t.len > 1024 { t = t[..1024] }
     let start = b.len
@@ -466,8 +468,14 @@ fn split_words(b: *room.Bytes, text: []const u8, w: *Words) {
     var from = -1
     for i in start..b.len+1 {
         let gap = i == b.len || b.data[i] <= 32
+        if !gap && !spelling.part(b.data[i]) { w.plain = false }
         if !gap && from < 0 { from = i }
-        if gap && from >= 0 && w.count < WORDS { w.from[w.count] = from; w.to[w.count] = i; w.count += 1; from = -1 }
+        if gap && from >= 0 && w.count < WORDS {
+            w.from[w.count] = from; w.to[w.count] = i
+            w.correct[w.count] = spelling.possible(room.all(b)[from..i])
+            w.count += 1
+            from = -1
+        }
     }
 }
 fn has_words(all: []const u8, text: []const u8, w: *const Words) -> bool {
@@ -475,8 +483,23 @@ fn has_words(all: []const u8, text: []const u8, w: *const Words) -> bool {
     return true
 }
 
+// Unlike a search on the History page, the bar can offer a close match
+// when exactly one word is missing and the others are present as typed.
+enum Match { None, Direct, Close }
+fn match_words(all: []const u8, text: []const u8, w: *const Words, allow: bool) -> Match {
+    var missing = -1
+    for i in 0..w.count {
+        if room.find(all,text[w.from[i]..w.to[i]]) >= 0 { continue }
+        if !allow || !w.plain || !w.correct[i] || missing >= 0 { return Match.None }
+        missing = i
+    }
+    if missing < 0 { return Match.Direct }
+    if spelling.near(all,text[w.from[missing]..w.to[missing]]) { return Match.Close }
+    return Match.None
+}
+
 // ---- For the address bar ----
-struct Hit { address: []const u8, title: []const u8, key: []const u8, time: i64, icon: i64, rank: f64, boost: f64 }
+struct Hit { address: []const u8, title: []const u8, key: []const u8, time: i64, icon: i64, rank: f64, boost: f64, close: bool }
 fn hit(q: *sqlite.Query, r: *room.Room) -> Hit {
     return Hit { address:room.copy(r,sqlite.bytes(q,0)),title:room.copy(r,sqlite.bytes(q,1)),key:room.copy(r,sqlite.bytes(q,2)),
         time:sqlite.number(q,3),icon:sqlite.number(q,4),rank:sqlite.real(q,5) }
@@ -560,9 +583,25 @@ fn often(h: *History, r: *room.Room, out: []Hit) -> i64 {
     forgive(h)
     return n
 }
+// Keep a few close hits in reserve. Checking spelling across a whole large
+// profile on each key is too slow, so only try the most useful pages.
+const SPELLING_PAGES = 8192
+// The first candidates are taken in rank order. Keep the remaining room
+// for other sites when many titles from one site contain the same words.
+// The folded key comes before the title, with a slash after the host.
+fn repeated(all: []const u8, hits: []const Hit) -> bool {
+    let end = room.find_byte(all,'/')
+    if end < 1 { return false }
+    let host = all[..end+1]
+    var count: i64
+    for x in hits {
+        if room.starts(x.key,host) { count += 1; if count == 3 { return true } }
+    }
+    return false
+}
 // Pages with all words in address or title, best first. Stops when `newest` is not `number`
 // any more: then the user has typed on.
-fn by_words(h: *History, text: []const u8, r: *room.Room, out: []Hit, newest: *const i64, number: i64) -> i64 {
+fn by_words(h: *History, text: []const u8, r: *room.Room, out: []Hit, newest: *const i64, number: i64, correct: bool) -> i64 {
     var b: room.Bytes
     defer room.drop(&b)
     var w: Words
@@ -571,13 +610,27 @@ fn by_words(h: *History, text: []const u8, r: *room.Room, out: []Hit, newest: *c
     var one = sqlite.ask(&h.data,"SELECT address,title,key,last,icon,rank FROM pages WHERE id=?")
     var n: i64
     var seen: i64
+    var guesses: [16]i64
+    var count: i64
+    let enough = max_i64(1,out.len/3)
     while n < out.len && sqlite.row(&q) {
         seen += 1
         if (seen&255) == 0 && @atomic_load(newest,relaxed) != number { break }
-        if !has_words(sqlite.bytes(&q,1),room.all(&b),&w) { continue }
+        if n >= enough && seen > 2048 { break }
+        let all = sqlite.bytes(&q,1)
+        let how = match_words(all,room.all(&b),&w,correct && seen <= SPELLING_PAGES && count < guesses[..].len)
+        if how == Match.None { continue }
+        if how == Match.Close { guesses[count] = sqlite.number(&q,0); count += 1; continue }
+        if n >= enough && repeated(all,out[..n]) { continue }
         sqlite.again(&one)
         sqlite.bind(&one,sqlite.number(&q,0))
         if sqlite.row(&one) { out[n] = hit(&one,r); n += 1 }
+    }
+    for id in guesses[..count] {
+        if n == out.len || @atomic_load(newest,relaxed) != number { break }
+        sqlite.again(&one)
+        sqlite.bind(&one,id)
+        if sqlite.row(&one) { out[n] = hit(&one,r); out[n].close = true; n += 1 }
     }
     sqlite.done(&one)
     sqlite.done(&q)

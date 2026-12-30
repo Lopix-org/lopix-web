@@ -41,6 +41,10 @@ fn test_use() {
     var h: history.History
     check.ok(history.open(&h,check.HOME[..]) == history.Opened.New,"new")
     fill(&h)
+    for word in ["x"[..],"two words"[..],"?forced"[..],"a@b"[..],"file/name"[..],"example.com"[..]] {
+        check.ok(!history.pick(&h,"https://a.example/"[..],word,NOON),"skip anything except a short word")
+    }
+    check.ok(!history.pick(&h,"https://missing.example/"[..],"missing"[..],NOON),"a shortcut needs an actual visit")
     check.ok(history.pick(&h,"https://a.example/"[..],"choiceonly"[..],NOON+3000) && on_disk("choiceonly"[..]),"a selection in history")
     let ours = history.Visit { address:"about:blank"[..],title:""[..],time:NOON }
     check.ok(!history.add(&h,&ours),"our own pages are not history")
@@ -87,7 +91,9 @@ fn test_use() {
     visit(&h,"https://b.example/","Bee",NOON-DAY)
     ask = history.Ask { words:"bee"[..],limit:9 }
     let bees = history.list(&h,&r,&ask)
+    check.ok(history.pick(&h,"https://b.example/"[..],"beeonly"[..],NOON),"choose the recent visit")
     check.ok(bees.len == 2 && history.forget_row(&h,bees[0].visit) && count(&h,"bee"[..]) == 1,"one row")
+    check.ok(!on_disk("beeonly"[..]),"forget a choice even when an older visit remains")
     check.ok(history.forget_page(&h,"https://b.example/"[..]) && count(&h,"bee"[..]) == 0,"one page")
     check.ok(history.forget_all(&h) && count(&h,""[..]) == 0 && !on_disk("green"[..]) && !on_disk("nota"[..]),"everything is really gone")
     visit(&h,"https://b.example/","Bee",NOON)

@@ -1,0 +1,44 @@
+// Close suggestions are for plain words. Never correct a URL or a number.
+import data.address as address
+import data.letters as letters
+import data.room as room
+
+fn part(c: u8) -> bool { return address.letter(c) || address.digit(c) || c > 127 }
+fn possible(word: []const u8) -> bool {
+    if word.len < 4 || word.len > 64 { return false }
+    var count: i64
+    for c in word {
+        if !address.letter(c) && c < 128 { return false }
+        if (c&0xc0) != 0x80 { count += 1 }
+    }
+    return count >= 4 && count <= 32
+}
+// Only the first differing letter can need an edit. Try skipping it on
+// either side, replacing it, or exchanging it with its neighbour.
+fn one(a: []const u8, b: []const u8) -> bool {
+    if a.len > b.len+4 || b.len > a.len+4 { return false }
+    var i: i64
+    var j: i64
+    while i < a.len && j < b.len {
+        let x = i
+        let y = j
+        let left = letters.next(a,&i)
+        let right = letters.next(b,&j)
+        if left == right { continue }
+        if room.same(a[i..],b[j..]) || room.same(a[x..],b[j..]) || room.same(a[i..],b[y..]) { return true }
+        return i < a.len && j < b.len && letters.next(a,&i) == right && letters.next(b,&j) == left && room.same(a[i..],b[j..])
+    }
+    if i < a.len { let _ = letters.next(a,&i) }
+    else if j < b.len { let _ = letters.next(b,&j) }
+    return i == a.len && j == b.len
+}
+fn near(all: []const u8, word: []const u8) -> bool {
+    var i: i64
+    while i < all.len {
+        if !part(all[i]) { i += 1; continue }
+        let start = i
+        while i < all.len && part(all[i]) { i += 1 }
+        if one(word,all[start..i]) { return true }
+    }
+    return false
+}

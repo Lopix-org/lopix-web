@@ -54,6 +54,19 @@ fn address() {
     worker.free_job(j)
     test_expect(f.ask.search == s && f.list.chosen == 3,"the first search and keyboard choice survive")
     test_expect(room.same(f.ask.answer.completion,"ple.org"[..]) && room.same(f.ask.answer.rows[0].title,"From history"[..]),"completion and title outlive the job")
+    suggestions.stop(f)
+    test_expect(bookmarks.open(&b.bookmarks,"/tmp/home/questions"[..]) == store.State.Missing,"bookmarks for a selection")
+    let _ = bookmarks.add(&b.bookmarks,bookmarks.BAR,0,"Example"[..],"https://example.test/"[..],0)
+    suggestions.ask(f,"exam"[..],true)
+    f.ask.count = 3
+    f.ask.rows[2] = 1
+    f.list.chosen = 3
+    test_expect(worker.read_one(w,false),"a late result after choosing a row")
+    let held = worker.take(w)
+    if held != null { suggestions.came(&b,held); worker.free_job(held) }
+    test_expect(held != null && f.ask.answer.completion.len == 0 && f.list.chosen == 3 && room.same(suggestions.row(f,3).address,"https://example.test/"[..]),"history cannot reorder a list under a real selection")
+    bookmarks.close(&b.bookmarks)
+    f.list.chosen = 0
     suggestions.ask(f,"first"[..],true)
     test_expect(worker.read_one(w,false),"a reply can wait for the window")
     suggestions.ask(f,"second"[..],true)

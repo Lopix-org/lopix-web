@@ -182,13 +182,13 @@ fn ranking(b: *Bar) {
     check.ok(b.answer.completion.len == 0,"deleting a slash cannot keep a deep completion")
     visit(b,"https://git.example/repo"[..],"Repository"[..],1,1,history.How.Link)
     visit(b,"https://other.example/howto"[..],"Git tips"[..],1,1,history.How.Link)
-    for i in 0..40 {
+    for i in 0..160 {
         a.len = 0
         room.add(&a,"https://news.example/"[..]); room.add_number(&a,i)
         visit(b,room.all(&a),"Git tips"[..],0,1,history.How.Link)
     }
     first(b,"git",suggest.Kind.Search,"https://s.example/?q=git","")
-    check.ok(place(b,"https://git.example/repo"[..],suggest.Kind.Page) == 1,"domain beats 40 title matches without completing a deep page")
+    check.ok(place(b,"https://git.example/repo"[..],suggest.Kind.Page) == 1,"domain beats 160 title matches without completing a deep page")
     check.ok(place(b,"https://other.example/howto"[..],suggest.Kind.Page) > 1,"another site's article is still found")
     var news: i64
     for x in b.answer.rows[..b.answer.count] { if room.starts(x.address,"https://news.example/"[..]) { news += 1 } }
@@ -223,6 +223,46 @@ fn habits(b: *Bar) {
     suggest.finish(&b.search,&b.answer)
     check.ok(b.answer.count == 4 && b.answer.rows[0].tab == 4 && b.answer.rows[1].tab == 3 && b.answer.rows[2].tab == 2,"current space, pins and recent tabs")
 }
+fn forgiving(b: *Bar) {
+    let github = "https://github.example/"[..]
+    let youtube = "https://youtube.example/"[..]
+    let wiki = "https://library.example/articles"[..]
+    visit(b,youtube,"Videos"[..],0,1,history.How.Link)
+    let _ = bookmarks.add(&b.bookmarks,bookmarks.BAR,0,"Wikipedia"[..],wiki,0)
+    first(b,"githbu",suggest.Kind.Search,"https://s.example/?q=githbu","")
+    check.ok(place(b,github,suggest.Kind.Page) == 1,"adjacent letters swapped")
+    first(b,"yotube",suggest.Kind.Search,"https://s.example/?q=yotube","")
+    check.ok(place(b,youtube,suggest.Kind.Page) == 1,"a missing letter")
+    type_in(b,"wikipeda"[..])
+    check.ok(place(b,wiki,suggest.Kind.Page) == 1,"a bookmark with a typo")
+    for word in ["wikippedia"[..],"wikipedix"[..]] {
+        type_in(b,word)
+        check.ok(place(b,wiki,suggest.Kind.Page) > 0,"an extra letter or substitution")
+    }
+    for word in ["gxtxb"[..],"git.hbu"[..],"https://githbu"[..],"?githbu"[..],"gth"[..]] {
+        type_in(b,word)
+        check.ok(place(b,github,suggest.Kind.Page) < 0,"no guessing short words, addresses, forced searches or two mistakes")
+    }
+    let app = "https://apps.example/browser"[..]
+    visit(b,app,"Lopix Web"[..],0,1,history.How.Link)
+    visit(b,"https://apps.example/other"[..],"The Web of Lopix"[..],0,2,history.How.Link)
+    first(b,"lopx web",suggest.Kind.Search,"https://s.example/?q=lopx+web","")
+    check.ok(place(b,app,suggest.Kind.Page) > 0,"one correction in a phrase")
+    type_in(b,"lopx wibb"[..])
+    check.ok(place(b,app,suggest.Kind.Page) < 0,"all the other words still have to fit")
+    type_in(b,"lopix web"[..])
+    check.ok(place(b,app,suggest.Kind.Page) == 1,"whole title before scattered words")
+    let music = "https://music.example/"[..]
+    visit(b,music,"München"[..],0,1,history.How.Link)
+    type_in(b,"munchen"[..])
+    check.ok(place(b,music,suggest.Kind.Page) > 0,"a changed letter can take more than one byte")
+    enter_tabs(b,"lookuot"[..])
+    check.ok(b.answer.count == 1 && b.answer.rows[0].tab == 41 && !b.answer.chosen,"a close tab needs an explicit choice")
+    visit(b,"https://wrong.example/"[..],"Githbu"[..],0,1,history.How.Link)
+    check.ok(history.pick(&b.history,github,"githbu"[..],NOW),"even when the correction has been picked")
+    first(b,"githbu",suggest.Kind.Search,"https://s.example/?q=githbu","")
+    check.ok(place(b,github,suggest.Kind.Page) > 1,"even a very frequent correction follows a direct hit")
+}
 fn main() -> i64 {
     sandbox.only()
     check.ok(store.folder(check.HOME[..]),"folder")
@@ -232,6 +272,7 @@ fn main() -> i64 {
     test(&b)
     ranking(&b)
     habits(&b)
+    forgiving(&b)
     only_tabs(&b)
     many(&b)
     suggest.clear(&b.search)
