@@ -1,0 +1,23 @@
+name: Source checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check source files and build metadata
+        shell: bash
+        run: |
+          test -s README.md
+          test -s Makefile
+          git ls-files -z '*.sh' | xargs -0 -r -n1 bash -n
+          git ls-files -z 'src/*.fsc' | xargs -0 -r -n1 test -s
+          grep -Eq '^LOPIX_LIBS_REV := [0-9a-f]{40}$' dependencies.lock
+          awk '/^[a-z]/ { print "tests/" $1 ".fsc" }' tests/quick.tsv | xargs -r -n1 test -s
