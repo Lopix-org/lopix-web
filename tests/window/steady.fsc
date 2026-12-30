@@ -20,6 +20,7 @@ import window.browser as browser
 import window.commands as own_commands
 import window.frame as frame
 import window.join as join
+import window.popup as popup
 import window.site as site
 import window.waiting as waiting
 import window.window as play
@@ -116,7 +117,9 @@ fn pictures() {
     next = 0
     shot(1)
     paints("the first picture of a page brings it into the window")
-    shot(1); rest()
+    shot(1); read(); hub()
+    test_eq_i64(back,1,"release reaches the Hub without waiting for a timer")
+    rest()
     let before = words()
     for i in 0..200 { shot(1); read(); tick() }
     test_expect(views[0] == 0,"no picture of a video and no buffer that goes back does")
@@ -293,7 +296,22 @@ fn start(argc: i64, argv: **u8) {
     play.more = heard
     rest()
 }
+fn damage() {
+    var p: popup.Popup
+    var pixels = [1u32,2,3,0,4,5,6,0]
+    let o = popup.Buffer { dots:&pixels,width:3,height:2,stride:16 }
+    let i = ev.Picture { width:3,height:2,damage:ev.Rect { x:1,y:1,width:1,height:1 } }
+    popup.take(&p,&o,&i)
+    if p.dots == null { test_expect(false,"popup copy"); return }
+    defer heap_free(p.dots as *u8)
+    test_expect(p.dots[0] == 1 && p.dots[5] == 6,"the first popup picture is complete")
+    pixels[0] = 8
+    pixels[5] = 9
+    popup.take(&p,&o,&i)
+    test_expect(p.dots[0] == 1 && p.dots[4] == 9,"the next popup picture copies only damage, even with padded rows")
+}
 fn main(argc: i64, argv: **u8) -> i64 {
+    damage()
     start(argc,argv)
     pictures()
     news()

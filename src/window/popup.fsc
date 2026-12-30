@@ -150,13 +150,13 @@ fn on_picture(to: *void, number: u64, i: *const ev.Picture) {
     let p = &s.of.popup
     for &o in p.buffers { if o.dots != null && o.number == i.number { take(p,o,i) } }
     pictures.free(s.e,number,i.number)
-    if p.opened { kit.redraw(p.frame.w,addons.Id.Popup as i64,Box { w:WIDE,h:HIGH }) }
     browser.wake(s.of)
 }
 fn take(p: *Popup, o: *const Buffer, i: *const ev.Picture) {
     let wide = i.width as i64
     let high = i.height as i64
     if wide < 1 || high < 1 || wide > o.width || high > o.height { return }
+    var box = Box { w:wide,h:high }
     if p.dots == null || p.dots_wide != wide || p.dots_high != high {
         let bytes = wide*high*4
         if wide > pictures.SIDE || high > pictures.SIDE || bytes < 4 || bytes > MOST_BYTES { return }
@@ -166,8 +166,22 @@ fn take(p: *Popup, o: *const Buffer, i: *const ev.Picture) {
         p.dots = fresh
         p.dots_wide = wide
         p.dots_high = high
+    } else if i.damage.width > 0 && i.damage.height > 0 {
+        let r = i.damage
+        box = intersect_device(box,Box { x:r.x as i64,y:r.y as i64,w:r.width as i64,h:r.height as i64 })
+        if box.w == 0 { return }
     }
-    for y in 0..high { mem_copy_bytes((p.dots+y*wide) as *u8,(o.dots as *const u8)+y*o.stride,wide*4) }
+    for y in box.y..box.y+box.h {
+        mem_copy_bytes((p.dots+y*wide+box.x) as *u8,(o.dots as *const u8)+y*o.stride+box.x*4,box.w*4)
+    }
+    if p.opened {
+        // paint_dots scales the last picture to the room, including while resizing.
+        let b = size(p)
+        let x = box.x*b.w/wide
+        let y = box.y*b.h/high
+        kit.redraw(p.frame.w,addons.Id.Popup as i64,Box { x:x,y:y,
+            w:((box.x+box.w)*b.w+wide-1)/wide-x,h:((box.y+box.h)*b.h+high-1)/high-y })
+    }
 }
 fn on_unused_key(to: *void, number: u64, k: *const ev.Key) {
     let s = to as *browser.Seat

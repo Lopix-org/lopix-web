@@ -164,6 +164,12 @@ fn wants_write(e: *const Engine) -> bool {
     for v in e.views[..e.used] { if v != null && v.moved { return true } }
     return e.h.link.out.first < e.h.link.out.len
 }
+// The kit can finish reading a picture after this round. Send the release
+// now without dispatching more input from inside a surface callback.
+fn flush(e: *Engine) -> bool {
+    if e.inside || fd(e) < 0 { return true }
+    return link.flush(&e.h.link) && e.h.link.broken == null
+}
 // A bounded amount of work. True when more is there already: come back after other work.
 fn round(e: *Engine) -> bool {
     if e.inside || fd(e) < 0 { return false }
