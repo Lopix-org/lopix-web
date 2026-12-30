@@ -14,6 +14,7 @@ import data.session as session
 import data.store as store
 import data.suggest as suggest
 import data.website_data as website_data
+import engine.events as ev
 import extensions.store_button as store_button
 import lopix.app.kit as kit
 import store.manifest as manifest
@@ -31,6 +32,7 @@ enum Gone { Row, Page, Site, Time }
 // A receipt lives until after stop, even if the window that made the change goes away.
 struct Receipt { sent: i64, done: i64, enabled: bool }
 struct Job {
+    how: history.How,
     next: *Job, what: What, text: room.Bytes, more: room.Bytes, time: i64, search: suggest.Query,
     // Of List: the question with its words in `text`, and the answer in `room`. `again`: from the newest on.
     number: i64, again: bool, ask: history.Ask, slot: *i64, batches: [][]history.Row, room: room.Room,
@@ -173,11 +175,18 @@ fn give(w: *Worker, @consume j: *Job) -> bool {
     if full { free_job(j) }
     return !full
 }
-fn visit(w: *Worker, address: []const u8, title: []const u8, time: i64, only_title: bool) {
+fn visit(w: *Worker, address: []const u8, title: []const u8, time: i64, cause: ev.Visit) {
     var what = What.Visit
-    if only_title { what = What.Title }
+    var how = history.How.Other
+    match cause {
+        ev.Visit.Title => { what = What.Title }
+        ev.Visit.Typed => { how = history.How.Typed }
+        ev.Visit.Link => { how = history.How.Link }
+        ev.Visit.Redirect => { how = history.How.Redirect }
+        ev.Visit.Other => {}
+    }
     let j = job(what,address,title)
-    if j != null { j.time = time }
+    if j != null { j.time = time; j.how = how }
     let _ = give(w,j)
 }
 fn icon(w: *Worker, address: []const u8, picture: []const u8) { if picture.len > 0 { let _ = give(w,job(What.Icon,address,picture)) } }
@@ -415,7 +424,7 @@ fn run(w: *Worker, j: *Job) -> bool {
             return true
         }
         What.Visit => {
-            let v = history.Visit { address:text,title:room.all(&j.more),time:j.time,how:history.How.Link }
+            let v = history.Visit { address:text,title:room.all(&j.more),time:j.time,how:j.how }
             if !history.add(h,&v) && history.damaged(h) { repair(w) }
         }
         What.Title => { let _ = history.set_title(h,text,room.all(&j.more)) }

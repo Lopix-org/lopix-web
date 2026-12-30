@@ -29,10 +29,14 @@ fn address() {
     let f = &front
     let v = history.Visit { address:"https://example.org/"[..],title:"From history"[..],time:browser.now(),how:history.How.Typed }
     test_expect(history.add(&w.history,&v),"visit")
+    var url: room.Bytes
+    defer room.drop(&url)
     for i in 0..512 {
-        let _ = bookmarks.add(&b.bookmarks,bookmarks.BAR,0,"Example"[..],"https://example.net/"[..],i)
+        url.len = 0
+        room.add(&url,"https://example"[..]); room.add_number(&url,i); room.add(&url,".net/"[..])
+        let _ = bookmarks.add(&b.bookmarks,bookmarks.BAR,0,"Example"[..],room.all(&url),i)
     }
-    worker.visit(w,"https://untouched.test/"[..],"Queued"[..],1,true)
+    worker.visit(w,"https://untouched.test/"[..],"Queued"[..],1,ev.Visit.Title)
     suggestions.ask(f,"exam"[..],true)
     let s = f.ask.search
     test_expect(s != null && s.page_count == suggest.MOST && s.room.total < 4096,"only the best 32 of 512 matching links are copied")
@@ -43,6 +47,7 @@ fn address() {
     f.list.chosen = 3
     test_expect(worker.read_one(w,false),"answer")
     test_expect(w.count == 1 && worker.one(w,false),"the writer was still waiting")
+    check_visit(w)
     let j = worker.take(w)
     if j == null { test_expect(false,"history returned"); return }
     suggestions.came(&b,j)
@@ -83,6 +88,12 @@ fn address() {
     test_expect(f.ask.search != null && f.ask.answer.chosen && w.first == null,"a full queue leaves the immediate answer alive")
     w.count = 0
     suggestions.stop(f)
+}
+fn check_visit(w: *worker.Worker) {
+    let url = "https://typed.example/"[..]
+    worker.visit(w,url,"Typed"[..],123,ev.Visit.Typed)
+    test_expect(worker.one(w,false) && sqlite.value(&w.history.data,"SELECT how FROM visits WHERE time=123",-1) == history.How.Typed as i64,"the worker preserves typed visits")
+    test_expect(history.forget_page(&w.history,url),"remove the typed page")
 }
 // The first progress call comes during filtering. Count further calls to distinguish
 // stopping the scan from merely throwing away the answer at its end.

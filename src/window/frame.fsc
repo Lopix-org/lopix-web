@@ -718,16 +718,22 @@ fn submit(f: *browser.Frame, mods: u32) {
     var r: room.Room
     defer room.empty(&r)
     let d = address.decide(&r,text,browser.zero_ended(&f.of.home[0]),part_search.ways(f.of))
-    if d.meaning != address.Meaning.Nothing { go(f,d.address,mods) }
+    if d.meaning != address.Meaning.Nothing { f.ask.accepted = true; go(f,d.address,mods) }
 }
 // Alt or Control opens a new tab.
 fn go(f: *browser.Frame, to: []const u8, mods: u32) {
     let b = f.of
+    let from_bar = f.ask.accepted
+    f.ask.accepted = false
     let own = own_pages.named(to)
     if own != own_pages.Kind.None { own_pages.show(f,own); browser.settle(b); return }
     let p = browser.page_of(f)
-    if p == null || (mods&(strip.COMMAND_ALT|strip.COMMAND_CTRL)) != 0 { let _ = edit.open_tab(&b.m,edit.Open { window:f.window,address:to }) }
-    else if !join.load(p,to) { let _ = kit.notice(f.w,Id.Message as i64,"This address cannot be opened",null) }
+    defer b.typed_tab = 0
+    if p == null || (mods&(strip.COMMAND_ALT|strip.COMMAND_CTRL)) != 0 {
+        let tab = edit.open_tab(&b.m,edit.Open { window:f.window,address:to })
+        if from_bar { b.typed_tab = tab }
+    }
+    else if !join.load(p,to,from_bar) { let _ = kit.notice(f.w,Id.Message as i64,"This address cannot be opened",null) }
     leave_address(f)
     browser.settle(b)
 }

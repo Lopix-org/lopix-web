@@ -610,9 +610,24 @@ fn inputs() {
     test_expect(input.place(10) == t.KeyCode.Key_1 && input.place(24) == t.KeyCode.Key_Q && input.place(38) == t.KeyCode.Key_A && input.place(49) == t.KeyCode.Key_Backtick && input.place(51) == t.KeyCode.Key_Backslash && input.place(61) == t.KeyCode.Key_Slash && input.place(36) == t.KeyCode.Key_Invalid && input.place(-5) == t.KeyCode.Key_Invalid,"key places")
     stop()
 }
+fn visited(to: *void, tab: u64, url: []const u8, title: []const u8, how: ev.Visit) {
+    word(&told,"visit"); num(&told,how as i64); done(&told)
+}
 // History bytes: ours come back, damaged ones never reach the engine.
 fn histories() {
     let v = one()
+    test_expect(view.load_typed(&e,v,"https://a.example/x"[..],""[..]),"navigation from the bar")
+    pump()
+    is(&sent,"view_set_next_history_visit_transition 7; view_load 7 4865; ","tell the engine before loading a typed address")
+    e.on.visited = visited
+    for how in [0u8,1u8,2u8,3u8,4u8,5u8,255u8] {
+        let message = say("view_visited_page",7)
+        let url = t.URL { text:"https://a.example/x"[..] }
+        t.write_URL(message,&url); wire.put_bool(message,false); wire.put(message,how)
+        end()
+    }
+    pump()
+    is(&told,"visit 0; visit 1; visit 2; visit 3; visit 3; ","typed, link, redirect and other visits, skipping reloads and restores")
     view.save(&e,v)
     let w = reply(to_hub.VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER)
     // No pages, no steps, at 0, no files

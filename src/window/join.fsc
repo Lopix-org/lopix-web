@@ -398,6 +398,7 @@ fn open(b: *browser.Browser, tab: u64, made: u64, by: *browser.Seat) -> *browser
         let page_of = source_of(address)
         var space_for: [96]u8
         if page_of.len > 0 { let _ = view.load(s.e,p.view,page_of) }
+        else if b.typed_tab == tab { let _ = view.load_typed(s.e,p.view,own_pages.outside(b,address,space_for[..]),""[..]) }
         else if old.len == 0 || !view.restore(s.e,p.view,old) { let _ = view.load(s.e,p.view,own_pages.outside(b,address,space_for[..])) }
     }
     if t.muted { mute(b,tab) }
@@ -425,11 +426,14 @@ fn drop(p: *browser.Page) {
     heap_free(p as *u8)
 }
 // What a person typed or chose, in the tab that is shown. `address` comes from data/address.
-fn load(p: *browser.Page, typed: []const u8) -> bool {
+fn load(p: *browser.Page, typed: []const u8, from_bar: bool) -> bool {
     var space_for: [96]u8
     var address = typed
     if source_of(typed).len > 0 { address = source_of(typed) }
-    if p == null || !runs(p.seat) || !view.load(p.seat.e,p.view,own_pages.outside(p.seat.of,address,space_for[..])) { return false }
+    if p == null || !runs(p.seat) { return false }
+    let to = own_pages.outside(p.seat.of,address,space_for[..])
+    if from_bar { if !view.load_typed(p.seat.e,p.view,to,""[..]) { return false } }
+    else if !view.load(p.seat.e,p.view,to) { return false }
     waiting.forgive(&p.seat.of.asks.waiting,p.seat.number,p.view)
     p.about.crashed = false
     // Only an empty tab says at once where it goes. Elsewhere the old page is still there, and
@@ -561,11 +565,11 @@ fn on_history(to: *void, number: u64, bytes: []const u8) {
     let p = of_view(s,number)
     if p != null && !p.private { keep.past(s.of,p.tab,bytes) }
 }
-fn on_visited(to: *void, number: u64, address: []const u8, title: []const u8, only_title: bool) {
+fn on_visited(to: *void, number: u64, address: []const u8, title: []const u8, how: ev.Visit) {
     let s = to as *browser.Seat
     let p = of_view(s,number)
     if p == null || p.private || own_pages.secret(s.of,address) || words.same(address,INSIDE[..]) { return }
-    worker.visit(&s.of.worker,address,title,browser.now(),only_title)
+    worker.visit(&s.of.worker,address,title,browser.now(),how)
 }
 // A page or the engine opens a tab.
 fn on_opened(to: *void, o: *const ev.Opened) {

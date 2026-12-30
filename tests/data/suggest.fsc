@@ -8,6 +8,7 @@ import data.room as room
 import data.store as store
 import data.suggest as suggest
 import check as check
+import sandbox
 
 const NOW = 1766664000000
 const DAY = 86400000
@@ -156,12 +157,51 @@ fn many(b: *Bar) {
     // Three at most, below what Enter does.
     check.ok(b.answer.count == 1+suggest.TABS && b.answer.rows[0].kind == suggest.Kind.Search,"tabs do not fill the list")
 }
+fn ranking(b: *Bar) {
+    b.complete = true
+    visit(b,"https://example.co/"[..],"Short"[..],9,1,history.How.Link)
+    visit(b,"https://docs.example/guide"[..],"Guide"[..],9,1,history.How.Link)
+    var a: room.Bytes
+    defer room.drop(&a)
+    for i in 0..6 {
+        a.len = 0
+        room.add(&a,"https://example.co"[..]); room.add_byte(&a,'a'+i as u8); room.add_byte(&a,'/')
+        visit(b,room.all(&a),"Longer"[..],1,2,history.How.Link)
+        a.len = 0
+        room.add(&a,"https://docs.example/guide-"[..]); room.add_number(&a,i)
+        visit(b,room.all(&a),"Another guide"[..],1,2,history.How.Link)
+    }
+    first(b,"example.co",suggest.Kind.Open,"https://example.co/","")
+    visit(b,"https://www.example.co/"[..],"Another site"[..],0,4,history.How.Typed)
+    first(b,"example.co",suggest.Kind.Open,"https://example.co/","")
+    first(b,"www.example.co",suggest.Kind.Open,"https://www.example.co/","")
+    first(b,"docs.example/guide",suggest.Kind.Open,"https://docs.example/guide","")
+    check.ok(b.answer.count >= 7,"a path can find many pages of this site")
+    type_in(b,"docs.example/guide-"[..])
+    next(b,"docs.example"[..])
+    check.ok(b.answer.completion.len == 0,"deleting a slash cannot keep a deep completion")
+    visit(b,"https://git.example/repo"[..],"Repository"[..],1,1,history.How.Link)
+    visit(b,"https://other.example/howto"[..],"Git tips"[..],1,1,history.How.Link)
+    for i in 0..40 {
+        a.len = 0
+        room.add(&a,"https://news.example/"[..]); room.add_number(&a,i)
+        visit(b,room.all(&a),"Git tips"[..],0,1,history.How.Link)
+    }
+    first(b,"git",suggest.Kind.Search,"https://s.example/?q=git","")
+    check.ok(place(b,"https://git.example/repo"[..],suggest.Kind.Page) == 1,"domain beats 40 title matches without completing a deep page")
+    check.ok(place(b,"https://other.example/howto"[..],suggest.Kind.Page) > 1,"another site's article is still found")
+    var news: i64
+    for x in b.answer.rows[..b.answer.count] { if room.starts(x.address,"https://news.example/"[..]) { news += 1 } }
+    check.ok(news == 2,"two history rows from a single host")
+}
 fn main() -> i64 {
+    sandbox.only()
     check.ok(store.folder(check.HOME[..]),"folder")
     var b: Bar
     check.ok(history.open(&b.history,check.HOME[..]) == history.Opened.New,"history")
     check.ok(bookmarks.open(&b.bookmarks,check.HOME[..]) == store.State.Missing,"bookmarks")
     test(&b)
+    ranking(&b)
     only_tabs(&b)
     many(&b)
     suggest.clear(&b.search)
