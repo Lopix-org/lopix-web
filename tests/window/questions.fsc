@@ -49,6 +49,15 @@ fn address() {
     worker.free_job(j)
     test_expect(f.ask.search == s && f.list.chosen == 3,"the first search and keyboard choice survive")
     test_expect(room.same(f.ask.answer.completion,"ple.org"[..]) && room.same(f.ask.answer.rows[0].title,"From history"[..]),"completion and title outlive the job")
+    suggestions.ask(f,"first"[..],true)
+    test_expect(worker.read_one(w,false),"a reply can wait for the window")
+    suggestions.ask(f,"second"[..],true)
+    test_expect(worker.read_one(w,false),"a newer reply while the old one waits")
+    let recent = worker.take(w)
+    let stale = worker.take(w)
+    test_expect(recent != null && recent.search.number == f.ask.number && stale == null,"only one finished address answer can wait")
+    if recent != null { worker.free_job(recent) }
+    if stale != null { worker.free_job(stale) }
     suggestions.ask(f,"older"[..],true)
     suggestions.ask(f,"old"[..],true)
     test_expect(worker.read_one(w,false) && w.pending == null,"answer before the next edit")

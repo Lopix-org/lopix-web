@@ -60,7 +60,7 @@ struct Worker {
     // Immutable after ready. The UI never inspects the writer's live database.
     folder: store.Path, path: store.Path, aside: store.Path, ready: bool,
     // The newest text in the address field. Older searches stop by themselves.
-    newest: i64, reader: Thread, search: CondVar, pending: *Job, erasing: i64,
+    newest: i64, reader: Thread, search: CondVar, pending: *Job, hits: *Job, erasing: i64,
     // Only the two workers take this lock, to keep a reader out of a
     // checkpoint, erasure or file replacement. No disk work under lock.
     reading: Mutex,
@@ -325,7 +325,14 @@ fn read_one(w: *Worker, wait: bool) -> bool {
     w.pending = null
     mutex_unlock(&w.lock)
     if j == null { return false }
-    if lookup(w,j) { tell(w,j) } else { free_job(j) }
+    if !lookup(w,j) { free_job(j); return true }
+    // The UI can be busy. Bound completed results as well as requests.
+    mutex_lock(&w.lock)
+    let old = w.hits
+    w.hits = j
+    mutex_unlock(&w.lock)
+    if old != null { free_job(old) }
+    notify(w)
     return true
 }
 fn lookup(w: *Worker, j: *Job) -> bool {
@@ -376,8 +383,9 @@ fn notify(w: *Worker) {
 // The next thing that was found, or null.
 fn take(w: *Worker) -> *Job {
     mutex_lock(&w.lock)
-    let j = w.found
-    if j != null { w.found = j.next }
+    var j = w.hits
+    if j != null { w.hits = null }
+    else { j = w.found; if j != null { w.found = j.next } }
     mutex_unlock(&w.lock)
     return j
 }
