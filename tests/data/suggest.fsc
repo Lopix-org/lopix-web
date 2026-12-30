@@ -194,6 +194,35 @@ fn ranking(b: *Bar) {
     for x in b.answer.rows[..b.answer.count] { if room.starts(x.address,"https://news.example/"[..]) { news += 1 } }
     check.ok(news == 2,"two history rows from a single host")
 }
+fn habits(b: *Bar) {
+    let favorite = "https://gitlab.example/"[..]
+    let usual = "https://github.example/"[..]
+    visit(b,usual,"Code"[..],1,20,history.How.Link)
+    visit(b,favorite,"Projects"[..],1,1,history.How.Link)
+    first(b,"git",suggest.Kind.Open,"https://github.example/","hub.example")
+    for i in 0..2 { check.ok(history.pick(&b.history,favorite,"git"[..],NOW-100+i),"pick GitLab") }
+    history.close(&b.history)
+    check.ok(history.open(&b.history,check.HOME[..]) == history.Opened.Good,"picks survive a restart")
+    first(b,"Git",suggest.Kind.Open,"https://gitlab.example/","lab.example")
+    first(b,"gi",suggest.Kind.Open,"https://github.example/","thub.example")
+    first(b,"gitlab.example",suggest.Kind.Open,"https://gitlab.example/","")
+    let ask = suggest.Ask { number:g_newest,text:"git"[..],now:NOW,complete:true,private:true }
+    var none: []suggest.Tab
+    suggest.start(&b.search,&ask,none,&b.bookmarks)
+    check.ok(suggest.look(&b.search,&b.history,&g_newest),"private lookup")
+    suggest.finish(&b.search,&b.answer)
+    check.same(b.answer.rows[0].address,"https://github.example/","private windows ignore choices")
+    check.ok(history.forget_time(&b.history,NOW-200,NOW),"delete only the selections")
+    first(b,"git",suggest.Kind.Open,"https://github.example/","hub.example")
+    for i in 0..2 { check.ok(history.pick(&b.history,favorite,"git"[..],NOW-150*DAY+i),"old preference") }
+    first(b,"git",suggest.Kind.Open,"https://github.example/","hub.example")
+    let tabs = [suggest.Tab { id:1,title:"Notes"[..],used:8 },suggest.Tab { id:2,title:"Notes"[..],used:12 },
+        suggest.Tab { id:3,title:"Notes"[..],pinned:true,used:3 },suggest.Tab { id:4,title:"Notes"[..],current:true,used:1 }]
+    let find = suggest.Ask { number:g_newest,text:"note"[..],only_tabs:true }
+    suggest.start(&b.search,&find,tabs[..],&b.bookmarks)
+    suggest.finish(&b.search,&b.answer)
+    check.ok(b.answer.count == 4 && b.answer.rows[0].tab == 4 && b.answer.rows[1].tab == 3 && b.answer.rows[2].tab == 2,"current space, pins and recent tabs")
+}
 fn main() -> i64 {
     sandbox.only()
     check.ok(store.folder(check.HOME[..]),"folder")
@@ -202,6 +231,7 @@ fn main() -> i64 {
     check.ok(bookmarks.open(&b.bookmarks,check.HOME[..]) == store.State.Missing,"bookmarks")
     test(&b)
     ranking(&b)
+    habits(&b)
     only_tabs(&b)
     many(&b)
     suggest.clear(&b.search)

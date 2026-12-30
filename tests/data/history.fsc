@@ -41,6 +41,7 @@ fn test_use() {
     var h: history.History
     check.ok(history.open(&h,check.HOME[..]) == history.Opened.New,"new")
     fill(&h)
+    check.ok(history.pick(&h,"https://a.example/"[..],"choiceonly"[..],NOON+3000) && on_disk("choiceonly"[..]),"a selection in history")
     let ours = history.Visit { address:"about:blank"[..],title:""[..],time:NOON }
     check.ok(!history.add(&h,&ours),"our own pages are not history")
     var r: room.Room
@@ -80,6 +81,7 @@ fn test_use() {
     check.ok(sqlite.value(&h.data,"SELECT count(*) FROM pages p WHERE count=2 AND host='a.example' AND last=1766664001000 AND rank>last/2592000000.0 AND rank<last/2592000000.0+1",0) == 1,"counted again")
     check.ok(on_disk("green"[..]) && on_disk("Second"[..]) && !on_disk("hunter2"[..]),"on the disk")
     check.ok(history.forget_site(&h,"http://a.example/x"[..]) && count(&h,""[..]) == 1,"a site with those below it")
+    check.ok(!on_disk("choiceonly"[..]),"the selection goes with its visit")
     check.ok(!on_disk("Second"[..]) && !on_disk("sub.a"[..]) && !on_disk("PNG red"[..]) && on_disk("green"[..]),"a site is really gone")
     visit(&h,"https://b.example/","Bee",NOON)
     visit(&h,"https://b.example/","Bee",NOON-DAY)
@@ -91,6 +93,16 @@ fn test_use() {
     visit(&h,"https://b.example/","Bee",NOON)
     history.close(&h)
     check.ok(history.open(&h,check.HOME[..]) == history.Opened.Good && count(&h,""[..]) == 1,"open again")
+    history.close(&h)
+}
+fn upgrade() {
+    var h: history.History
+    check.ok(history.open(&h,check.HOME[..]) == history.Opened.Good,"before upgrade")
+    check.ok(sqlite.run(&h.data,"DROP TABLE choices; PRAGMA user_version=1"),"a version one history")
+    history.close(&h)
+    check.ok(history.open(&h,check.HOME[..]) == history.Opened.Good && count(&h,"bee"[..]) == 1,"upgrade keeps visits")
+    check.ok(history.pick(&h,"https://b.example/"[..],"fromold"[..],NOON),"old visits can be chosen")
+    check.ok(history.forget_all(&h) && !on_disk("fromold"[..]),"clear also removes selections")
     history.close(&h)
 }
 fn test_damage() {
@@ -124,6 +136,7 @@ fn main() -> i64 {
     sandbox.only()
     check.ok(store.folder(check.HOME[..]),"folder")
     test_use()
+    upgrade()
     test_damage()
     return check.end()
 }

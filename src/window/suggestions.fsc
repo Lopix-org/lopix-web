@@ -56,7 +56,8 @@ fn ask(f: *browser.Frame, text: []const u8, longer: bool) {
     if s == null { suggest.drop_offers(&a.offers); return }
     var r: room.Room
     defer room.empty(&r)
-    let how = suggest.Ask { number:a.number,text:text,complete:longer,now:browser.now(),home:browser.zero_ended(&b.home[0]),ways:part_search.ways(b),only_tabs:f.only_tabs }
+    let how = suggest.Ask { number:a.number,text:text,complete:longer,now:browser.now(),home:browser.zero_ended(&b.home[0]),ways:part_search.ways(b),
+        only_tabs:f.only_tabs,private:browser.private(f) || (f.w != null && f.w.private) }
     let open = tabs(f,&r)
     suggest.start(s,&how,open,&b.bookmarks)
     a.search = s
@@ -132,7 +133,7 @@ fn tabs(f: *browser.Frame, r: *room.Room) -> []const suggest.Tab {
         let own = model.space_of(&one.node)
         var t = model.first_tab(&own.node)
         while t != null && n < out.len {
-            if t != one && t.node.id != one.partner && split.why(t) == null { out[n] = suggest.Tab { id:t.node.id as i64,address:words.read(&t.face.address),title:top.title_of(t),used:t.used }; n += 1 }
+            if t != one && t.node.id != one.partner && split.why(t) == null { out[n] = suggest.Tab { id:t.node.id as i64,address:words.read(&t.face.address),title:top.title_of(t),used:t.used,current:true,pinned:model.pinned(t) }; n += 1 }
             t = model.next_tab(t,&own.node)
         }
         return out[..n]
@@ -152,7 +153,7 @@ fn tabs_in(s: *model.Node, w: *const model.Window, out: []suggest.Tab, n: *i64) 
     var t = model.first_tab(s)
     while t != null && *n < out.len {
         if t.node.id != w.panes[0].tab && t.face.address.len > 0 {
-            out[*n] = suggest.Tab { id:t.node.id as i64,address:words.read(&t.face.address),title:top.title_of(t),place:place,used:t.used }
+            out[*n] = suggest.Tab { id:t.node.id as i64,address:words.read(&t.face.address),title:top.title_of(t),place:place,used:t.used,current:s.id == w.space,pinned:model.pinned(t) }
             *n += 1
         }
         t = model.next_tab(t,s)
@@ -366,6 +367,16 @@ fn one(f: *browser.Frame, x: *const suggest.Result, typed: []const u8) -> DropRo
     else if x.time > 0 { d.end = frame.day(w,x.time,browser.now()) }
     return d
 }
+struct Choice { url: room.Bytes, word: room.Bytes }
+fn forget(c: *Choice) { room.drop(&c.url); room.drop(&c.word) }
+// Learn only a local destination chosen by the person. A search, including
+// an offer of the search engine, is never a shortcut to its results page.
+fn selected(f: *browser.Frame, x: *const suggest.Result) -> []const u8 {
+    let s = f.ask.search
+    if s == null || !suggest.personal(s) || browser.private(f) || (f.w != null && f.w.private) { return ""[..] }
+    if x.kind == suggest.Kind.Page || x.kind == suggest.Kind.Tab || (x.kind == suggest.Kind.Open && f.ask.answer.completion.len > 0) { return s.words }
+    return ""[..]
+}
 // A row was taken with Enter or a click.
 fn pick(f: *browser.Frame, at: i64, mods: u32) {
     if about_page(f) {
@@ -383,13 +394,20 @@ fn pick(f: *browser.Frame, at: i64, mods: u32) {
     }
     let x = row(f,at)
     if x == null { return }
+    let word = selected(f,x)
     if x.kind == suggest.Kind.Tab && (mods == 0 || f.only_tabs) {
         browser.begin(f.of)
-        if f.split.seeks != 0 { split.pair(f,f.split.seeks,x.tab as u64) } else { let _ = edit.choose(&f.of.m,f.window,x.tab as u64) }
+        if f.split.seeks != 0 { split.pair(f,f.split.seeks,x.tab as u64) }
+        else if edit.choose(&f.of.m,f.window,x.tab as u64) && word.len > 0 { worker.pick(&f.of.worker,x.address,word,browser.now()) }
         frame.leave_address(f)
         browser.settle(f.of)
         return
     }
+    // go retires the search and its strings. A failed load teaches nothing.
+    var choice: Choice
+    if word.len > 0 { room.add(&choice.url,x.address); room.add(&choice.word,word) }
     f.ask.accepted = true
-    frame.go(f,x.address,mods)
+    let p = frame.go(f,x.address,mods)
+    if p == null || p.private || choice.url.bad || choice.word.bad { forget(&choice) }
+    else { p.choice = choice }
 }

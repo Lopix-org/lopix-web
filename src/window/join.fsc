@@ -415,6 +415,7 @@ fn drop(p: *browser.Page) {
     cards.dropped(p)
     page.unbind(p)
     room.drop(&p.source)
+    suggestions.forget(&p.choice)
     var at = &b.by_page[p.id as i64&(browser.PAGE_BUCKETS-1)]
     while *at != p { at = &(*at).next_id }
     *at = p.next_id
@@ -434,6 +435,7 @@ fn load(p: *browser.Page, typed: []const u8, from_bar: bool) -> bool {
     let to = own_pages.outside(p.seat.of,address,space_for[..])
     if from_bar { if !view.load_typed(p.seat.e,p.view,to,""[..]) { return false } }
     else if !view.load(p.seat.e,p.view,to) { return false }
+    suggestions.forget(&p.choice)
     waiting.forgive(&p.seat.of.asks.waiting,p.seat.number,p.view)
     p.about.crashed = false
     // Only an empty tab says at once where it goes. Elsewhere the old page is still there, and
@@ -569,7 +571,13 @@ fn on_visited(to: *void, number: u64, address: []const u8, title: []const u8, ho
     let s = to as *browser.Seat
     let p = of_view(s,number)
     if p == null || p.private || own_pages.secret(s.of,address) || words.same(address,INSIDE[..]) { return }
-    worker.visit(&s.of.worker,address,title,browser.now(),how)
+    let now = browser.now()
+    worker.visit(&s.of.worker,address,title,now,how)
+    if how == ev.Visit.Title { return }
+    if how == ev.Visit.Typed && p.choice.word.len > 0 && room.same(room.all(&p.choice.url),address) {
+        worker.pick(&s.of.worker,address,room.all(&p.choice.word),now)
+    }
+    suggestions.forget(&p.choice)
 }
 // A page or the engine opens a tab.
 fn on_opened(to: *void, o: *const ev.Opened) {

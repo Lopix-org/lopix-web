@@ -14,7 +14,7 @@ extern "libm.so.6" fn exp2(v: f64) -> f64
 extern "libc.so.6" fn localtime_r(time: *const i64, out: *Calendar) -> *void
 struct Calendar { second: i32, minute: i32, hour: i32, day: i32, month: i32, year: i32, week_day: i32, year_day: i32, summer: i32, east: i64, zone: *void }
 
-const SCHEMA = 1
+const SCHEMA = 2
 const TITLE = 512
 const ICON = 262144
 const WORDS = 8
@@ -45,6 +45,12 @@ CREATE TABLE visits(id INTEGER PRIMARY KEY, page INTEGER NOT NULL, time INTEGER 
 CREATE INDEX visits_time ON visits(time, id);
 CREATE INDEX visits_page ON visits(page, day, time);
 PRAGMA user_version=1;"
+
+// No second copy of a URL. A tab switch refers to its last real visit.
+const CHOICES = "CREATE TABLE choices(visit INTEGER NOT NULL, word TEXT NOT NULL, time INTEGER NOT NULL);
+CREATE INDEX choices_word ON choices(word,time DESC);
+CREATE INDEX choices_time ON choices(time);
+PRAGMA user_version=2;"
 
 // ---- Opening ----
 fn open(h: *History, folder: []const u8) -> Opened {
@@ -92,12 +98,14 @@ fn upgrade(h: *History, version: i64) -> bool {
     if !sqlite.run(&h.data,"BEGIN IMMEDIATE") { return false }
     var good = true
     if version < 1 { good = sqlite.run(&h.data,TABLES) }
+    if good && version < 2 { good = sqlite.run(&h.data,CHOICES) }
     if good && sqlite.run(&h.data,"COMMIT") { return true }
     let _ = sqlite.run(&h.data,"ROLLBACK")
     return false
 }
 // Finds missing pages and tables. A full check of a large file would take too long at each start.
 fn sound(h: *History) -> bool {
+    if !sqlite.run(&h.data,"SELECT visit,word,time FROM choices LIMIT 0") { return false }
     var q = sqlite.ask(&h.data,"SELECT p.id,p.address,p.title,p.host,p.key,p.words,p.home,p.icon,p.count,p.last,p.rank,v.id,v.time,v.day,v.how,i.hash,i.picture FROM visits v JOIN pages p ON p.id=v.page LEFT JOIN icons i ON i.id=p.icon ORDER BY v.time DESC LIMIT 20")
     while sqlite.row(&q) {}
     sqlite.done(&q)
@@ -468,10 +476,51 @@ fn has_words(all: []const u8, text: []const u8, w: *const Words) -> bool {
 }
 
 // ---- For the address bar ----
-struct Hit { address: []const u8, title: []const u8, key: []const u8, time: i64, icon: i64, rank: f64 }
+struct Hit { address: []const u8, title: []const u8, key: []const u8, time: i64, icon: i64, rank: f64, boost: f64 }
 fn hit(q: *sqlite.Query, r: *room.Room) -> Hit {
     return Hit { address:room.copy(r,sqlite.bytes(q,0)),title:room.copy(r,sqlite.bytes(q,1)),key:room.copy(r,sqlite.bytes(q,2)),
         time:sqlite.number(q,3),icon:sqlite.number(q,4),rank:sqlite.real(q,5) }
+}
+// A short word, never an address, a path or a string of search terms.
+fn learnable(word: []const u8) -> bool {
+    if word.len < 2 || word.len > 48 || !letters.valid(word) { return false }
+    var i: i64
+    var count: i64
+    while i < word.len {
+        let c = letters.next(word,&i)
+        if c < 128 && !address.letter(c as u8) && !address.digit(c as u8) && c != '-' as u32 { return false }
+        if letters.hidden(c) || c == 0xa0 { return false }
+        count += 1
+    }
+    return count >= 2
+}
+fn pick(h: *History, url: []const u8, word: []const u8, time: i64) -> bool {
+    if !learnable(word) || !address.split(url).web || !wanted(url) || time < 0 { return false }
+    let page = page_of(h,url,null)
+    if page == 0 || !sqlite.run(&h.data,"BEGIN IMMEDIATE") { forgive(h); return false }
+    var q = sqlite.ask(&h.data,"INSERT INTO choices(visit,word,time) SELECT id,?1,?2 FROM visits WHERE page=?3 ORDER BY day DESC,time DESC,id DESC LIMIT 1")
+    sqlite.bind_text(&q,word); sqlite.bind(&q,time); sqlite.bind(&q,page)
+    return end(h,sqlite.finish(&q) && sqlite.run(&h.data,"DELETE FROM choices WHERE rowid IN (SELECT rowid FROM choices ORDER BY time DESC LIMIT -1 OFFSET 4096)"))
+}
+// Only recent choices for these letters matter. Decay each choice like a
+// visit, with a ceiling so that another site can still take its place.
+fn preferred(h: *History, word: []const u8, now: i64, r: *room.Room, out: []Hit) -> i64 {
+    if !learnable(word) { return 0 }
+    var q = sqlite.ask(&h.data,"SELECT p.address,p.title,p.key,p.last,p.icon,p.rank,c.time FROM choices c JOIN visits v ON v.id=c.visit JOIN pages p ON p.id=v.page WHERE c.word=?1 AND c.time BETWEEN ?2 AND ?3 ORDER BY c.time DESC LIMIT 64")
+    sqlite.bind_text(&q,word); sqlite.bind(&q,now-180*DAY); sqlite.bind(&q,now)
+    var n: i64
+    while sqlite.row(&q) {
+        let url = sqlite.bytes(&q,0)
+        var at: i64
+        while at < n && !room.same(out[at].address,url) { at += 1 }
+        if at == out.len { continue }
+        if at == n { out[n] = hit(&q,r); n += 1 }
+        out[at].boost += 4.0*exp2((sqlite.number(&q,6)-now) as f64/HALF)
+        if out[at].boost > 12.0 { out[at].boost = 12.0 }
+    }
+    sqlite.done(&q)
+    forgive(h)
+    return n
 }
 // An exact address must survive the limit even among many more popular prefixes.
 fn by_key(h: *History, key: []const u8, home: bool, r: *room.Room, out: []Hit) -> i64 {
@@ -547,8 +596,14 @@ fn forget(h: *History, how: *const u8, a: i64, b: i64, text: []const u8) -> bool
     sqlite.bind(&q,a)
     sqlite.bind(&q,b)
     sqlite.bind_text(&q,text)
-    let good = sqlite.finish(&q) &&
-        sqlite.run(&h.data,"INSERT OR IGNORE INTO touched SELECT page FROM visits WHERE id IN gone; DELETE FROM visits WHERE id IN gone; DELETE FROM pages WHERE id IN touched AND NOT EXISTS (SELECT 1 FROM visits WHERE page=pages.id)") &&
+    if !sqlite.finish(&q) { return end(h,false) }
+    // Only forget_time supplies an end time. A switch can be newer than its visit.
+    if b > 0 {
+        q = sqlite.ask(&h.data,"DELETE FROM choices WHERE time>=?1 AND time<?2")
+        sqlite.bind(&q,a); sqlite.bind(&q,b)
+        if !sqlite.finish(&q) { return end(h,false) }
+    }
+    let good = sqlite.run(&h.data,"DELETE FROM choices WHERE visit IN gone; INSERT OR IGNORE INTO touched SELECT page FROM visits WHERE id IN gone; DELETE FROM visits WHERE id IN gone; DELETE FROM pages WHERE id IN touched AND NOT EXISTS (SELECT 1 FROM visits WHERE page=pages.id)") &&
         count_again(h) && drop_icons(h) && sqlite.run(&h.data,"DELETE FROM gone; DELETE FROM touched")
     if !end(h,good) { return false }
     // The log still holds the old pages.
@@ -612,7 +667,7 @@ fn forget_time(h: *History, from: i64, to: i64) -> bool {
 }
 fn forget_all(h: *History) -> bool {
     if h.data.db == null { return false }
-    let good = sqlite.run(&h.data,"BEGIN IMMEDIATE; DELETE FROM visits; DELETE FROM pages; DELETE FROM icons")
+    let good = sqlite.run(&h.data,"BEGIN IMMEDIATE; DELETE FROM choices; DELETE FROM visits; DELETE FROM pages; DELETE FROM icons")
     if !end(h,good) { return false }
     let clean = sqlite.run(&h.data,"VACUUM; PRAGMA wal_checkpoint(TRUNCATE)")
     forgive(h)

@@ -8,6 +8,8 @@ import std.os
 import std.process
 import std.testing
 import data.finds as finds
+import data.history as history
+import data.sqlite as sqlite
 import data.store as store
 import engine.client as client
 import sandbox
@@ -59,6 +61,9 @@ fn saved_has(word: *const u8) -> bool {
     return false
 }
 fn wait_saved(word: *const u8, what: *const u8) { for i in 0..800 { if saved_has(word) { break }; os_sleep_ms(10) }; check(saved_has(word),what) }
+fn learned(h: *history.History) -> i64 {
+    return sqlite.value(&h.data,"SELECT count(*) FROM choices c JOIN visits v ON c.visit=v.id JOIN pages p ON p.id=v.page WHERE c.word='riverb' AND p.address LIKE '%/old?q=riverbed' AND v.how=0",-1)
+}
 fn click(x: i64, y: i64) { desk.click(left+x,top+y,1); os_sleep_ms(200) }
 fn rclick(x: i64, y: i64) { desk.click(left+x,top+y,3); os_sleep_ms(250) }
 fn types(s: *const u8) { desk.with(desk.CTRL,'l'); os_sleep_ms(200); desk.write(s); os_sleep_ms(LONG) }
@@ -136,6 +141,16 @@ fn main() -> i64 {
     title("old riverbed","the address of an older version still searches")
     types("lx deep lake"); desk.shot("keyword"); desk.key(desk.ENTER)
     title("lexicon deep+lake","a keyword searches there")
+    var h: history.History
+    var path: store.Path
+    check(store.join(&path,"/tmp/home/.local/share/lopix-web"[..],"history.db"[..]) && history.reader(&h,&path),"read the test profile")
+    check(sqlite.value(&h.data,"SELECT count(*) FROM choices",-1) == 0,"submitting searches teaches no shortcuts")
+    types("riverb"); desk.key(DOWN); desk.with(desk.ALT,desk.ENTER)
+    title("old riverbed","open a history suggestion in another tab")
+    for i in 0..400 { if learned(&h) == 1 { break }; os_sleep_ms(10) }
+    check(learned(&h) == 1,"the selected prefix belongs to the new typed visit")
+    desk.with(desk.CTRL,'w')
+    title("lexicon deep+lake","back to the original tab")
 
     // By keyboard, as a person: the second engine of their own.
     desk.with(desk.CTRL,'t'); os_sleep_ms(200); desk.line("about:settings")
@@ -189,6 +204,13 @@ fn main() -> i64 {
     types("hidden words"); desk.shot("private"); desk.key(desk.ENTER)
     arrives("find?q=hidden+words\n","a private window searches")
     check(!asked("propose?q=hid"),"but tells nobody what is typed")
+    // A private window never puts the page in its window title.
+    check(fs_unlink(client.ASKED) == 0,"clear the test server log")
+    types("riverb"); desk.key(DOWN); desk.key(desk.ENTER)
+    arrives("old?q=riverbed\n","the same destination in private")
+    types("riverb")
+    check(learned(&h) == 1 && sqlite.value(&h.data,"SELECT count(*) FROM choices",-1) == 1,"no shortcuts from private windows or remote offers")
+    history.close(&h)
     proc_kill(p); proc_close(p)
     desk.close()
     return test_finish()

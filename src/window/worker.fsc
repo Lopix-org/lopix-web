@@ -25,7 +25,7 @@ import window.frame as frame
 const WAITING = 4096
 const FILE_LIMIT = 67108864
 
-enum What { Visit, Title, Icon, WantIcon, Look, Save, Steady, List, Forget, File, ReadFile, WriteFile, Often, Manifest, Ledger, Profiles, Foreign, Move, Clear, Button }
+enum What { Visit, Title, Pick, Icon, WantIcon, Look, Save, Steady, List, Forget, File, ReadFile, WriteFile, Often, Manifest, Ledger, Profiles, Foreign, Move, Clear, Button }
 // What to forget: one line of the list, a page, a website, or a time.
 enum Gone { Row, Page, Site, Time }
 // The window owns sent. The worker publishes the last finished number, negative on failure.
@@ -135,7 +135,7 @@ fn displace(w: *Worker, receipt: *Receipt) -> *Job {
     var p = w.first
     while p != null {
         match p.what {
-            What.Visit,What.Title,What.Icon,What.WantIcon,What.Look,What.List,What.Often,What.Save,What.File => {
+            What.Visit,What.Title,What.Pick,What.Icon,What.WantIcon,What.Look,What.List,What.Often,What.Save,What.File => {
                 if p.receipt == receipt { old = p; before = prev }
             }
             _ => { old = null }
@@ -187,6 +187,11 @@ fn visit(w: *Worker, address: []const u8, title: []const u8, time: i64, cause: e
     }
     let j = job(what,address,title)
     if j != null { j.time = time; j.how = how }
+    let _ = give(w,j)
+}
+fn pick(w: *Worker, address: []const u8, word: []const u8, time: i64) {
+    let j = job(What.Pick,address,word)
+    if j != null { j.time = time }
     let _ = give(w,j)
 }
 fn icon(w: *Worker, address: []const u8, picture: []const u8) { if picture.len > 0 { let _ = give(w,job(What.Icon,address,picture)) } }
@@ -428,6 +433,7 @@ fn run(w: *Worker, j: *Job) -> bool {
             if !history.add(h,&v) && history.damaged(h) { repair(w) }
         }
         What.Title => { let _ = history.set_title(h,text,room.all(&j.more)) }
+        What.Pick => { if !history.pick(h,text,room.all(&j.more),j.time) && history.damaged(h) { repair(w) } }
         What.Icon => { let _ = history.set_icon(h,text,room.all(&j.more)) }
         What.WantIcon => {
             let number = history.icon_for(h,text)

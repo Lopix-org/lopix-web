@@ -16,7 +16,7 @@ const TABS = 3
 const PER_SITE = 2
 
 // `place` is the name of its space, `used` when it was looked at last.
-struct Tab { id: i64, address: []const u8, title: []const u8, place: []const u8, used: i64 }
+struct Tab { id: i64, address: []const u8, title: []const u8, place: []const u8, used: i64, current: bool, pinned: bool }
 struct Ask {
     number: i64,           // counts up with every change of the text
     text: []const u8,
@@ -25,6 +25,7 @@ struct Ask {
     home: []const u8,      // the user's folder, for "~/"
     ways: address.Ways,    // which search engine gets the words
     only_tabs: bool,       // nothing else is searched, and Enter goes to the first one
+    private: bool,         // neither read nor remember choices
 }
 // Offer: words that the search engine proposes.
 enum Kind { Open, Search, Tab, Page, Offer }
@@ -44,7 +45,10 @@ struct Search {
     matches: Query, history_room: room.Room,
 }
 // Only the history needs these. All texts and rows belong to the room of the question.
-struct Query { number: i64, text: []const u8, words: []const u8, key: []const u8, hits: []history.Hit, ends: []history.Hit }
+struct Query {
+    number: i64, text: []const u8, words: []const u8, key: []const u8, now: i64, personal: bool,
+    hits: []history.Hit, ends: []history.Hit, picks: []history.Hit,
+}
 
 fn clear(s: *Search) { room.empty(&s.history_room); room.empty(&s.room); *s = Search { tab_count:0 } }
 
@@ -85,7 +89,10 @@ fn start(s: *Search, ask: *const Ask, open: []const Tab, b: *const bookmarks.Boo
         var small: room.Bytes
         letters.fold(&small,room.all(&all))
         if history.has_words(room.all(&small),s.words,&w) {
-            keep(s.tabs[..],&s.tab_count,found(o,fit(room.all(&small),s.words,&w,s.key)))
+            var score = fit(room.all(&small),s.words,&w,s.key)
+            if o.current { score += 1.5 }
+            if o.pinned { score += 1.0 }
+            keep(s.tabs[..],&s.tab_count,found(o,score))
         }
         room.drop(&small)
     }
@@ -103,6 +110,8 @@ fn carry(s: *Search, old: *Search) {
     room.empty(&s.history_room)
     s.history_room = old.history_room
     s.matches = old.matches
+    // Preferences belong to exactly one input, even when the page still fits.
+    s.matches.picks = s.matches.picks[..0]
     old.history_room = room.Room {}
     old.matches = Query { number:0 }
     var w: history.Words
@@ -122,7 +131,7 @@ fn carry(s: *Search, old: *Search) {
     s.matches.ends = s.matches.ends[..n]
     if s.matches.hits.len == 0 && n == 0 { s.matches = Query { number:0 }; room.empty(&s.history_room) }
 }
-fn found(o: Tab, score: f64) -> Result { return Result { kind:Kind.Tab,tab:o.id,address:o.address,title:o.title,place:o.place,score:score } }
+fn found(o: Tab, score: f64) -> Result { return Result { kind:Kind.Tab,tab:o.id,address:o.address,title:o.title,place:o.place,score:score,time:o.used } }
 // Only what is kept is copied, not every tab that fits.
 fn own_texts(s: *Search) {
     let r = &s.room
@@ -140,8 +149,11 @@ fn look_in(s: *Search, folder: *const bookmarks.Node, w: *const history.Words) {
         n = n.after
     }
 }
+fn personal(s: *const Search) -> bool {
+    return !s.ask.private && !s.ask.only_tabs && s.typed.engine.len == 0 && history.learnable(s.words) && history.learnable(s.ask.text)
+}
 fn query(s: *const Search, r: *room.Room) -> Query {
-    return Query { number:s.ask.number,text:room.copy(r,s.ask.text),words:room.copy(r,s.words),key:room.copy(r,s.key) }
+    return Query { number:s.ask.number,text:room.copy(r,s.ask.text),words:room.copy(r,s.words),key:room.copy(r,s.key),now:s.ask.now,personal:personal(s) }
 }
 // When the caller owns both the search and the history.
 fn look(s: *Search, h: *history.History, newest: *const i64) -> bool {
@@ -154,17 +166,27 @@ fn lookup(q: *Query, r: *room.Room, h: *history.History, newest: *const i64) -> 
     if r.bad || @atomic_load(newest,acquire) != q.number { return false }
     // Look past a run of titles from one site. Address prefixes also get their
     // own index lookup, independent of how popular those titles are.
-    let hits = room.many[history.Hit](r,MOST*3+ROWS)
+    let hits = room.many[history.Hit](r,MOST*3+2*ROWS)
     if r.bad { return false }
     var n = history.by_words(h,q.words,r,hits[..MOST*3],newest,q.number)
     if @atomic_load(newest,acquire) != q.number { return false }
     if q.key.len > 0 && !address.spaced(q.text) {
         let home = room.find_byte(q.key,'/') < 0
-        let ends = room.many[history.Hit](r,ROWS)
-        q.ends = ends[..history.by_key(h,q.key,home,r,ends)]
+        let ends = room.many[history.Hit](r,2*ROWS)
+        if r.bad { return false }
+        var last = history.by_key(h,q.key,home,r,ends[..ROWS])
         if @atomic_load(newest,acquire) != q.number { return false }
         if home { n += history.by_key(h,q.key,false,r,hits[n..n+ROWS]) }
-        else { for x in q.ends { hits[n] = x; n += 1 } }
+        else { for x in ends[..last] { hits[n] = x; n += 1 } }
+        if q.personal {
+            let picks = room.many[history.Hit](r,ROWS)
+            q.picks = picks[..history.preferred(h,q.words,q.now,r,picks)]
+            for x in q.picks {
+                hits[n] = x; n += 1
+                if room.starts(x.key,q.key) { ends[last] = x; last += 1 }
+            }
+        }
+        q.ends = ends[..last]
     }
     q.hits = hits[..n]
     return !r.bad && @atomic_load(newest,acquire) == q.number
@@ -188,7 +210,11 @@ fn letter(c: u8) -> bool { return address.letter(c) || address.digit(c) || c > 1
 // Keeps the best, in order.
 fn keep(rows: []Result, count: *i64, x: Result) {
     var at = *count
-    while at > 0 && rows[at-1].score < x.score { at -= 1 }
+    while at > 0 {
+        let before = &rows[at-1]
+        if before.score > x.score || (before.score == x.score && (x.kind != Kind.Tab || before.time >= x.time)) { break }
+        at -= 1
+    }
     if at >= rows.len { return }
     if *count < rows.len { *count += 1 }
     for i in at+1..*count rev { rows[i] = rows[i-1] }
@@ -221,6 +247,10 @@ fn keep_page(s: *const Search, rows: []Result, count: *i64, x: Result) {
     }
     keep(rows,count,x)
 }
+fn preference(s: *const Search, url: []const u8) -> f64 {
+    for p in s.matches.picks { if room.same(p.address,url) { return p.boost } }
+    return 0.0
+}
 fn finish(s: *Search, out: *Answer) {
     *out = Answer { number:s.ask.number,completion:""[..] }
     var pages: [MOST]Result
@@ -233,7 +263,7 @@ fn finish(s: *Search, out: *Answer) {
         t.len = 0
         history.add_words(&t,h.key,h.title)
         var x = page(h)
-        x.score = h.rank-s.ask.now as f64/history.HALF+fit(room.all(&t),s.words,&w,s.key)
+        x.score = h.rank-s.ask.now as f64/history.HALF+fit(room.all(&t),s.words,&w,s.key)+preference(s,h.address)
         // The bookmark's own name is the one that the user knows.
         for b in s.pages[..s.page_count] {
             if room.same(b.address,h.address) { x.bookmark = b.bookmark; x.title = b.title; x.score += 2.0; break }
@@ -246,8 +276,14 @@ fn finish(s: *Search, out: *Answer) {
     // Whoever asked for a tab gets the best one with Enter. Nobody else goes to a tab without choosing it.
     if s.ask.only_tabs { for x in s.tabs[..s.tab_count] { out.chosen = true; if !put(out,x) { break } }; return }
     choose(s,out,pages[..count])
-    var tabs: i64
-    for x in s.tabs[..s.tab_count] { if tabs < TABS && put(out,x) { tabs += 1 } }
+    var tabs: [TABS]Result
+    var tab_count: i64
+    for x in s.tabs[..s.tab_count] {
+        var tab = x
+        tab.score += preference(s,x.address)
+        keep(tabs[..],&tab_count,tab)
+    }
+    for x in tabs[..tab_count] { let _ = put(out,x) }
     let first_page = out.count
     for x in pages[..count] {
         if out.chosen && room.same(x.address,out.rows[0].address) { continue }
@@ -313,6 +349,7 @@ fn complete(s: *const Search) -> i64 {
     if s.key.len == 0 || typed.len != s.ask.text.len || address.spaced(typed) || typed[0] == '?' { return -1 }
     let sign = room.find(typed,"://"[..])
     var best = -1
+    var score: f64
     var exact = -1
     let home = room.find_byte(s.key,'/') < 0
     for i, h in s.matches.ends {
@@ -325,7 +362,8 @@ fn complete(s: *const Search) -> i64 {
             if exact < 0 { exact = i }
             continue
         }
-        if best < 0 && s.ask.complete { best = i }
+        let rank = h.rank+preference(s,h.address)
+        if s.ask.complete && (best < 0 || rank > score) { best = i; score = rank }
     }
     if exact >= 0 { return exact }
     return best
