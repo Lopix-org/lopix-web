@@ -78,6 +78,7 @@ fn placed(f: *browser.Frame, previous: [2]u64) {
         let p = join.find(f.of,id)
         if p != null && p.frame == f { stop(p) }
     }
+    watch(f)
 }
 // After a picture in main memory of the right size, so the engine knows that size and there is something to show until the first of the card.
 fn start(p: *browser.Page, i: *const ev.Picture) {
@@ -94,7 +95,6 @@ fn start(p: *browser.Page, i: *const ev.Picture) {
     if !view.on_card(p.seat.e,p.view,true) { return }
     p.on_card = true
     p.waiting_for = Wait {}
-    let _ = kit.after(f.w,frame.Id.Direct as i64,LOOK_MS)
     browser.arm(b)
 }
 // Back to main memory without a fault. What the window shows stays until the engine has painted anew.
@@ -141,7 +141,12 @@ fn holds(p: *const browser.Page, number: u64) -> bool {
 // Each pane has its own progress. A playing page beside a hung one
 // cannot keep extending the latter's deadline.
 fn look(f: *browser.Frame) {
+    f.watching_card = false
+    watch(f)
+}
+fn watch(f: *browser.Frame) {
     let b = f.of
+    if f.w == null || (!b.direct.on && !f.watching_card) { return }
     var again = false
     for id in f.surfaces {
         let p = join.find(b,id)
@@ -149,8 +154,15 @@ fn look(f: *browser.Frame) {
         let owed = owes(p)
         let waiting = &p.waiting_for
         let nothing = owed.serial == 0 && owed.number == 0
-        if p.on_card || !nothing { again = true }
-        if nothing || !p.drawn || f.own_signs.out { *waiting = Wait {}; continue }
+        if !p.drawn || f.own_signs.out || !b.direct.on { *waiting = Wait {}; continue }
+        if nothing {
+            *waiting = Wait {}
+            // The stage takes the queued picture after the engine callback.
+            let r = &p.stage.reel
+            if r.next != 0 && (r.slots[r.next-1].pixmap != 0 || (r.front != 0 && r.slots[r.front-1].reader != 0)) { again = true }
+            continue
+        }
+        again = true
         let now = kit.now()
         if waiting.since == 0 || owed.serial != waiting.serial || owed.number != waiting.number {
             *waiting = owed
@@ -161,7 +173,9 @@ fn look(f: *browser.Frame) {
             return
         }
     }
-    if again { let _ = kit.after(f.w,frame.Id.Direct as i64,LOOK_MS) }
+    if again == f.watching_card { return }
+    if again { f.watching_card = kit.after(f.w,frame.Id.Direct as i64,LOOK_MS) }
+    else { kit.cancel(f.w,frame.Id.Direct as i64); f.watching_card = false }
 }
 // The server may still be showing the front buffer. Only older readers
 // or a picture awaiting completion need an answer.

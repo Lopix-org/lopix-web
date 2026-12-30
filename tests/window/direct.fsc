@@ -243,6 +243,7 @@ fn all_right() {
     // Nothing moves for longer than the patience.
     os_sleep_ms(300); turn(); os_sleep_ms(1100); turn(); turn()
     test_expect(d().on && on().on_card,"a page that rests owes nothing")
+    test_expect(!watching(),"no watchdog on a resting page")
     // Alone, because other timers may arrange the window.
     views = 0
     parts.act(w(),kit.Action { kind:kit.ActionKind.Timer,id:frame.Id.Direct as i64 })
@@ -327,11 +328,18 @@ fn faults() {
     card_memory(good()); shot(); turn()
     play.front().own_signs.out = true
     test_expect(!until(ended,1500),"out of sight the display may take its time")
+    test_expect(!watching(),"a hidden page does not poll")
+    play.front().own_signs.out = false
+    test_expect(until(ended,3000),"a missing answer is watched on return")
     finish()
     started()
     direct.engine_ended(&play.b.seats[0])
     test_expect(!d().on && !on().on_card,"an engine that ends meanwhile counts, too")
     finish()
+}
+fn watching() -> bool {
+    for &t in play.app.rounds.timers { if t.window != null && t.id == frame.Id.Direct as i64 { return true } }
+    return false
 }
 fn panes() {
     begin(true)
@@ -362,6 +370,7 @@ fn panes() {
         card_memory(good()); shot(); turn(); shot(); turn()
     }
     test_expect(wish == 1 && second == 1 && screen.played.shown == had+4,"two independent Present streams")
+    test_expect(!watching(),"both panes settled")
     target = 1
     direct.fail(play.b); turn()
     test_expect(wish == 0 && second == 0,"a fault stops both panes")

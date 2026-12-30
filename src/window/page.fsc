@@ -166,6 +166,7 @@ fn on_picture(to: *void, number: u64, i: *const ev.Picture) {
     if p.frame == null || !kit.stage_present(&p.stage,i.number as i64,i.width as i64,i.height as i64,list) { give_back(p,i.number); p.seat.of.loud = true; return }
     if !p.painted { p.painted = true; follow(p.frame); kit.refresh(p.frame.w) }
     direct.start(p,i)
+    direct.watch(p.frame)
 }
 fn heard(p: *browser.Page, what: ev.Change) {
     let f = p.frame
@@ -286,10 +287,11 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
     if e.kind == stages.StageKind.Released {
         give_back(p,e.number as u64)
         if join.runs(p.seat) && !engine.flush(p.seat.e) { browser.arm(b) }
+        direct.watch(f)
         return true
     }
     // The next refresh of a page changes nothing around it.
-    if e.kind == stages.StageKind.Shown { return true }
+    if e.kind == stages.StageKind.Shown { direct.watch(f); return true }
     if e.kind == stages.StageKind.NoGraphics { direct.fail(b); return true }
     if !join.runs(p.seat) { return false }
     let g = p.seat.e
