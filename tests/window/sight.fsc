@@ -180,6 +180,20 @@ fn pair() {
 }
 fn screen(x: i64, w: i64, rate: u32) -> sight.Monitor { return sight.Monitor { box:sight.Box { x:x,w:w,h:1080 },rate:rate } }
 fn monitors() {
+    var tracked: signs.Signs
+    tracked.screen_count = 2
+    tracked.screens[0] = screen(0,1920,240000)
+    tracked.screens[1] = screen(1920,1920,480000)
+    test_expect(!signs.differ(&tracked),"no geometry question when every usable rate is the same")
+    var owner = signs.Own { id:7,ticket:10 }
+    signs.place(&tracked,&owner)
+    test_expect(owner.rate == 240000,"equal pacing uses no display connection")
+    var old = signs.Own { id:7,ticket:9,rate:61000 }
+    signs.apply(&owner,&old)
+    test_expect(owner.rate == 240000,"a recycled XID rejects an earlier observation")
+    old.ticket = owner.ticket
+    signs.apply(&owner,&old)
+    test_expect(owner.rate == 61000,"a matching observation reaches its window")
     let list = [screen(0,1920,60000),screen(1920,1920,143856),screen(3840,1920,59940)]
     var w = sight.Box { x:100,y:100,w:800,h:600 }
     test_expect(sight.rate_at(list[..],&w) == 60000,"on the first monitor")

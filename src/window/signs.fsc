@@ -2,6 +2,7 @@
 // own, which hears the window manager and never disturbs that of the kit. sight.fsc decides.
 import std.math
 import std.mem
+import std.sync
 import engine.engine as engine
 import engine.view as view
 import lopix.app.kit as kit
@@ -31,7 +32,7 @@ const CARDINAL = 6u32
 const WINDOW = 33u32
 
 struct Signs {
-    d: x.Display, open: bool,
+    d: x.Display, own: [kit.WINDOW_LIMIT]Own, count: i64,
     state: u32, states: u32, hidden: u32, sticky: u32, desktop: u32, current: u32, check: u32,
     // The window that a living window manager keeps, else 0.
     manager: u32, shown: bool, here: u32, several: bool, monitors: monitors.Watch,
@@ -42,111 +43,259 @@ struct Signs {
 }
 // Of one window. `out`: it cannot be seen, and its pages know. `since`: it cannot, but they do not know yet.
 // `moved`: when it was moved, and where it is has not been read since. `rate`: of its monitor, 0 when unknown.
-struct Own { id: u32, around: [AROUND]u32, facts: sight.Facts, stale: bool, out: bool, since: i64, moved: i64, rate: u32 }
+struct Own { id: u32, ticket: u64, tree: bool, around: [AROUND]u32, facts: sight.Facts, stale: bool, out: bool, since: i64, moved: i64, rate: u32 }
 
+// The display worker owns its connection, subscriptions and query state.
+// Exchange only bounded snapshots and two nonblocking event counters. Neither
+// a frame nor the application is reachable from the worker, even at shutdown.
+const PATIENCE = 2000
+struct Who { id: u32, ticket: u64 }
+struct Service {
+    lock: Mutex, wake: i64, ready: i64, ending: bool, gone: bool, busy: i64,
+    requested: [kit.WINDOW_LIMIT]Who, count: i64, changed: bool,
+    answer: [kit.WINDOW_LIMIT]Own, answered: i64,
+    // Worker only, never under the lock while waiting for X.
+    display: Signs,
+}
+struct Poll { fd: i32, events: i16, received: i16 }
+extern "libxcb.so.1" fn xcb_change_window_attributes(c: *void, id: u32, mask: u32, values: *const u32) -> u32
+fn listen(d: *const x.Display, id: u32, mask: u32) {
+    xcb_change_window_attributes(d.conn,id,0x800,&mask)
+}
+fn signal(fd: i64) { var one = 1u64; @syscall(1,fd,&one,8) }
+fn drain(fd: i64) { var all: u64; @syscall(0,fd,&all,8) }
+fn free(@consume q: *Service) {
+    if q.wake >= 0 { @syscall(3,q.wake) }
+    if q.ready >= 0 { @syscall(3,q.ready) }
+    heap_free(q as *u8)
+}
 fn begin(b: *browser.Browser) {
-    let s = &b.signs
-    // Without a display, as in a test, everything counts as visible.
-    if s.open || b.app == null || !b.app.native.open || !x.connect(null,&s.d) { return }
-    s.open = true
+    if b.signs != null || b.app == null || !b.app.native.open { return }
+    let q = heap_alloc_zeroed(sizeof(Service)) as *Service
+    if q == null { return }
+    q.wake = @syscall(290,0,0x80800) // eventfd2, CLOEXEC and NONBLOCK
+    q.ready = @syscall(290,0,0x80800)
+    if q.wake < 0 || q.ready < 0 { free(q); return }
+    var t = thread_spawn(work,q)
+    if !thread_valid(t) { free(q); return }
+    let _ = thread_detach(&t)
+    b.signs = q
+    watch(b)
+    follow(b)
+}
+fn end(b: *browser.Browser) {
+    let q = b.signs
+    if q == null { return }
+    b.signs = null
+    for f in b.frames[..b.frame_count] {
+        if f.w != null { kit.unwatch(f.w,frame.Id.Signs as i64); kit.cancel(f.w,frame.Id.Signs as i64) }
+        f.own_signs = Own {}
+    }
+    mutex_lock(&q.lock)
+    let gone = q.gone
+    q.ending = true
+    if !gone { signal(q.wake) }
+    mutex_unlock(&q.lock)
+    if gone { free(q) }
+}
+fn watch(b: *browser.Browser) {
+    let f = browser.any(b)
+    if b.signs != null && f != null && !kit.watch(f.w,frame.Id.Signs as i64,b.signs.ready) { end(b) }
+}
+fn lives(f: *const browser.Frame) -> bool { return f.w != null && !f.closed && f.w.native.id != 0 }
+// Replace the requested set. Even reuse of an XID cannot match an old answer.
+fn follow(b: *browser.Browser) {
+    let q = b.signs
+    if q != null {
+        var list: [kit.WINDOW_LIMIT]Who
+        var n: i64
+        for f in b.frames[..b.frame_count] {
+            if !lives(f) { f.own_signs = Own {}; continue }
+            if f.own_signs.id != f.w.native.id {
+                b.request += 1
+                f.own_signs = Own { id:f.w.native.id,ticket:b.request }
+            }
+            list[n] = Who { id:f.own_signs.id,ticket:f.own_signs.ticket }
+            n += 1
+        }
+        mutex_lock(&q.lock)
+        var changed = n != q.count
+        for i in 0..n { if list[i].ticket != q.requested[i].ticket { changed = true } }
+        if changed {
+            q.requested = list
+            q.count = n
+            q.changed = true
+            signal(q.wake)
+        }
+        mutex_unlock(&q.lock)
+    }
+    let _ = tell(b)
+}
+fn apply(o: *Own, answer: *const Own) {
+    if o.id != answer.id || o.ticket != answer.ticket { return }
+    o.facts = answer.facts
+    o.rate = answer.rate
+}
+// The display or a grace timer has news. A lost or stalled connection
+// conservatively restores visibility until a fresh snapshot is available.
+fn heard(b: *browser.Browser) {
+    let q = b.signs
+    if q == null { return }
+    drain(q.ready)
+    let now = kit.now()
+    mutex_lock(&q.lock)
+    let gone = q.gone
+    let busy = q.busy
+    let overdue = busy != 0 && now-busy >= PATIENCE
+    for f in b.frames[..b.frame_count] {
+        if overdue { f.own_signs.facts = sight.Facts {}; f.own_signs.rate = 0 }
+        else { for &a in q.answer[..q.answered] { apply(&f.own_signs,a) } }
+    }
+    mutex_unlock(&q.lock)
+    if gone { end(b) }
+    else {
+        for f in b.frames[..b.frame_count] {
+            if !lives(f) { continue }
+            decide(f,now)
+            var due: i64
+            if busy != 0 && !overdue { due = busy+PATIENCE }
+            let since = f.own_signs.since
+            if since != 0 && (due == 0 || since+GRACE_MS < due) { due = since+GRACE_MS }
+            if due != 0 { let _ = kit.after(f.w,frame.Id.Signs as i64,max_i64(1,due-now)) }
+            else { kit.cancel(f.w,frame.Id.Signs as i64) }
+        }
+    }
+    if tell(b) { browser.arm(b) }
+}
+
+// ---- The display thread ----
+
+fn work(q: *Service) {
+    let s = &q.display
+    if x.connect(null,&s.d) {
+        if setup(s) { listen_loop(q,s) }
+        x.disconnect(&s.d)
+    }
+    mutex_lock(&q.lock)
+    q.gone = true
+    let ending = q.ending
+    if !ending { signal(q.ready) }
+    mutex_unlock(&q.lock)
+    if ending { free(q) }
+}
+fn setup(s: *Signs) -> bool {
     let d = &s.d
-    s.state = prop.atom(d,"WM_STATE"[..])
-    s.states = prop.atom(d,"_NET_WM_STATE"[..])
-    s.hidden = prop.atom(d,"_NET_WM_STATE_HIDDEN"[..])
-    s.sticky = prop.atom(d,"_NET_WM_STATE_STICKY"[..])
-    s.desktop = prop.atom(d,"_NET_WM_DESKTOP"[..])
-    s.current = prop.atom(d,"_NET_CURRENT_DESKTOP"[..])
-    s.check = prop.atom(d,"_NET_SUPPORTING_WM_CHECK"[..])
-    x.select_events(d,d.screen.root,events.PROPERTY)
+    let atoms = [
+        prop.ask_atom(d,"WM_STATE"[..],&s.state),
+        prop.ask_atom(d,"_NET_WM_STATE"[..],&s.states),
+        prop.ask_atom(d,"_NET_WM_STATE_HIDDEN"[..],&s.hidden),
+        prop.ask_atom(d,"_NET_WM_STATE_STICKY"[..],&s.sticky),
+        prop.ask_atom(d,"_NET_WM_DESKTOP"[..],&s.desktop),
+        prop.ask_atom(d,"_NET_CURRENT_DESKTOP"[..],&s.current),
+        prop.ask_atom(d,"_NET_SUPPORTING_WM_CHECK"[..],&s.check)]
+    if !prop.take_atoms(d,atoms[..]) { return false }
+    listen(d,d.screen.root,events.PROPERTY|events.STRUCTURE)
     let _ = monitors.follow_monitors(d,&s.monitors)
     s.stale = true
     s.changed = true
-    round(b)
+    return true
 }
-fn end(b: *browser.Browser) {
-    let s = &b.signs
-    if s.open { x.disconnect(&s.d) }
-    *s = Signs {}
-}
-// The window that hears it may be gone.
-fn watch(b: *browser.Browser) {
-    let f = browser.any(b)
-    if b.signs.open && f != null { let _ = kit.watch(f.w,frame.Id.Signs as i64,x.xcb_get_file_descriptor(b.signs.d.conn) as i64) }
-}
-// The display or the timer has something. It changes nothing in a window, only what the engines have to hear.
-fn heard(b: *browser.Browser) {
-    round(b)
-    if tell(b) { browser.arm(b) }
-}
-// After every round of the browser: a window or a page may be new.
-fn follow(b: *browser.Browser) {
-    if b.signs.open { for f in b.frames[..b.frame_count] { if lives(f) && f.w.native.id != f.own_signs.id { round(b); break } } }
-    let _ = tell(b)
-}
-fn lives(f: *const browser.Frame) -> bool { return f.w != null && !f.closed && f.w.native.id != 0 }
-
-// ---- Reading ----
-
-// Reading answers can bring events, too, and then the socket has nothing more to wake us. So until none is left.
-fn round(b: *browser.Browser) {
-    let s = &b.signs
-    for i in 0..ROUNDS {
-        if !s.open { break }
-        var e: events.Event
-        loop {
-            let n = events.next(&s.d,false,&e)
-            if n < 0 { lost(b); break }
-            if n == 0 { break }
-            hear(b,&e)
+fn sync_windows(s: *Signs, list: []const Who) {
+    let old = s.own
+    for i, a in list {
+        var found = false
+        for &o in old[..s.count] {
+            if o.ticket == a.ticket && o.id == a.id { s.own[i] = *o; found = true; break }
         }
-        if !s.open || !read(b) { break }
+        if found { continue }
+        s.own[i] = Own { id:a.id,ticket:a.ticket,stale:true,tree:true }
+        listen(&s.d,a.id,events.PROPERTY|events.STRUCTURE)
     }
-    let now = kit.now()
-    for f in b.frames[..b.frame_count] { if lives(f) { decide(f,now); wait(f,now) } }
+    s.count = list.len
 }
-// The display has closed this connection. Nothing is known any more.
-fn lost(b: *browser.Browser) {
-    let f = browser.any(b)
-    if f != null { kit.unwatch(f.w,frame.Id.Signs as i64) }
-    end(b)
-    for g in b.frames[..b.frame_count] { g.own_signs = Own {} }
+fn listen_loop(q: *Service, s: *Signs) {
+    var fds = [Poll { fd:q.wake as i32,events:1 },Poll { fd:x.xcb_get_file_descriptor(s.d.conn),events:1 }]
+    loop {
+        drain(q.wake)
+        mutex_lock(&q.lock)
+        if q.ending { mutex_unlock(&q.lock); return }
+        let changed = q.changed
+        q.changed = false
+        let list = q.requested
+        let count = q.count
+        q.busy = kit.now()
+        signal(q.ready)
+        mutex_unlock(&q.lock)
+        if changed { sync_windows(s,list[..count]) }
+        let delay = round(s)
+        if delay < -1 { return }
+        mutex_lock(&q.lock)
+        q.answer = s.own
+        q.answered = s.count
+        q.busy = 0
+        signal(q.ready)
+        mutex_unlock(&q.lock)
+        let rc = @syscall(7,&fds[0],2,delay)
+        if rc < 0 && rc != -4 { return }
+    }
 }
-fn hear(b: *browser.Browser, e: *const events.Event) {
-    let s = &b.signs
+// A reply may also have brought events into the client queue. Drain them
+// before blocking, with a limit so shutdown and window changes get a turn.
+fn round(s: *Signs) -> i64 {
+    for i in 0..ROUNDS {
+        var e: events.Event
+        var n: i64
+        while n < 256 {
+            let rc = events.next(&s.d,false,&e)
+            if rc < 0 { return -2 }
+            if rc == 0 { break }
+            if e.kind != 0 { hear(s,&e) }
+            n += 1
+        }
+        if read(s) || n == 256 { continue }
+        var delay = -1
+        let now = kit.now()
+        for &o in s.own[..s.count] {
+            if o.moved == 0 { continue }
+            let left = max_i64(0,o.moved+MOVE_MS-now)
+            if delay < 0 || left < delay { delay = left }
+        }
+        return delay
+    }
+    return 0
+}
+fn hear(s: *Signs, e: *const events.Event) {
     if monitors.monitor_event(&s.monitors,e) { let _ = monitors.update_monitors(&s.d,&s.monitors,e); s.stale = true; s.changed = true; return }
     if e.kind == 28 && e.window == s.d.screen.root { if e.atom == s.current || e.atom == s.check { s.stale = true }; return }
     // The window manager has ended.
     if e.kind == 17 && e.window == s.manager { s.stale = true; return }
-    for f in b.frames[..b.frame_count] {
-        let o = &f.own_signs
+    for &o in s.own[..s.count] {
         if o.id == 0 { continue }
         if e.kind == 28 { if e.window == o.id && (e.atom == s.state || e.atom == s.states || e.atom == s.desktop) { o.stale = true }; continue }
         if e.kind < 17 || e.kind > 22 { continue }
         var ours = e.window == o.id
         for id in o.around { if id != 0 && id == e.window { ours = true } }
         if !ours { continue }
+        if e.kind == 17 || e.kind == 21 { o.tree = true }
         if e.kind != 22 { o.stale = true } else if o.moved == 0 && differ(s) { o.moved = kit.now() }
     }
 }
 // False when nothing had to be read.
-fn read(b: *browser.Browser) -> bool {
-    let s = &b.signs
+fn read(s: *Signs) -> bool {
     let common = s.stale
     if common {
         s.stale = false
+        let current = prop.ask32(&s.d,s.d.screen.root,s.current,CARDINAL,1)
         s.manager = manager(s)
         var one: [1]u32
-        s.shown = prop.get32(&s.d,s.d.screen.root,s.current,CARDINAL,one[..]) == 1
+        s.shown = prop.take32(&s.d,current,CARDINAL,one[..]) == 1
         s.here = one[0]
         s.several = s.monitors.current.count != 1 || s.monitors.current.fallback
     }
     let screens = s.changed
     if screens { s.changed = false; read_screens(s) }
     var some = common || screens
-    for f in b.frames[..b.frame_count] {
-        if !lives(f) { continue }
-        let o = &f.own_signs
-        if o.id != f.w.native.id { *o = Own { id:f.w.native.id,out:o.out,stale:true,rate:o.rate }; x.select_events(&s.d,o.id,events.PROPERTY|events.STRUCTURE) }
+    for &o in s.own[..s.count] {
         let late = o.moved != 0 && kit.now()-o.moved >= MOVE_MS
         if o.stale || late || screens {
             if o.stale { look(s,o) }
@@ -178,21 +327,35 @@ fn read_screens(s: *Signs) {
 }
 // Only then it matters where a window is.
 fn differ(s: *const Signs) -> bool {
-    for &m in s.screens[..s.screen_count] { if m.rate != s.screens[0].rate { return true } }
+    for &m in s.screens[..s.screen_count] { if sight.usable(m.rate) != sight.usable(s.screens[0].rate) { return true } }
     return false
 }
 fn place(s: *const Signs, o: *Own) {
     if s.screen_count == 0 { o.rate = 0; return }
-    var box: sight.Box
-    var g: windows.Geometry
-    if windows.geometry(&s.d,o.id,&g) != 0 { return }
-    box.x = (g.x as i64)+g.border as i64; box.y = (g.y as i64)+g.border as i64
-    box.w = g.width as i64; box.h = g.height as i64
+    if !differ(s) { o.rate = sight.usable(s.screens[0].rate); return }
+    // All ancestors are known now. Ask the chain in one batch and consume
+    // every answer even if a reparent or destruction raced the queries.
+    let d = &s.d
+    var seq: [AROUND+1]u32
+    seq[0] = windows.xcb_get_geometry(d.conn,o.id)
+    var count = 1
     for id in o.around {
         if id == 0 { break }
-        if windows.geometry(&s.d,id,&g) != 0 { return }
-        box.x += (g.x as i64)+g.border as i64; box.y += (g.y as i64)+g.border as i64
+        seq[count] = windows.xcb_get_geometry(d.conn,id)
+        count += 1
     }
+    var box: sight.Box
+    var failed = false
+    for i in 0..count {
+        var error: *u8
+        let g = windows.xcb_get_geometry_reply(d.conn,seq[i],&error)
+        if g == null { let _ = windows.failure(d,error); failed = true; continue }
+        box.x += (g.shorts[6] as i16) as i64+g.shorts[10] as i64
+        box.y += (g.shorts[7] as i16) as i64+g.shorts[10] as i64
+        if i == 0 { box.w = g.shorts[8] as i64; box.h = g.shorts[9] as i64 }
+        d.release(g as *void)
+    }
+    if failed { return }
     // Some window managers put a hidden window far away. Then it keeps the monitor from before.
     let rate = sight.rate_at(s.screens[..s.screen_count],&box)
     if rate != 0 { o.rate = rate }
@@ -203,7 +366,7 @@ fn manager(s: *const Signs) -> u32 {
     var own: [1]u32
     if prop.get32(d,d.screen.root,s.check,WINDOW,id[..]) != 1 || id[0] == 0 { return 0 }
     // To hear of its end. First this, so that an end after it is not missed.
-    if x.select_events(d,id[0],events.STRUCTURE) != 0 { return 0 }
+    listen(d,id[0],events.STRUCTURE)
     if prop.get32(d,id[0],s.check,WINDOW,own[..]) != 1 || own[0] != id[0] { return 0 }
     return id[0]
 }
@@ -211,22 +374,24 @@ fn look(s: *const Signs, o: *Own) {
     let d = &s.d
     o.facts = sight.Facts {}
     // Before the rest is read: a window manager may show our frame again without a word on our window.
-    around(d,o)
+    if o.tree { around(d,o); o.tree = false }
+    let state_request = prop.ask32(d,o.id,s.state,s.state,2)
+    let list_request = prop.ask32(d,o.id,s.states,ATOM,32)
+    let desk_request = prop.ask32(d,o.id,s.desktop,CARDINAL,1)
     let facts = &o.facts
     var a: windows.Attributes
-    if windows.attributes(d,o.id,&a) != 0 { return }
-    facts.known = true
+    facts.known = windows.attributes(d,o.id,&a) == 0
     facts.mapped = a.map_state != 0
     facts.viewable = a.map_state == 2
     var state: [2]u32
-    facts.iconic = prop.get32(d,o.id,s.state,s.state,state[..]) > 0 && state[0] == 3
+    facts.iconic = prop.take32(d,state_request,s.state,state[..]) > 0 && state[0] == 3
     var list: [32]u32
-    for id in list[..max_i64(0,prop.get32(d,o.id,s.states,ATOM,list[..]))] {
+    for id in list[..max_i64(0,prop.take32(d,list_request,ATOM,list[..]))] {
         if id == s.hidden { facts.hidden = true }
         if id == s.sticky { facts.sticky = true }
     }
     var one: [1]u32
-    facts.placed = prop.get32(d,o.id,s.desktop,CARDINAL,one[..]) == 1
+    facts.placed = prop.take32(d,desk_request,CARDINAL,one[..]) == 1
     facts.desktop = one[0]
 }
 fn around(d: *const x.Display, o: *Own) {
@@ -241,7 +406,7 @@ fn around(d: *const x.Display, o: *Own) {
         if (rc != 0 && rc != -2) || t.parent == 0 || t.parent == t.root { id = 0; continue }
         id = t.parent
         *slot = id
-        x.select_events(d,id,events.STRUCTURE)
+        listen(d,id,events.STRUCTURE)
     }
 }
 
@@ -253,14 +418,6 @@ fn decide(f: *browser.Frame, now: i64) {
     if o.out { return }
     if o.since == 0 { o.since = now }
     if now-o.since >= GRACE_MS { o.out = true; o.since = 0 }
-}
-// One timer for whatever comes first.
-fn wait(f: *browser.Frame, now: i64) {
-    let o = &f.own_signs
-    var due: i64
-    if o.since != 0 { due = o.since+GRACE_MS }
-    if o.moved != 0 && (due == 0 || o.moved+MOVE_MS < due) { due = o.moved+MOVE_MS }
-    if due != 0 { let _ = kit.after(f.w,frame.Id.Signs as i64,max_i64(1,due-now)) }
 }
 fn rate_of(f: *const browser.Frame) -> u32 {
     if f == null || f.own_signs.rate == 0 { return sight.USUAL }
