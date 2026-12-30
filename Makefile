@@ -151,7 +151,7 @@ two: $(BUILD)/tests/engine/two
 # The libraries of the commit in dependencies.lock, never of a working copy.
 $(LIBS)/.ready: dependencies.lock
 	mkdir -p $(LIBS)
-	git -C $(LOPIX_LIBS_REPO) archive --format=tar --output=$(abspath $(LIBS)).tar $(LOPIX_LIBS_REV) src
+	git -C $(LOPIX_LIBS_REPO) archive --format=tar --output=$(abspath $(LIBS)).tar $(LOPIX_LIBS_REV) src LICENSE NOTICE
 	tar -xf $(LIBS).tar -C $(LIBS)
 	rm $(LIBS).tar
 	touch $@
@@ -376,7 +376,9 @@ SHARE := $(DESTDIR)$(PREFIX)/share
 # src/main.fsc looks for the engine here, whatever PREFIX is.
 ENGINE_HOME := $(DESTDIR)/opt/lopix-web/engine
 install: install-web install-engine
-install-web: $(BUILD)/lopix-web
+install-web: $(BUILD)/lopix-web $(LIBS)/.ready
+	install -Dm644 -t "$(SHARE)/licenses/lopix-web" LICENSE NOTICE
+	install -Dm644 -t "$(SHARE)/licenses/lopix-web/lopix-libs" $(LIBS)/LICENSE $(LIBS)/NOTICE
 	install -Dm755 $(BUILD)/lopix-web $(DESTDIR)$(PREFIX)/bin/lopix-web
 	install -Dm755 $(BUILD)/lopix-web-fetch $(DESTDIR)$(PREFIX)/bin/lopix-web-fetch
 	install -Dm644 data/org.lopix.Web.desktop $(SHARE)/applications/org.lopix.Web.desktop
