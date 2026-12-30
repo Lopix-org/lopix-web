@@ -1,5 +1,5 @@
-// One thread for the disk: the history and the session file. Nobody else touches either of them
-// while it runs. What it finds waits in a second list, and a message of the kit says so.
+// The writer owns the profile and history connection. A separate read-only
+// connection answers the newest address question while a save is in progress.
 import std.math
 import std.mem
 import std.os
@@ -57,8 +57,13 @@ struct Job {
 }
 struct Worker {
     history: history.History, opened: history.Opened, keeper: *session.Keeper, app: *kit.App, ledger: store.File,
+    // Immutable after ready. The UI never inspects the writer's live database.
+    folder: store.Path, path: store.Path, aside: store.Path, ready: bool,
     // The newest text in the address field. Older searches stop by themselves.
-    newest: i64,
+    newest: i64, reader: Thread, search: CondVar, pending: *Job, erasing: i64,
+    // Only the two workers take this lock, to keep a reader out of a
+    // checkpoint, erasure or file replacement. No disk work under lock.
+    reading: Mutex,
     // One slot per History window. Jobs can outlive their frame, never the worker.
     lists: [kit.WINDOW_LIMIT]i64,
     runs: bool, thread: Thread, parser: Thread,
@@ -73,12 +78,12 @@ struct Worker {
 fn start(w: *Worker, folder: []const u8, keeper: *session.Keeper, app: *kit.App) {
     w.keeper = keeper
     w.app = app
-    w.opened = history.open(&w.history,folder)
-    // What a crash in the middle of an import left.
-    var own: store.Path
-    if store.join(&own,folder,""[..]) { foreign.clean(&own) }
-    w.thread = thread_spawn(work,w)
-    w.runs = thread_valid(w.thread)
+    if store.join(&w.folder,folder,""[..]) {
+        w.thread = thread_spawn(work,w)
+        w.runs = thread_valid(w.thread)
+    }
+    if w.runs { w.reader = thread_spawn(lookups,w) }
+    else { w.opened = history.Opened.Failed; @atomic_store(&w.ready,true,release) }
 }
 // Finishes what waits.
 fn stop(w: *Worker) {
@@ -87,9 +92,13 @@ fn stop(w: *Worker) {
         for &slot in w.lists { @atomic_store(slot,0,release) }
         mutex_lock(&w.lock)
         w.ending = true
+        @atomic_store(&w.newest,0,release)
+        cond_notify_all(&w.search)
         cond_notify_all(&w.wake)
         mutex_unlock(&w.lock)
         let _ = thread_join(&w.thread)
+        if thread_valid(w.reader) { let _ = thread_join(&w.reader) }
+        if w.pending != null { free_job(w.pending); w.pending = null }
         if thread_valid(w.parser) { let _ = thread_join(&w.parser) }
         w.runs = false
         history.close(&w.history)
@@ -147,6 +156,10 @@ fn give(w: *Worker, @consume j: *Job) -> bool {
     let old = displace(w,j.receipt)
     let full = w.count >= WAITING
     if !full {
+        if j.what == What.Forget || (j.what == What.Clear && j.again) {
+            w.erasing += 1
+            @atomic_store(&w.newest,0,release)
+        }
         // Publish only accepted searches, before this job can be taken.
         if j.slot != null { @atomic_store(j.slot,j.number,release) }
         if j.receipt != null { j.receipt.sent += 1; j.number = j.receipt.sent }
@@ -178,7 +191,18 @@ fn look(w: *Worker, s: *const suggest.Search) -> bool {
     if j == null { return false }
     j.search = suggest.query(s,&j.room)
     if j.room.bad { free_job(j); return false }
-    return give(w,j)
+    mutex_lock(&w.lock)
+    let accept = !w.ending && w.erasing == 0 && w.count < WAITING &&
+        (thread_valid(w.reader) || !thread_valid(w.thread))
+    var old = j
+    if accept {
+        old = w.pending
+        w.pending = j
+        cond_notify_one(&w.search)
+    }
+    mutex_unlock(&w.lock)
+    if old != null { free_job(old) }
+    return accept
 }
 // Part of the history. Answer: the same, with `rows`. Gone when a newer question is there.
 fn list(w: *Worker, ask: *const history.Ask, again: bool, slot: *i64) -> bool {
@@ -282,7 +306,46 @@ fn steady(w: *Worker) -> bool { return give(w,job(What.Steady,""[..],""[..])) }
 // ---- The thread ----
 
 fn work(w: *Worker) {
+    w.opened = history.open(&w.history,w.folder.text[..w.folder.len])
+    w.path = w.history.path
+    w.aside = w.history.aside
+    mutex_lock(&w.lock)
+    @atomic_store(&w.ready,true,release)
+    cond_notify_one(&w.search)
+    mutex_unlock(&w.lock)
+    notify(w)
+    foreign.clean(&w.folder)
     while one(w,true) {}
+}
+fn lookups(w: *Worker) { while read_one(w,true) {} }
+fn read_one(w: *Worker, wait: bool) -> bool {
+    mutex_lock(&w.lock)
+    while wait && !w.ending && (w.pending == null || !@atomic_load(&w.ready,acquire)) { cond_wait(&w.search,&w.lock) }
+    let j = w.pending
+    w.pending = null
+    mutex_unlock(&w.lock)
+    if j == null { return false }
+    if lookup(w,j) { tell(w,j) } else { free_job(j) }
+    return true
+}
+fn lookup(w: *Worker, j: *Job) -> bool {
+    mutex_lock(&w.reading)
+    defer mutex_unlock(&w.reading)
+    if @atomic_load(&w.newest,acquire) != j.search.number || w.opened == history.Opened.Failed || w.opened == history.Opened.Newer { return false }
+    var h: history.History
+    defer history.close(&h)
+    return history.reader(&h,&w.path) && suggest.lookup(&j.search,&j.room,&h,&w.newest)
+}
+fn repair(w: *Worker) {
+    mutex_lock(&w.reading)
+    @atomic_store(&w.newest,0,release)
+    let _ = history.replace(&w.history)
+    mutex_unlock(&w.reading)
+}
+fn erased(w: *Worker) {
+    mutex_lock(&w.lock)
+    w.erasing -= 1
+    mutex_unlock(&w.lock)
 }
 // Does the next job. False when there is none, or with `wait` when the thread should end.
 fn one(w: *Worker, wait: bool) -> bool {
@@ -303,6 +366,10 @@ fn tell(w: *Worker, j: *Job) {
     j.next = w.found
     w.found = j
     mutex_unlock(&w.lock)
+    notify(w)
+}
+fn notify(w: *Worker) {
+    if w.app == null { return }
     let m = kit.Message { id:frame.Id.Found as i64 }
     let _ = kit.post(w.app,&m)
 }
@@ -341,7 +408,7 @@ fn run(w: *Worker, j: *Job) -> bool {
         }
         What.Visit => {
             let v = history.Visit { address:text,title:room.all(&j.more),time:j.time,how:history.How.Link }
-            if !history.add(h,&v) && history.damaged(h) { w.opened = history.replace(h) }
+            if !history.add(h,&v) && history.damaged(h) { repair(w) }
         }
         What.Title => { let _ = history.set_title(h,text,room.all(&j.more)) }
         What.Icon => { let _ = history.set_icon(h,text,room.all(&j.more)) }
@@ -354,11 +421,7 @@ fn run(w: *Worker, j: *Job) -> bool {
             tell(w,j)
             return true
         }
-        What.Look => {
-            if !suggest.lookup(&j.search,&j.room,h,&w.newest) { return false }
-            tell(w,j)
-            return true
-        }
+        What.Look => { return false } // Owned solely by read_one.
         What.List => {
             if history.cancelled(&j.ask) { return false }
             rows(h,j)
@@ -367,13 +430,16 @@ fn run(w: *Worker, j: *Job) -> bool {
             return true
         }
         What.Forget => {
+            mutex_lock(&w.reading)
             match j.gone {
                 Gone.Row => { let _ = history.forget_row(h,j.time) }
                 Gone.Page => { let _ = history.forget_page(h,text) }
                 Gone.Site => { let _ = history.forget_site(h,text) }
                 Gone.Time => { if j.time == 0 && j.until == 1<<62 { let _ = history.forget_all(h) } else { let _ = history.forget_time(h,j.time,j.until) } }
             }
-            if history.damaged(h) { w.opened = history.replace(h) }
+            if history.damaged(h) { let _ = history.replace(h) }
+            mutex_unlock(&w.reading)
+            erased(w)
             tell(w,j)
             return true
         }
@@ -422,7 +488,7 @@ fn run(w: *Worker, j: *Job) -> bool {
                 if !history.bring(h,t.visits[..t.visit_count],&t.brought,&t.done,&t.stop) {
                     t.fault = foreign.Fault.Ours
                     if @atomic_load(&t.stop,acquire) != 0 { t.fault = foreign.Fault.Stopped }
-                    if history.damaged(h) { w.opened = history.replace(h) }
+                    if history.damaged(h) { repair(w) }
                 }
             }
             if t.fault == foreign.Fault.None && t.marks && t.entry_count > 0 { parse(w,j) }
@@ -441,8 +507,11 @@ fn run(w: *Worker, j: *Job) -> bool {
         What.Clear => {
             j.good = true
             if j.again {
+                mutex_lock(&w.reading)
                 if j.wish.since == 0 { j.good = history.forget_all(h) } else { j.good = history.forget_time(h,j.wish.since,1<<62) }
-                if history.damaged(h) { w.opened = history.replace(h) }
+                if history.damaged(h) { let _ = history.replace(h) }
+                mutex_unlock(&w.reading)
+                erased(w)
             }
             j.end = website_data.forget_all(text,&j.wish)
             tell(w,j)

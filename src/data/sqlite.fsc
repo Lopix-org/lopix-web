@@ -31,10 +31,15 @@ const FAULT_NO_DATABASE = 26
 struct Database { db: *void, fault: i64 }
 
 fn open(d: *Database, path: *const u8) -> bool {
+    return open_as(d,path,0x1008006) // READWRITE, CREATE, NOMUTEX, NOFOLLOW
+}
+fn read_only(d: *Database, path: *const u8) -> bool {
+    return open_as(d,path,0x1008001) // READONLY, NOMUTEX, NOFOLLOW
+}
+fn open_as(d: *Database, path: *const u8, flags: i32) -> bool {
     *d = Database { fault:0 }
     var db: *void
-    // READWRITE, CREATE, NOMUTEX, NOFOLLOW: one thread at a time uses a connection.
-    let e = sqlite3_open_v2(path,&db,0x1008006,null)
+    let e = sqlite3_open_v2(path,&db,flags,null)
     d.db = db
     if e != 0 { d.fault = (e&255) as i64; return false }
     sqlite3_limit(db,0,16777216) // The longest value. A damaged file cannot make us take more

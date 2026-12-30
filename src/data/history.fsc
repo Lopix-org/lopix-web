@@ -55,6 +55,14 @@ fn open(h: *History, folder: []const u8) -> Opened {
     if first != Opened.Replaced { if first == Opened.Good && !there { return Opened.New }; return first }
     return replace(h)
 }
+// A short-lived WAL reader for the address bar. No creation, upgrades or repair.
+// The caller closes even a failed connection.
+fn reader(h: *History, path: *const store.Path) -> bool {
+    let d = &h.data
+    return sqlite.read_only(d,&path.text[0]) &&
+        sqlite.run(d,"PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY;") &&
+        sqlite.value(d,"PRAGMA user_version",-1) == SCHEMA
+}
 // Good, Newer, Failed, or Replaced when the file is damaged and must go aside.
 fn start(h: *History) -> Opened {
     let d = &h.data

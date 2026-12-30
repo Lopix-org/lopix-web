@@ -3,7 +3,6 @@
 import std.env
 import std.math
 import std.mem
-import std.os
 import core.edit as edit
 import core.model as model
 import core.saved as saved
@@ -39,6 +38,9 @@ const LOCK_MS = 7000
 // `state`: what the engine `seat` keeps of an unloaded tab under this number, 0 for nothing.
 struct Past { next: *Past, tab: u64, blob: *session.Blob, seat: u64, state: u64 }
 struct Keep {
+    // While the previous owner saves, keep the command line in order.
+    retry_until: i64, words: [64][]const u8, word_count: i64, arguments: room.Room,
+    opening: bool, begin: bool, empty: bool,
     lock: i64, keeper: session.Keeper, start: session.Start,
     // Only placement and the crash notice still need the previous session after restore.
     room: room.Room, windows: []session.Window, had_tabs: bool,
@@ -75,7 +77,7 @@ fn place_of(variable: *const u8, usual: *const u8, out: []u8) -> bool {
     mem_copy_bytes(out.ptr,&base.text[0],base.len+1)
     return true
 }
-fn open(b: *browser.Browser) -> bool {
+fn folders(b: *browser.Browser) -> bool {
     let k = &b.keep
     k.lock = -1
     let n = env_get("HOME",b.home[..])
@@ -86,8 +88,15 @@ fn open(b: *browser.Browser) -> bool {
     // Once and for everybody, before the lock and before an engine gets its folder in it.
     var there: store.Path
     if store.real(browser.folder_of(b),&there) && there.len < browser.PATH { mem_copy_bytes(&b.data[0],&there.text[0],there.len+1) }
+    return true
+}
+fn open(b: *browser.Browser) -> bool {
+    let k = &b.keep
+    if k.retry_until == 0 && !folders(b) { return false }
+    let config = browser.zero_ended(&b.config[0])
     let data = browser.folder_of(b)
     k.off = !lock(k,data)
+    if k.retry_until != 0 { return false }
     own_pages.open(b,!k.off)
     let _ = settings.open(&b.settings,config)
     part_search.open(b,config)
@@ -122,20 +131,38 @@ fn open(b: *browser.Browser) -> bool {
     worker.start(&b.worker,data,&k.keeper,b.app)
     unread.look(b)
     page_settings.forget_old(b)
-    k.first = last.spaces.len == 0 && b.worker.opened == history.Opened.New
+    k.empty = last.spaces.len == 0
+    k.opening = true
+    let _ = ready(b)
     k.video = settings.flag(&b.settings,settings.Key.VideoOnCard)
     k.pictures = card_trial.card(&b.settings,&b.direct.name[0])
     k.card = card_trial.begin(&b.settings,data)
     return true
 }
-// The engine refuses a second program on one profile, but our own files come first.
+// Consume the writer's opening report once, before choosing the welcome page.
+fn ready(b: *browser.Browser) -> bool {
+    let k = &b.keep
+    if !k.opening { return true }
+    if !@atomic_load(&b.worker.ready,acquire) { return false }
+    k.opening = false
+    k.first = k.empty && b.worker.opened == history.Opened.New
+    unread.history_file(b)
+    return true
+}
+// One nonblocking attempt per turn. Neither reading nor creating a profile
+// file can start before the lock is ours or the read-only fallback is due.
 fn lock(k: *Keep, data: []const u8) -> bool {
-    var path: store.Path
-    if !store.join(&path,data,"lock"[..]) { return false }
-    k.lock = @syscall(2,&path.text[0],0xa0042,0x180) // create, read and write, close on exec, no link
-    if k.lock < 0 { return false }
-    for i in 0..LOCK_MS/50 { if @syscall(73,k.lock,6) == 0 { return true }; os_sleep_ms(50) }
-    return false
+    if k.retry_until == 0 {
+        var path: store.Path
+        if !store.join(&path,data,"lock"[..]) { return false }
+        k.lock = @syscall(2,&path.text[0],0xa0042,0x180) // create, read and write, close on exec, no link
+        if k.lock < 0 { return false }
+        k.retry_until = kit.now()+LOCK_MS
+    }
+    let rc = @syscall(73,k.lock,6)
+    if (rc == -11 || rc == -4) && kit.now() < k.retry_until { return false }
+    k.retry_until = 0
+    return rc == 0
 }
 // The last thing, when all engines have ended.
 fn unlock(b: *browser.Browser) {

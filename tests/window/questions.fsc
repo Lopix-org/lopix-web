@@ -29,28 +29,43 @@ fn address() {
     for i in 0..512 {
         let _ = bookmarks.add(&b.bookmarks,bookmarks.BAR,0,"Example"[..],"https://example.net/"[..],i)
     }
+    worker.visit(w,"https://untouched.test/"[..],"Queued"[..],1,true)
     suggestions.ask(f,"exam"[..],true)
     let s = f.ask.search
     test_expect(s != null && s.page_count == suggest.MOST && s.room.total < 4096,"only the best 32 of 512 matching links are copied")
-    test_expect(w.count == 1 && w.first.room.total == 48,"only the text, words and key go to the worker")
+    test_expect(w.count == 1 && w.last != null && w.last.what == worker.What.Title,"the search has its own queue")
+    test_expect(w.pending != null && w.pending.room.total == 48,"only the text, words and key go to the worker")
     bookmarks.close(&b.bookmarks)
     test_expect(room.same(s.pages[0].title,"Example"[..]) && f.ask.answer.count > 1,"the first answer owns the bookmark")
     f.list.chosen = 3
-    test_expect(worker.one(w,false),"answer")
+    test_expect(worker.read_one(w,false),"answer")
+    test_expect(w.count == 1 && worker.one(w,false),"the writer was still waiting")
     let j = worker.take(w)
     if j == null { test_expect(false,"history returned"); return }
     suggestions.came(&b,j)
     worker.free_job(j)
     test_expect(f.ask.search == s && f.list.chosen == 3,"the first search and keyboard choice survive")
     test_expect(room.same(f.ask.answer.completion,"ple.org"[..]) && room.same(f.ask.answer.rows[0].title,"From history"[..]),"completion and title outlive the job")
+    suggestions.ask(f,"older"[..],true)
     suggestions.ask(f,"old"[..],true)
-    test_expect(worker.one(w,false),"answer before the next edit")
+    test_expect(worker.read_one(w,false) && w.pending == null,"answer before the next edit")
     let late = worker.take(w)
     suggestions.ask(f,"new"[..],true)
     if late != null { suggestions.came(&b,late); worker.free_job(late) }
     test_expect(late != null && room.same(f.ask.search.ask.text,"new"[..]) && f.ask.search.history_room.total == 0,"late hits discarded")
     suggestions.stop(f)
-    test_expect(worker.one(w,false) && worker.take(w) == null,"closure while the question waits")
+    test_expect(worker.read_one(w,false) && worker.take(w) == null,"closure while the question waits")
+    suggestions.ask(f,"exam"[..],true)
+    test_expect(worker.read_one(w,false),"an answer before erasing")
+    let previous = worker.take(w)
+    worker.forget(w,worker.Gone.Page,"https://untouched.test/"[..],0,0)
+    if previous != null { suggestions.came(&b,previous); worker.free_job(previous) }
+    test_expect(previous != null && f.ask.search.history_room.total == 0,"forget cancels even a finished search")
+    suggestions.ask(f,"exa"[..],true)
+    test_expect(w.pending == null && f.ask.answer.chosen,"no reader during erasure, local answer survives")
+    test_expect(worker.one(w,false) && w.erasing == 0,"the writer retires the erasure")
+    let forgotten = worker.take(w)
+    if forgotten != null { worker.free_job(forgotten) }
     w.count = worker.WAITING
     suggestions.ask(f,"again"[..],false)
     test_expect(f.ask.search != null && f.ask.answer.chosen && w.first == null,"a full queue leaves the immediate answer alive")
@@ -132,6 +147,8 @@ fn main() -> i64 {
     test_expect(store.folder(folder) && history.open(&b.worker.history,folder) == history.Opened.New,"history")
     test_expect(bookmarks.open(&b.bookmarks,folder) == store.State.Missing,"bookmarks")
     let _ = settings.open(&b.settings,folder)
+    b.worker.path = b.worker.history.path
+    b.worker.opened = history.Opened.New
     b.worker.app = &app
     b.worker.runs = true
     front.of = &b; front.w = &window

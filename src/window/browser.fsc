@@ -522,6 +522,7 @@ fn open(b: *Browser) -> bool {
 fn start(b: *Browser) {
     if b.opened { return }
     if b.addons.preparing { b.addons.begin = true; return }
+    if !keep.ready(b) { b.keep.begin = true; return }
     b.opened = true
     outside.begin(b)
     signs.begin(b)
@@ -546,6 +547,8 @@ fn start(b: *Browser) {
 fn leave(b: *Browser) {
     if b.ending { return }
     b.ending = true
+    room.empty(&b.keep.arguments)
+    if b.keep.retry_until != 0 { keep.unlock(b); b.keep.retry_until = 0 }
     extras.end(&b.extras)
     signs.end(b)
     addons.leave(b)

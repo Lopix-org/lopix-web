@@ -402,7 +402,8 @@ fn linked_folder() {
     if b == null { test_expect(false,"browser"); return }
     b.app = &app
     test_expect(keep.open(b),"opens")
-    test_expect(b.worker.opened == history.Opened.New || b.worker.opened == history.Opened.Good,"with its history")
+    for i in 0..500 { if keep.ready(b) { break }; os_sleep_ms(1) }
+    test_expect(keep.ready(b) && (b.worker.opened == history.Opened.New || b.worker.opened == history.Opened.Good),"with its history")
     finish(b)
     test_expect(fs_unlink(home) == 0 && fs_rename("/tmp/home/other-disk",home) == 0,"as before")
 }
@@ -427,8 +428,20 @@ fn button() {
     w.runs = false
     addons.leave(b); addons.close(b)
 }
+fn handoff() {
+    let folder = "/tmp/home/hand-off"[..]
+    var first: keep.Keep
+    var second: keep.Keep
+    test_expect(store.folder(folder) && keep.lock(&first,folder),"first owner")
+    test_expect(!keep.lock(&second,folder) && second.retry_until > 0,"one try returns to the event loop")
+    let fd = second.lock
+    @syscall(3,first.lock)
+    test_expect(keep.lock(&second,folder) && second.lock == fd && second.retry_until == 0,"the next turn keeps the descriptor and takes over")
+    @syscall(3,second.lock)
+}
 fn main() -> i64 {
     sandbox.only()
+    handoff()
     button()
     dns_file()
     export()

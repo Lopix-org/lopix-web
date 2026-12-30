@@ -97,7 +97,7 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Bar, Mark, Find
     Site, SitePanel, SiteCamera, SitePlace, SiteMicrophone, SiteNotices, SiteChoice, SiteBlock, SiteDark,
     LoadsPanel, LoadsFolder, Load, LoadShow, LoadStop, LoadGo, LoadForget, LoadPlace,
     SiteCertificate, CertificateBack, CertificateRow, CertificateScroll, CertificateCopy, CertificateSave, Size, SizePanel,
-    FindAt, Trouble, Told, Clipboard, ClipboardFiles, ClipboardPicture, Message, Found, Begin, Pump, Stall, Due, Save, Steady, Hold, Drag, Outside, Signs, Direct,
+    FindAt, Trouble, Told, Clipboard, ClipboardFiles, ClipboardPicture, Message, Found, Profile, Begin, Pump, Stall, Due, Save, Steady, Hold, Drag, Outside, Signs, Direct,
     TopEdge, TopPeek, MoreMenu, ClosedMenu, Closed, Captured, LoadsEnd,
     Arrange, Home, Zoom, ColourMenu, Colour, Tint, Fade, MoreSpaces, Several, SeveralSpaces, SeveralSpace, SeveralFolders, SeveralFolder, SplitButton, SplitSwap, Lists, Offers, AddSearch,
     // What plays: up to five cards, and their buttons, which stand together: playing.press.
@@ -133,6 +133,7 @@ fn active(w: *const kit.Window) -> bool { return w.native.active }
 fn view(data: *void, w: *kit.Window) {
     let f = data as *browser.Frame
     f.w = w
+    if f.of.keep.retry_until != 0 { kit.drawing(w,w.area,own.draw_ground,null); return }
     let previous = f.surfaces
     f.surfaces = [0u64,0]
     f.filled_by = 0
@@ -360,6 +361,15 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
     let b = f.of
     if a.kind == kit.ActionKind.Start { started(f); return }
     if a.kind == kit.ActionKind.Stop { stopped(f); return }
+    let k = &b.keep
+    if k.retry_until != 0 {
+        if a.kind == kit.ActionKind.Timer && a.id == Id.Profile { started(f) }
+        if a.kind == kit.ActionKind.Open && a.text.len <= browser.PATH+8 && k.word_count < 64 {
+            k.words[k.word_count] = room.copy(&k.arguments,a.text)
+            if !k.arguments.bad { k.word_count += 1 }
+        }
+        return
+    }
     if browser.window_of(f) == null { return }
     let m = &b.m
     browser.begin(b)
@@ -434,10 +444,16 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
 fn started(f: *browser.Frame) {
     let w = f.w
     let b = f.of
-    if b.app == null {
+    let k = &b.keep
+    if b.app == null || k.retry_until != 0 {
         // The kit has made sure that this is the only copy. Only now the files are read.
         b.app = w.app
-        if !browser.open(b) { return }
+        if !browser.open(b) {
+            if k.retry_until == 0 || kit.after(w,Id.Profile as i64,50) { return }
+            // No timer slot. Fall back to the same read-only path as timeout.
+            k.retry_until = -1
+            if !browser.open(b) { return }
+        }
         let first = b.m.windows.first
         if first == null { return }
         f.window = first.id
@@ -448,8 +464,17 @@ fn started(f: *browser.Frame) {
     looks.follow(f)
     badge.put(w)
     let t = browser.tab_of(f)
-    page_new.begin(f)
-    if t != null && t.face.address.len == 0 && !page_new.welcome(f) { to_address(f) }
+    if keep.ready(b) {
+        page_new.begin(f)
+        if t != null && t.face.address.len == 0 && !page_new.welcome(f) { to_address(f) }
+    }
+    if k.word_count > 0 {
+        browser.begin(b)
+        for word in k.words[..k.word_count] { top.open_word(f,word) }
+        k.word_count = 0
+        room.empty(&k.arguments)
+        browser.settle(b)
+    }
     kit.refresh(w)
 }
 fn stopped(f: *browser.Frame) {
@@ -493,6 +518,7 @@ fn timer(f: *browser.Frame, id: i64) {
     }
 }
 fn found(b: *browser.Browser) {
+    if keep.ready(b) && b.keep.begin && !b.ending { b.keep.begin = false; browser.start(b) }
     loop {
         let j = worker.take(&b.worker)
         if j == null { break }
