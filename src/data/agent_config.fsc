@@ -1,0 +1,585 @@
+// Configuration for Lopix Agent: local and cloud API profiles, web search,
+// context budgets, safety policy, and engine/performance tuning. Without a window.
+// Stored in ~/.config/lopix-celest/agent.json with mode 0600 (never world-readable).
+import std.mem
+import data.address as address
+import data.json as json
+import data.letters as letters
+import data.room as room
+import data.store as store
+
+const FORMAT = 1
+const FILE_LIMIT = 262144
+const PROFILES = 6
+const NAME_LIMIT = 64
+const URL_LIMIT = 512
+const MODEL_LIMIT = 128
+const KEY_LIMIT = 512
+const PROMPT_LIMIT = 1024
+
+enum Provider { Ollama, LlamaCpp, OpenAI, Anthropic, Gemini, OpenRouter, Custom }
+const PROVIDERS = 7
+enum Protocol { OpenAI, Anthropic }
+enum PopoutMode { Floating, Rail, Pill }
+enum ActionPolicy { ReadOnly, AskBeforeActing, AutoReadAndScroll, Autonomous }
+enum ContextBudget { Compact, Balanced, Deep }
+enum VisionMode { Never, OnRequest, Always }
+enum SearchEngine { DuckDuckGo, SearXNG, Brave, Off }
+enum CursorSpeed { Smooth, Fast, Instant }
+enum IdleSleep { OneMinute, FiveMinutes, Never }
+
+struct Preset {
+    name: *const u8,
+    protocol: Protocol,
+    endpoint: *const u8,
+    model: *const u8,
+    local: bool,
+    needs_key: bool,
+}
+fn preset(p: Provider) -> Preset {
+    match p {
+        Provider.Ollama => { return Preset { name:"Ollama (Local)",protocol:Protocol.OpenAI,endpoint:"http://127.0.0.1:11434/v1/chat/completions",model:"qwen3:8b",local:true,needs_key:false } }
+        Provider.LlamaCpp => { return Preset { name:"llama.cpp / LM Studio (Local)",protocol:Protocol.OpenAI,endpoint:"http://127.0.0.1:8080/v1/chat/completions",model:"local-model",local:true,needs_key:false } }
+        Provider.OpenAI => { return Preset { name:"OpenAI",protocol:Protocol.OpenAI,endpoint:"https://api.openai.com/v1/chat/completions",model:"gpt-4.1-mini",local:false,needs_key:true } }
+        Provider.Anthropic => { return Preset { name:"Anthropic (Claude)",protocol:Protocol.Anthropic,endpoint:"https://api.anthropic.com/v1/messages",model:"claude-sonnet-4-5",local:false,needs_key:true } }
+        Provider.Gemini => { return Preset { name:"Google Gemini",protocol:Protocol.OpenAI,endpoint:"https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",model:"gemini-2.5-flash",local:false,needs_key:true } }
+        Provider.OpenRouter => { return Preset { name:"OpenRouter",protocol:Protocol.OpenAI,endpoint:"https://openrouter.ai/api/v1/chat/completions",model:"anthropic/claude-sonnet-4-5",local:false,needs_key:true } }
+        Provider.Custom => { return Preset { name:"Custom API",protocol:Protocol.OpenAI,endpoint:"https://api.example/v1/chat/completions",model:"",local:false,needs_key:false } }
+    }
+}
+
+struct Profile {
+    used: bool,
+    provider: Provider,
+    protocol: Protocol,
+    name: [NAME_LIMIT]u8, name_len: i64,
+    endpoint: [URL_LIMIT]u8, endpoint_len: i64,
+    model: [MODEL_LIMIT]u8, model_len: i64,
+    api_key: [KEY_LIMIT]u8, api_key_len: i64,
+}
+
+struct Config {
+    file: store.File,
+    room: room.Room,
+    root: *json.Node,
+    changed: bool,
+    // Master & UI
+    enabled: bool,
+    popout_mode: PopoutMode,
+    show_cursor: bool,
+    cursor_speed: CursorSpeed,
+    private_local_only: bool,
+    // Profiles
+    profiles: [PROFILES]Profile,
+    profile_count: i64,
+    active: i64,
+    // Context, search & performance
+    action_policy: ActionPolicy,
+    context_budget: ContextBudget,
+    vision_mode: VisionMode,
+    search_engine: SearchEngine,
+    search_url: [URL_LIMIT]u8, search_url_len: i64,
+    search_key: [KEY_LIMIT]u8, search_key_len: i64,
+    max_bg_pages: i64,
+    max_steps: i64,
+    max_tokens: i64,
+    temp_preset: i64, // 0 = Precise (0.1), 1 = Balanced (0.3), 2 = Creative (0.7)
+    idle_sleep: IdleSleep,
+    pause_when_hidden: bool,
+    strip_trackers: bool,
+    system_prompt: [PROMPT_LIMIT]u8, system_prompt_len: i64,
+}
+
+fn cstr_slice(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+fn copy_into(dst: []u8, len: *i64, src: []const u8) -> bool {
+    if src.len > dst.len || !letters.valid(src) { return false }
+    *len = src.len
+    if src.len > 0 { mem_copy_bytes(dst.ptr,src.ptr,src.len) }
+    return true
+}
+// Rejects control characters so headers, URLs, and keys cannot inject lines.
+fn header_safe(s: []const u8) -> bool {
+    if !letters.valid(s) { return false }
+    for b in s { if b < 32 || b == 127 { return false } }
+    return true
+}
+fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { return c+32 }; return c }
+fn starts_ci(s: []const u8, head: []const u8) -> bool {
+    if s.len < head.len { return false }
+    for i in 0..head.len { if lower(s[i]) != lower(head[i]) { return false } }
+    return true
+}
+fn ends_ci(s: []const u8, tail: []const u8) -> bool {
+    if s.len < tail.len { return false }
+    let off = s.len-tail.len
+    for i in 0..tail.len { if lower(s[off+i]) != lower(tail[i]) { return false } }
+    return true
+}
+fn is_local_host_prefix(s: []const u8) -> bool {
+    if s.len == 0 { return false }
+    if s[0] == '[' {
+        return starts_ci(s,"[::1]"[..]) && (s.len == 5 || s[5] == ':' || s[5] == '/')
+    }
+    var end: i64
+    while end < s.len && s[end] != '/' && s[end] != ':' && s[end] != '?' && s[end] != '#' { end += 1 }
+    let host = s[..end]
+    return (host.len == 9 && starts_ci(host,"localhost"[..])) || (host.len == 9 && room.same(host,"127.0.0.1"[..]))
+}
+// True when an endpoint points strictly to loopback (localhost, 127.0.0.1, [::1]).
+fn is_local_url(raw: []const u8) -> bool {
+    let s = address.trim(raw)
+    var rest = s
+    if starts_ci(s,"https://"[..]) { rest = s[8..] }
+    else if starts_ci(s,"http://"[..]) { rest = s[7..] }
+    else { return false }
+    return is_local_host_prefix(rest)
+}
+// Remote endpoints require https://; loopback may use http:// or https://.
+fn valid_endpoint(raw: []const u8) -> bool {
+    let s = address.trim(raw)
+    if s.len < 10 || s.len > URL_LIMIT || !header_safe(s) { return false }
+    for b in s { if b == ' ' { return false } }
+    if starts_ci(s,"https://"[..]) {
+        let rest = s[8..]
+        return rest.len >= 3 && rest[0] != '/' && rest[0] != ':'
+    }
+    if starts_ci(s,"http://"[..]) { return is_local_url(s) }
+    return false
+}
+// Completes a base API URL into a full chat/messages endpoint so users only need to paste a host/base URL.
+// Example: "http://localhost:11434" -> "http://localhost:11434/v1/chat/completions"
+//          "https://api.openai.com" -> "https://api.openai.com/v1/chat/completions"
+//          "https://api.anthropic.com" (Anthropic) -> "https://api.anthropic.com/v1/messages"
+fn resolve_endpoint(raw: []const u8, proto: Protocol, out: *room.Bytes) -> bool {
+    out.len = 0
+    let s = address.trim(raw)
+    if s.len == 0 || s.len > URL_LIMIT || !header_safe(s) { return false }
+    for b in s { if b == ' ' { return false } }
+
+    var base: room.Bytes
+    defer room.drop(&base)
+    if room.find(s,"://"[..]) < 0 {
+        if is_local_host_prefix(s) {
+            room.add(&base,"http://"[..])
+        } else {
+            // Require a dotted host before auto-adding https://.
+            var end: i64
+            while end < s.len && s[end] != '/' && s[end] != ':' && s[end] != '?' && s[end] != '#' { end += 1 }
+            let host = s[..end]
+            if host.len < 3 || room.find_byte(host,'.') <= 0 || host[host.len-1] == '.' { return false }
+            room.add(&base,"https://"[..])
+        }
+    }
+    room.add(&base,s)
+    let full = room.all(&base)
+    if !valid_endpoint(full) { return false }
+
+    // Leave URLs with query strings (e.g. Azure ?api-version=...) untouched.
+    if room.find_byte(full,'?') >= 0 {
+        room.add(out,full)
+        return out.len <= URL_LIMIT
+    }
+
+    // Split scheme://authority and path, trimming trailing slashes from path.
+    let scheme_end = room.find(full,"://"[..])+3
+    var path_at = scheme_end
+    while path_at < full.len && full[path_at] != '/' { path_at += 1 }
+    let authority = full[..path_at]
+    var host_end = scheme_end
+    if host_end < path_at && full[host_end] == '[' {
+        let close = room.find_byte(full[host_end..path_at],']')
+        if close >= 0 { host_end += close+1 }
+    } else {
+        while host_end < path_at && full[host_end] != ':' { host_end += 1 }
+    }
+    let host = full[scheme_end..host_end]
+    var path = full[path_at..]
+    while path.len > 0 && path[path.len-1] == '/' { path = path[..path.len-1] }
+
+    room.add(out,authority)
+    if proto == Protocol.Anthropic {
+        if ends_ci(path,"/messages"[..]) {
+            room.add(out,path)
+        } else if ends_ci(path,"/v1"[..]) || ends_ci(path,"/v2"[..]) {
+            room.add(out,path)
+            room.add(out,"/messages"[..])
+        } else {
+            room.add(out,path)
+            room.add(out,"/v1/messages"[..])
+        }
+    } else {
+        if ends_ci(path,"/chat/completions"[..]) || ends_ci(path,"/completions"[..]) || ends_ci(path,"/responses"[..]) {
+            room.add(out,path)
+        } else if path.len == 0 && (starts_ci(host,"openrouter.ai"[..]) && host.len == 13) {
+            room.add(out,"/api/v1/chat/completions"[..])
+        } else if path.len == 0 && (starts_ci(host,"api.groq.com"[..]) && host.len == 12) {
+            room.add(out,"/openai/v1/chat/completions"[..])
+        } else if path.len == 0 && (starts_ci(host,"generativelanguage.googleapis.com"[..]) && host.len == 33) {
+            room.add(out,"/v1beta/openai/chat/completions"[..])
+        } else if ends_ci(path,"/v1"[..]) || ends_ci(path,"/v2"[..]) || ends_ci(path,"/v1beta/openai"[..]) || ends_ci(path,"/openai"[..]) {
+            room.add(out,path)
+            room.add(out,"/chat/completions"[..])
+        } else {
+            room.add(out,path)
+            room.add(out,"/v1/chat/completions"[..])
+        }
+    }
+    return !out.bad && out.len <= URL_LIMIT && valid_endpoint(room.all(out))
+}
+// Completes a base SearXNG URL (e.g. "http://localhost:8888" -> "http://localhost:8888/search").
+fn resolve_search_url(raw: []const u8, out: *room.Bytes) -> bool {
+    out.len = 0
+    let s = address.trim(raw)
+    if s.len == 0 { return true }
+    if s.len > URL_LIMIT || !header_safe(s) { return false }
+    for b in s { if b == ' ' { return false } }
+    var base: room.Bytes
+    defer room.drop(&base)
+    if room.find(s,"://"[..]) < 0 {
+        if is_local_host_prefix(s) {
+            room.add(&base,"http://"[..])
+        } else {
+            var end: i64
+            while end < s.len && s[end] != '/' && s[end] != ':' && s[end] != '?' && s[end] != '#' { end += 1 }
+            let host = s[..end]
+            if host.len < 3 || room.find_byte(host,'.') <= 0 || host[host.len-1] == '.' { return false }
+            room.add(&base,"https://"[..])
+        }
+    }
+    room.add(&base,s)
+    let full = room.all(&base)
+    if !valid_endpoint(full) { return false }
+    let scheme_end = room.find(full,"://"[..])+3
+    var path_at = scheme_end
+    while path_at < full.len && full[path_at] != '/' { path_at += 1 }
+    var path = full[path_at..]
+    while path.len > 0 && path[path.len-1] == '/' { path = path[..path.len-1] }
+    room.add(out,full[..path_at])
+    if path.len == 0 {
+        room.add(out,"/search"[..])
+    } else {
+        room.add(out,path)
+    }
+    return !out.bad && out.len <= URL_LIMIT && valid_endpoint(room.all(out))
+}
+fn valid_model(raw: []const u8) -> bool {
+    let s = address.trim(raw)
+    return s.len <= MODEL_LIMIT && header_safe(s)
+}
+fn valid_key(raw: []const u8) -> bool {
+    return raw.len <= KEY_LIMIT && header_safe(raw)
+}
+
+fn fill_preset(p: *Profile, kind: Provider) {
+    let d = preset(kind)
+    *p = Profile { used:true,provider:kind,protocol:d.protocol }
+    let _ = copy_into(p.name[..],&p.name_len,cstr_slice(d.name))
+    let _ = copy_into(p.endpoint[..],&p.endpoint_len,cstr_slice(d.endpoint))
+    let _ = copy_into(p.model[..],&p.model_len,cstr_slice(d.model))
+}
+fn defaults(c: *Config) {
+    *c = Config {
+        enabled:true,
+        popout_mode:PopoutMode.Floating,
+        show_cursor:true,
+        cursor_speed:CursorSpeed.Smooth,
+        private_local_only:false,
+        action_policy:ActionPolicy.AutoReadAndScroll,
+        context_budget:ContextBudget.Balanced,
+        vision_mode:VisionMode.OnRequest,
+        search_engine:SearchEngine.DuckDuckGo,
+        max_bg_pages:3,
+        max_steps:6,
+        max_tokens:1024,
+        temp_preset:1,
+        idle_sleep:IdleSleep.FiveMinutes,
+        pause_when_hidden:true,
+        strip_trackers:true,
+    }
+    fill_preset(&c.profiles[0],Provider.Ollama)
+    fill_preset(&c.profiles[1],Provider.OpenAI)
+    fill_preset(&c.profiles[2],Provider.Anthropic)
+    c.profile_count = 3
+    c.active = 0
+}
+
+fn active_profile(c: *const Config) -> *const Profile {
+    if c.profile_count <= 0 { return &c.profiles[0] }
+    var idx = c.active
+    if idx < 0 || idx >= c.profile_count { idx = 0 }
+    return &c.profiles[idx]
+}
+fn active_mut(c: *Config) -> *Profile {
+    if c.profile_count <= 0 { fill_preset(&c.profiles[0],Provider.Ollama); c.profile_count = 1; c.active = 0 }
+    if c.active < 0 || c.active >= c.profile_count { c.active = 0 }
+    return &c.profiles[c.active]
+}
+fn profile_name(p: *const Profile) -> []const u8 { return p.name[..p.name_len] }
+fn profile_endpoint(p: *const Profile) -> []const u8 { return p.endpoint[..p.endpoint_len] }
+fn profile_model(p: *const Profile) -> []const u8 { return p.model[..p.model_len] }
+fn profile_key(p: *const Profile) -> []const u8 { return p.api_key[..p.api_key_len] }
+fn profile_is_local(p: *const Profile) -> bool { return is_local_url(profile_endpoint(p)) }
+fn search_url_of(c: *const Config) -> []const u8 { return c.search_url[..c.search_url_len] }
+fn search_key_of(c: *const Config) -> []const u8 { return c.search_key[..c.search_key_len] }
+fn prompt_of(c: *const Config) -> []const u8 { return c.system_prompt[..c.system_prompt_len] }
+
+fn budget_chars(b: ContextBudget) -> i64 {
+    match b {
+        ContextBudget.Compact => { return 4000 }
+        ContextBudget.Balanced => { return 16000 }
+        ContextBudget.Deep => { return 48000 }
+    }
+}
+fn idle_ms(s: IdleSleep) -> i64 {
+    match s {
+        IdleSleep.OneMinute => { return 60000 }
+        IdleSleep.FiveMinutes => { return 300000 }
+        IdleSleep.Never => { return 0 }
+    }
+}
+fn temperature_tenths(preset_idx: i64) -> i64 {
+    if preset_idx <= 0 { return 1 }
+    if preset_idx == 1 { return 3 }
+    return 7
+}
+// True when the active profile is allowed to run in a window with `private`.
+fn allowed_in_window(c: *const Config, private: bool) -> bool {
+    if !c.enabled { return false }
+    if !private { return true }
+    return c.private_local_only && profile_is_local(active_profile(c))
+}
+// True when the active profile has enough configuration to send a request.
+fn ready_to_ask(c: *const Config) -> bool {
+    let p = active_profile(c)
+    if !valid_endpoint(profile_endpoint(p)) || p.model_len == 0 { return false }
+    if !profile_is_local(p) && preset(p.provider).needs_key && p.api_key_len == 0 { return false }
+    return true
+}
+
+// ---- Mutations ----
+
+fn select_profile(c: *Config, idx: i64) -> bool {
+    if idx < 0 || idx >= c.profile_count { return false }
+    if c.active == idx { return true }
+    c.active = idx
+    c.changed = true
+    return true
+}
+fn add_profile(c: *Config, kind: Provider) -> i64 {
+    if c.profile_count >= PROFILES { return -1 }
+    let at = c.profile_count
+    fill_preset(&c.profiles[at],kind)
+    c.profile_count += 1
+    c.active = at
+    c.changed = true
+    return at
+}
+fn remove_active(c: *Config) -> bool {
+    if c.profile_count <= 1 || c.active < 0 || c.active >= c.profile_count { return false }
+    // Wipe secret bytes before shifting slots.
+    mem_set_bytes(&c.profiles[c.active].api_key[0],0,KEY_LIMIT)
+    for i in c.active..c.profile_count-1 { c.profiles[i] = c.profiles[i+1] }
+    c.profile_count -= 1
+    c.profiles[c.profile_count] = Profile {}
+    if c.active >= c.profile_count { c.active = c.profile_count-1 }
+    c.changed = true
+    return true
+}
+fn set_provider(c: *Config, kind: Provider) {
+    let p = active_mut(c)
+    let old = preset(p.provider)
+    let next = preset(kind)
+    let had_default_name = room.same(profile_name(p),cstr_slice(old.name))
+    let had_default_url = room.same(profile_endpoint(p),cstr_slice(old.endpoint))
+    let had_default_model = room.same(profile_model(p),cstr_slice(old.model))
+    p.provider = kind
+    p.protocol = next.protocol
+    if had_default_name || p.name_len == 0 { let _ = copy_into(p.name[..],&p.name_len,cstr_slice(next.name)) }
+    if had_default_url || p.endpoint_len == 0 || kind != Provider.Custom { let _ = copy_into(p.endpoint[..],&p.endpoint_len,cstr_slice(next.endpoint)) }
+    if had_default_model || p.model_len == 0 { let _ = copy_into(p.model[..],&p.model_len,cstr_slice(next.model)) }
+    c.changed = true
+}
+fn set_protocol(c: *Config, proto: Protocol) {
+    let p = active_mut(c)
+    p.protocol = proto
+    // Swap standard endpoint suffix automatically when switching OpenAI <-> Anthropic.
+    let ep = profile_endpoint(p)
+    var next: room.Bytes
+    defer room.drop(&next)
+    if proto == Protocol.Anthropic && ends_ci(ep,"/v1/chat/completions"[..]) {
+        room.add(&next,ep[..ep.len-16])
+        room.add(&next,"messages"[..])
+        if valid_endpoint(room.all(&next)) { let _ = copy_into(p.endpoint[..],&p.endpoint_len,room.all(&next)) }
+    } else if proto == Protocol.OpenAI && ends_ci(ep,"/v1/messages"[..]) {
+        room.add(&next,ep[..ep.len-8])
+        room.add(&next,"chat/completions"[..])
+        if valid_endpoint(room.all(&next)) { let _ = copy_into(p.endpoint[..],&p.endpoint_len,room.all(&next)) }
+    }
+    c.changed = true
+}
+fn set_profile_name(c: *Config, v: []const u8) -> bool {
+    let s = address.trim(v)
+    if s.len == 0 || s.len > NAME_LIMIT || !header_safe(s) { return false }
+    let p = active_mut(c)
+    if !copy_into(p.name[..],&p.name_len,s) { return false }
+    c.changed = true
+    return true
+}
+fn set_endpoint(c: *Config, v: []const u8) -> bool {
+    let p = active_mut(c)
+    var resolved: room.Bytes
+    defer room.drop(&resolved)
+    if !resolve_endpoint(v,p.protocol,&resolved) { return false }
+    if !copy_into(p.endpoint[..],&p.endpoint_len,room.all(&resolved)) { return false }
+    c.changed = true
+    return true
+}
+fn set_model(c: *Config, v: []const u8) -> bool {
+    let s = address.trim(v)
+    if !valid_model(s) { return false }
+    let p = active_mut(c)
+    if !copy_into(p.model[..],&p.model_len,s) { return false }
+    c.changed = true
+    return true
+}
+fn set_api_key(c: *Config, v: []const u8) -> bool {
+    let s = address.trim(v)
+    if !valid_key(s) { return false }
+    let p = active_mut(c)
+    mem_set_bytes(&p.api_key[0],0,KEY_LIMIT)
+    if !copy_into(p.api_key[..],&p.api_key_len,s) { return false }
+    c.changed = true
+    return true
+}
+fn set_search_url(c: *Config, v: []const u8) -> bool {
+    var resolved: room.Bytes
+    defer room.drop(&resolved)
+    if !resolve_search_url(v,&resolved) { return false }
+    if !copy_into(c.search_url[..],&c.search_url_len,room.all(&resolved)) { return false }
+    c.changed = true
+    return true
+}
+fn set_search_key(c: *Config, v: []const u8) -> bool {
+    let s = address.trim(v)
+    if !valid_key(s) { return false }
+    mem_set_bytes(&c.search_key[0],0,KEY_LIMIT)
+    if !copy_into(c.search_key[..],&c.search_key_len,s) { return false }
+    c.changed = true
+    return true
+}
+fn set_system_prompt(c: *Config, v: []const u8) -> bool {
+    if v.len > PROMPT_LIMIT || !letters.valid(v) { return false }
+    if !copy_into(c.system_prompt[..],&c.system_prompt_len,v) { return false }
+    c.changed = true
+    return true
+}
+
+// ---- Storage (0600 private JSON file) ----
+
+fn open(c: *Config, folder: []const u8) -> store.State {
+    defaults(c)
+    if !store.file(&c.file,folder,"agent.json"[..],FORMAT,FILE_LIMIT) { return store.State.Failed }
+    c.root = store.read(&c.file,&c.room)
+    let r = c.root
+    if r == null || r.kind != json.Kind.Object { c.changed = false; return c.file.state }
+    c.enabled = json.flag(r,"enabled"[..],true)
+    c.popout_mode = json.number(r,"popout_mode"[..],0,0,2) as PopoutMode
+    c.show_cursor = json.flag(r,"show_cursor"[..],true)
+    c.cursor_speed = json.number(r,"cursor_speed"[..],0,0,2) as CursorSpeed
+    c.private_local_only = json.flag(r,"private_local_only"[..],false)
+    c.action_policy = json.number(r,"action_policy"[..],2,0,3) as ActionPolicy
+    c.context_budget = json.number(r,"context_budget"[..],1,0,2) as ContextBudget
+    c.vision_mode = json.number(r,"vision_mode"[..],1,0,2) as VisionMode
+    c.search_engine = json.number(r,"search_engine"[..],0,0,3) as SearchEngine
+    let su = json.text(r,"search_url"[..])
+    if su.len == 0 || valid_endpoint(su) { let _ = copy_into(c.search_url[..],&c.search_url_len,su) }
+    let sk = json.text(r,"search_key"[..])
+    if valid_key(sk) { let _ = copy_into(c.search_key[..],&c.search_key_len,sk) }
+    c.max_bg_pages = json.number(r,"max_bg_pages"[..],3,1,8)
+    c.max_steps = json.number(r,"max_steps"[..],6,1,16)
+    c.max_tokens = json.number(r,"max_tokens"[..],1024,256,8192)
+    c.temp_preset = json.number(r,"temp_preset"[..],1,0,2)
+    c.idle_sleep = json.number(r,"idle_sleep"[..],1,0,2) as IdleSleep
+    c.pause_when_hidden = json.flag(r,"pause_when_hidden"[..],true)
+    c.strip_trackers = json.flag(r,"strip_trackers"[..],true)
+    let sp = json.text(r,"system_prompt"[..])
+    if sp.len <= PROMPT_LIMIT && letters.valid(sp) { let _ = copy_into(c.system_prompt[..],&c.system_prompt_len,sp) }
+    var count: i64
+    var n = json.list(r,"profiles"[..],&count)
+    if n != null && count > 0 {
+        c.profile_count = 0
+        while n != null && c.profile_count < PROFILES {
+            if n.kind == json.Kind.Object {
+                let prov = json.number(n,"provider"[..],0,0,PROVIDERS-1) as Provider
+                let p = &c.profiles[c.profile_count]
+                fill_preset(p,prov)
+                p.protocol = json.number(n,"protocol"[..],preset(prov).protocol as i64,0,1) as Protocol
+                let nm = json.text(n,"name"[..])
+                if nm.len > 0 && nm.len <= NAME_LIMIT && header_safe(nm) { let _ = copy_into(p.name[..],&p.name_len,nm) }
+                let ep = json.text(n,"endpoint"[..])
+                if valid_endpoint(ep) { let _ = copy_into(p.endpoint[..],&p.endpoint_len,ep) }
+                let md = json.text(n,"model"[..])
+                if valid_model(md) { let _ = copy_into(p.model[..],&p.model_len,md) }
+                let ak = json.text(n,"api_key"[..])
+                if valid_key(ak) { let _ = copy_into(p.api_key[..],&p.api_key_len,ak) }
+                c.profile_count += 1
+            }
+            n = n.next
+        }
+        if c.profile_count == 0 { fill_preset(&c.profiles[0],Provider.Ollama); c.profile_count = 1 }
+    }
+    c.active = json.number(r,"active"[..],0,0,c.profile_count-1)
+    c.changed = false
+    return c.file.state
+}
+fn close(c: *Config) {
+    for &p in c.profiles { mem_set_bytes(&p.api_key[0],0,KEY_LIMIT) }
+    mem_set_bytes(&c.search_key[0],0,KEY_LIMIT)
+    room.empty(&c.room)
+    c.root = null
+}
+fn write(c: *const Config, out: *room.Bytes) {
+    store.begin(&c.file,out)
+    json.put_flag(out,"enabled"[..],c.enabled)
+    json.put_number(out,"popout_mode"[..],c.popout_mode as i64)
+    json.put_flag(out,"show_cursor"[..],c.show_cursor)
+    json.put_number(out,"cursor_speed"[..],c.cursor_speed as i64)
+    json.put_flag(out,"private_local_only"[..],c.private_local_only)
+    json.put_number(out,"action_policy"[..],c.action_policy as i64)
+    json.put_number(out,"context_budget"[..],c.context_budget as i64)
+    json.put_number(out,"vision_mode"[..],c.vision_mode as i64)
+    json.put_number(out,"search_engine"[..],c.search_engine as i64)
+    json.put_text(out,"search_url"[..],search_url_of(c))
+    json.put_text(out,"search_key"[..],search_key_of(c))
+    json.put_number(out,"max_bg_pages"[..],c.max_bg_pages)
+    json.put_number(out,"max_steps"[..],c.max_steps)
+    json.put_number(out,"max_tokens"[..],c.max_tokens)
+    json.put_number(out,"temp_preset"[..],c.temp_preset)
+    json.put_number(out,"idle_sleep"[..],c.idle_sleep as i64)
+    json.put_flag(out,"pause_when_hidden"[..],c.pause_when_hidden)
+    json.put_flag(out,"strip_trackers"[..],c.strip_trackers)
+    json.put_text(out,"system_prompt"[..],prompt_of(c))
+    json.put_number(out,"active"[..],c.active)
+    json.open(out,"profiles"[..],'[')
+    for i in 0..c.profile_count {
+        let p = &c.profiles[i]
+        json.open(out,""[..],'{')
+        json.put_number(out,"provider"[..],p.provider as i64)
+        json.put_number(out,"protocol"[..],p.protocol as i64)
+        json.put_text(out,"name"[..],profile_name(p))
+        json.put_text(out,"endpoint"[..],profile_endpoint(p))
+        json.put_text(out,"model"[..],profile_model(p))
+        json.put_text(out,"api_key"[..],profile_key(p))
+        json.close(out,'}')
+    }
+    json.close(out,']')
+}
+@must_use
+fn save(c: *Config) -> bool {
+    var b: room.Bytes
+    defer room.drop(&b)
+    write(c,&b)
+    if !store.save(&c.file,&b) { return false }
+    c.changed = false
+    return true
+}

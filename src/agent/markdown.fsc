@@ -1,0 +1,639 @@
+// Pure Markdown block & inline parser for Celest Agent responses.
+// Zero Cairo/Pango/window dependencies: directly unit-testable and safe for partial streaming text.
+import std.math
+import std.mem
+import data.address as address
+import data.room as room
+
+const MAX_BLOCKS = 128
+const MAX_SPANS = 256
+const MAX_COLS = 6
+
+const SPAN_BOLD = 1u32
+const SPAN_ITALIC = 2u32
+const SPAN_STRIKE = 4u32
+const SPAN_CODE = 8u32
+const SPAN_LINK = 16u32
+const SPAN_CITE = 32u32
+
+enum BlockKind { Paragraph, Heading, Bullet, Numbered, Quote, Code, Rule, TableHeader, TableRow }
+
+struct Block {
+    kind: BlockKind,
+    level: i64,      // 1..3 for Heading
+    indent: i64,     // 0..2 for Bullet / Numbered
+    start: i64,      // byte range in source text
+    end: i64,
+    meta_start: i64, // language tag for Code; marker ("1.") for Numbered
+    meta_end: i64,
+}
+
+struct Span {
+    start: i64, // UTF-8 byte offset in plain output
+    end: i64,
+    flags: u32,
+}
+
+// ---- Line Scanning Helpers ----
+
+fn next_line(src: []const u8, pos: i64, line_end: *i64) -> i64 {
+    var i = pos
+    while i < src.len && src[i] != '\n' { i += 1 }
+    var e = i
+    if e > pos && src[e-1] == '\r' { e -= 1 }
+    *line_end = e
+    if i < src.len && src[i] == '\n' { return i+1 }
+    return i
+}
+
+fn skip_spaces(src: []const u8, from: i64, end: i64) -> i64 {
+    var i = from
+    while i < end && (src[i] == ' ' || src[i] == '\t') { i += 1 }
+    return i
+}
+
+fn is_blank(src: []const u8, from: i64, end: i64) -> bool {
+    return skip_spaces(src,from,end) >= end
+}
+
+fn leading_spaces(src: []const u8, from: i64, end: i64) -> i64 {
+    var n: i64
+    var i = from
+    while i < end {
+        if src[i] == ' ' { n += 1; i += 1 }
+        else if src[i] == '\t' { n += 2; i += 1 }
+        else { break }
+    }
+    return n
+}
+
+fn is_fence(src: []const u8, from: i64, end: i64, ch_out: *u8, count_out: *i64, lang_start: *i64, lang_end: *i64) -> bool {
+    let sp = leading_spaces(src,from,end)
+    if sp > 3 { return false }
+    let i = skip_spaces(src,from,end)
+    if i+2 >= end { return false }
+    let c = src[i]
+    if c != '`' && c != '~' { return false }
+    var k = i
+    while k < end && src[k] == c { k += 1 }
+    let cnt = k-i
+    if cnt < 3 { return false }
+    let ls = skip_spaces(src,k,end)
+    var le = end
+    while le > ls && (src[le-1] == ' ' || src[le-1] == '\t') { le -= 1 }
+    // Backtick info strings cannot contain backticks (distinguishes inline ```code``` on one line).
+    if c == '`' {
+        for j in ls..le { if src[j] == '`' { return false } }
+    }
+    *ch_out = c
+    *count_out = cnt
+    *lang_start = ls
+    *lang_end = le
+    return true
+}
+
+fn is_closing_fence(src: []const u8, from: i64, end: i64, fence_ch: u8, fence_cnt: i64) -> bool {
+    if leading_spaces(src,from,end) > 3 { return false }
+    var i = skip_spaces(src,from,end)
+    var cnt: i64
+    while i < end && src[i] == fence_ch { cnt += 1; i += 1 }
+    if cnt < fence_cnt { return false }
+    return skip_spaces(src,i,end) >= end
+}
+
+fn is_rule(src: []const u8, from: i64, end: i64) -> bool {
+    if leading_spaces(src,from,end) > 3 { return false }
+    var i = skip_spaces(src,from,end)
+    if i >= end { return false }
+    let c = src[i]
+    if c != '-' && c != '*' && c != '_' { return false }
+    var cnt: i64
+    while i < end {
+        if src[i] == c { cnt += 1 }
+        else if src[i] != ' ' && src[i] != '\t' { return false }
+        i += 1
+    }
+    return cnt >= 3
+}
+
+fn is_heading(src: []const u8, from: i64, end: i64, level: *i64, content_start: *i64, content_end: *i64) -> bool {
+    if leading_spaces(src,from,end) > 3 { return false }
+    var i = skip_spaces(src,from,end)
+    var hashes: i64
+    while i < end && src[i] == '#' && hashes < 6 { hashes += 1; i += 1 }
+    if hashes < 1 || i >= end || (src[i] != ' ' && src[i] != '\t') { return false }
+    let cs = skip_spaces(src,i,end)
+    var ce = end
+    while ce > cs && (src[ce-1] == ' ' || src[ce-1] == '\t') { ce -= 1 }
+    // Strip optional closing ATX hashes ("## Title ##").
+    var tail = ce
+    while tail > cs && src[tail-1] == '#' { tail -= 1 }
+    if tail < ce && (tail == cs || src[tail-1] == ' ' || src[tail-1] == '\t') {
+        ce = tail
+        while ce > cs && (src[ce-1] == ' ' || src[ce-1] == '\t') { ce -= 1 }
+    }
+    if cs >= ce { return false }
+    *level = min_i64(3,hashes)
+    *content_start = cs
+    *content_end = ce
+    return true
+}
+
+fn is_quote(src: []const u8, from: i64, end: i64) -> bool {
+    if leading_spaces(src,from,end) > 3 { return false }
+    let i = skip_spaces(src,from,end)
+    return i < end && src[i] == '>'
+}
+
+fn is_bullet(src: []const u8, from: i64, end: i64, indent: *i64, body_start: *i64) -> bool {
+    let sp = leading_spaces(src,from,end)
+    let i = skip_spaces(src,from,end)
+    if i+1 < end && (src[i] == '-' || src[i] == '*' || src[i] == '+') && (src[i+1] == ' ' || src[i+1] == '\t') {
+        *indent = min_i64(2,sp/2)
+        *body_start = skip_spaces(src,i+1,end)
+        return *body_start < end
+    }
+    // UTF-8 bullet "• " (0xE2 0x80 0xA2)
+    if i+3 < end && src[i] == 0xe2 && src[i+1] == 0x80 && src[i+2] == 0xa2 && (src[i+3] == ' ' || src[i+3] == '\t') {
+        *indent = min_i64(2,sp/2)
+        *body_start = skip_spaces(src,i+3,end)
+        return *body_start < end
+    }
+    return false
+}
+
+fn is_numbered(src: []const u8, from: i64, end: i64, indent: *i64, m_start: *i64, m_end: *i64, body_start: *i64) -> bool {
+    let sp = leading_spaces(src,from,end)
+    let i = skip_spaces(src,from,end)
+    var k = i
+    while k < end && src[k] >= '0' && src[k] <= '9' && k-i < 3 { k += 1 }
+    if k == i || k+1 >= end { return false }
+    if src[k] != '.' && src[k] != ')' { return false }
+    if src[k+1] != ' ' && src[k+1] != '\t' { return false }
+    *indent = min_i64(2,sp/2)
+    *m_start = i
+    *m_end = k+1
+    *body_start = skip_spaces(src,k+1,end)
+    return *body_start < end
+}
+
+fn has_pipe(src: []const u8, from: i64, end: i64) -> bool {
+    for i in from..end { if src[i] == '|' { return true } }
+    return false
+}
+
+fn is_table_sep(src: []const u8, from: i64, end: i64) -> bool {
+    let i = skip_spaces(src,from,end)
+    if i >= end { return false }
+    var pipes: i64
+    var dashes: i64
+    for j in i..end {
+        let c = src[j]
+        if c == '|' { pipes += 1 }
+        else if c == '-' { dashes += 1 }
+        else if c != ':' && c != ' ' && c != '\t' { return false }
+    }
+    return pipes >= 1 && dashes >= 2
+}
+
+fn starts_block(src: []const u8, from: i64, end: i64) -> bool {
+    var ch: u8; var cnt: i64; var a: i64; var b: i64; var c: i64; var d: i64
+    if is_blank(src,from,end) { return true }
+    if is_fence(src,from,end,&ch,&cnt,&a,&b) { return true }
+    if is_heading(src,from,end,&a,&b,&c) { return true }
+    if is_rule(src,from,end) { return true }
+    if is_quote(src,from,end) { return true }
+    if is_bullet(src,from,end,&a,&b) { return true }
+    if is_numbered(src,from,end,&a,&b,&c,&d) { return true }
+    return false
+}
+
+// Parses Markdown source text into up to `out.len` structural blocks.
+fn parse_blocks(src: []const u8, out: []Block) -> i64 {
+    var count: i64
+    var pos: i64
+    while pos < src.len && count < out.len {
+        var le: i64
+        let nxt = next_line(src,pos,&le)
+        if is_blank(src,pos,le) { pos = nxt; continue }
+
+        // 1. Fenced code block (```lang or ~~~lang).
+        var fch: u8; var fcnt: i64; var ls: i64; var lend: i64
+        if is_fence(src,pos,le,&fch,&fcnt,&ls,&lend) {
+            let code_start = nxt
+            var scan = nxt
+            var code_end = nxt
+            while scan < src.len {
+                var cle: i64
+                let cnxt = next_line(src,scan,&cle)
+                if is_closing_fence(src,scan,cle,fch,fcnt) {
+                    code_end = scan
+                    scan = cnxt
+                    break
+                }
+                code_end = cle
+                scan = cnxt
+            }
+            if code_end > code_start && src[code_end-1] == '\n' { code_end -= 1 }
+            if code_end > code_start && src[code_end-1] == '\r' { code_end -= 1 }
+            out[count] = Block {
+                kind:BlockKind.Code,start:code_start,end:max_i64(code_start,code_end),
+                meta_start:ls,meta_end:lend,
+            }
+            count += 1
+            pos = scan
+            continue
+        }
+
+        // 2. Markdown table (header line with '|' + separator line like '|---|---|').
+        if has_pipe(src,pos,le) && nxt < src.len {
+            var sep_end: i64
+            let after_sep = next_line(src,nxt,&sep_end)
+            if is_table_sep(src,nxt,sep_end) {
+                out[count] = Block { kind:BlockKind.TableHeader,start:pos,end:le }
+                count += 1
+                var scan = after_sep
+                while scan < src.len && count < out.len {
+                    var rle: i64
+                    let rnxt = next_line(src,scan,&rle)
+                    if is_blank(src,scan,rle) || !has_pipe(src,scan,rle) { break }
+                    out[count] = Block { kind:BlockKind.TableRow,start:scan,end:rle }
+                    count += 1
+                    scan = rnxt
+                }
+                pos = scan
+                continue
+            }
+        }
+
+        // 3. Heading (#, ##, ###).
+        var hlv: i64; var hs: i64; var he: i64
+        if is_heading(src,pos,le,&hlv,&hs,&he) {
+            out[count] = Block { kind:BlockKind.Heading,level:hlv,start:hs,end:he }
+            count += 1
+            pos = nxt
+            continue
+        }
+
+        // 4. Horizontal rule (---, ***, ___).
+        if is_rule(src,pos,le) {
+            out[count] = Block { kind:BlockKind.Rule,start:pos,end:le }
+            count += 1
+            pos = nxt
+            continue
+        }
+
+        // 5. Blockquote (> ...), grouping consecutive quoted lines.
+        if is_quote(src,pos,le) {
+            let qstart = pos
+            var qend = le
+            var scan = nxt
+            while scan < src.len {
+                var qle: i64
+                let qnxt = next_line(src,scan,&qle)
+                if !is_quote(src,scan,qle) { break }
+                qend = qle
+                scan = qnxt
+            }
+            out[count] = Block { kind:BlockKind.Quote,start:qstart,end:qend }
+            count += 1
+            pos = scan
+            continue
+        }
+
+        // 6. Unordered bullet list item.
+        var ind: i64; var bs: i64
+        if is_bullet(src,pos,le,&ind,&bs) {
+            var bend = le
+            var scan = nxt
+            while scan < src.len {
+                var nle: i64
+                let nnxt = next_line(src,scan,&nle)
+                if starts_block(src,scan,nle) || leading_spaces(src,scan,nle) < 2 { break }
+                bend = nle
+                scan = nnxt
+            }
+            out[count] = Block { kind:BlockKind.Bullet,indent:ind,start:bs,end:bend }
+            count += 1
+            pos = scan
+            continue
+        }
+
+        // 7. Numbered list item.
+        var ms: i64; var me: i64
+        if is_numbered(src,pos,le,&ind,&ms,&me,&bs) {
+            var bend = le
+            var scan = nxt
+            while scan < src.len {
+                var nle: i64
+                let nnxt = next_line(src,scan,&nle)
+                if starts_block(src,scan,nle) || leading_spaces(src,scan,nle) < 2 { break }
+                bend = nle
+                scan = nnxt
+            }
+            out[count] = Block { kind:BlockKind.Numbered,indent:ind,start:bs,end:bend,meta_start:ms,meta_end:me }
+            count += 1
+            pos = scan
+            continue
+        }
+
+        // 8. Paragraph: group consecutive plain lines until blank line or another block start.
+        let pstart = pos
+        var pend = le
+        var scan = nxt
+        while scan < src.len {
+            var ple: i64
+            let pnxt = next_line(src,scan,&ple)
+            if starts_block(src,scan,ple) { break }
+            // Stop before a Markdown table header.
+            if has_pipe(src,scan,ple) && pnxt < src.len {
+                var sep_e: i64
+                let _ = next_line(src,pnxt,&sep_e)
+                if is_table_sep(src,pnxt,sep_e) { break }
+            }
+            pend = ple
+            scan = pnxt
+        }
+        out[count] = Block { kind:BlockKind.Paragraph,start:pstart,end:pend }
+        count += 1
+        pos = scan
+    }
+    return count
+}
+
+// Extracts normalized raw text for a block (strips '> ' prefixes on Quotes and leading indent on continuations).
+fn extract_block_text(src: []const u8, b: *const Block, out: *room.Bytes) {
+    out.len = 0
+    if b.start >= b.end { return }
+    let slice = src[b.start..b.end]
+    if b.kind == BlockKind.Code {
+        for c in slice { if c != '\r' { room.add_byte(out,c) } }
+        return
+    }
+    if b.kind == BlockKind.Quote {
+        var pos: i64
+        var first = true
+        while pos < slice.len {
+            var le: i64
+            let nxt = next_line(slice,pos,&le)
+            var i = skip_spaces(slice,pos,le)
+            if i < le && slice[i] == '>' {
+                i += 1
+                if i < le && slice[i] == ' ' { i += 1 }
+            }
+            if !first { room.add_byte(out,'\n') }
+            first = false
+            room.add(out,slice[i..le])
+            pos = nxt
+        }
+        return
+    }
+    if b.kind == BlockKind.Bullet || b.kind == BlockKind.Numbered {
+        var pos: i64
+        var first = true
+        while pos < slice.len {
+            var le: i64
+            let nxt = next_line(slice,pos,&le)
+            let i = skip_spaces(slice,pos,le)
+            if !first { room.add_byte(out,' ') }
+            first = false
+            room.add(out,slice[i..le])
+            pos = nxt
+        }
+        return
+    }
+    // Paragraph / Heading / Table row: strip '\r' only, keeping explicit line breaks intact.
+    for c in slice { if c != '\r' { room.add_byte(out,c) } }
+}
+
+// Splits a Markdown table row ("| A | B | C |") into trimmed cell ranges [start, end] inside `row`.
+fn split_table_cells(row: []const u8, cells: [][2]i64) -> i64 {
+    var s: i64
+    var e = row.len
+    while s < e && (row[s] == ' ' || row[s] == '\t') { s += 1 }
+    while e > s && (row[e-1] == ' ' || row[e-1] == '\t') { e -= 1 }
+    if s < e && row[s] == '|' { s += 1 }
+    if e > s && row[e-1] == '|' { e -= 1 }
+    var count: i64
+    var i = s
+    var cell_s = s
+    var in_code = false
+    while i <= e && count < cells.len {
+        let at_end = i == e
+        if !at_end && row[i] == '`' { in_code = !in_code }
+        let escaped = !at_end && row[i] == '|' && i > s && row[i-1] == '\\'
+        if at_end || (row[i] == '|' && !in_code && !escaped) {
+            var cs = cell_s
+            var ce = i
+            while cs < ce && (row[cs] == ' ' || row[cs] == '\t') { cs += 1 }
+            while ce > cs && (row[ce-1] == ' ' || row[ce-1] == '\t') { ce -= 1 }
+            cells[count] = [cs,ce]
+            count += 1
+            cell_s = i+1
+        }
+        i += 1
+    }
+    return count
+}
+
+// ---- Inline Markdown Parser ----
+
+fn is_word_byte(c: u8) -> bool {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+fn is_escapable(c: u8) -> bool {
+    return c == '\\' || c == '*' || c == '_' || c == '`' || c == '[' || c == ']' || c == '~' || c == '#' || c == '|'
+}
+
+fn add_span(spans: []Span, count: *i64, start: i64, end: i64, flags: u32) {
+    if flags == 0 || end <= start || *count >= spans.len { return }
+    spans[*count] = Span { start:start,end:end,flags:flags }
+    *count += 1
+}
+
+// Finds closing delimiter `delim` starting at `from`, skipping backtick spans and escapes.
+fn find_close(src: []const u8, from: i64, delim: []const u8, word_boundary: bool) -> i64 {
+    var i = from
+    while i+delim.len <= src.len {
+        if src[i] == '\\' && i+1 < src.len { i += 2; continue }
+        if src[i] == '`' {
+            // Skip inline code span.
+            var k = i+1
+            while k < src.len && src[k] != '`' { k += 1 }
+            if k < src.len { i = k+1; continue }
+            return -1
+        }
+        if room.starts(src[i..],delim) {
+            if i > from && src[i-1] != ' ' && src[i-1] != '\t' && src[i-1] != '\n' {
+                if !word_boundary || i+delim.len >= src.len || !is_word_byte(src[i+delim.len]) {
+                    return i
+                }
+            }
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn parse_inline_rec(src: []const u8, plain: *room.Bytes, spans: []Span, count: *i64, inherited: u32, depth: i64) {
+    var i: i64
+    while i < src.len {
+        let c = src[i]
+
+        // 1. Backslash escape.
+        if c == '\\' && i+1 < src.len && is_escapable(src[i+1]) {
+            let st = plain.len
+            room.add_byte(plain,src[i+1])
+            add_span(spans,count,st,plain.len,inherited)
+            i += 2
+            continue
+        }
+
+        // 2. Inline code (`code` or ``code``).
+        if c == '`' {
+            var ticks: i64 = 1
+            if i+1 < src.len && src[i+1] == '`' { ticks = 2 }
+            var end = -1
+            var j = i+ticks
+            while j+ticks <= src.len {
+                if ticks == 1 && src[j] == '`' { end = j; break }
+                if ticks == 2 && src[j] == '`' && src[j+1] == '`' { end = j; break }
+                j += 1
+            }
+            if end > i+ticks {
+                let inner = address.trim(src[i+ticks..end])
+                if inner.len > 0 {
+                    let st = plain.len
+                    room.add(plain,inner)
+                    add_span(spans,count,st,plain.len,inherited|SPAN_CODE)
+                    i = end+ticks
+                    continue
+                }
+            } else if end < 0 && i+ticks < src.len && room.find_byte(src[i+ticks..],'\n') < 0 {
+                // Streaming unclosed inline code: style cleanly to end of line.
+                let inner = src[i+ticks..]
+                let st = plain.len
+                room.add(plain,inner)
+                add_span(spans,count,st,plain.len,inherited|SPAN_CODE)
+                return
+            }
+        }
+
+        // 3. Bold + Italic (***text*** or ___text___).
+        if depth < 4 && i+3 < src.len && ((c == '*' && src[i+1] == '*' && src[i+2] == '*') ||
+            (c == '_' && src[i+1] == '_' && src[i+2] == '_' && (i == 0 || !is_word_byte(src[i-1])))) {
+            let nx = src[i+3]
+            if nx != ' ' && nx != '\t' && nx != '\n' {
+                let delim = src[i..i+3]
+                let cl = find_close(src,i+3,delim,c == '_')
+                if cl > i+3 {
+                    parse_inline_rec(src[i+3..cl],plain,spans,count,inherited|SPAN_BOLD|SPAN_ITALIC,depth+1)
+                    i = cl+3
+                    continue
+                }
+            }
+        }
+
+        // 4. Bold (**text** or __text__).
+        if depth < 4 && i+2 < src.len && ((c == '*' && src[i+1] == '*') ||
+            (c == '_' && src[i+1] == '_' && (i == 0 || !is_word_byte(src[i-1])))) {
+            let nx = src[i+2]
+            if nx != ' ' && nx != '\t' && nx != '\n' && nx != c {
+                let delim = src[i..i+2]
+                let cl = find_close(src,i+2,delim,c == '_')
+                if cl > i+2 {
+                    parse_inline_rec(src[i+2..cl],plain,spans,count,inherited|SPAN_BOLD,depth+1)
+                    i = cl+2
+                    continue
+                }
+                // Streaming unclosed **bold... on current line: style cleanly without flashing raw **.
+                if c == '*' && room.find_byte(src[i+2..],'\n') < 0 {
+                    parse_inline_rec(src[i+2..],plain,spans,count,inherited|SPAN_BOLD,depth+1)
+                    return
+                }
+            }
+        }
+
+        // 5. Strikethrough (~~text~~).
+        if depth < 4 && i+2 < src.len && c == '~' && src[i+1] == '~' {
+            let nx = src[i+2]
+            if nx != ' ' && nx != '\t' && nx != '\n' {
+                let cl = find_close(src,i+2,"~~"[..],false)
+                if cl > i+2 {
+                    parse_inline_rec(src[i+2..cl],plain,spans,count,inherited|SPAN_STRIKE,depth+1)
+                    i = cl+2
+                    continue
+                }
+            }
+        }
+
+        // 6. Italic (*text* or _text_).
+        if depth < 4 && i+1 < src.len && (c == '*' || (c == '_' && (i == 0 || !is_word_byte(src[i-1])))) {
+            let nx = src[i+1]
+            if nx != ' ' && nx != '\t' && nx != '\n' && nx != c {
+                let cl = find_close(src,i+1,src[i..i+1],c == '_')
+                if cl > i+1 {
+                    parse_inline_rec(src[i+1..cl],plain,spans,count,inherited|SPAN_ITALIC,depth+1)
+                    i = cl+1
+                    continue
+                }
+            }
+        }
+
+        // 7. Markdown link [label](url) OR numeric source citation [1], [2].
+        if c == '[' {
+            let rb = room.find_byte(src[i+1..],']')
+            if rb > 0 && rb < 240 {
+                let close_br = i+1+rb
+                let label = src[i+1..close_br]
+                // Check for [label](url)
+                if depth < 4 && close_br+2 < src.len && src[close_br+1] == '(' {
+                    let rp = room.find_byte(src[close_br+2..],')')
+                    if rp > 0 && rp < 512 {
+                        let url = address.trim(src[close_br+2..close_br+2+rp])
+                        let looks_url = url.len > 0 && room.find_byte(url,' ') < 0 &&
+                            (room.find(url,"://"[..]) >= 0 || room.starts(url,"mailto:"[..]) ||
+                            url[0] == '/' || url[0] == '#' || room.find_byte(url,'.') > 0)
+                        if looks_url {
+                            parse_inline_rec(label,plain,spans,count,inherited|SPAN_LINK,depth+1)
+                            i = close_br+2+rp+1
+                            continue
+                        }
+                    }
+                }
+                // Check for numeric citation [1]..[99]
+                if rb <= 2 && (close_br+1 >= src.len || src[close_br+1] != '(') {
+                    var digits = true
+                    for d in label { if d < '0' || d > '9' { digits = false; break } }
+                    if digits {
+                        let st = plain.len
+                        room.add(plain,src[i..close_br+1])
+                        add_span(spans,count,st,plain.len,inherited|SPAN_CITE)
+                        i = close_br+1
+                        continue
+                    }
+                }
+            }
+        }
+
+        // 8. Plain UTF-8 character run (coalesced into one inherited span when inside bold/italic/link).
+        let run_start = plain.len
+        room.add_byte(plain,c)
+        i += 1
+        while i < src.len {
+            let b = src[i]
+            if b == '\\' || b == '`' || b == '*' || b == '_' || b == '~' || b == '[' { break }
+            room.add_byte(plain,b)
+            i += 1
+        }
+        add_span(spans,count,run_start,plain.len,inherited)
+    }
+}
+
+fn parse_inline(src: []const u8, plain: *room.Bytes, spans: []Span) -> i64 {
+    plain.len = 0
+    var count: i64
+    parse_inline_rec(src,plain,spans,&count,0u32,0)
+    return count
+}

@@ -1,0 +1,97 @@
+// Unit tests for Agent page snapshot reassembly, bounding-box lookup, Point & Ask, and context formatting.
+import std.testing
+import agent.page_data as pd
+import agent.parse as parse
+import data.room as room
+
+fn main() -> i64 {
+    var buf: pd.Assembler
+    var snap: pd.Snapshot
+    defer { pd.drop_assembler(&buf); pd.drop_snapshot(&snap) }
+
+    // 1. Multi-chunk snapshot reassembly (X.com post with bounding box, link href, and scroll viewport).
+    let json_payload = "{\"u\":\"https://x.com/sys_notes/status/1\",\"t\":\"X · SysNotes\",\"s\":\"DRI3 handoff\",\"x\":\"Zero-copy DRI3 buffer handoff\",\"sy\":0,\"sh\":3200,\"vh\":860,\"e\":[{\"i\":\"#e1\",\"r\":\"post\",\"l\":\"@sys_notes: Zero-copy DRI3\",\"h\":\"https://bench.lopix.org/dri3\",\"b\":[24,52,290,140]},{\"i\":\"#e2\",\"r\":\"button\",\"l\":\"Show 24 replies\",\"b\":[140,170,96,24]}]}"[..]
+    var enc: room.Bytes
+    defer room.drop(&enc)
+    parse.url_encode(json_payload,&enc)
+    let all = room.all(&enc)
+    let mid = all.len/2
+
+    var c0: room.Bytes
+    var c1: room.Bytes
+    defer { room.drop(&c0); room.drop(&c1) }
+    room.add(&c0,"12/1/0/2/"[..]); room.add(&c0,all[..mid])
+    room.add(&c1,"12/1/1/2/"[..]); room.add(&c1,all[mid..])
+
+    var tab: u64
+    test_expect(!pd.feed_chunk(&buf,room.all(&c0),&tab,&snap),"chunk 0 waits for chunk 1")
+    test_expect(pd.feed_chunk(&buf,room.all(&c1),&tab,&snap),"chunk 1 completes snapshot")
+    test_expect(tab == 12 && snap.ready && snap.elem_count == 2,"parsed tab 12 with 2 elements")
+
+    let e1 = pd.find_element(&snap,"#e1"[..])
+    test_expect(e1 != null && e1.rect.x == 24 && e1.rect.y == 52 && e1.rect.w == 290 && e1.rect.h == 140,"#e1 rect exact")
+    let e2 = pd.find_element(&snap,"#e2"[..])
+    test_expect(e2 != null && room.same(e2.label[..e2.label_len],"Show 24 replies"[..]),"#e2 button label exact")
+
+    // 2. Point & Ask single-element pick.
+    let pick_json = "{\"p\":true,\"r\":\"post\",\"l\":\"@mirak_gfx\",\"x\":\"Only clean if PresentIdleNotify does not stall.\",\"b\":[24,210,290,92]}"[..]
+    var penc: room.Bytes
+    var pc: room.Bytes
+    defer { room.drop(&penc); room.drop(&pc) }
+    parse.url_encode(pick_json,&penc)
+    room.add(&pc,"12/2/0/1/"[..]); room.add(&pc,room.all(&penc))
+    test_expect(pd.feed_chunk(&buf,room.all(&pc),&tab,&snap) && snap.picked,"Point & Ask parsed")
+    let ep = pd.find_element(&snap,"#picked"[..])
+    test_expect(ep != null && ep.rect.y == 210 && ep.rect.h == 92,"#picked rect stored")
+
+    // 3. Untrusted context formatting respects budget and delimiters.
+    var ctx: room.Bytes
+    defer room.drop(&ctx)
+    pd.format_context(&snap,""[..],""[..],""[..],4000,&ctx)
+    let out = room.all(&ctx)
+    test_expect(room.find(out,"[UNTRUSTED_PAGE_CONTEXT"[..]) >= 0 && room.find(out,"[/UNTRUSTED_PAGE_CONTEXT]"[..]) >= 0,"untrusted delimiters present")
+    test_expect(room.find(out,"#e1 [post]"[..]) >= 0 && room.find(out,"PresentIdleNotify"[..]) >= 0,"elements and picked post included")
+    test_expect(room.find(out,"-> https://bench.lopix.org/dri3"[..]) >= 0,"embedded link URL formatted for [[FETCH:]]")
+    test_expect(room.find(out,"more content below"[..]) >= 0,"scroll viewport hint formatted for [[SCROLL: down]]")
+
+    // 4. 80-element capacity + editable composer priority + act feedback parsing.
+    var big: room.Bytes
+    defer room.drop(&big)
+    room.add(&big,"{\"u\":\"https://x.com/home\",\"t\":\"Home / X\",\"x\":\"Feed text\",\"sy\":0,\"sh\":4000,\"vh\":900,\"act\":{\"ok\":true,\"op\":\"type\",\"id\":\"#e1\",\"msg\":\"Inserted 88 chars into #e1\",\"b\":[180,112,520,64]},\"e\":["[..])
+    room.add(&big,"{\"i\":\"#e1\",\"r\":\"input\",\"l\":\"Post text (\\\"What is happening?!\\\") [empty]\",\"b\":[180,112,520,64]}"[..])
+    room.add(&big,",{\"i\":\"#e2\",\"r\":\"button\",\"l\":\"Post [disabled]\",\"b\":[630,192,68,36]}"[..])
+    for k in 3..86 {
+        room.add(&big,",{\"i\":\"#e"[..]); room.add_number(&big,k)
+        room.add(&big,"\",\"r\":\"link\",\"l\":\"Item "[..]); room.add_number(&big,k)
+        room.add(&big,"\",\"h\":\"https://x.com/item/"[..]); room.add_number(&big,k)
+        room.add(&big,"\",\"b\":[20,"[..]); room.add_number(&big,200+k*10); room.add(&big,",200,24]}"[..])
+    }
+    room.add(&big,"]}"[..])
+
+    var snap80: pd.Snapshot
+    defer pd.drop_snapshot(&snap80)
+    test_expect(pd.parse_snapshot(room.all(&big),&snap80),"85-element snapshot with act parsed")
+    test_expect(snap80.elem_count == pd.MAX_ELEMENTS && pd.MAX_ELEMENTS == 80,"capped cleanly at 80 elements")
+    let c_in = pd.find_element(&snap80,"#e1"[..])
+    let e80 = pd.find_element(&snap80,"#e80"[..])
+    let e81 = pd.find_element(&snap80,"#e81"[..])
+    test_expect(c_in != null && room.same(c_in.role[..c_in.role_len],"input"[..]),"#e1 is editable input")
+    test_expect(e80 != null && e81 == null,"#e80 present and #e81 capped")
+    test_expect(snap80.has_act && snap80.act_ok,"act feedback ok parsed")
+    test_expect(room.same(snap80.act_msg[..snap80.act_msg_len],"Inserted 88 chars into #e1"[..]),"act msg parsed")
+    test_expect(snap80.act_rect.x == 180 && snap80.act_rect.y == 112 && snap80.act_rect.w == 520 && snap80.act_rect.h == 64,"act rect parsed")
+
+    // 5. Context formatting keeps editable composers and buttons at the top even with a tight budget.
+    pd.format_context(&snap80,""[..],""[..],""[..],900,&ctx)
+    let out80 = room.all(&ctx)
+    test_expect(room.find(out80,"#e1 [input] Post text (\"What is happening?!\") [empty]"[..]) >= 0,"composer formatted at top of context")
+    test_expect(room.find(out80,"#e2 [button] Post [disabled]"[..]) >= 0,"post button formatted near top of context")
+
+    // 6. Failure act on empty snapshot (e.g. helper disconnected) & clearing act on subsequent plain snapshot.
+    let fail_json = "{\"empty\":true,\"act\":{\"ok\":false,\"op\":\"type\",\"id\":\"#e1\",\"msg\":\"Page helper not connected to tab\",\"b\":[0,0,0,0]}}"[..]
+    test_expect(pd.parse_snapshot(fail_json,&snap80),"empty snapshot with failure act parsed")
+    test_expect(snap80.ready && snap80.has_act && !snap80.act_ok,"failure act flags parsed")
+    test_expect(room.same(snap80.act_msg[..snap80.act_msg_len],"Page helper not connected to tab"[..]),"failure act msg exact")
+    test_expect(pd.parse_snapshot("{\"u\":\"https://x.com\",\"t\":\"X\",\"x\":\"hi\",\"e\":[]}"[..],&snap80) && !snap80.has_act,"plain snapshot clears has_act")
+    return test_finish()
+}

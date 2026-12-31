@@ -1,0 +1,95 @@
+// Unit tests for Agent configuration: presets, endpoint/local safety, profiles, and 0600 roundtrip.
+import std.testing
+import data.agent_config as ac
+import data.room as room
+import data.store as store
+import sandbox
+
+fn main() -> i64 {
+    sandbox.only()
+    // Endpoint validation & loopback safety.
+    test_expect(ac.valid_endpoint("http://127.0.0.1:11434/v1/chat/completions"[..]),"loopback IPv4 http allowed")
+    test_expect(ac.valid_endpoint("http://localhost:8080/v1/chat/completions"[..]),"localhost http allowed")
+    test_expect(ac.valid_endpoint("http://[::1]:11434/v1/chat/completions"[..]),"loopback IPv6 http allowed")
+    test_expect(ac.valid_endpoint("https://api.anthropic.com/v1/messages"[..]),"remote https allowed")
+    test_expect(!ac.valid_endpoint("http://api.openai.com/v1/chat/completions"[..]),"remote cleartext http refused")
+    test_expect(!ac.valid_endpoint("http://127.0.0.1.evil.com/v1"[..]),"spoofed loopback domain refused")
+    test_expect(!ac.valid_endpoint("https://api.example/v1\r\nX-Inject: 1"[..]),"CRLF injection refused")
+    test_expect(ac.is_local_url("http://127.0.0.1:11434/v1"[..]),"127.0.0.1 is local")
+    test_expect(!ac.is_local_url("https://api.openai.com/v1"[..]),"remote https is not local")
+
+    // Smart base-URL auto-completion for OpenAI, Anthropic, local servers, and SearXNG.
+    var out: room.Bytes
+    defer room.drop(&out)
+    test_expect(ac.resolve_endpoint("http://localhost:11434"[..],ac.Protocol.OpenAI,&out) && room.same(room.all(&out),"http://localhost:11434/v1/chat/completions"[..]),"localhost base URL fills /v1/chat/completions")
+    test_expect(ac.resolve_endpoint("127.0.0.1:8080"[..],ac.Protocol.OpenAI,&out) && room.same(room.all(&out),"http://127.0.0.1:8080/v1/chat/completions"[..]),"bare loopback host:port adds http:// and /v1/chat/completions")
+    test_expect(ac.resolve_endpoint("http://127.0.0.1:8080/v1/"[..],ac.Protocol.OpenAI,&out) && room.same(room.all(&out),"http://127.0.0.1:8080/v1/chat/completions"[..]),"/v1/ trailing slash fills /chat/completions")
+    test_expect(ac.resolve_endpoint("https://api.openai.com"[..],ac.Protocol.OpenAI,&out) && room.same(room.all(&out),"https://api.openai.com/v1/chat/completions"[..]),"https base URL fills /v1/chat/completions")
+    test_expect(ac.resolve_endpoint("api.deepseek.com"[..],ac.Protocol.OpenAI,&out) && room.same(room.all(&out),"https://api.deepseek.com/v1/chat/completions"[..]),"bare remote domain adds https:// and /v1/chat/completions")
+    test_expect(ac.resolve_endpoint("https://openrouter.ai"[..],ac.Protocol.OpenAI,&out) && room.same(room.all(&out),"https://openrouter.ai/api/v1/chat/completions"[..]),"openrouter root fills /api/v1/chat/completions")
+    test_expect(ac.resolve_endpoint("https://openrouter.ai/api"[..],ac.Protocol.OpenAI,&out) && room.same(room.all(&out),"https://openrouter.ai/api/v1/chat/completions"[..]),"openrouter /api fills /v1/chat/completions")
+    test_expect(ac.resolve_endpoint("https://generativelanguage.googleapis.com/v1beta/openai"[..],ac.Protocol.OpenAI,&out) && room.same(room.all(&out),"https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"[..]),"Gemini openai base fills /chat/completions")
+    test_expect(ac.resolve_endpoint("https://api.anthropic.com"[..],ac.Protocol.Anthropic,&out) && room.same(room.all(&out),"https://api.anthropic.com/v1/messages"[..]),"Anthropic base URL fills /v1/messages")
+    test_expect(ac.resolve_endpoint("https://api.anthropic.com/v1"[..],ac.Protocol.Anthropic,&out) && room.same(room.all(&out),"https://api.anthropic.com/v1/messages"[..]),"Anthropic /v1 fills /messages")
+    test_expect(ac.resolve_endpoint("https://api.openai.com/v1/chat/completions"[..],ac.Protocol.OpenAI,&out) && room.same(room.all(&out),"https://api.openai.com/v1/chat/completions"[..]),"full endpoint left untouched")
+    test_expect(!ac.resolve_endpoint("http://api.openai.com"[..],ac.Protocol.OpenAI,&out),"remote cleartext http still refused")
+    test_expect(ac.resolve_search_url("http://localhost:8888"[..],&out) && room.same(room.all(&out),"http://localhost:8888/search"[..]),"SearXNG base URL fills /search")
+    test_expect(ac.resolve_search_url("https://searx.example/"[..],&out) && room.same(room.all(&out),"https://searx.example/search"[..]),"SearXNG trailing slash fills /search")
+    test_expect(ac.resolve_search_url("https://searx.example/search"[..],&out) && room.same(room.all(&out),"https://searx.example/search"[..]),"SearXNG full path untouched")
+
+    // Protocol toggle swaps /v1/chat/completions <-> /v1/messages cleanly.
+    var proto_cfg: ac.Config
+    ac.defaults(&proto_cfg)
+    test_expect(ac.set_endpoint(&proto_cfg,"https://proxy.example"[..]) && room.same(ac.profile_endpoint(ac.active_profile(&proto_cfg)),"https://proxy.example/v1/chat/completions"[..]),"set_endpoint auto-completes base URL")
+    ac.set_protocol(&proto_cfg,ac.Protocol.Anthropic)
+    test_expect(room.same(ac.profile_endpoint(ac.active_profile(&proto_cfg)),"https://proxy.example/v1/messages"[..]),"switching to Anthropic updates /v1/chat/completions to /v1/messages")
+    ac.set_protocol(&proto_cfg,ac.Protocol.OpenAI)
+    test_expect(room.same(ac.profile_endpoint(ac.active_profile(&proto_cfg)),"https://proxy.example/v1/chat/completions"[..]),"switching back to OpenAI updates /v1/messages to /v1/chat/completions")
+
+    // Defaults & profile mutations.
+    var c: ac.Config
+    let dir = "/tmp/home/agent-cfg-test"[..]
+    test_expect(store.folder(dir),"create config folder")
+    test_expect(ac.open(&c,dir) == store.State.Missing,"fresh config is missing")
+    test_expect(c.enabled && c.profile_count == 3 && c.active == 0,"three starter profiles")
+    test_expect(ac.profile_is_local(ac.active_profile(&c)),"default profile is local Ollama")
+    test_expect(ac.ready_to_ask(&c),"local Ollama ready without API key")
+    test_expect(!ac.allowed_in_window(&c,true),"private window off by default")
+    c.private_local_only = true
+    test_expect(ac.allowed_in_window(&c,true),"private window allows local when opted in")
+
+    // Switch to cloud OpenAI profile: refused in private window, needs key.
+    test_expect(ac.select_profile(&c,1),"select OpenAI profile")
+    test_expect(!ac.allowed_in_window(&c,true),"cloud profile blocked in private window even with local opt-in")
+    test_expect(!ac.ready_to_ask(&c),"OpenAI needs API key")
+    test_expect(!ac.set_api_key(&c,"bad\nkey"[..]),"newline in api key rejected")
+    test_expect(ac.set_api_key(&c,"sk-test-12345"[..]),"valid api key accepted")
+    test_expect(ac.ready_to_ask(&c),"OpenAI ready once key set")
+    test_expect(ac.set_model(&c,"gpt-4.1"[..]),"set custom model")
+
+    // Add & remove profile.
+    let idx = ac.add_profile(&c,ac.Provider.Gemini)
+    test_expect(idx == 3 && c.profile_count == 4 && c.active == 3,"added Gemini profile")
+    c.context_budget = ac.ContextBudget.Deep
+    c.max_bg_pages = 5
+    c.max_steps = 9
+    c.max_tokens = 2048
+    c.search_engine = ac.SearchEngine.SearXNG
+    test_expect(ac.set_search_url(&c,"https://searx.example/search"[..]),"valid SearXNG url")
+    test_expect(!ac.set_search_url(&c,"http://searx.example/search"[..]),"insecure remote SearXNG refused")
+    test_expect(ac.save(&c),"save agent.json")
+    ac.close(&c)
+
+    // Reload and verify roundtrip.
+    var loaded: ac.Config
+    test_expect(ac.open(&loaded,dir) == store.State.Good,"reload agent.json")
+    test_expect(loaded.profile_count == 4 && loaded.active == 3,"profile count and active restored")
+    test_expect(loaded.context_budget == ac.ContextBudget.Deep && ac.budget_chars(loaded.context_budget) == 48000,"context budget restored")
+    test_expect(loaded.max_bg_pages == 5 && loaded.max_steps == 9 && loaded.max_tokens == 2048,"performance limits restored")
+    test_expect(room.same(ac.profile_key(&loaded.profiles[1]),"sk-test-12345"[..]),"api key restored")
+    test_expect(room.same(ac.profile_model(&loaded.profiles[1]),"gpt-4.1"[..]),"model restored")
+    test_expect(room.same(ac.search_url_of(&loaded),"https://searx.example/search"[..]),"search url restored")
+    test_expect(ac.remove_active(&loaded) && loaded.profile_count == 3,"remove profile works")
+    ac.close(&loaded)
+    return test_finish()
+}

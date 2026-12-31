@@ -9,7 +9,7 @@ LIBS := build/lopix-libs-$(LOPIX_LIBS_REV)
 AUDIT := --mem-warnings-as-errors --mem-strict-static -Wmem-unchecked-alloc
 FLAGS ?= -O2 --memory=$(MEMORY)
 COMPILE = $(FICSHC) -I src -I tests -I engine -I $(LIBS)/src -I $(FICSH_ROOT) $(FLAGS)
-SOURCES = $(shell find src fetch -name '*.fsc') $(wildcard helper/*)
+SOURCES = $(shell find src fetch agent -name '*.fsc') $(wildcard helper/*)
 # engine/pin.tsv is the only place that names the engine.
 pin = $(shell sed -n 's/^$(1)\t//p' engine/pin.tsv)
 ENGINE_VERSION := $(call pin,version)
@@ -34,7 +34,7 @@ OWN_ROOTS = --bind $(abspath $(BUILD)/$(@F).pem) $(realpath /etc/ssl/certs/ca-ce
 WITH_ENGINE = --ro-bind $(ENGINE) /opt/ladybird --setenv LOPIX_CELEST_ENGINE /opt/ladybird --ro-bind $(abspath tests/pages) /pages
 
 .PHONY: all protocol check clean site engine engine-pin engine-report source types-accept pages drag extension tried two store-try lopix-celest run window window-crash window-ask window-essentials window-secure window-blocking blocking-try window-sound window-unseen window-rates window-tabs window-behind window-notices window-rights window-kept window-websites window-extensions window-popup window-helper helper-try window-drag window-paste window-look look-pages look-shortcuts look-import look-blocking look-marks look-custom look-tabs look-split window-split window-keys window-import window-custom window-pages window-dns window-search site-window install install-celest install-engine window-installed
-all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-celest-fetch
+all: $(BUILD)/tests/engine/site $(BUILD)/fetch/lopix-celest-fetch $(BUILD)/agent/lopix-celest-agent
 $(BUILD)/%.pem:
 	mkdir -p $(@D)
 	touch $@
@@ -171,9 +171,11 @@ $(BUILD)/%: %.fsc $(SOURCES) $(LIBS)/.ready Makefile
 lopix-web: lopix-celest
 install-web: install-celest
 lopix-celest: $(BUILD)/lopix-celest
-$(BUILD)/lopix-celest: $(BUILD)/src/main $(BUILD)/fetch/lopix-celest-fetch
+$(BUILD)/lopix-celest: $(BUILD)/src/main $(BUILD)/fetch/lopix-celest-fetch $(BUILD)/agent/lopix-celest-agent
 	cp $(BUILD)/fetch/lopix-celest-fetch $(@D)/lopix-celest-fetch.tmp
 	mv $(@D)/lopix-celest-fetch.tmp $(@D)/lopix-celest-fetch
+	cp $(BUILD)/agent/lopix-celest-agent $(@D)/lopix-celest-agent.tmp
+	mv $(@D)/lopix-celest-agent.tmp $(@D)/lopix-celest-agent
 	# Moved into place, because a browser that runs keeps its file.
 	cp $< $@.tmp
 	mv $@.tmp $@
@@ -385,6 +387,7 @@ install-celest: $(BUILD)/lopix-celest $(LIBS)/.ready
 	install -Dm644 -t "$(SHARE)/licenses/lopix-celest/lopix-libs" $(LIBS)/LICENSE $(LIBS)/NOTICE
 	install -Dm755 $(BUILD)/lopix-celest $(DESTDIR)$(PREFIX)/bin/lopix-celest
 	install -Dm755 $(BUILD)/lopix-celest-fetch $(DESTDIR)$(PREFIX)/bin/lopix-celest-fetch
+	install -Dm755 $(BUILD)/lopix-celest-agent $(DESTDIR)$(PREFIX)/bin/lopix-celest-agent
 	install -Dm644 data/org.lopix.Celest.desktop $(SHARE)/applications/org.lopix.Celest.desktop
 	install -Dm644 data/org.lopix.Celest.svg $(SHARE)/icons/hicolor/scalable/apps/org.lopix.Celest.svg
 # Fresh from the package, whose signature was checked when ENGINE was made, and checked again against the pin.

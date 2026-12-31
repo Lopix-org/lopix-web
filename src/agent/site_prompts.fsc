@@ -1,0 +1,545 @@
+// Popular site-specific starter cards for Lopix Agent, with clean generic cards for all other sites.
+// Pure host + path matching with zero heap allocations.
+import data.address as address
+import data.room as room
+import lopix.draw.icons as icons
+
+enum SiteKind {
+    None,
+    Social,
+    Video,
+    Forum,
+    CodeReview,
+    CodeIssue,
+    CodeRepo,
+    Qa,
+    Shopping,
+    Wiki,
+    Docs,
+    Research,
+    News,
+    Workspace,
+    Generic,
+}
+
+struct PromptCard {
+    label: *const u8,
+    prompt: *const u8,
+    icon: i64,
+}
+
+struct PromptSet {
+    kind: SiteKind,
+    intro_prefix: *const u8,
+    intro_suffix: *const u8,
+    cards: [3]PromptCard,
+}
+
+fn lower_copy(src: []const u8, dst: []u8) -> []const u8 {
+    var n = src.len
+    if n > dst.len { n = dst.len }
+    for i in 0..n {
+        var c = src[i]
+        if c >= 'A' && c <= 'Z' { c += 32 }
+        dst[i] = c
+    }
+    return dst[..n]
+}
+
+// True when `host` equals `domain` or is a subdomain (`*.domain`). Both lowercase.
+fn host_is(host: []const u8, domain: []const u8) -> bool {
+    if room.same(host,domain) { return true }
+    if host.len <= domain.len { return false }
+    let cut = host.len-domain.len
+    return host[cut-1] == '.' && room.same(host[cut..],domain)
+}
+
+// True when a full DNS label matches `brand.` (e.g. `amazon.com`, `www.amazon.co.uk`, not `fakeamazon.com`).
+fn host_brand(host: []const u8, brand_dot: []const u8) -> bool {
+    if room.starts(host,brand_dot) { return true }
+    var pat: [64]u8
+    if brand_dot.len+1 > 64 { return false }
+    pat[0] = '.'
+    for i in 0..brand_dot.len { pat[i+1] = brand_dot[i] }
+    return room.find(host,pat[..brand_dot.len+1]) >= 0
+}
+
+fn is_social(h: []const u8) -> bool {
+    return host_is(h,"x.com"[..]) || host_is(h,"twitter.com"[..]) ||
+        host_is(h,"bsky.app"[..]) || host_is(h,"threads.net"[..]) ||
+        host_brand(h,"mastodon."[..])
+}
+
+fn is_video(h: []const u8) -> bool {
+    return host_is(h,"youtube.com"[..]) || host_is(h,"youtu.be"[..]) ||
+        host_is(h,"twitch.tv"[..]) || host_is(h,"vimeo.com"[..])
+}
+
+fn is_forum(h: []const u8) -> bool {
+    return host_is(h,"reddit.com"[..]) || host_is(h,"news.ycombinator.com"[..]) ||
+        host_is(h,"lobste.rs"[..]) || host_brand(h,"lemmy."[..])
+}
+
+fn is_forge(h: []const u8) -> bool {
+    return host_is(h,"github.com"[..]) || host_is(h,"gitlab.com"[..]) ||
+        host_is(h,"codeberg.org"[..]) || host_is(h,"bitbucket.org"[..])
+}
+
+fn is_qa(h: []const u8) -> bool {
+    return host_is(h,"stackoverflow.com"[..]) || host_is(h,"stackexchange.com"[..]) ||
+        host_is(h,"superuser.com"[..]) || host_is(h,"serverfault.com"[..]) ||
+        host_is(h,"askubuntu.com"[..])
+}
+
+fn is_shopping(h: []const u8) -> bool {
+    return host_brand(h,"amazon."[..]) || host_brand(h,"ebay."[..]) ||
+        host_brand(h,"aliexpress."[..]) || host_is(h,"bestbuy.com"[..]) ||
+        host_is(h,"newegg.com"[..]) || host_is(h,"walmart.com"[..]) ||
+        host_is(h,"target.com"[..]) || host_is(h,"etsy.com"[..]) ||
+        host_is(h,"store.steampowered.com"[..])
+}
+
+fn is_wiki(h: []const u8) -> bool {
+    return host_is(h,"wikipedia.org"[..]) || host_is(h,"wiktionary.org"[..]) ||
+        host_is(h,"britannica.com"[..])
+}
+
+fn is_docs(h: []const u8) -> bool {
+    return room.starts(h,"docs."[..]) || host_is(h,"developer.mozilla.org"[..]) ||
+        host_is(h,"wiki.archlinux.org"[..]) || host_is(h,"doc.rust-lang.org"[..]) ||
+        host_is(h,"cppreference.com"[..]) || host_is(h,"readthedocs.io"[..]) ||
+        host_is(h,"readthedocs.org"[..]) || host_is(h,"pkg.go.dev"[..]) ||
+        host_is(h,"npmjs.com"[..]) || host_is(h,"crates.io"[..]) ||
+        host_is(h,"pypi.org"[..])
+}
+
+fn is_research(h: []const u8) -> bool {
+    return host_is(h,"arxiv.org"[..]) || host_brand(h,"scholar.google."[..]) ||
+        host_is(h,"pubmed.ncbi.nlm.nih.gov"[..]) || host_is(h,"nature.com"[..]) ||
+        host_is(h,"sciencedirect.com"[..]) || host_is(h,"ieee.org"[..]) ||
+        host_is(h,"dl.acm.org"[..]) || host_is(h,"openreview.net"[..]) ||
+        host_is(h,"huggingface.co"[..])
+}
+
+fn is_news(h: []const u8) -> bool {
+    return host_is(h,"bbc.com"[..]) || host_is(h,"bbc.co.uk"[..]) ||
+        host_is(h,"reuters.com"[..]) || host_is(h,"apnews.com"[..]) ||
+        host_is(h,"nytimes.com"[..]) || host_is(h,"theguardian.com"[..]) ||
+        host_is(h,"theverge.com"[..]) || host_is(h,"arstechnica.com"[..]) ||
+        host_is(h,"techcrunch.com"[..]) || host_is(h,"wired.com"[..]) ||
+        host_is(h,"bloomberg.com"[..]) || host_is(h,"wsj.com"[..]) ||
+        host_is(h,"washingtonpost.com"[..]) || host_is(h,"cnn.com"[..]) ||
+        host_is(h,"npr.org"[..]) || host_is(h,"substack.com"[..]) ||
+        host_is(h,"medium.com"[..]) || host_is(h,"phoronix.com"[..]) ||
+        host_is(h,"lwn.net"[..])
+}
+
+fn is_workspace(h: []const u8) -> bool {
+    return host_is(h,"mail.google.com"[..]) || host_is(h,"outlook.live.com"[..]) ||
+        host_is(h,"outlook.office.com"[..]) || host_is(h,"mail.proton.me"[..]) ||
+        host_is(h,"docs.google.com"[..]) || host_is(h,"notion.so"[..]) ||
+        host_is(h,"linear.app"[..])
+}
+
+fn classify(host: []const u8, path: []const u8) -> SiteKind {
+    if host.len == 0 { return SiteKind.None }
+    var hbuf: [128]u8
+    var pbuf: [256]u8
+    let h = lower_copy(host,hbuf[..])
+    let p = lower_copy(path,pbuf[..])
+    if is_social(h) { return SiteKind.Social }
+    if is_video(h) { return SiteKind.Video }
+    if is_forum(h) { return SiteKind.Forum }
+    if is_forge(h) {
+        if room.find(p,"/pull/"[..]) >= 0 || room.find(p,"/merge_requests/"[..]) >= 0 ||
+            room.find(p,"/commit/"[..]) >= 0 || room.find(p,"/compare/"[..]) >= 0 {
+            return SiteKind.CodeReview
+        }
+        if room.find(p,"/issues/"[..]) >= 0 { return SiteKind.CodeIssue }
+        return SiteKind.CodeRepo
+    }
+    if is_qa(h) { return SiteKind.Qa }
+    if is_shopping(h) { return SiteKind.Shopping }
+    if is_wiki(h) { return SiteKind.Wiki }
+    if is_docs(h) { return SiteKind.Docs }
+    if is_research(h) { return SiteKind.Research }
+    if is_news(h) { return SiteKind.News }
+    if is_workspace(h) { return SiteKind.Workspace }
+    return SiteKind.Generic
+}
+
+fn classify_url(url: []const u8) -> SiteKind {
+    if url.len == 0 { return SiteKind.None }
+    let parts = address.split(url)
+    if !parts.web || !parts.site { return SiteKind.None }
+    return classify(parts.host,parts.rest)
+}
+
+fn for_kind(kind: SiteKind) -> PromptSet {
+    match kind {
+        SiteKind.Social => {
+            return PromptSet {
+                kind:kind,
+                intro_prefix:"Ask about this post on ",
+                intro_suffix:", verify claims, or point at a reply.",
+                cards:[
+                    PromptCard {
+                        label:"Explain this post & backstory",
+                        prompt:"Explain what this post is about, including any backstory, jargon, or references.",
+                        icon:icons.Icon.Effects as i64,
+                    },
+                    PromptCard {
+                        label:"Fact-check claims in background",
+                        prompt:"Fact-check the claims in this post by searching the web in the background and citing sources.",
+                        icon:icons.Icon.Search as i64,
+                    },
+                    PromptCard {
+                        label:"Summarize visible replies",
+                        prompt:"Summarize the visible replies and note the main agreements, pushback, and counterpoints.",
+                        icon:icons.Icon.Chat as i64,
+                    },
+                ],
+            }
+        }
+        SiteKind.Video => {
+            return PromptSet {
+                kind:kind,
+                intro_prefix:"Ask about this video on ",
+                intro_suffix:", check comments, or look up references.",
+                cards:[
+                    PromptCard {
+                        label:"Summarize video & key topics",
+                        prompt:"Summarize this video's topic, description, chapters, and main takeaways concisely.",
+                        icon:icons.Icon.Video as i64,
+                    },
+                    PromptCard {
+                        label:"What are commenters saying?",
+                        prompt:"Summarize the visible comments, including top questions, reactions, and recurring critiques.",
+                        icon:icons.Icon.Chat as i64,
+                    },
+                    PromptCard {
+                        label:"Find related context & sources",
+                        prompt:"Search the web in the background for tools, studies, or background mentioned on this video page and cite sources.",
+                        icon:icons.Icon.Search as i64,
+                    },
+                ],
+            }
+        }
+        SiteKind.Forum => {
+            return PromptSet {
+                kind:kind,
+                intro_prefix:"Summarize this thread on ",
+                intro_suffix:", extract takeaways, or fact-check claims.",
+                cards:[
+                    PromptCard {
+                        label:"Summarize thread & consensus",
+                        prompt:"Summarize this thread, the overall consensus in the discussion, and the main disagreements.",
+                        icon:icons.Icon.Chat as i64,
+                    },
+                    PromptCard {
+                        label:"Extract best tips & answers",
+                        prompt:"Extract the most practical tips, recommendations, and solutions mentioned in this discussion.",
+                        icon:icons.Icon.List as i64,
+                    },
+                    PromptCard {
+                        label:"Fact-check the top claims",
+                        prompt:"Fact-check the main claims debated in this thread by searching the web in the background and citing sources.",
+                        icon:icons.Icon.Search as i64,
+                    },
+                ],
+            }
+        }
+        SiteKind.CodeReview => {
+            return PromptSet {
+                kind:kind,
+                intro_prefix:"Review this change on ",
+                intro_suffix:", catch risks, or point at any block.",
+                cards:[
+                    PromptCard {
+                        label:"Review diff for bugs & risks",
+                        prompt:"Review the visible diff for potential bugs, edge cases, regressions, or security risks.",
+                        icon:icons.Icon.Code as i64,
+                    },
+                    PromptCard {
+                        label:"Summarize what this changes",
+                        prompt:"Summarize what this change does, why it's being made, and which areas are affected.",
+                        icon:icons.Icon.List as i64,
+                    },
+                    PromptCard {
+                        label:"Explain tricky parts clearly",
+                        prompt:"Walk through the trickiest parts of this change clearly and highlight anything worth double-checking.",
+                        icon:icons.Icon.Help as i64,
+                    },
+                ],
+            }
+        }
+        SiteKind.CodeIssue => {
+            return PromptSet {
+                kind:kind,
+                intro_prefix:"Inspect this issue on ",
+                intro_suffix:", trace causes, or search workarounds.",
+                cards:[
+                    PromptCard {
+                        label:"Summarize this issue & status",
+                        prompt:"Summarize this issue, reproduction steps, and where the discussion currently stands.",
+                        icon:icons.Icon.List as i64,
+                    },
+                    PromptCard {
+                        label:"Suggest root cause & fixes",
+                        prompt:"Analyze the likely root cause of this issue and suggest concrete next steps or fixes.",
+                        icon:icons.Icon.Tool as i64,
+                    },
+                    PromptCard {
+                        label:"Find related issues & fixes",
+                        prompt:"Search the web in the background for related issues, workarounds, or upstream fixes and cite sources.",
+                        icon:icons.Icon.Search as i64,
+                    },
+                ],
+            }
+        }
+        SiteKind.CodeRepo => {
+            return PromptSet {
+                kind:kind,
+                intro_prefix:"Explore this code on ",
+                intro_suffix:", get build steps, or compare alternatives.",
+                cards:[
+                    PromptCard {
+                        label:"Explain what this repo does",
+                        prompt:"Explain what this project or file does, its architecture, and who it's built for.",
+                        icon:icons.Icon.Code as i64,
+                    },
+                    PromptCard {
+                        label:"Show how to build & use this",
+                        prompt:"Extract the quickest steps to install, build, and use what's shown on this page.",
+                        icon:icons.Icon.Bolt as i64,
+                    },
+                    PromptCard {
+                        label:"Compare with alternatives",
+                        prompt:"Search the web in the background to compare this project with its main alternatives and cite sources.",
+                        icon:icons.Icon.Search as i64,
+                    },
+                ],
+            }
+        }
+        SiteKind.Qa => {
+            return PromptSet {
+                kind:kind,
+                intro_prefix:"Cut straight to the fix on ",
+                intro_suffix:", understand the error, or check caveats.",
+                cards:[
+                    PromptCard {
+                        label:"Give the cleanest working fix",
+                        prompt:"Distill the cleanest, most reliable solution from this Q&A page with minimal boilerplate.",
+                        icon:icons.Icon.Check as i64,
+                    },
+                    PromptCard {
+                        label:"Explain why this error happens",
+                        prompt:"Explain the root cause behind this problem in plain English so I understand why the fix works.",
+                        icon:icons.Icon.Code as i64,
+                    },
+                    PromptCard {
+                        label:"Check for outdated advice",
+                        prompt:"Check whether the top answers here are outdated or risky today, searching the web if needed.",
+                        icon:icons.Icon.Warning as i64,
+                    },
+                ],
+            }
+        }
+        SiteKind.Shopping => {
+            return PromptSet {
+                kind:kind,
+                intro_prefix:"Inspect this product on ",
+                intro_suffix:", digest reviews, or compare alternatives.",
+                cards:[
+                    PromptCard {
+                        label:"Pros, cons & red flags",
+                        prompt:"List the key specs, strengths, notable compromises, and any red flags on this product page.",
+                        icon:icons.Icon.Cart as i64,
+                    },
+                    PromptCard {
+                        label:"Summarize buyer reviews",
+                        prompt:"Summarize recurring praise, common complaints, and quality notes from the visible buyer reviews.",
+                        icon:icons.Icon.Chat as i64,
+                    },
+                    PromptCard {
+                        label:"Compare prices & alternatives",
+                        prompt:"Search the web in the background for independent reviews and better-value alternatives, citing sources.",
+                        icon:icons.Icon.Search as i64,
+                    },
+                ],
+            }
+        }
+        SiteKind.Wiki => {
+            return PromptSet {
+                kind:kind,
+                intro_prefix:"Break down this article on ",
+                intro_suffix:", get a timeline, or check recent context.",
+                cards:[
+                    PromptCard {
+                        label:"Explain simply in 5 bullets",
+                        prompt:"Explain this topic clearly in 5 concise bullet points without unnecessary jargon.",
+                        icon:icons.Icon.Book as i64,
+                    },
+                    PromptCard {
+                        label:"Quick timeline & overview",
+                        prompt:"Give me a brief chronological timeline and high-level overview from this article.",
+                        icon:icons.Icon.Clock as i64,
+                    },
+                    PromptCard {
+                        label:"Find recent updates & context",
+                        prompt:"Search the web in the background for recent developments or updates on this topic and cite sources.",
+                        icon:icons.Icon.Search as i64,
+                    },
+                ],
+            }
+        }
+        SiteKind.Docs => {
+            return PromptSet {
+                kind:kind,
+                intro_prefix:"Get quick examples from ",
+                intro_suffix:", spot gotchas, or simplify the docs.",
+                cards:[
+                    PromptCard {
+                        label:"Show a minimal working example",
+                        prompt:"Give me a minimal, copy-ready working example based on this documentation page.",
+                        icon:icons.Icon.Code as i64,
+                    },
+                    PromptCard {
+                        label:"Summarize key APIs & gotchas",
+                        prompt:"Summarize the key options, APIs, defaults, and common pitfalls documented on this page.",
+                        icon:icons.Icon.List as i64,
+                    },
+                    PromptCard {
+                        label:"Explain this in plain English",
+                        prompt:"Explain what this documentation page covers in plain English with a practical mental model.",
+                        icon:icons.Icon.Help as i64,
+                    },
+                ],
+            }
+        }
+        SiteKind.Research => {
+            return PromptSet {
+                kind:kind,
+                intro_prefix:"Break down this paper on ",
+                intro_suffix:", simplify methods, or find related work.",
+                cards:[
+                    PromptCard {
+                        label:"Summarize findings & methods",
+                        prompt:"Summarize this paper's core contribution, methodology, and headline results concisely.",
+                        icon:icons.Icon.Flask as i64,
+                    },
+                    PromptCard {
+                        label:"Explain this in plain English",
+                        prompt:"Explain the main idea of this paper in plain English with an intuitive analogy.",
+                        icon:icons.Icon.Graduation as i64,
+                    },
+                    PromptCard {
+                        label:"Find limitations & related work",
+                        prompt:"Highlight key limitations here and search the web in the background for related papers or follow-ups.",
+                        icon:icons.Icon.Search as i64,
+                    },
+                ],
+            }
+        }
+        SiteKind.News => {
+            return PromptSet {
+                kind:kind,
+                intro_prefix:"Get the gist of this story on ",
+                intro_suffix:", verify claims, or check other coverage.",
+                cards:[
+                    PromptCard {
+                        label:"TL;DR in 5 bullet points",
+                        prompt:"Give a neutral 5-bullet TL;DR of this article covering the key facts and takeaways.",
+                        icon:icons.Icon.File as i64,
+                    },
+                    PromptCard {
+                        label:"Fact-check & find other views",
+                        prompt:"Search the web in the background to verify key claims and compare how other outlets cover this story.",
+                        icon:icons.Icon.Search as i64,
+                    },
+                    PromptCard {
+                        label:"Explain background & context",
+                        prompt:"Explain the backstory and key context behind this news story so I have the full picture.",
+                        icon:icons.Icon.Info as i64,
+                    },
+                ],
+            }
+        }
+        SiteKind.Workspace => {
+            return PromptSet {
+                kind:kind,
+                intro_prefix:"Summarize this page on ",
+                intro_suffix:", pull action items, or draft a reply.",
+                cards:[
+                    PromptCard {
+                        label:"Summarize points & next steps",
+                        prompt:"Summarize the key points on this page and list any clear next steps or decisions needed.",
+                        icon:icons.Icon.List as i64,
+                    },
+                    PromptCard {
+                        label:"Draft a concise reply",
+                        prompt:"Draft a clear, concise, professional reply based on the visible message or document.",
+                        icon:icons.Icon.Edit as i64,
+                    },
+                    PromptCard {
+                        label:"Extract dates, links & owners",
+                        prompt:"Extract all important dates, deadlines, links, and named owners mentioned on this page.",
+                        icon:icons.Icon.Check as i64,
+                    },
+                ],
+            }
+        }
+        SiteKind.Generic => {
+            return PromptSet {
+                kind:kind,
+                intro_prefix:"Ask anything about ",
+                intro_suffix:", verify claims in the background, or point at any element.",
+                cards:[
+                    PromptCard {
+                        label:"Summarize this page",
+                        prompt:"Summarize the key points of this page concisely.",
+                        icon:icons.Icon.File as i64,
+                    },
+                    PromptCard {
+                        label:"Fact-check claims & sources",
+                        prompt:"Verify the main claims on this page by searching the web in the background and citing sources.",
+                        icon:icons.Icon.Search as i64,
+                    },
+                    PromptCard {
+                        label:"Explain key details & terms",
+                        prompt:"Explain the main concepts, details, or unfamiliar terms on this page in plain English.",
+                        icon:icons.Icon.Effects as i64,
+                    },
+                ],
+            }
+        }
+        SiteKind.None => {
+            return PromptSet {
+                kind:kind,
+                intro_prefix:"Ask anything, search the web in the background, or open a site to inspect it.",
+                intro_suffix:"",
+                cards:[
+                    PromptCard {
+                        label:"Search today's top tech news",
+                        prompt:"Search the web in the background for the top technology news today and cite sources.",
+                        icon:icons.Icon.Search as i64,
+                    },
+                    PromptCard {
+                        label:"Explain a technical concept",
+                        prompt:"Explain a technical concept clearly — ask me what topic I want to dig into.",
+                        icon:icons.Icon.Effects as i64,
+                    },
+                    PromptCard {
+                        label:"Compare two tools or options",
+                        prompt:"Help me compare two tools or options side by side — ask me which ones.",
+                        icon:icons.Icon.List as i64,
+                    },
+                ],
+            }
+        }
+    }
+}
+
+fn for_url(url: []const u8) -> PromptSet {
+    return for_kind(classify_url(url))
+}

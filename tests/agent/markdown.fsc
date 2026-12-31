@@ -1,0 +1,82 @@
+// Unit tests for Celest Agent's native Markdown block & inline parser.
+import std.testing
+import agent.markdown as md
+import data.room as room
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    let _ = argc; let _ = argv
+
+    // 1. Structural block parsing: headings, paragraphs, bullets, numbered, quotes, code, rules, tables.
+    let doc = "# Verdict\n\nSummary with **bold**, *italic*, ~~old~~, `code`, [docs](https://lopix.org), and [1].\n\n## Key Points\n- First point\n  - Nested bullet\n- Second point\n\n1. Step one\n2. Step two\n\n> Quoted claim from post\n> continued on line two\n\n---\n\n```python\ndef hello():\n    return \"hi\"\n```\n\n| Claim | Status |\n| --- | --- |\n| 144Hz DRI3 | **Verified** [1] |\n| $100k refund | *Unverified* [2] |\n"[..]
+    var blocks: [md.MAX_BLOCKS]md.Block
+    let nb = md.parse_blocks(doc,blocks[..])
+    test_expect(nb == 14,"parsed all 14 structural blocks")
+    test_expect(blocks[0].kind == md.BlockKind.Heading && blocks[0].level == 1,"H1 heading parsed")
+    test_expect(blocks[1].kind == md.BlockKind.Paragraph,"paragraph parsed")
+    test_expect(blocks[2].kind == md.BlockKind.Heading && blocks[2].level == 2,"H2 heading parsed")
+    test_expect(blocks[3].kind == md.BlockKind.Bullet && blocks[3].indent == 0,"top-level bullet parsed")
+    test_expect(blocks[4].kind == md.BlockKind.Bullet && blocks[4].indent == 1,"nested bullet indent parsed")
+    test_expect(blocks[5].kind == md.BlockKind.Bullet,"second bullet parsed")
+    test_expect(blocks[6].kind == md.BlockKind.Numbered && room.same(doc[blocks[6].meta_start..blocks[6].meta_end],"1."[..]),"numbered item 1 parsed")
+    test_expect(blocks[7].kind == md.BlockKind.Numbered && room.same(doc[blocks[7].meta_start..blocks[7].meta_end],"2."[..]),"numbered item 2 parsed")
+    test_expect(blocks[8].kind == md.BlockKind.Quote,"grouped blockquote parsed")
+    test_expect(blocks[9].kind == md.BlockKind.Rule,"horizontal rule parsed")
+    test_expect(blocks[10].kind == md.BlockKind.Code && room.same(doc[blocks[10].meta_start..blocks[10].meta_end],"python"[..]),"fenced code block + language parsed")
+    test_expect(blocks[11].kind == md.BlockKind.TableHeader,"table header parsed")
+    test_expect(blocks[12].kind == md.BlockKind.TableRow && blocks[13].kind == md.BlockKind.TableRow,"both table rows parsed")
+
+    // Check extracted quote & code content.
+    var buf: room.Bytes
+    defer room.drop(&buf)
+    md.extract_block_text(doc,&blocks[8],&buf)
+    test_expect(room.same(room.all(&buf),"Quoted claim from post\ncontinued on line two"[..]),"blockquote strips > prefixes cleanly")
+    md.extract_block_text(doc,&blocks[10],&buf)
+    test_expect(room.same(room.all(&buf),"def hello():\n    return \"hi\""[..]),"code block preserves exact indentation")
+
+    // Check table cell splitting (header + row 1).
+    var cells: [md.MAX_COLS][2]i64
+    let hdr_row = doc[blocks[11].start..blocks[11].end]
+    let nc = md.split_table_cells(hdr_row,cells[..])
+    test_expect(nc == 2 && room.same(hdr_row[cells[0][0]..cells[0][1]],"Claim"[..]) && room.same(hdr_row[cells[1][0]..cells[1][1]],"Status"[..]),"table header cells split cleanly")
+
+    // 2. Inline formatting: bold, italic, strike, code, link, citation, nested spans.
+    var plain: room.Bytes
+    defer room.drop(&plain)
+    var spans: [md.MAX_SPANS]md.Span
+    let ns = md.parse_inline("See **bold `fn()`**, *em*, ~~no~~, [Lopix](https://lopix.org), and [2]."[..],&plain,spans[..])
+    let p = room.all(&plain)
+    test_expect(room.same(p,"See bold fn(), em, no, Lopix, and [2]."[..]),"inline markdown strips delimiters and URLs cleanly")
+    var saw_bold = false
+    var saw_bold_code = false
+    var saw_italic = false
+    var saw_strike = false
+    var saw_link = false
+    var saw_cite = false
+    for i in 0..ns {
+        let sp = spans[i]
+        let txt = p[sp.start..sp.end]
+        if (sp.flags&md.SPAN_BOLD) != 0 && room.same(txt,"bold "[..]) { saw_bold = true }
+        if (sp.flags&(md.SPAN_BOLD|md.SPAN_CODE)) == (md.SPAN_BOLD|md.SPAN_CODE) && room.same(txt,"fn()"[..]) { saw_bold_code = true }
+        if (sp.flags&md.SPAN_ITALIC) != 0 && room.same(txt,"em"[..]) { saw_italic = true }
+        if (sp.flags&md.SPAN_STRIKE) != 0 && room.same(txt,"no"[..]) { saw_strike = true }
+        if (sp.flags&md.SPAN_LINK) != 0 && room.same(txt,"Lopix"[..]) { saw_link = true }
+        if (sp.flags&md.SPAN_CITE) != 0 && room.same(txt,"[2]"[..]) { saw_cite = true }
+    }
+    test_expect(saw_bold && saw_bold_code && saw_italic && saw_strike && saw_link && saw_cite,"all inline span flags emitted with exact byte offsets")
+
+    // 3. Snake_case identifiers & math are never mangled; streaming unclosed delimiters stay clean.
+    let ns2 = md.parse_inline("Keep my_var_name and 2 * 3 = 6 intact, plus **streaming bold"[..],&plain,spans[..])
+    let p2 = room.all(&plain)
+    test_expect(room.same(p2,"Keep my_var_name and 2 * 3 = 6 intact, plus streaming bold"[..]),"snake_case and math preserved while unclosed streaming bold styles cleanly")
+    var saw_stream_bold = false
+    for i in 0..ns2 {
+        if (spans[i].flags&md.SPAN_BOLD) != 0 && room.same(p2[spans[i].start..spans[i].end],"streaming bold"[..]) { saw_stream_bold = true }
+    }
+    test_expect(saw_stream_bold,"unclosed streaming **bold applies bold span without flashing raw **")
+
+    // 4. Streaming unclosed fenced code block renders safely.
+    let stream_code = "Here is code:\n```rust\nfn main() {"[..]
+    let nb2 = md.parse_blocks(stream_code,blocks[..])
+    test_expect(nb2 == 2 && blocks[1].kind == md.BlockKind.Code && room.same(stream_code[blocks[1].meta_start..blocks[1].meta_end],"rust"[..]),"unclosed streaming code fence parsed cleanly")
+    return test_finish()
+}

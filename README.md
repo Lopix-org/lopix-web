@@ -31,7 +31,7 @@ make -j4 lopix-celest
 make -j4 -f quick.mk quick
 ```
 
-The browser and its fetch helper are now in `build/fast/`. These steps
+The browser, fetch helper and agent worker are now in `build/fast/`. These steps
 work offline without a display. For a single test, add `ONLY=wire` to the
 last command or select another name from [the test list](tests/quick.tsv).
 

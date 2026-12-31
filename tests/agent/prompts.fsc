@@ -1,0 +1,88 @@
+// Unit tests for popular site-specific starter cards and generic site fallback.
+import std.mem
+import std.testing
+import agent.site_prompts as sp
+
+fn whole(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+
+fn check_cards(set: *const sp.PromptSet, name: *const u8) {
+    for i in 0..3 {
+        let lbl = whole(set.cards[i].label)
+        let prm = whole(set.cards[i].prompt)
+        test_expect(lbl.len > 0 && lbl.len <= 34,name)
+        test_expect(prm.len >= 20,name)
+        test_expect(set.cards[i].icon > 0,name)
+    }
+}
+
+fn main() -> i64 {
+    // Popular sites: Social
+    test_expect(sp.classify_url("https://x.com/lopix/status/123"[..]) == sp.SiteKind.Social,"x.com -> Social")
+    test_expect(sp.classify_url("https://MOBILE.TWITTER.COM/user"[..]) == sp.SiteKind.Social,"mobile.twitter.com -> Social (case-insensitive)")
+    test_expect(sp.classify_url("https://bsky.app/profile/lopix.org"[..]) == sp.SiteKind.Social,"bsky.app -> Social")
+    test_expect(sp.classify_url("https://mastodon.social/@user/1"[..]) == sp.SiteKind.Social,"mastodon.* -> Social")
+
+    // Video
+    test_expect(sp.classify_url("https://www.youtube.com/watch?v=abc"[..]) == sp.SiteKind.Video,"youtube.com -> Video")
+    test_expect(sp.classify_url("https://youtu.be/abc"[..]) == sp.SiteKind.Video,"youtu.be -> Video")
+    test_expect(sp.classify_url("https://www.twitch.tv/channel"[..]) == sp.SiteKind.Video,"twitch.tv -> Video")
+
+    // Forums
+    test_expect(sp.classify_url("https://old.reddit.com/r/linux/comments/1"[..]) == sp.SiteKind.Forum,"old.reddit.com -> Forum")
+    test_expect(sp.classify_url("https://news.ycombinator.com/item?id=1"[..]) == sp.SiteKind.Forum,"news.ycombinator.com -> Forum")
+    test_expect(sp.classify_url("https://lobste.rs/s/abc"[..]) == sp.SiteKind.Forum,"lobste.rs -> Forum")
+
+    // Code forges (path-aware: PR/commit vs issue vs repo)
+    test_expect(sp.classify_url("https://github.com/lopix/lopix-celest/pull/42"[..]) == sp.SiteKind.CodeReview,"github PR -> CodeReview")
+    test_expect(sp.classify_url("https://gitlab.com/org/proj/-/merge_requests/9"[..]) == sp.SiteKind.CodeReview,"gitlab MR -> CodeReview")
+    test_expect(sp.classify_url("https://github.com/lopix/lopix-celest/commit/abc123"[..]) == sp.SiteKind.CodeReview,"github commit -> CodeReview")
+    test_expect(sp.classify_url("https://github.com/lopix/lopix-celest/issues/7"[..]) == sp.SiteKind.CodeIssue,"github issue -> CodeIssue")
+    test_expect(sp.classify_url("https://github.com/lopix/lopix-celest"[..]) == sp.SiteKind.CodeRepo,"github repo -> CodeRepo")
+    test_expect(sp.classify_url("https://codeberg.org/org/repo"[..]) == sp.SiteKind.CodeRepo,"codeberg repo -> CodeRepo")
+
+    // Q&A
+    test_expect(sp.classify_url("https://stackoverflow.com/questions/123/test"[..]) == sp.SiteKind.Qa,"stackoverflow -> Qa")
+    test_expect(sp.classify_url("https://unix.stackexchange.com/questions/1"[..]) == sp.SiteKind.Qa,"stackexchange -> Qa")
+
+    // Shopping (including international TLDs, avoiding false brand substrings)
+    test_expect(sp.classify_url("https://www.amazon.com/dp/B001"[..]) == sp.SiteKind.Shopping,"amazon.com -> Shopping")
+    test_expect(sp.classify_url("https://www.amazon.co.uk/dp/B001"[..]) == sp.SiteKind.Shopping,"amazon.co.uk -> Shopping")
+    test_expect(sp.classify_url("https://store.steampowered.com/app/123"[..]) == sp.SiteKind.Shopping,"steam store -> Shopping")
+    test_expect(sp.classify_url("https://fakeamazon.com/item"[..]) == sp.SiteKind.Generic,"fakeamazon.com does not spoof Shopping")
+
+    // Wiki, Docs, Research, News, Workspace
+    test_expect(sp.classify_url("https://en.wikipedia.org/wiki/Wayland"[..]) == sp.SiteKind.Wiki,"wikipedia -> Wiki")
+    test_expect(sp.classify_url("https://developer.mozilla.org/en-US/docs/Web"[..]) == sp.SiteKind.Docs,"MDN -> Docs")
+    test_expect(sp.classify_url("https://docs.lopix.org/graphics"[..]) == sp.SiteKind.Docs,"docs.* -> Docs")
+    test_expect(sp.classify_url("https://wiki.archlinux.org/title/Xorg"[..]) == sp.SiteKind.Docs,"Arch Wiki -> Docs")
+    test_expect(sp.classify_url("https://arxiv.org/abs/2401.00001"[..]) == sp.SiteKind.Research,"arXiv -> Research")
+    test_expect(sp.classify_url("https://www.theverge.com/2026/story"[..]) == sp.SiteKind.News,"The Verge -> News")
+    test_expect(sp.classify_url("https://arstechnica.com/gadgets/2026/story"[..]) == sp.SiteKind.News,"Ars Technica -> News")
+    test_expect(sp.classify_url("https://mail.google.com/mail/u/0/#inbox"[..]) == sp.SiteKind.Workspace,"Gmail -> Workspace")
+    test_expect(sp.classify_url("https://www.notion.so/Roadmap"[..]) == sp.SiteKind.Workspace,"Notion -> Workspace")
+
+    // Generic sites -> Generic cards
+    test_expect(sp.classify_url("https://example.com/article"[..]) == sp.SiteKind.Generic,"example.com -> Generic")
+    test_expect(sp.classify_url("https://my-local-blog.dev/post"[..]) == sp.SiteKind.Generic,"unknown domain -> Generic")
+
+    // Empty / internal pages -> None
+    test_expect(sp.classify_url(""[..]) == sp.SiteKind.None,"empty URL -> None")
+    test_expect(sp.classify_url("about:newtab"[..]) == sp.SiteKind.None,"about:newtab -> None")
+    test_expect(sp.classify_url("about:settings"[..]) == sp.SiteKind.None,"about:settings -> None")
+
+    // Every SiteKind returns 3 valid, concise cards with icons & prompts.
+    let kinds = [
+        sp.SiteKind.None, sp.SiteKind.Social, sp.SiteKind.Video, sp.SiteKind.Forum,
+        sp.SiteKind.CodeReview, sp.SiteKind.CodeIssue, sp.SiteKind.CodeRepo,
+        sp.SiteKind.Qa, sp.SiteKind.Shopping, sp.SiteKind.Wiki, sp.SiteKind.Docs,
+        sp.SiteKind.Research, sp.SiteKind.News, sp.SiteKind.Workspace, sp.SiteKind.Generic,
+    ]
+    for k in kinds {
+        let set = sp.for_kind(k)
+        test_expect(set.kind == k,"for_kind returns matching SiteKind")
+        test_expect(whole(set.intro_prefix).len > 0,"intro_prefix non-empty")
+        check_cards(&set,"card label, prompt, and icon valid")
+    }
+
+    return test_finish()
+}

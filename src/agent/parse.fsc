@@ -1,0 +1,735 @@
+// Pure parsing and formatting logic for Lopix Agent:
+// - OpenAI & Anthropic streaming SSE delta parsing and JSON request builders
+// - Agent action tag parser ([[SEARCH:]], [[FETCH:]], [[LOOK:]], [[SCROLL:]], [[CLICK:]], [[TYPE:]])
+// - HTML-to-text extraction and DuckDuckGo / SearXNG / Brave search result parsing.
+// No window, no network, no libcurl: directly unit-testable.
+import std.mem
+import data.address as address
+import data.agent_config as ac
+import data.json as json
+import data.letters as letters
+import data.room as room
+
+const MAX_RESULTS = 8
+const MAX_ACTIONS = 8
+
+// ---- Streaming SSE Parser (OpenAI-compatible & Anthropic) ----
+
+struct SseState {
+    protocol: ac.Protocol,
+    line: room.Bytes,
+    saw_sse: bool,
+    done: bool,
+    raw: room.Bytes, // captures non-SSE fallback body (e.g. non-streaming server or JSON error)
+}
+
+fn sse_drop(s: *SseState) { room.drop(&s.line); room.drop(&s.raw) }
+
+// Feeds a chunk of HTTP response bytes; emits decoded assistant text deltas into `out_delta`.
+fn sse_feed(s: *SseState, chunk: []const u8, out_delta: *room.Bytes) {
+    if !s.saw_sse && s.raw.len < 65536 { room.add(&s.raw,chunk) }
+    for b in chunk {
+        if b == '\r' { continue }
+        if b == '\n' {
+            sse_line(s,room.all(&s.line),out_delta)
+            s.line.len = 0
+            continue
+        }
+        if s.line.len < 65536 { room.add_byte(&s.line,b) }
+    }
+}
+fn sse_finish(s: *SseState, out_delta: *room.Bytes) {
+    if s.line.len > 0 {
+        sse_line(s,room.all(&s.line),out_delta)
+        s.line.len = 0
+    }
+    if s.saw_sse || s.raw.len == 0 { return }
+    // Fallback for servers that ignore stream:true and reply with a single JSON object.
+    var r: room.Room
+    defer room.empty(&r)
+    let root = json.read(&r,room.all(&s.raw))
+    if root == null || root.kind != json.Kind.Object { return }
+    if s.protocol == ac.Protocol.Anthropic {
+        var count: i64
+        var item = json.list(root,"content"[..],&count)
+        while item != null {
+            let t = json.text(item,"text"[..])
+            if t.len > 0 { room.add(out_delta,t) }
+            item = item.next
+        }
+        return
+    }
+    var count: i64
+    let first = json.list(root,"choices"[..],&count)
+    if first == null { return }
+    let msg = json.get(first,"message"[..])
+    if msg != null {
+        let t = json.text(msg,"content"[..])
+        if t.len > 0 { room.add(out_delta,t) }
+    }
+}
+fn sse_line(s: *SseState, raw_line: []const u8, out_delta: *room.Bytes) {
+    let line = address.trim(raw_line)
+    if !room.starts(line,"data:"[..]) { return }
+    s.saw_sse = true
+    let payload = address.trim(line[5..])
+    if payload.len == 0 { return }
+    if room.same(payload,"[DONE]"[..]) { s.done = true; return }
+    var r: room.Room
+    defer room.empty(&r)
+    let root = json.read(&r,payload)
+    if root == null || root.kind != json.Kind.Object { return }
+    if s.protocol == ac.Protocol.Anthropic {
+        let kind = json.text(root,"type"[..])
+        if room.same(kind,"message_stop"[..]) { s.done = true; return }
+        if room.same(kind,"content_block_delta"[..]) {
+            let delta = json.get(root,"delta"[..])
+            let t = json.text(delta,"text"[..])
+            if t.len > 0 { room.add(out_delta,t) }
+        }
+        return
+    }
+    var count: i64
+    let choice = json.list(root,"choices"[..],&count)
+    if choice == null { return }
+    let delta = json.get(choice,"delta"[..])
+    if delta != null {
+        let t = json.text(delta,"content"[..])
+        if t.len > 0 { room.add(out_delta,t) }
+    }
+}
+// Extracts a short human-readable API error from a JSON error body.
+fn api_error(body: []const u8, out: *room.Bytes) -> bool {
+    var r: room.Room
+    defer room.empty(&r)
+    let root = json.read(&r,body)
+    if root == null || root.kind != json.Kind.Object { return false }
+    let err = json.get(root,"error"[..])
+    var msg = json.text(err,"message"[..])
+    if msg.len == 0 { msg = json.text(root,"message"[..]) }
+    if msg.len == 0 && err != null && err.kind == json.Kind.Text { msg = err.text }
+    if msg.len == 0 { return false }
+    var n = msg.len
+    if n > 200 { n = 200 }
+    for b in msg[..n] {
+        if b >= 32 && b != 127 { room.add_byte(out,b) } else { room.add_byte(out,' ') }
+    }
+    return out.len > 0
+}
+
+// ---- JSON Chat Body Builder ----
+
+struct ChatTurn { is_user: bool, text: []const u8 }
+
+fn add_temp(out: *room.Bytes, tenths: i64) {
+    json.start(out,"temperature"[..])
+    if tenths <= 0 { room.add(out,"0.0"[..]); return }
+    if tenths >= 10 { room.add(out,"1.0"[..]); return }
+    room.add(out,"0."[..])
+    room.add_byte(out,('0' as i64+tenths) as u8)
+}
+
+fn build_chat_body(out: *room.Bytes, proto: ac.Protocol, model: []const u8, system: []const u8,
+        turns: []const ChatTurn, max_tokens: i64, temp_tenths: i64, stream: bool, image_b64: []const u8) {
+    out.len = 0
+    room.add_byte(out,'{')
+    json.put_text(out,"model"[..],model)
+    json.put_number(out,"max_tokens"[..],max_tokens)
+    add_temp(out,temp_tenths)
+    json.put_flag(out,"stream"[..],stream)
+    if proto == ac.Protocol.Anthropic && system.len > 0 { json.put_text(out,"system"[..],system) }
+    json.open(out,"messages"[..],'[')
+    if proto == ac.Protocol.OpenAI && system.len > 0 {
+        json.open(out,""[..],'{')
+        json.put_text(out,"role"[..],"system"[..])
+        json.put_text(out,"content"[..],system)
+        json.close(out,'}')
+    }
+    for i, t in turns {
+        let last_user = i == turns.len-1 && t.is_user && image_b64.len > 0
+        json.open(out,""[..],'{')
+        if t.is_user { json.put_text(out,"role"[..],"user"[..]) } else { json.put_text(out,"role"[..],"assistant"[..]) }
+        if !last_user {
+            json.put_text(out,"content"[..],t.text)
+        } else if proto == ac.Protocol.Anthropic {
+            json.open(out,"content"[..],'[')
+            json.open(out,""[..],'{')
+            json.put_text(out,"type"[..],"image"[..])
+            json.open(out,"source"[..],'{')
+            json.put_text(out,"type"[..],"base64"[..])
+            json.put_text(out,"media_type"[..],"image/png"[..])
+            json.put_text(out,"data"[..],image_b64)
+            json.close(out,'}')
+            json.close(out,'}')
+            json.open(out,""[..],'{')
+            json.put_text(out,"type"[..],"text"[..])
+            json.put_text(out,"text"[..],t.text)
+            json.close(out,'}')
+            json.close(out,']')
+        } else {
+            json.open(out,"content"[..],'[')
+            json.open(out,""[..],'{')
+            json.put_text(out,"type"[..],"text"[..])
+            json.put_text(out,"text"[..],t.text)
+            json.close(out,'}')
+            json.open(out,""[..],'{')
+            json.put_text(out,"type"[..],"image_url"[..])
+            json.open(out,"image_url"[..],'{')
+            var uri: room.Bytes
+            defer room.drop(&uri)
+            room.add(&uri,"data:image/png;base64,"[..])
+            room.add(&uri,image_b64)
+            json.put_text(out,"url"[..],room.all(&uri))
+            json.close(out,'}')
+            json.close(out,'}')
+            json.close(out,']')
+        }
+        json.close(out,'}')
+    }
+    json.close(out,']')
+    room.add_byte(out,'}')
+}
+
+// ---- Structured Agent Action Parser ----
+
+enum ActionKind { None, Search, Fetch, Navigate, Look, Scroll, Click, Type }
+struct AgentAction {
+    kind: ActionKind,
+    target: [128]u8, target_len: i64,
+    arg: [2048]u8, arg_len: i64,
+}
+
+fn copy_trunc(dst: []u8, len: *i64, src: []const u8) {
+    let s = address.trim(src)
+    var n = s.len
+    if n > dst.len { n = dst.len }
+    while n > 0 && n < s.len && (s[n]&0xc0) == 0x80 { n -= 1 }
+    *len = n
+    if n > 0 { mem_copy_bytes(dst.ptr,s.ptr,n) }
+}
+fn copy_type_arg(dst: []u8, len: *i64, src: []const u8) {
+    let s = address.trim(src)
+    var n: i64
+    var i: i64
+    while i < s.len && n < dst.len {
+        let c = s[i]
+        if c == '\r' { i += 1; continue }
+        if c == '\\' && i+1 < s.len {
+            let nx = s[i+1]
+            if nx == 'n' { dst[n] = '\n'; n += 1; i += 2; continue }
+            if nx == 'r' && i+3 < s.len && s[i+2] == '\\' && s[i+3] == 'n' { dst[n] = '\n'; n += 1; i += 4; continue }
+            if nx == 't' { dst[n] = '\t'; n += 1; i += 2; continue }
+            if nx == '\\' { dst[n] = '\\'; n += 1; i += 2; continue }
+        }
+        var need = 1
+        if (c&0xe0) == 0xc0 { need = 2 }
+        else if (c&0xf0) == 0xe0 { need = 3 }
+        else if (c&0xf8) == 0xf0 { need = 4 }
+        if i+need > s.len { need = s.len-i }
+        if n+need > dst.len { break }
+        mem_copy_bytes(dst.ptr+n,s.ptr+i,need)
+        n += need
+        i += need
+    }
+    *len = n
+}
+fn strip_url_wrap(raw: []const u8) -> []const u8 {
+    var u = address.trim(raw)
+    let bar = room.find_byte(u,'|')
+    if bar >= 0 { u = address.trim(u[..bar]) }
+    if u.len >= 2 && ((u[0] == '<' && u[u.len-1] == '>') || (u[0] == '"' && u[u.len-1] == '"') ||
+        (u[0] == '\'' && u[u.len-1] == '\'') || (u[0] == '`' && u[u.len-1] == '`')) {
+        u = address.trim(u[1..u.len-1])
+    }
+    return u
+}
+fn parse_action_body(body: []const u8, out: *AgentAction) -> bool {
+    *out = AgentAction {}
+    let s = address.trim(body)
+    let colon = room.find_byte(s,':')
+    if colon < 2 { return false }
+    let verb = address.trim(s[..colon])
+    let rest = address.trim(s[colon+1..])
+    if rest.len == 0 { return false }
+    if (ac.starts_ci(verb,"SEARCH"[..]) && verb.len == 6) ||
+        (ac.starts_ci(verb,"WEB_SEARCH"[..]) && verb.len == 10) ||
+        (ac.starts_ci(verb,"WEBSEARCH"[..]) && verb.len == 9) {
+        out.kind = ActionKind.Search
+        copy_trunc(out.arg[..],&out.arg_len,rest)
+        return out.arg_len > 0
+    }
+    if (ac.starts_ci(verb,"NAVIGATE"[..]) && verb.len == 8) ||
+        (ac.starts_ci(verb,"GOTO"[..]) && verb.len == 4) ||
+        (ac.starts_ci(verb,"GO_TO"[..]) && verb.len == 5) ||
+        (ac.starts_ci(verb,"GO"[..]) && verb.len == 2) {
+        let u = strip_url_wrap(rest)
+        if u.len == 0 || room.find_byte(u,' ') >= 0 { return false }
+        if room.find(u,"://"[..]) < 0 && room.find_byte(u,'.') <= 0 { return false }
+        out.kind = ActionKind.Navigate
+        if room.find(u,"://"[..]) < 0 {
+            var full: room.Bytes
+            defer room.drop(&full)
+            room.add(&full,"https://"[..])
+            room.add(&full,u)
+            copy_trunc(out.arg[..],&out.arg_len,room.all(&full))
+        } else {
+            copy_trunc(out.arg[..],&out.arg_len,u)
+        }
+        return out.arg_len > 0
+    }
+    if (ac.starts_ci(verb,"FETCH"[..]) && verb.len == 5) ||
+        (ac.starts_ci(verb,"OPEN"[..]) && verb.len == 4) ||
+        (ac.starts_ci(verb,"VISIT"[..]) && verb.len == 5) ||
+        (ac.starts_ci(verb,"BROWSE"[..]) && verb.len == 6) ||
+        (ac.starts_ci(verb,"READ"[..]) && verb.len == 4) {
+        let u = strip_url_wrap(rest)
+        if u.len == 0 { return false }
+        // For loose aliases (OPEN/VISIT/BROWSE/READ), require a URL-like target (contains "://" or a dot with no spaces).
+        if !(ac.starts_ci(verb,"FETCH"[..]) && verb.len == 5) {
+            if room.find_byte(u,' ') >= 0 || (room.find(u,"://"[..]) < 0 && room.find_byte(u,'.') <= 0) { return false }
+        }
+        out.kind = ActionKind.Fetch
+        if room.find(u,"://"[..]) < 0 && room.find_byte(u,'.') > 0 && room.find_byte(u,' ') < 0 {
+            var full: room.Bytes
+            defer room.drop(&full)
+            room.add(&full,"https://"[..])
+            room.add(&full,u)
+            copy_trunc(out.arg[..],&out.arg_len,room.all(&full))
+        } else {
+            copy_trunc(out.arg[..],&out.arg_len,u)
+        }
+        return out.arg_len > 0
+    }
+    if (ac.starts_ci(verb,"LOOK"[..]) && verb.len == 4) || (ac.starts_ci(verb,"HIGHLIGHT"[..]) && verb.len == 9) {
+        out.kind = ActionKind.Look
+        let bar = room.find_byte(rest,'|')
+        if bar >= 0 { copy_trunc(out.target[..],&out.target_len,rest[..bar]); copy_trunc(out.arg[..],&out.arg_len,rest[bar+1..]) }
+        else { copy_trunc(out.target[..],&out.target_len,rest) }
+        return out.target_len > 0
+    }
+    if ac.starts_ci(verb,"SCROLL"[..]) && verb.len == 6 { out.kind = ActionKind.Scroll; copy_trunc(out.arg[..],&out.arg_len,rest); return out.arg_len > 0 }
+    if ac.starts_ci(verb,"CLICK"[..]) && verb.len == 5 {
+        out.kind = ActionKind.Click
+        let bar = room.find_byte(rest,'|')
+        if bar >= 0 { copy_trunc(out.target[..],&out.target_len,rest[..bar]); copy_trunc(out.arg[..],&out.arg_len,rest[bar+1..]) }
+        else { copy_trunc(out.target[..],&out.target_len,rest) }
+        return out.target_len > 0
+    }
+    let is_type = ac.starts_ci(verb,"TYPE"[..]) && verb.len == 4
+    let is_type_alias = (ac.starts_ci(verb,"WRITE"[..]) && verb.len == 5) ||
+        (ac.starts_ci(verb,"INPUT"[..]) && verb.len == 5) ||
+        (ac.starts_ci(verb,"FILL"[..]) && verb.len == 4) ||
+        (ac.starts_ci(verb,"ENTER"[..]) && verb.len == 5)
+    if is_type || is_type_alias {
+        let bar = room.find_byte(rest,'|')
+        if bar < 1 { return false }
+        let tgt = address.trim(rest[..bar])
+        if tgt.len == 0 { return false }
+        if is_type_alias && (tgt.len < 2 || tgt[0] != '#' || room.find_byte(tgt,' ') >= 0) { return false }
+        out.kind = ActionKind.Type
+        copy_trunc(out.target[..],&out.target_len,tgt)
+        copy_type_arg(out.arg[..],&out.arg_len,rest[bar+1..])
+        return out.target_len > 0 && out.arg_len > 0
+    }
+    return false
+}
+fn append_gap_if_needed(visible: *room.Bytes, text: []const u8, next_i: i64, had_nl: bool) {
+    if visible.len == 0 || next_i >= text.len { return }
+    let prev = visible.data[visible.len-1]
+    let next = text[next_i]
+    if prev == ' ' || prev == '\n' || prev == '\r' || prev == '\t' { return }
+    if next == ' ' || next == '\n' || next == '\r' || next == '\t' || next == '.' || next == ',' || next == ';' || next == ':' || next == '!' || next == '?' { return }
+    if had_nl { room.add_byte(visible,'\n') } else { room.add_byte(visible,' ') }
+}
+// Extracts [[VERB: ...]] (and single-bracket [VERB: ...] or backtick-wrapped) directives from
+// assistant text and writes the cleaned visible text into `visible`.
+fn extract_actions(text: []const u8, actions: []AgentAction, visible: *room.Bytes) -> i64 {
+    visible.len = 0
+    var count: i64
+    var i: i64
+    while i < text.len {
+        // Optional inline backtick wrapping a directive like `[[SEARCH: foo]]`.
+        let tick = text[i] == '`'
+        var start = i
+        if tick && i+1 < text.len && text[i+1] == '[' { start = i+1 }
+        if start+3 < text.len && text[start] == '[' && text[start+1] == '[' {
+            let end = room.find(text[start+2..],"]]"[..])
+            if end >= 0 && end < 2400 {
+                var a: AgentAction
+                if parse_action_body(text[start+2..start+2+end],&a) {
+                    if count < actions.len { actions[count] = a; count += 1 }
+                    i = start+end+4
+                    if tick && i < text.len && text[i] == '`' { i += 1 }
+                    var had_nl = false
+                    while i < text.len && (text[i] == ' ' || text[i] == '\n' || text[i] == '\r') {
+                        if text[i] == '\n' { had_nl = true }
+                        i += 1
+                    }
+                    append_gap_if_needed(visible,text,i,had_nl)
+                    continue
+                }
+            }
+        } else if start+4 < text.len && text[start] == '[' && text[start+1] != '[' {
+            // Single-bracket fallback like [FETCH: https://...] or [SCROLL: down] (never matches markdown [text](url) or [1]).
+            let end = room.find_byte(text[start+1..],']')
+            if end > 3 && end < 2400 {
+                let after = start+1+end+1
+                let is_md_link = after < text.len && text[after] == '('
+                let slice = text[start+1..start+1+end]
+                let has_nl = room.find_byte(slice,'\n') >= 0
+                if !is_md_link {
+                    var a: AgentAction
+                    if parse_action_body(slice,&a) && (!has_nl || a.kind == ActionKind.Type) {
+                        if count < actions.len { actions[count] = a; count += 1 }
+                        i = after
+                        if tick && i < text.len && text[i] == '`' { i += 1 }
+                        var had_nl = false
+                        while i < text.len && (text[i] == ' ' || text[i] == '\n' || text[i] == '\r') {
+                            if text[i] == '\n' { had_nl = true }
+                            i += 1
+                        }
+                        append_gap_if_needed(visible,text,i,had_nl)
+                        continue
+                    }
+                }
+            }
+        }
+        room.add_byte(visible,text[i])
+        i += 1
+    }
+    return count
+}
+
+// Detects short stub replies where an LLM announced an action ("Fetching a second report...",
+// "Let me search...", "Going to open...") but forgot to emit any [[VERB: ...]] action tag.
+fn looks_like_dangling_promise(raw: []const u8) -> bool {
+    let s = address.trim(raw)
+    if s.len == 0 || s.len > 480 { return false }
+    // Real structured answers (headings, bullet lists, numbered verdicts) are never stub promises.
+    if room.find(s,"\n#"[..]) >= 0 || room.find(s,"\n- "[..]) >= 0 || room.find(s,"\n* "[..]) >= 0 || room.find(s,"\n1. "[..]) >= 0 {
+        return false
+    }
+    let cues = [
+        "fetching ", "searching for ", "searching the ", "let me fetch", "let me search",
+        "let me check", "let me open", "let me read", "let me look", "let me click",
+        "let me scroll", "let me type", "i'll fetch", "i will fetch", "i'll search",
+        "i will search", "i'll check", "i will check", "i'll open", "i will open",
+        "going to explore", "going to search", "going to fetch", "going to check",
+        "before answering", "opening the ", "clicking the ", "typing into ",
+        "scrolling down", "scrolling up"
+    ]
+    for cue in cues {
+        let c = cue[..str_len(cue)]
+        if find_ci(s,c) >= 0 { return true }
+    }
+    return false
+}
+
+// ---- HTML-to-Text Extraction ----
+
+fn decode_entity(s: []const u8, out: *room.Bytes) -> i64 {
+    let semi = room.find_byte(s,';')
+    if semi < 2 || semi > 10 { room.add_byte(out,'&'); return 1 }
+    let e = s[1..semi]
+    if room.same(e,"amp"[..]) { room.add_byte(out,'&'); return semi+1 }
+    if room.same(e,"lt"[..]) { room.add_byte(out,'<'); return semi+1 }
+    if room.same(e,"gt"[..]) { room.add_byte(out,'>'); return semi+1 }
+    if room.same(e,"quot"[..]) { room.add_byte(out,'"'); return semi+1 }
+    if room.same(e,"apos"[..]) || room.same(e,"#39"[..]) || room.same(e,"#x27"[..]) { room.add_byte(out,'\''); return semi+1 }
+    if room.same(e,"nbsp"[..]) { room.add_byte(out,' '); return semi+1 }
+    if e.len >= 2 && e[0] == '#' {
+        var cp: u32
+        if e[1] == 'x' || e[1] == 'X' {
+            for c in e[2..] {
+                let l = ac.lower(c)
+                if c >= '0' && c <= '9' { cp = cp*16+(c-'0') as u32 }
+                else if l >= 'a' && l <= 'f' { cp = cp*16+(l-'a'+10) as u32 }
+                else { room.add_byte(out,'&'); return 1 }
+            }
+        } else {
+            for c in e[1..] {
+                if c >= '0' && c <= '9' { cp = cp*10+(c-'0') as u32 }
+                else { room.add_byte(out,'&'); return 1 }
+            }
+        }
+        if cp >= 32 && cp <= 0x10FFFF { letters.add(out,cp); return semi+1 }
+    }
+    room.add_byte(out,'&')
+    return 1
+}
+fn find_ci(s: []const u8, needle: []const u8) -> i64 {
+    if needle.len == 0 || s.len < needle.len { return -1 }
+    for i in 0..s.len-needle.len+1 {
+        if ac.starts_ci(s[i..],needle) { return i }
+    }
+    return -1
+}
+fn is_block_tag(tag: []const u8) -> bool {
+    for t in ["p","div","br","li","tr","h1","h2","h3","h4","h5","h6","article","section","blockquote","pre","hr"] {
+        let s = t[..str_len(t)]
+        if tag.len == s.len && ac.starts_ci(tag,s) { return true }
+    }
+    return false
+}
+// Strips HTML markup, scripts, and styles into clean readable text up to `limit` bytes.
+// Also extracts `<title>` if present.
+fn html_to_text(html: []const u8, title_out: *room.Bytes, text_out: *room.Bytes, limit: i64) {
+    title_out.len = 0
+    text_out.len = 0
+    let t1 = find_ci(html,"<title"[..])
+    if t1 >= 0 {
+        let gt = room.find_byte(html[t1..],'>')
+        if gt >= 0 {
+            let t2 = find_ci(html[t1+gt+1..],"</title>"[..])
+            if t2 > 0 && t2 < 400 {
+                var k: i64
+                let raw = html[t1+gt+1..t1+gt+1+t2]
+                while k < raw.len && title_out.len < 200 {
+                    if raw[k] == '&' { k += decode_entity(raw[k..],title_out) }
+                    else if raw[k] == '\n' || raw[k] == '\r' || raw[k] == '\t' { room.add_byte(title_out,' '); k += 1 }
+                    else { room.add_byte(title_out,raw[k]); k += 1 }
+                }
+            }
+        }
+    }
+    var i: i64
+    var space = true
+    var nl = true
+    while i < html.len && text_out.len < limit {
+        let c = html[i]
+        if c == '<' {
+            if ac.starts_ci(html[i..],"<!--"[..]) {
+                let end = room.find(html[i+4..],"-->"[..])
+                if end < 0 { break }
+                i += end+7
+                continue
+            }
+            // Skip script, style, noscript, svg bodies completely.
+            var skipped = false
+            for skip in ["<script","<style","<noscript","<svg"] {
+                let sk = skip[..str_len(skip)]
+                if ac.starts_ci(html[i..],sk) && (i+sk.len >= html.len || html[i+sk.len] == '>' || html[i+sk.len] == ' ' || html[i+sk.len] == '\t' || html[i+sk.len] == '\n') {
+                    var end_tag: [16]u8
+                    end_tag[0] = '<'; end_tag[1] = '/'
+                    mem_copy_bytes(&end_tag[2],sk.ptr+1,sk.len-1)
+                    end_tag[sk.len+1] = '>'
+                    let e = find_ci(html[i+sk.len..],end_tag[..sk.len+2])
+                    if e < 0 { i = html.len } else { i += sk.len+e+sk.len+2 }
+                    skipped = true
+                    break
+                }
+            }
+            if skipped { continue }
+            let gt = room.find_byte(html[i..],'>')
+            if gt < 0 { break }
+            var name_start = i+1
+            if name_start < i+gt && html[name_start] == '/' { name_start += 1 }
+            var name_end = name_start
+            while name_end < i+gt && html[name_end] != ' ' && html[name_end] != '/' && html[name_end] != '\t' && html[name_end] != '\n' { name_end += 1 }
+            if is_block_tag(html[name_start..name_end]) && !nl && text_out.len > 0 {
+                room.add_byte(text_out,'\n')
+                nl = true
+                space = true
+            }
+            i += gt+1
+            continue
+        }
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+            if !space && text_out.len > 0 { room.add_byte(text_out,' '); space = true }
+            i += 1
+            continue
+        }
+        if c == '&' {
+            i += decode_entity(html[i..],text_out)
+            space = false
+            nl = false
+            continue
+        }
+        if c >= 32 {
+            room.add_byte(text_out,c)
+            space = false
+            nl = false
+        }
+        i += 1
+    }
+}
+
+// ---- Web Search Parsers (DuckDuckGo HTML, SearXNG JSON, Brave JSON) ----
+
+struct SearchHit {
+    title: [180]u8, title_len: i64,
+    url: [512]u8, url_len: i64,
+    snippet: [360]u8, snippet_len: i64,
+}
+
+fn hex_val(c: u8) -> i64 {
+    if c >= '0' && c <= '9' { return (c-'0') as i64 }
+    let l = ac.lower(c)
+    if l >= 'a' && l <= 'f' { return (l-'a'+10) as i64 }
+    return -1
+}
+fn url_decode(s: []const u8, out: *room.Bytes) {
+    out.len = 0
+    var i: i64
+    while i < s.len {
+        if s[i] == '%' && i+2 < s.len {
+            let a = hex_val(s[i+1])
+            let b = hex_val(s[i+2])
+            if a >= 0 && b >= 0 { room.add_byte(out,(a*16+b) as u8); i += 3; continue }
+        }
+        if s[i] == '+' { room.add_byte(out,' ') } else { room.add_byte(out,s[i]) }
+        i += 1
+    }
+}
+fn url_encode(s: []const u8, out: *room.Bytes) {
+    let hexes = "0123456789ABCDEF"[..]
+    for b in s {
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~'
+        if ok { room.add_byte(out,b) }
+        else if b == ' ' { room.add_byte(out,'+') }
+        else { room.add_byte(out,'%'); room.add_byte(out,hexes[(b>>4) as i64]); room.add_byte(out,hexes[(b&15) as i64]) }
+    }
+}
+fn clean_ddg_href(raw: []const u8, out: *room.Bytes) {
+    out.len = 0
+    var decoded_ent: room.Bytes
+    defer room.drop(&decoded_ent)
+    var i: i64
+    while i < raw.len {
+        if raw[i] == '&' { i += decode_entity(raw[i..],&decoded_ent) }
+        else { room.add_byte(&decoded_ent,raw[i]); i += 1 }
+    }
+    let href = room.all(&decoded_ent)
+    let uddg = room.find(href,"uddg="[..])
+    if uddg >= 0 {
+        var rest = href[uddg+5..]
+        let amp = room.find_byte(rest,'&')
+        if amp >= 0 { rest = rest[..amp] }
+        url_decode(rest,out)
+        return
+    }
+    if room.starts(href,"//"[..]) { room.add(out,"https:"[..]); room.add(out,href); return }
+    room.add(out,href)
+}
+fn strip_inline(raw: []const u8, out: *room.Bytes, limit: i64) {
+    var unused_title: room.Bytes
+    defer room.drop(&unused_title)
+    html_to_text(raw,&unused_title,out,limit)
+}
+// Parses DuckDuckGo HTML endpoint results into `hits`.
+fn parse_ddg_html(html: []const u8, hits: []SearchHit) -> i64 {
+    var count: i64
+    var pos: i64
+    while pos < html.len && count < hits.len {
+        let idx = find_ci(html[pos..],"result__a"[..])
+        if idx < 0 { break }
+        let at = pos+idx
+        // Find opening <a ...> tag around result__a.
+        var tag_start = at
+        while tag_start > pos && html[tag_start] != '<' { tag_start -= 1 }
+        let tag_end = room.find_byte(html[tag_start..],'>')
+        if tag_end < 0 { break }
+        let tag = html[tag_start..tag_start+tag_end]
+        let close_a = find_ci(html[tag_start+tag_end+1..],"</a>"[..])
+        if close_a < 0 { break }
+        let href_at = find_ci(tag,"href=\""[..])
+        if href_at >= 0 {
+            let hrest = tag[href_at+6..]
+            let hq = room.find_byte(hrest,'"')
+            if hq > 0 {
+                var url_buf: room.Bytes
+                var title_buf: room.Bytes
+                var snip_buf: room.Bytes
+                defer { room.drop(&url_buf); room.drop(&title_buf); room.drop(&snip_buf) }
+                clean_ddg_href(hrest[..hq],&url_buf)
+                strip_inline(html[tag_start+tag_end+1..tag_start+tag_end+1+close_a],&title_buf,180)
+                // Look ahead for optional result__snippet before next result__a.
+                let after = tag_start+tag_end+1+close_a+4
+                let next_a = find_ci(html[after..],"result__a"[..])
+                var window = html[after..]
+                if next_a >= 0 { window = html[after..after+next_a] }
+                let sn = find_ci(window,"result__snippet"[..])
+                if sn >= 0 {
+                    let sgt = room.find_byte(window[sn..],'>')
+                    if sgt >= 0 {
+                        let send = find_ci(window[sn+sgt+1..],"</"[..])
+                        if send > 0 { strip_inline(window[sn+sgt+1..sn+sgt+1+send],&snip_buf,360) }
+                    }
+                }
+                let u = address.trim(room.all(&url_buf))
+                let t = address.trim(room.all(&title_buf))
+                if (ac.starts_ci(u,"https://"[..]) || ac.starts_ci(u,"http://"[..])) && t.len > 0 {
+                    let h = &hits[count]
+                    *h = SearchHit {}
+                    copy_trunc(h.title[..],&h.title_len,t)
+                    copy_trunc(h.url[..],&h.url_len,u)
+                    copy_trunc(h.snippet[..],&h.snippet_len,room.all(&snip_buf))
+                    count += 1
+                }
+            }
+        }
+        pos = tag_start+tag_end+1+close_a+4
+    }
+    return count
+}
+fn parse_searxng_json(body: []const u8, hits: []SearchHit) -> i64 {
+    var r: room.Room
+    defer room.empty(&r)
+    let root = json.read(&r,body)
+    if root == null { return 0 }
+    var total: i64
+    var n = json.list(root,"results"[..],&total)
+    var count: i64
+    while n != null && count < hits.len {
+        let u = json.text(n,"url"[..])
+        let t = json.text(n,"title"[..])
+        let s = json.text(n,"content"[..])
+        if u.len > 0 && t.len > 0 {
+            let h = &hits[count]
+            *h = SearchHit {}
+            copy_trunc(h.title[..],&h.title_len,t)
+            copy_trunc(h.url[..],&h.url_len,u)
+            copy_trunc(h.snippet[..],&h.snippet_len,s)
+            count += 1
+        }
+        n = n.next
+    }
+    return count
+}
+fn parse_brave_json(body: []const u8, hits: []SearchHit) -> i64 {
+    var r: room.Room
+    defer room.empty(&r)
+    let root = json.read(&r,body)
+    let web = json.get(root,"web"[..])
+    if web == null { return 0 }
+    var total: i64
+    var n = json.list(web,"results"[..],&total)
+    var count: i64
+    while n != null && count < hits.len {
+        let u = json.text(n,"url"[..])
+        let t = json.text(n,"title"[..])
+        let s = json.text(n,"description"[..])
+        if u.len > 0 && t.len > 0 {
+            let h = &hits[count]
+            *h = SearchHit {}
+            copy_trunc(h.title[..],&h.title_len,t)
+            copy_trunc(h.url[..],&h.url_len,u)
+            copy_trunc(h.snippet[..],&h.snippet_len,s)
+            count += 1
+        }
+        n = n.next
+    }
+    return count
+}
+fn hits_to_json(hits: []const SearchHit, out: *room.Bytes) {
+    out.len = 0
+    room.add_byte(out,'[')
+    for &h in hits {
+        json.open(out,""[..],'{')
+        json.put_text(out,"title"[..],h.title[..h.title_len])
+        json.put_text(out,"url"[..],h.url[..h.url_len])
+        json.put_text(out,"snippet"[..],h.snippet[..h.snippet_len])
+        json.close(out,'}')
+    }
+    room.add_byte(out,']')
+}

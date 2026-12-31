@@ -1,0 +1,277 @@
+// Non-blocking client for the lopix-celest-agent helper process.
+// Mirrors src/store/fetch.fsc: watch `fd` and call `round` when readable/writable.
+import std.math
+import std.mem
+import std.os
+import std.process
+import agent.parcel as parcel
+import data.room as room
+
+const ASKS = 16
+const ROUND = 256
+const PROXY_LIMIT = 1024
+const DNS_LIMIT = 16384
+
+enum What { Delta, Status, Data, Done, Failed }
+struct Event {
+    what: What,
+    number: i64,
+    text: []const u8,
+    reason: parcel.Reason,
+    status: i64,
+    elapsed_ms: i64,
+}
+struct Ask {
+    number: i64,
+    kind: parcel.Kind,
+    timeout_ms: i64,
+    started: bool,
+    sent: bool,
+    mute: bool,
+    tries: i64,
+    req: room.Bytes,
+    req_pos: i64,
+    body: room.Bytes,
+}
+struct Client {
+    program: *const u8,
+    trace: bool,
+    heard: fn(*void, *const Event),
+    to: *void,
+    proxy: [PROXY_LIMIT]u8, proxy_size: i64, proxy_bad: bool, proxy_sent: bool,
+    dns: [DNS_LIMIT]u8, dns_size: i64, dns_bad: bool, dns_sent: bool,
+    idle_ms: i64, idle_sent: bool,
+    socket: i64,
+    process: *Process,
+    last: *Process,
+    asks: [ASKS]Ask,
+    next: i64,
+    running: i64,
+    full: bool,
+    deaf: bool,
+    parcel: parcel.Parcel,
+}
+
+fn set_proxy(c: *Client, addr: []const u8) {
+    c.proxy_sent = false
+    c.proxy_bad = addr.len >= PROXY_LIMIT
+    c.proxy_size = 0
+    if c.proxy_bad || addr.len == 0 { return }
+    mem_copy_bytes(&c.proxy[0],addr.ptr,addr.len)
+    c.proxy_size = addr.len
+}
+fn set_dns(c: *Client, text: *const room.Bytes) {
+    c.dns_sent = false
+    c.dns_size = 0
+    c.dns_bad = text == null || text.bad || text.len > DNS_LIMIT
+    if c.dns_bad || text.len == 0 { return }
+    mem_copy_bytes(&c.dns[0],text.data,text.len)
+    c.dns_size = text.len
+}
+fn set_idle(c: *Client, ms: i64) {
+    c.idle_ms = max_i64(0,ms)
+    c.idle_sent = false
+}
+
+fn submit(c: *Client, kind: parcel.Kind, json_req: []const u8, timeout_ms: i64) -> i64 {
+    if json_req.len == 0 || json_req.len > parcel.REQUEST_LIMIT { return 0 }
+    for &a in c.asks {
+        if a.number != 0 { continue }
+        c.next += 1
+        *a = Ask { number:c.next,kind:kind,timeout_ms:timeout_ms }
+        room.add(&a.req,json_req)
+        if a.req.bad { clear(c,a); return 0 }
+        let num = a.number
+        push(c)
+        return num
+    }
+    return 0
+}
+
+fn cancel(c: *Client, number: i64) {
+    for &a in c.asks {
+        if number == 0 || a.number != number { continue }
+        if a.started && c.socket > 0 {
+            let h = parcel.Head { word:parcel.Word.Cancel as i64,number:number }
+            if parcel.send(c.socket,&h,""[..]) != parcel.Sent.Yes { a.mute = true; continue }
+        }
+        clear(c,a)
+    }
+    push(c)
+}
+
+fn clear(c: *Client, a: *Ask) {
+    if a.started { c.running -= 1 }
+    room.drop(&a.req)
+    room.drop(&a.body)
+    *a = Ask {}
+}
+
+fn fd(c: *const Client) -> i64 { return c.socket }
+fn waits(c: *const Client) -> bool { return c.full && c.socket > 0 }
+
+fn start(c: *Client) -> bool {
+    if c.program == null || c.program[0] == 0 { return false }
+    var pair: [2]i32
+    if @syscall(53,1,0x80005,0,&pair[0]) < 0 { return false } // AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC
+    let argv = [c.program]
+    var how = ProcOpts { clear_env:true,stdin_mode:PROC_STDIO_FD,stdin_fd:pair[1] as i64,stdout_mode:PROC_STDIO_NULL }
+    if !c.trace { how.stderr_mode = PROC_STDIO_NULL }
+    c.process = proc_spawn(argv[..],&how)
+    os_close(pair[1] as i64)
+    if c.process == null { os_close(pair[0] as i64); return false }
+    c.socket = pair[0] as i64
+    c.proxy_sent = false
+    c.dns_sent = false
+    c.idle_sent = false
+    c.deaf = false
+    c.full = false
+    return true
+}
+
+fn let_go(c: *Client) {
+    if c.socket > 0 { os_close(c.socket) }
+    c.socket = 0
+    c.full = false
+    if c.last != null { proc_kill(c.last); end(c.last) }
+    c.last = c.process
+    c.process = null
+    reap(c)
+}
+fn reap(c: *Client) {
+    var s: ProcStatus
+    if c.last != null && proc_try_wait(c.last,&s) != 0 { proc_close(c.last); c.last = null }
+}
+fn end(@release_res("process") p: *Process) { var s: ProcStatus; let _ = proc_wait(p,&s); proc_close(p) }
+
+fn stop(c: *Client) {
+    for &a in c.asks { if a.number != 0 { clear(c,a) } }
+    if c.socket > 0 { let_go(c) }
+    for i in 0..80 { reap(c); if c.last == null { return }; os_sleep_ms(5) }
+    proc_kill(c.last)
+    end(c.last)
+    c.last = null
+}
+
+fn said(c: *Client, h: *const parcel.Head, text: []const u8) -> bool {
+    let s = parcel.send(c.socket,h,text)
+    if s == parcel.Sent.Full { c.full = true }
+    if s == parcel.Sent.Gone { c.deaf = true }
+    return s == parcel.Sent.Yes
+}
+
+fn push(c: *Client) {
+    c.full = false
+    for &a in c.asks {
+        if a.number == 0 || a.sent || c.full || c.deaf { continue }
+        if !a.started && c.running == parcel.JOBS { continue }
+        if c.proxy_bad || c.dns_bad || (c.socket == 0 && (a.tries == 2 || !start(c))) { a.tries = 3; continue }
+        if !c.proxy_sent {
+            let p = parcel.Head { word:parcel.Word.Proxy as i64 }
+            c.proxy_sent = said(c,&p,c.proxy[..c.proxy_size])
+            if !c.proxy_sent { if !c.full { a.tries += 1 }; continue }
+        }
+        if !c.dns_sent {
+            let p = parcel.Head { word:parcel.Word.Dns as i64 }
+            c.dns_sent = said(c,&p,c.dns[..c.dns_size])
+            if !c.dns_sent { if !c.full { a.tries += 1 }; continue }
+        }
+        if !c.idle_sent {
+            let p = parcel.Head { word:parcel.Word.Idle as i64,a:c.idle_ms }
+            c.idle_sent = said(c,&p,""[..])
+            if !c.idle_sent { if !c.full { a.tries += 1 }; continue }
+        }
+        if !a.started {
+            a.tries += 1
+            let h = parcel.Head { word:parcel.Word.Start as i64,number:a.number,a:a.kind as i64,b:a.timeout_ms }
+            if !said(c,&h,""[..]) { if c.full { a.tries -= 1 }; continue }
+            a.started = true
+            c.running += 1
+        }
+        while a.req_pos < a.req.len {
+            let step = min_i64(parcel.TEXT,a.req.len-a.req_pos)
+            let h = parcel.Head { word:parcel.Word.Chunk as i64,number:a.number }
+            if !said(c,&h,a.req.data[a.req_pos..a.req_pos+step]) { return }
+            a.req_pos += step
+        }
+        let fin = parcel.Head { word:parcel.Word.Commit as i64,number:a.number }
+        if !said(c,&fin,""[..]) { return }
+        a.sent = true
+        room.drop(&a.req)
+    }
+}
+
+fn round(c: *Client) -> bool {
+    reap(c)
+    var more = c.socket > 0
+    for i in 0..ROUND {
+        if c.socket == 0 { more = false; break }
+        let got = parcel.receive(c.socket,&c.parcel)
+        if got == parcel.Got.Nothing { more = false; break }
+        if got == parcel.Got.Gone { gone(c); more = false; break }
+        one(c)
+    }
+    push(c)
+    for &a in c.asks {
+        if a.number == 0 || a.started || a.tries < 3 { continue }
+        if c.proxy_bad { fail(c,a,parcel.Reason.Proxy,"Invalid proxy"[..]) }
+        else if c.dns_bad { fail(c,a,parcel.Reason.Dns,"Invalid DNS"[..]) }
+        else { fail(c,a,parcel.Reason.Missing,"lopix-celest-agent helper could not start"[..]) }
+    }
+    return more
+}
+
+fn fail(c: *Client, a: *Ask, why: parcel.Reason, detail: []const u8) {
+    let e = Event { what:What.Failed,number:a.number,reason:why,text:detail }
+    let quiet = a.mute
+    clear(c,a)
+    if !quiet && c.heard != null { c.heard(c.to,&e) }
+}
+
+fn gone(c: *Client) {
+    let_go(c)
+    c.deaf = false
+    for &a in c.asks { if a.number != 0 && a.started { fail(c,a,parcel.Reason.Gone,"Agent helper stopped"[..]) } }
+}
+
+fn one(c: *Client) {
+    let h = &c.parcel.head
+    let text = c.parcel.text[..c.parcel.len]
+    var a: *Ask
+    for &o in c.asks { if o.number == h.number && o.started { a = o; break } }
+    let over = h.word == parcel.Word.Done as i64 || h.word == parcel.Word.Failed as i64
+    if a == null || a.mute {
+        if a != null && over { clear(c,a) }
+        return
+    }
+    match h.word as parcel.Word {
+        parcel.Word.Delta => {
+            if c.heard != null { let e = Event { what:What.Delta,number:h.number,text:text }; c.heard(c.to,&e) }
+        }
+        parcel.Word.Status => {
+            if c.heard != null { let e = Event { what:What.Status,number:h.number,text:text }; c.heard(c.to,&e) }
+        }
+        parcel.Word.Data => {
+            if text.len > parcel.BODY_LIMIT-a.body.len { a.body.bad = true }
+            room.add(&a.body,text)
+        }
+        parcel.Word.Done => {
+            if a.body.bad { fail(c,a,parcel.Reason.Large,"Response too large"[..]); return }
+            var body = a.body
+            a.body = room.Bytes {}
+            let num = a.number
+            clear(c,a)
+            if c.heard != null {
+                let e = Event { what:What.Done,number:num,text:room.all(&body),elapsed_ms:h.a,status:h.b }
+                c.heard(c.to,&e)
+            }
+            room.drop(&body)
+        }
+        parcel.Word.Failed => {
+            let e = Event { what:What.Failed,number:a.number,reason:h.a as parcel.Reason,status:h.b,text:text }
+            clear(c,a)
+            if c.heard != null { c.heard(c.to,&e) }
+        }
+        _ => {}
+    }
+}

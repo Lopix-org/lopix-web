@@ -1,0 +1,524 @@
+// lopix-celest-agent: separate worker process for Celest Agent.
+// Handles streaming LLM API calls (OpenAI-compatible & Anthropic), background web search
+// (DuckDuckGo / SearXNG / Brave), background webpage reading, and API connection tests.
+// Standard input (fd 0) is the AF_UNIX SOCK_SEQPACKET socket from src/agent/client.fsc.
+import std.math
+import std.mem
+import std.os
+import agent.curl as acurl
+import agent.parcel as parcel
+import agent.parse as parse
+import data.address as address
+import data.agent_config as ac
+import data.dns as dns
+import data.json as json
+import data.room as room
+import fetch.curl as curl
+
+const CONNECT_MS = 15000
+const PATIENCE_MOST = 180000
+const DEFAULT_IDLE_MS = 300000
+
+struct Job {
+    number: i64,
+    kind: parcel.Kind,
+    proto: ac.Protocol,
+    search_engine: ac.SearchEngine,
+    max_results: i64,
+    timeout_ms: i64,
+    started_ns: i64,
+    end_ns: i64,
+    building: bool,
+    running: bool,
+    over: bool,
+    easy: *void,
+    headers: *void,
+    req: room.Bytes,     // incoming request JSON envelope
+    url: room.Bytes,     // NUL-terminated target URL
+    post: room.Bytes,    // POST body kept alive until transfer finishes
+    body: room.Bytes,    // buffered HTTP body (for Search/FetchPage/Ping/error)
+    sse: parse.SseState, // live SSE decoder (for Chat)
+    out_data: room.Bytes,// outgoing Data/error payload queued for delivery
+    out_pos: i64,
+    status: i64,
+    stop: parcel.Reason,
+    stopped: bool,
+    final_head: parcel.Head,
+    final_err: [220]u8,
+    final_err_len: i64,
+}
+
+struct Worker {
+    socket: i64,
+    multi: *void,
+    idle_ms: i64,
+    proxy: [1024]u8, proxied: bool,
+    dns: [2048]u8, apart: [parcel.TEXT]u8, apart_size: i64, named: bool,
+    jobs: [parcel.JOBS]Job,
+    count: i64,
+    leaving: bool,
+    gone: bool,
+}
+
+var w: Worker
+var heard: parcel.Parcel
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    let _ = argc; let _ = argv
+    @syscall(95,63) // umask 077
+    @syscall(157,4,0,0,0,0) // PR_SET_DUMPABLE = 0
+    w.socket = 0
+    w.idle_ms = DEFAULT_IDLE_MS
+    w.proxied = true
+    w.named = true
+    if curl.curl_global_init(curl.GLOBAL_DEFAULT) != 0 { return 4 }
+    w.multi = curl.curl_multi_init()
+    if w.multi == null { return 4 }
+    var idle_since = os_clock_ns()
+    while !w.gone {
+        while !w.gone && !w.leaving && hear() {}
+        if w.gone { break }
+        work()
+        for &j in w.jobs { if j.over { tell(j) } }
+        if w.count > 0 { idle_since = os_clock_ns(); poll_wait(250); continue }
+        if w.leaving { break }
+        if w.idle_ms > 0 {
+            let left = w.idle_ms-(os_clock_ns()-idle_since)/1000000
+            if left <= 0 { @syscall(48,w.socket,0); while !w.gone && hear() {}; w.gone = false; w.leaving = true; continue }
+            poll_wait(min_i64(left,1000))
+        } else {
+            poll_wait(1000)
+        }
+    }
+    for &j in w.jobs { if j.number != 0 { drop(j) } }
+    return 0
+}
+
+fn poll_wait(ms: i64) {
+    var ev = curl.Wait { fd:w.socket as i32 }
+    if !w.leaving { ev.events = 1 }
+    for &j in w.jobs { if j.over { ev.events |= 4 } }
+    var n = 1u32
+    if ev.events == 0 { n = 0 }
+    curl.curl_multi_poll(w.multi,&ev,n,ms as i32,null)
+}
+
+// ---- Incoming IPC ----
+
+fn find_job(number: i64) -> *Job {
+    if number <= 0 { return null }
+    for &j in w.jobs { if j.number == number { return j } }
+    return null
+}
+
+fn hear() -> bool {
+    match parcel.receive(w.socket,&heard) {
+        parcel.Got.Nothing => { return false }
+        parcel.Got.Gone => { w.gone = true; return false }
+        parcel.Got.Parcel => {}
+    }
+    let text = heard.text[..heard.len]
+    match heard.head.word as parcel.Word {
+        parcel.Word.Proxy => { set_proxy(text) }
+        parcel.Word.Dns => { set_dns(text) }
+        parcel.Word.Idle => { w.idle_ms = max_i64(0,heard.head.a) }
+        parcel.Word.Cancel => { let j = find_job(heard.head.number); if j != null { drop(j) } }
+        parcel.Word.Start => { start_job(&heard.head) }
+        parcel.Word.Chunk => {
+            let j = find_job(heard.head.number)
+            if j != null && j.building {
+                if j.req.len+text.len > parcel.REQUEST_LIMIT { j.req.bad = true }
+                else { room.add(&j.req,text) }
+            }
+        }
+        parcel.Word.Commit => {
+            let j = find_job(heard.head.number)
+            if j != null && j.building { j.building = false; launch(j) }
+        }
+        _ => { w.gone = true }
+    }
+    return true
+}
+
+fn set_proxy(text: []const u8) {
+    w.proxied = false
+    if text.len >= 1024 { return }
+    for c in text { if c <= ' ' || c > '~' { return } }
+    if text.len > 0 {
+        let ways = ["http://","https://","socks5://","socks5h://"]
+        var known = false
+        for p in ways { if room.starts(text,p[..str_len(p)]) { known = true } }
+        if !known { return }
+        mem_copy_bytes(&w.proxy[0],text.ptr,text.len)
+    }
+    w.proxy[text.len] = 0
+    w.proxied = true
+}
+
+fn set_dns(text: []const u8) {
+    w.named = false
+    w.dns[0] = 0
+    w.apart_size = 0
+    var end = room.find_byte(text,'\n')
+    if end < 0 { end = text.len }
+    if end >= 2048 { return }
+    for c in text[..end] { if c <= ' ' || c > '~' { return } }
+    if end > 0 && !room.same(text[..end],dns.NOBODY[..]) && !room.starts(text,"https://"[..]) { return }
+    if end > 0 { mem_copy_bytes(&w.dns[0],text.ptr,end) }
+    w.dns[end] = 0
+    if end+1 < text.len { w.apart_size = text.len-end-1; mem_copy_bytes(&w.apart[0],text.ptr+end+1,w.apart_size) }
+    w.named = true
+}
+
+fn start_job(h: *const parcel.Head) {
+    var slot: *Job
+    for &o in w.jobs { if o.number == 0 { slot = o; break } }
+    if slot == null || h.number <= 0 { w.gone = true; return }
+    *slot = Job {
+        number:h.number,
+        kind:h.a as parcel.Kind,
+        timeout_ms:max_i64(1000,min_i64(h.b,PATIENCE_MOST)),
+        building:true,
+    }
+    w.count += 1
+}
+
+// ---- Launching requests ----
+
+fn add_header(j: *Job, line: []const u8) -> bool {
+    var z: room.Bytes
+    defer room.drop(&z)
+    room.add(&z,line); room.add_byte(&z,0)
+    if z.bad { return false }
+    let next = acurl.curl_slist_append(j.headers,z.data)
+    if next == null { return false }
+    j.headers = next
+    return true
+}
+
+fn launch(j: *Job) {
+    j.started_ns = os_clock_ns()
+    j.end_ns = j.started_ns+j.timeout_ms*1000000
+    if j.req.bad { fail(j,parcel.Reason.Large,"Request too large"[..]); return }
+    if !w.proxied { fail(j,parcel.Reason.Proxy,"Invalid proxy configuration"[..]); return }
+    if !w.named { fail(j,parcel.Reason.Dns,"Invalid DNS configuration"[..]); return }
+    var r: room.Room
+    defer room.empty(&r)
+    let root = json.read(&r,room.all(&j.req))
+    if root == null || root.kind != json.Kind.Object { fail(j,parcel.Reason.Parse,"Invalid request JSON"[..]); return }
+
+    match j.kind {
+        parcel.Kind.Chat, parcel.Kind.Ping => { launch_llm(j,root) }
+        parcel.Kind.Search => { launch_search(j,root) }
+        parcel.Kind.FetchPage => { launch_fetch(j,root) }
+        _ => { fail(j,parcel.Reason.Parse,"Unknown job kind"[..]) }
+    }
+}
+
+fn launch_llm(j: *Job, root: *const json.Node) {
+    let endpoint = json.text(root,"endpoint"[..])
+    let api_key = json.text(root,"api_key"[..])
+    let body = json.text(root,"body"[..])
+    j.proto = json.number(root,"protocol"[..],0,0,1) as ac.Protocol
+    j.sse.protocol = j.proto
+    if !ac.valid_endpoint(endpoint) { fail(j,parcel.Reason.Address,"Endpoint must use https:// (or http:// on localhost)"[..]); return }
+    if !ac.valid_key(api_key) { fail(j,parcel.Reason.Auth,"Invalid API key format"[..]); return }
+    if body.len == 0 { fail(j,parcel.Reason.Parse,"Empty request body"[..]); return }
+
+    j.url.len = 0; room.add(&j.url,endpoint); room.add_byte(&j.url,0)
+    j.post.len = 0; room.add(&j.post,body)
+    if j.url.bad || j.post.bad { fail(j,parcel.Reason.Large,"Out of memory"[..]); return }
+
+    if !add_header(j,"Content-Type: application/json"[..]) { fail(j,parcel.Reason.Network,"Header alloc failed"[..]); return }
+    let _ = add_header(j,"Expect:"[..])
+    if j.kind == parcel.Kind.Chat { let _ = add_header(j,"Accept: text/event-stream, application/json"[..]) }
+    if j.proto == ac.Protocol.Anthropic {
+        let _ = add_header(j,"anthropic-version: 2023-06-01"[..])
+        if api_key.len > 0 {
+            var h: room.Bytes
+            defer room.drop(&h)
+            room.add(&h,"x-api-key: "[..]); room.add(&h,api_key)
+            if !add_header(j,room.all(&h)) { fail(j,parcel.Reason.Network,"Header alloc failed"[..]); return }
+        }
+    } else if api_key.len > 0 {
+        var h: room.Bytes
+        defer room.drop(&h)
+        room.add(&h,"Authorization: Bearer "[..]); room.add(&h,api_key)
+        if !add_header(j,room.all(&h)) { fail(j,parcel.Reason.Network,"Header alloc failed"[..]); return }
+    }
+    start_curl(j,true,ac.is_local_url(endpoint))
+}
+
+fn launch_search(j: *Job, root: *const json.Node) {
+    let query = address.trim(json.text(root,"query"[..]))
+    let eng = json.number(root,"engine"[..],0,0,3) as ac.SearchEngine
+    let custom_url = json.text(root,"search_url"[..])
+    let api_key = json.text(root,"search_key"[..])
+    j.search_engine = eng
+    j.max_results = json.number(root,"max_results"[..],5,1,parse.MAX_RESULTS)
+    if query.len == 0 || eng == ac.SearchEngine.Off { fail(j,parcel.Reason.Address,"Search disabled or empty query"[..]); return }
+
+    var qenc: room.Bytes
+    defer room.drop(&qenc)
+    parse.url_encode(query,&qenc)
+    j.url.len = 0
+    var local = false
+    if eng == ac.SearchEngine.DuckDuckGo {
+        room.add(&j.url,"https://html.duckduckgo.com/html/?q="[..])
+        room.add(&j.url,room.all(&qenc))
+    } else if eng == ac.SearchEngine.SearXNG {
+        if !ac.valid_endpoint(custom_url) { fail(j,parcel.Reason.Address,"Invalid SearXNG URL"[..]); return }
+        local = ac.is_local_url(custom_url)
+        room.add(&j.url,custom_url)
+        if room.find_byte(custom_url,'?') >= 0 { room.add(&j.url,"&q="[..]) } else { room.add(&j.url,"?q="[..]) }
+        room.add(&j.url,room.all(&qenc))
+        room.add(&j.url,"&format=json"[..])
+    } else if eng == ac.SearchEngine.Brave {
+        if api_key.len == 0 || !ac.valid_key(api_key) { fail(j,parcel.Reason.Auth,"Brave Search API key missing"[..]); return }
+        room.add(&j.url,"https://api.search.brave.com/res/v1/web/search?q="[..])
+        room.add(&j.url,room.all(&qenc))
+        room.add(&j.url,"&count="[..]); room.add_number(&j.url,j.max_results)
+        let _ = add_header(j,"Accept: application/json"[..])
+        var kh: room.Bytes
+        defer room.drop(&kh)
+        room.add(&kh,"X-Subscription-Token: "[..]); room.add(&kh,api_key)
+        let _ = add_header(j,room.all(&kh))
+    }
+    room.add_byte(&j.url,0)
+    if j.url.bad { fail(j,parcel.Reason.Large,"Search URL too long"[..]); return }
+    start_curl(j,false,local)
+}
+
+fn launch_fetch(j: *Job, root: *const json.Node) {
+    let target = address.trim(json.text(root,"url"[..]))
+    if !ac.valid_endpoint(target) { fail(j,parcel.Reason.Address,"Page URL must use https:// (or localhost)"[..]); return }
+    j.url.len = 0; room.add(&j.url,target); room.add_byte(&j.url,0)
+    if j.url.bad { fail(j,parcel.Reason.Large,"URL too long"[..]); return }
+    let _ = add_header(j,"Accept: text/html, text/plain, application/json;q=0.8"[..])
+    start_curl(j,false,ac.is_local_url(target))
+}
+
+fn start_curl(j: *Job, is_post: bool, allow_http: bool) {
+    j.easy = curl.curl_easy_init()
+    if j.easy == null { fail(j,parcel.Reason.Network,"curl init failed"[..]); return }
+    let e = j.easy
+    let url_slice = j.url.data[..j.url.len-1]
+    var doh: *const u8
+    let host = address.split(url_slice).host
+    if !allow_http && w.dns[0] != 0 && dns.is_asked(host) && !dns.covers(w.apart[..w.apart_size],host) {
+        if w.dns[0] == '-' { fail(j,parcel.Reason.Dns,"DNS blocked by network setting"[..]); return }
+        doh = &w.dns[0]
+    }
+    let write: extern fn(*const u8, i64, i64, *void) -> i64 = on_bytes
+    var protos = "https"
+    if allow_http { protos = "http,https" }
+    var bad = curl.curl_easy_setopt(e,curl.PROTOCOLS_STR,protos)
+    bad |= curl.curl_easy_setopt(e,curl.URL,j.url.data)
+    if doh != null { bad |= curl.curl_easy_setopt(e,curl.DOH_URL,doh) }
+    if !allow_http {
+        bad |= curl.curl_easy_setopt(e,curl.PROXY,&w.proxy[0])
+        bad |= curl.curl_easy_setopt(e,curl.NOPROXY,"")
+    } else {
+        bad |= curl.curl_easy_setopt(e,curl.PROXY,"")
+    }
+    bad |= curl.curl_easy_setopt(e,curl.USERAGENT,"LopixWeb-Agent/0.1")
+    bad |= curl.curl_easy_setopt(e,curl.WRITEFUNCTION,write)
+    bad |= curl.curl_easy_setopt(e,curl.WRITEDATA,j as *void)
+    bad |= curl.curl_easy_setopt(e,curl.NOSIGNAL,1)
+    bad |= curl.curl_easy_setopt(e,curl.TIMEOUT_MS,j.timeout_ms)
+    bad |= curl.curl_easy_setopt(e,curl.CONNECTTIMEOUT_MS,CONNECT_MS)
+    bad |= curl.curl_easy_setopt(e,curl.ACCEPT_ENCODING,"gzip")
+    if j.headers != null { bad |= curl.curl_easy_setopt(e,acurl.HTTPHEADER,j.headers) }
+    if is_post {
+        bad |= curl.curl_easy_setopt(e,acurl.POST,1)
+        bad |= curl.curl_easy_setopt(e,acurl.POSTFIELDS,j.post.data)
+        bad |= curl.curl_easy_setopt(e,acurl.POSTFIELDSIZE_LARGE,j.post.len)
+    } else {
+        bad |= curl.curl_easy_setopt(e,acurl.FOLLOWLOCATION,1)
+        bad |= curl.curl_easy_setopt(e,acurl.MAXREDIRS,4)
+    }
+    if bad != 0 || curl.curl_multi_add_handle(w.multi,e) != 0 { fail(j,parcel.Reason.Network,"Failed to start HTTP request"[..]); return }
+    j.running = true
+}
+
+fn on_bytes(data: *const u8, one: i64, count: i64, to: *void) -> i64 {
+    let n = one*count
+    if n <= 0 { return 0 }
+    let j = to as *Job
+    var status: i64
+    curl.curl_easy_getinfo(j.easy,curl.RESPONSE_CODE,&status)
+    j.status = status
+    let slice = data[..n]
+    if j.kind == parcel.Kind.Chat && status >= 200 && status < 300 {
+        var delta: room.Bytes
+        defer room.drop(&delta)
+        parse.sse_feed(&j.sse,slice,&delta)
+        if delta.len > 0 { send_chunks(j.number,parcel.Word.Delta,room.all(&delta)) }
+        return n
+    }
+    if j.body.len+n > parcel.BODY_LIMIT {
+        if j.kind == parcel.Kind.FetchPage {
+            // For webpages, gracefully stop reading at the size cap and parse what we have.
+            let take = parcel.BODY_LIMIT-j.body.len
+            if take > 0 { room.add(&j.body,slice[..take]) }
+            return n
+        }
+        j.stop = parcel.Reason.Large
+        j.stopped = true
+        return 0
+    }
+    room.add(&j.body,slice)
+    return n
+}
+
+fn send_chunks(number: i64, word: parcel.Word, data: []const u8) {
+    var at: i64
+    while at < data.len {
+        let step = min_i64(parcel.TEXT,data.len-at)
+        let h = parcel.Head { word:word as i64,number:number }
+        let _ = parcel.send(w.socket,&h,data[at..at+step])
+        at += step
+    }
+}
+
+fn work() {
+    var running: i32
+    let _ = curl.curl_multi_perform(w.multi,&running)
+    loop {
+        var left: i32
+        let m = curl.curl_multi_info_read(w.multi,&left)
+        if m == null { break }
+        if m.kind != curl.DONE { continue }
+        var j: *Job
+        for &o in w.jobs { if o.easy == m.easy && o.number != 0 { j = o; break } }
+        if j == null { continue }
+        complete(j,m.result)
+    }
+}
+
+fn complete(j: *Job, result: i32) {
+    if j.easy != null {
+        curl.curl_easy_getinfo(j.easy,curl.RESPONSE_CODE,&j.status)
+        curl.curl_multi_remove_handle(w.multi,j.easy)
+        curl.curl_easy_cleanup(j.easy)
+        j.easy = null
+    }
+    if j.headers != null { acurl.curl_slist_free_all(j.headers); j.headers = null }
+    j.running = false
+    let elapsed = max_i64(1,(os_clock_ns()-j.started_ns)/1000000)
+
+    if j.stopped { fail(j,j.stop,"Response exceeded limit"[..]); return }
+    if result == curl.TIMED_OUT { fail(j,parcel.Reason.Time,"Request timed out"[..]); return }
+    if result != 0 { fail(j,parcel.Reason.Network,"Could not reach endpoint"[..]); return }
+    if j.status == 401 || j.status == 403 {
+        var msg: room.Bytes
+        defer room.drop(&msg)
+        if parse.api_error(room.all(&j.body),&msg) { fail(j,parcel.Reason.Auth,room.all(&msg)) }
+        else { fail(j,parcel.Reason.Auth,"Authentication rejected (check API key)"[..]) }
+        return
+    }
+    if j.status == 429 {
+        var msg: room.Bytes
+        defer room.drop(&msg)
+        if parse.api_error(room.all(&j.body),&msg) { fail(j,parcel.Reason.RateLimit,room.all(&msg)) }
+        else { fail(j,parcel.Reason.RateLimit,"Rate limit exceeded"[..]) }
+        return
+    }
+    if j.status < 200 || j.status >= 300 {
+        var msg: room.Bytes
+        defer room.drop(&msg)
+        if parse.api_error(room.all(&j.body),&msg) { fail(j,parcel.Reason.Refused,room.all(&msg)) }
+        else { fail(j,parcel.Reason.Refused,"Server returned an HTTP error"[..]) }
+        return
+    }
+
+    match j.kind {
+        parcel.Kind.Chat => {
+            var tail: room.Bytes
+            defer room.drop(&tail)
+            parse.sse_finish(&j.sse,&tail)
+            if tail.len > 0 { send_chunks(j.number,parcel.Word.Delta,room.all(&tail)) }
+        }
+        parcel.Kind.Ping => {
+            j.out_data.len = 0
+            room.add(&j.out_data,"Connected (" [..])
+            room.add_number(&j.out_data,elapsed)
+            room.add(&j.out_data," ms)"[..])
+        }
+        parcel.Kind.Search => {
+            var hits: [parse.MAX_RESULTS]parse.SearchHit
+            var n: i64
+            let raw = room.all(&j.body)
+            if j.search_engine == ac.SearchEngine.DuckDuckGo { n = parse.parse_ddg_html(raw,hits[..j.max_results]) }
+            else if j.search_engine == ac.SearchEngine.SearXNG { n = parse.parse_searxng_json(raw,hits[..j.max_results]) }
+            else if j.search_engine == ac.SearchEngine.Brave { n = parse.parse_brave_json(raw,hits[..j.max_results]) }
+            parse.hits_to_json(hits[..n],&j.out_data)
+        }
+        parcel.Kind.FetchPage => {
+            var title: room.Bytes
+            var text: room.Bytes
+            defer { room.drop(&title); room.drop(&text) }
+            parse.html_to_text(room.all(&j.body),&title,&text,24000)
+            j.out_data.len = 0
+            room.add_byte(&j.out_data,'{')
+            json.put_text(&j.out_data,"url"[..],j.url.data[..max_i64(0,j.url.len-1)])
+            json.put_text(&j.out_data,"title"[..],room.all(&title))
+            json.put_text(&j.out_data,"text"[..],room.all(&text))
+            room.add_byte(&j.out_data,'}')
+        }
+        _ => {}
+    }
+    j.final_head = parcel.Head { word:parcel.Word.Done as i64,number:j.number,a:elapsed,b:j.status }
+    j.over = true
+    tell(j)
+}
+
+fn fail(j: *Job, why: parcel.Reason, detail: []const u8) {
+    if j.easy != null {
+        curl.curl_multi_remove_handle(w.multi,j.easy)
+        curl.curl_easy_cleanup(j.easy)
+        j.easy = null
+    }
+    if j.headers != null { acurl.curl_slist_free_all(j.headers); j.headers = null }
+    j.running = false
+    j.out_data.len = 0
+    j.out_pos = 0
+    j.final_err_len = min_i64(detail.len,220)
+    if j.final_err_len > 0 { mem_copy_bytes(&j.final_err[0],detail.ptr,j.final_err_len) }
+    j.final_head = parcel.Head { word:parcel.Word.Failed as i64,number:j.number,a:why as i64,b:j.status }
+    j.over = true
+    tell(j)
+}
+
+fn tell(j: *Job) {
+    while j.out_pos < j.out_data.len {
+        let step = min_i64(parcel.TEXT,j.out_data.len-j.out_pos)
+        let h = parcel.Head { word:parcel.Word.Data as i64,number:j.number }
+        let s = parcel.send(w.socket,&h,j.out_data.data[j.out_pos..j.out_pos+step])
+        if s == parcel.Sent.Full { return }
+        if s == parcel.Sent.Gone { w.gone = true; return }
+        j.out_pos += step
+    }
+    var tail = ""[..]
+    if j.final_head.word == parcel.Word.Failed as i64 { tail = j.final_err[..j.final_err_len] }
+    let s = parcel.send(w.socket,&j.final_head,tail)
+    if s == parcel.Sent.Full { return }
+    if s == parcel.Sent.Gone { w.gone = true; return }
+    drop(j)
+}
+
+fn drop(j: *Job) {
+    if j.easy != null {
+        if j.running { curl.curl_multi_remove_handle(w.multi,j.easy) }
+        curl.curl_easy_cleanup(j.easy)
+    }
+    if j.headers != null { acurl.curl_slist_free_all(j.headers) }
+    room.drop(&j.req)
+    room.drop(&j.url)
+    room.drop(&j.post)
+    room.drop(&j.body)
+    room.drop(&j.out_data)
+    parse.sse_drop(&j.sse)
+    *j = Job {}
+    w.count -= 1
+}

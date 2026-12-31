@@ -1,0 +1,119 @@
+// Unit tests for Agent SSE streaming, request building, action extraction, HTML-to-text, and search parsers.
+import std.testing
+import agent.parse as parse
+import data.agent_config as ac
+import data.room as room
+
+fn main() -> i64 {
+    // 1. OpenAI SSE streaming across split TCP chunks.
+    var s = parse.SseState { protocol:ac.Protocol.OpenAI }
+    var out: room.Bytes
+    defer { parse.sse_drop(&s); room.drop(&out) }
+    parse.sse_feed(&s,"data: {\"choices\":[{\"delta\":{\"con"[..],&out)
+    parse.sse_feed(&s,"tent\":\"Hello \"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"Lopix!\"}}]}\ndata: [DONE]\n"[..],&out)
+    parse.sse_finish(&s,&out)
+    test_expect(s.done && room.same(room.all(&out),"Hello Lopix!"[..]),"OpenAI SSE chunked streaming")
+
+    // 2. Anthropic SSE streaming.
+    var sa = parse.SseState { protocol:ac.Protocol.Anthropic }
+    var outa: room.Bytes
+    defer { parse.sse_drop(&sa); room.drop(&outa) }
+    parse.sse_feed(&sa,"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"DRI3 works\"}}\n\ndata: {\"type\":\"message_stop\"}\n"[..],&outa)
+    parse.sse_finish(&sa,&outa)
+    test_expect(sa.done && room.same(room.all(&outa),"DRI3 works"[..]),"Anthropic SSE streaming")
+
+    // 3. API error extraction.
+    var err_out: room.Bytes
+    defer room.drop(&err_out)
+    test_expect(parse.api_error("{\"error\":{\"message\":\"Invalid API key\"}}"[..],&err_out) && room.same(room.all(&err_out),"Invalid API key"[..]),"extract API error message")
+
+    // 4. Structured action extraction + clean visible output.
+    var acts: [parse.MAX_ACTIONS]parse.AgentAction
+    var vis: room.Bytes
+    defer room.drop(&vis)
+    let raw = "Let me check that.\n[[LOOK: #e2 | Reading @sys_notes]]\n[[SEARCH: X11 DRI3 PresentIdleNotify]]\n[[CLICK: #e5 | Show 24 replies]]\nDone!"[..]
+    let n = parse.extract_actions(raw,acts[..],&vis)
+    test_expect(n == 3,"extracted 3 actions")
+    test_expect(acts[0].kind == parse.ActionKind.Look && room.same(acts[0].target[..acts[0].target_len],"#e2"[..]),"LOOK target")
+    test_expect(acts[1].kind == parse.ActionKind.Search && room.same(acts[1].arg[..acts[1].arg_len],"X11 DRI3 PresentIdleNotify"[..]),"SEARCH query")
+    test_expect(acts[2].kind == parse.ActionKind.Click && room.same(acts[2].target[..acts[2].target_len],"#e5"[..]) && room.same(acts[2].arg[..acts[2].arg_len],"Show 24 replies"[..]),"CLICK target and label")
+    test_expect(room.same(room.all(&vis),"Let me check that.\nDone!"[..]),"visible text strips action tags")
+
+    // 4b. Action aliases, bare domains, single brackets, backticks, while preserving citations & markdown links.
+    let raw2 = "Checking [1] and [link](https://example.org).\n`[[OPEN: bench.lopix.org/report]]`\n[SCROLL: down]\n[[WEB_SEARCH: ladybird ipc]]"[..]
+    let n2 = parse.extract_actions(raw2,acts[..],&vis)
+    test_expect(n2 == 3,"extracted 3 alias/single-bracket/backtick actions")
+    test_expect(acts[0].kind == parse.ActionKind.Fetch && room.same(acts[0].arg[..acts[0].arg_len],"https://bench.lopix.org/report"[..]),"OPEN bare domain normalized to Fetch https://")
+    test_expect(acts[1].kind == parse.ActionKind.Scroll && room.same(acts[1].arg[..acts[1].arg_len],"down"[..]),"single-bracket [SCROLL: down] parsed")
+    test_expect(acts[2].kind == parse.ActionKind.Search && room.same(acts[2].arg[..acts[2].arg_len],"ladybird ipc"[..]),"WEB_SEARCH alias parsed")
+    test_expect(room.find(room.all(&vis),"[1] and [link](https://example.org)."[..]) >= 0,"citations and markdown links untouched")
+
+    // 4c. Multiline UTF-8 emoji [[TYPE:]], escaped \n, long (>512 byte) arg, and typing/nav aliases.
+    let raw3 = "Drafting your tweet!\n[[TYPE: #e1 | Loving Celest Browser! \xf0\x9f\x9a\x80\xe2\x9c\xa8\nZero-copy DRI3 at 144Hz.\nBuilt natively in FicshScript!]]\n[[WRITE: #e2 | Line one\\nLine two\\tindented\\\\slash]]\n[[INPUT: #e3 | Praise 3]]\n[[FILL: #composer | Praise 4]]\n[[ENTER: #picked | Praise 5]]\n[[NAVIGATE: https://x.com/home | Open X]]\n[[GO: x.com]]\nKeep [WRITE: chapter 1 | prose] untouched."[..]
+    let n3 = parse.extract_actions(raw3,acts[..],&vis)
+    test_expect(n3 == 7,"extracted 7 type/alias/navigate actions")
+    test_expect(acts[0].kind == parse.ActionKind.Type && room.same(acts[0].target[..acts[0].target_len],"#e1"[..]),"multiline TYPE target #e1")
+    test_expect(room.same(acts[0].arg[..acts[0].arg_len],"Loving Celest Browser! \xf0\x9f\x9a\x80\xe2\x9c\xa8\nZero-copy DRI3 at 144Hz.\nBuilt natively in FicshScript!"[..]),"multiline UTF-8 emoji TYPE preserved")
+    test_expect(acts[1].kind == parse.ActionKind.Type && room.same(acts[1].target[..acts[1].target_len],"#e2"[..]),"WRITE alias parsed")
+    test_expect(room.same(acts[1].arg[..acts[1].arg_len],"Line one\nLine two\tindented\\slash"[..]),"escaped \\n, \\t, \\\\ unescaped in TYPE")
+    test_expect(acts[2].kind == parse.ActionKind.Type && room.same(acts[2].target[..acts[2].target_len],"#e3"[..]),"INPUT alias parsed")
+    test_expect(acts[3].kind == parse.ActionKind.Type && room.same(acts[3].target[..acts[3].target_len],"#composer"[..]),"FILL alias parsed")
+    test_expect(acts[4].kind == parse.ActionKind.Type && room.same(acts[4].target[..acts[4].target_len],"#picked"[..]),"ENTER alias parsed")
+    test_expect(acts[5].kind == parse.ActionKind.Navigate && room.same(acts[5].arg[..acts[5].arg_len],"https://x.com/home"[..]),"NAVIGATE with | label stripped")
+    test_expect(acts[6].kind == parse.ActionKind.Navigate && room.same(acts[6].arg[..acts[6].arg_len],"https://x.com"[..]),"GO bare domain normalized")
+    test_expect(room.find(room.all(&vis),"Keep [WRITE: chapter 1 | prose] untouched."[..]) >= 0,"non-ID WRITE prose untouched")
+
+    // 4d. Long >700-byte multiline [[TYPE:]] action does not truncate (arg buffer is 2048 bytes).
+    var long_raw: room.Bytes
+    defer room.drop(&long_raw)
+    room.add(&long_raw,"[[TYPE: #e1 | "[..])
+    for k in 0..16 {
+        room.add(&long_raw,"Celest runs Ladybird with native FicshScript UI and zero-copy DRI3! \xf0\x9f\x9a\x80\n"[..])
+    }
+    room.add(&long_raw,"END_MARKER]]"[..])
+    let n4 = parse.extract_actions(room.all(&long_raw),acts[..],&vis)
+    test_expect(n4 == 1 && acts[0].kind == parse.ActionKind.Type && acts[0].arg_len > 900,"long >900-byte multiline TYPE parsed without truncation")
+    test_expect(room.ends(acts[0].arg[..acts[0].arg_len],"END_MARKER"[..]),"long TYPE preserves full text to end")
+
+    // 4d. Stripping inline tags never glues adjacent sentences, and dangling-promise detector works accurately.
+    let glued = "Checked context.[[SEARCH: foo bar]]\nSearching details."[..]
+    let ng = parse.extract_actions(glued,acts[..],&vis)
+    test_expect(ng == 1 && room.find(room.all(&vis),"context.Searching"[..]) < 0 && room.find(room.all(&vis),"context.\nSearching"[..]) >= 0,"stripped inline tag preserves break between sentences")
+    test_expect(parse.looks_like_dangling_promise("The first source covers policy. Fetching a second report to corroborate before answering."[..]),"detects dangling fetch promise")
+    test_expect(!parse.looks_like_dangling_promise("Hello! How can I help on this page?"[..]),"does not flag normal greeting as dangling promise")
+    test_expect(!parse.looks_like_dangling_promise("Summary:\n- Claim A is verified [1].\n- Claim B is unverified [2]."[..]),"does not flag structured answer as dangling promise")
+
+    // 5. HTML to text (strips scripts/styles, decodes entities, captures title).
+    var title: room.Bytes
+    var text: room.Bytes
+    defer { room.drop(&title); room.drop(&text) }
+    let html = "<html><head><title>DRI3 &amp; Present</title><style>.x{color:red}</style></head><body><script>evil()</script><h1>Zero-Copy</h1><p>Direct &quot;buffers&quot; &lt;1ms.</p></body></html>"[..]
+    parse.html_to_text(html,&title,&text,4096)
+    test_expect(room.same(room.all(&title),"DRI3 & Present"[..]),"extracted HTML title")
+    test_expect(room.find(room.all(&text),"evil()"[..]) < 0 && room.find(room.all(&text),"color:red"[..]) < 0,"scripts and styles stripped")
+    test_expect(room.find(room.all(&text),"Zero-Copy"[..]) >= 0 && room.find(room.all(&text),"Direct \"buffers\" <1ms."[..]) >= 0,"clean readable text extracted")
+
+    // 6. DuckDuckGo HTML search result parser.
+    var hits: [parse.MAX_RESULTS]parse.SearchHit
+    let ddg = "<div class=\"result\"><a class=\"result__a\" href=\"//duckduckgo.com/l/?uddg=https%3A%2F%2Fladybird.org%2F&amp;rut=1\">Ladybird <b>Browser</b></a><a class=\"result__snippet\">Independent browser engine.</a></div>"[..]
+    let nh = parse.parse_ddg_html(ddg,hits[..])
+    test_expect(nh == 1,"parsed 1 DDG result")
+    test_expect(room.same(hits[0].url[..hits[0].url_len],"https://ladybird.org/"[..]),"unwrapped uddg url")
+    test_expect(room.same(hits[0].title[..hits[0].title_len],"Ladybird Browser"[..]),"cleaned DDG title")
+    test_expect(room.same(hits[0].snippet[..hits[0].snippet_len],"Independent browser engine."[..]),"cleaned DDG snippet")
+
+    // 7. SearXNG JSON parser.
+    let sx = "{\"results\":[{\"title\":\"X11 Present\",\"url\":\"https://x.org/present\",\"content\":\"Buffer idle notify.\"}]}"[..]
+    let ns = parse.parse_searxng_json(sx,hits[..])
+    test_expect(ns == 1 && room.same(hits[0].url[..hits[0].url_len],"https://x.org/present"[..]),"parsed SearXNG JSON")
+
+    // 8. Chat request JSON builder (OpenAI & Anthropic).
+    var body: room.Bytes
+    defer room.drop(&body)
+    let turns = [parse.ChatTurn { is_user:true,text:"Explain DRI3"[..] }]
+    parse.build_chat_body(&body,ac.Protocol.OpenAI,"qwen3:8b"[..],"Be concise"[..],turns[..],1024,3,true,""[..])
+    test_expect(room.find(room.all(&body),"\"stream\":true"[..]) >= 0 && room.find(room.all(&body),"\"temperature\":0.3"[..]) >= 0,"OpenAI request JSON")
+    parse.build_chat_body(&body,ac.Protocol.Anthropic,"claude-sonnet-4-5"[..],"Be concise"[..],turns[..],1024,1,true,""[..])
+    test_expect(room.find(room.all(&body),"\"system\":\"Be concise\""[..]) >= 0 && room.find(room.all(&body),"\"temperature\":0.1"[..]) >= 0,"Anthropic request JSON")
+    return test_finish()
+}

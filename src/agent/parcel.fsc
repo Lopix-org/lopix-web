@@ -1,0 +1,66 @@
+// Framed SOCK_SEQPACKET protocol between lopix-celest and lopix-celest-agent.
+// Each parcel has a fixed Head and at most TEXT bytes of payload.
+import std.mem
+
+const TEXT = 32768
+const HEAD = 40
+const BODY_LIMIT = 524288
+const REQUEST_LIMIT = 262144
+const JOBS = 8
+
+enum Word {
+    // To lopix-celest-agent
+    Proxy = 1,
+    Dns,
+    Idle,   // a: idle exit timeout in ms (0 = stay running)
+    Start,  // number, a: Kind, b: timeout_ms
+    Chunk,  // number, text: next bytes of JSON request
+    Commit, // number: start executing the request
+    Cancel, // number: abort request
+    // Back to lopix-celest
+    Delta,  // number, text: streamed assistant text chunk
+    Status, // number, text: short progress text
+    Data,   // number, text: chunk of final data (search results, page text, ping info)
+    Done,   // number, a: elapsed_ms, b: http_status
+    Failed, // number, a: Reason, b: http_status, text: short error detail
+    _
+}
+enum Kind { Chat = 0, Search = 1, FetchPage = 2, Ping = 3, _ }
+enum Reason {
+    Address = 1, Proxy, Dns, Network, Time, Large, Refused, Auth, RateLimit, Parse, Gone, Missing, _
+}
+
+struct Head { word: i64, number: i64, a: i64, b: i64, c: i64 }
+struct Parcel { head: Head, text: [TEXT]u8, len: i64 }
+struct Vector { data: *const u8, len: i64 }
+struct Packet { address: *u8, address_len: u32, parts: *Vector, count: i64, control: *u8, control_len: i64, flags: u32 }
+
+enum Sent { Yes, Full, Gone }
+fn send(socket: i64, h: *const Head, text: []const u8) -> Sent {
+    var parts: [2]Vector
+    parts[0] = Vector { data:h as *const u8,len:HEAD }
+    parts[1] = Vector { data:text.ptr,len:text.len }
+    let p = Packet { parts:&parts[0],count:2 }
+    loop {
+        let n = @syscall(46,socket,&p,0x4040) // sendmsg: DONTWAIT, NOSIGNAL
+        if n == -4 { continue }
+        if n == -11 || n == -105 { return Sent.Full }
+        if n != HEAD+text.len { return Sent.Gone }
+        return Sent.Yes
+    }
+}
+enum Got { Parcel, Nothing, Gone }
+fn receive(socket: i64, p: *Parcel) -> Got {
+    var parts: [2]Vector
+    parts[0] = Vector { data:(&p.head) as *const u8,len:HEAD }
+    parts[1] = Vector { data:&p.text[0],len:TEXT }
+    loop {
+        var packet = Packet { parts:&parts[0],count:2 }
+        let n = @syscall(47,socket,&packet,0x40) // recvmsg: DONTWAIT
+        if n == -4 { continue }
+        if n == -11 { return Got.Nothing }
+        if n < HEAD || (packet.flags&0x20) != 0 { return Got.Gone }
+        p.len = n-HEAD
+        return Got.Parcel
+    }
+}

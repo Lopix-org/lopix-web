@@ -1,0 +1,218 @@
+// End-to-end test of the real lopix-celest-agent binary against a local mock HTTP server:
+// OpenAI SSE streaming, Anthropic SSE streaming, SearXNG search, webpage extraction, ping, and 401 auth error.
+import std.mem
+import std.net
+import std.os
+import std.sync
+import std.testing
+import agent.client as client
+import agent.parcel as parcel
+import agent.parse as parse
+import data.agent_config as ac
+import data.json as json
+import data.room as room
+import sandbox
+
+const WORKER = "/suite/agent/lopix-celest-agent"
+const PORT = 18094
+
+var listener: i64
+struct Guest { fd: i64 }
+var guests: [64]Guest
+var guest_count: i64
+
+fn out(fd: i64, s: []const u8) {
+    var at: i64
+    while at < s.len { let n = net_send(fd,s.ptr+at,s.len-at); if n <= 0 { return }; at += n }
+}
+fn serve(nothing: *Guest) {
+    loop {
+        let fd = net_tcp_accept(listener)
+        if fd < 0 { return }
+        if guest_count == 64 { net_close(fd); return }
+        guests[guest_count].fd = fd
+        var t = thread_spawn(talk,&guests[guest_count])
+        guest_count += 1
+        if thread_valid(t) { let _ = thread_detach(&t) }
+    }
+}
+fn talk(g: *Guest) {
+    let fd = g.fd
+    var req: [8192]u8
+    var n: i64
+    while n < 8192 && room.find(req[..n],"\r\n\r\n"[..]) < 0 {
+        let got = net_recv(fd,&req[n],8192-n)
+        if got <= 0 { net_close(fd); return }
+        n += got
+    }
+    let head = req[..n]
+    let sp1 = room.find_byte(head,' ')
+    let sp2 = room.find(head," HTTP"[..])
+    if sp1 < 0 || sp2 <= sp1+1 { net_close(fd); return }
+    let path = head[sp1+1..sp2]
+
+    if room.same(path,"/v1/chat/completions"[..]) {
+        if room.find(head,"Bearer bad-key"[..]) >= 0 {
+            out(fd,"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"Bad token\"}}"[..])
+        } else {
+            out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"[..])
+            out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"Zero-copy \"}}]}\n\n"[..])
+            out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"DRI3 works!\"}}]}\n\ndata: [DONE]\n\n"[..])
+        }
+    } else if room.same(path,"/v1/messages"[..]) {
+        if room.find(head,"x-api-key: claude-ok"[..]) < 0 {
+            out(fd,"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"Missing x-api-key\"}}"[..])
+        } else {
+            out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"[..])
+            out(fd,"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Claude says hi\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n"[..])
+        }
+    } else if room.starts(path,"/search"[..]) {
+        out(fd,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"[..])
+        out(fd,"{\"results\":[{\"title\":\"Lopix Spec\",\"url\":\"https://lopix.example/dri3\",\"content\":\"Direct GPU handoff.\"}]}"[..])
+    } else if room.same(path,"/article"[..]) {
+        out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"[..])
+        out(fd,"<html><head><title>Trail Note</title></head><body><script>bad()</script><p>Upper path is open.</p></body></html>"[..])
+    } else {
+        out(fd,"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\nno"[..])
+    }
+    net_close(fd)
+}
+
+struct State {
+    done: bool,
+    failed: bool,
+    reason: parcel.Reason,
+    status: i64,
+    elapsed: i64,
+    deltas: i64,
+    streamed: room.Bytes,
+    data: room.Bytes,
+    err: room.Bytes,
+}
+var st: State
+var cli: client.Client
+
+fn on_event(to: *void, e: *const client.Event) {
+    let _ = to
+    match e.what {
+        client.What.Delta => { st.deltas += 1; room.add(&st.streamed,e.text) }
+        client.What.Done => { st.done = true; st.elapsed = e.elapsed_ms; st.status = e.status; room.add(&st.data,e.text) }
+        client.What.Failed => { st.failed = true; st.reason = e.reason; st.status = e.status; room.add(&st.err,e.text) }
+        _ => {}
+    }
+}
+fn reset_state() {
+    st.done = false; st.failed = false; st.reason = 0 as parcel.Reason; st.status = 0; st.elapsed = 0; st.deltas = 0
+    st.streamed.len = 0; st.data.len = 0; st.err.len = 0
+}
+struct Poll { fd: i32, events: i16, back: i16 }
+fn wait_done() -> bool {
+    for i in 0..400 {
+        while client.round(&cli) {}
+        if st.done || st.failed { return true }
+        let fd = client.fd(&cli)
+        if fd > 0 {
+            var p = Poll { fd:fd as i32,events:1 }
+            if client.waits(&cli) { p.events |= 4 }
+            @syscall(7,&p,1,20)
+        } else { os_sleep_ms(5) }
+    }
+    return false
+}
+
+fn main() -> i64 {
+    sandbox.only()
+    mem_enable_mt()
+    listener = net_tcp_listen(net_ipv4(127,0,0,1),PORT as u16,16)
+    test_expect(listener >= 0,"mock server listens on loopback")
+    var th = thread_spawn(serve,&guests[0])
+    test_expect(thread_valid(th),"server thread started")
+    let _ = thread_detach(&th)
+
+    cli = client.Client { program:WORKER,heard:on_event,idle_ms:60000 }
+    var req: room.Bytes
+    var body: room.Bytes
+    defer {
+        client.stop(&cli)
+        room.drop(&req); room.drop(&body)
+        room.drop(&st.streamed); room.drop(&st.data); room.drop(&st.err)
+        net_close(listener)
+    }
+
+    // 1. OpenAI SSE streaming over loopback.
+    reset_state()
+    let turns = [parse.ChatTurn { is_user:true,text:"Explain DRI3"[..] }]
+    parse.build_chat_body(&body,ac.Protocol.OpenAI,"qwen3:8b"[..],"Be brief"[..],turns[..],256,3,true,""[..])
+    req.len = 0; room.add_byte(&req,'{')
+    json.put_text(&req,"endpoint"[..],"http://127.0.0.1:18094/v1/chat/completions"[..])
+    json.put_number(&req,"protocol"[..],ac.Protocol.OpenAI as i64)
+    json.put_text(&req,"api_key"[..],"ok-key"[..])
+    json.put_text(&req,"body"[..],room.all(&body))
+    room.add_byte(&req,'}')
+    test_expect(client.submit(&cli,parcel.Kind.Chat,room.all(&req),10000) > 0,"submit OpenAI chat")
+    test_expect(wait_done() && st.done && !st.failed,"OpenAI chat finished")
+    test_expect(st.deltas >= 1 && room.same(room.all(&st.streamed),"Zero-copy DRI3 works!"[..]),"OpenAI streamed text matches")
+
+    // 2. Auth 401 failure surfaces API error text.
+    reset_state()
+    req.len = 0; room.add_byte(&req,'{')
+    json.put_text(&req,"endpoint"[..],"http://127.0.0.1:18094/v1/chat/completions"[..])
+    json.put_number(&req,"protocol"[..],ac.Protocol.OpenAI as i64)
+    json.put_text(&req,"api_key"[..],"bad-key"[..])
+    json.put_text(&req,"body"[..],room.all(&body))
+    room.add_byte(&req,'}')
+    test_expect(client.submit(&cli,parcel.Kind.Chat,room.all(&req),10000) > 0,"submit bad-key chat")
+    test_expect(wait_done() && st.failed && st.reason == parcel.Reason.Auth && st.status == 401,"401 maps to Reason.Auth")
+    test_expect(room.same(room.all(&st.err),"Bad token"[..]),"API error message preserved")
+
+    // 3. Anthropic SSE streaming with x-api-key header.
+    reset_state()
+    parse.build_chat_body(&body,ac.Protocol.Anthropic,"claude-sonnet-4-5"[..],"Be brief"[..],turns[..],256,3,true,""[..])
+    req.len = 0; room.add_byte(&req,'{')
+    json.put_text(&req,"endpoint"[..],"http://127.0.0.1:18094/v1/messages"[..])
+    json.put_number(&req,"protocol"[..],ac.Protocol.Anthropic as i64)
+    json.put_text(&req,"api_key"[..],"claude-ok"[..])
+    json.put_text(&req,"body"[..],room.all(&body))
+    room.add_byte(&req,'}')
+    test_expect(client.submit(&cli,parcel.Kind.Chat,room.all(&req),10000) > 0,"submit Anthropic chat")
+    test_expect(wait_done() && st.done && room.same(room.all(&st.streamed),"Claude says hi"[..]),"Anthropic SSE streamed cleanly")
+
+    // 4. Connection ping returns latency string.
+    reset_state()
+    test_expect(client.submit(&cli,parcel.Kind.Ping,room.all(&req),10000) > 0,"submit Ping")
+    test_expect(wait_done() && st.done && room.starts(room.all(&st.data),"Connected ("[..]),"Ping reports Connected (... ms)")
+
+    // 5. Background SearXNG search.
+    reset_state()
+    req.len = 0; room.add_byte(&req,'{')
+    json.put_text(&req,"query"[..],"lopix dri3"[..])
+    json.put_number(&req,"engine"[..],ac.SearchEngine.SearXNG as i64)
+    json.put_text(&req,"search_url"[..],"http://127.0.0.1:18094/search"[..])
+    json.put_number(&req,"max_results"[..],4)
+    room.add_byte(&req,'}')
+    test_expect(client.submit(&cli,parcel.Kind.Search,room.all(&req),10000) > 0,"submit Search")
+    test_expect(wait_done() && st.done && room.find(room.all(&st.data),"https://lopix.example/dri3"[..]) >= 0,"Search returned parsed JSON hits")
+
+    // 6. Background webpage fetch & HTML-to-text.
+    reset_state()
+    req.len = 0; room.add_byte(&req,'{')
+    json.put_text(&req,"url"[..],"http://127.0.0.1:18094/article"[..])
+    room.add_byte(&req,'}')
+    test_expect(client.submit(&cli,parcel.Kind.FetchPage,room.all(&req),10000) > 0,"submit FetchPage")
+    test_expect(wait_done() && st.done,"FetchPage completed")
+    test_expect(room.find(room.all(&st.data),"Trail Note"[..]) >= 0 && room.find(room.all(&st.data),"Upper path is open."[..]) >= 0,"FetchPage extracted title & body")
+    test_expect(room.find(room.all(&st.data),"bad()"[..]) < 0,"FetchPage stripped script")
+
+    // 7. Remote cleartext http:// refused by helper.
+    reset_state()
+    req.len = 0; room.add_byte(&req,'{')
+    json.put_text(&req,"endpoint"[..],"http://api.openai.com/v1/chat/completions"[..])
+    json.put_number(&req,"protocol"[..],ac.Protocol.OpenAI as i64)
+    json.put_text(&req,"api_key"[..],"sk-123"[..])
+    json.put_text(&req,"body"[..],room.all(&body))
+    room.add_byte(&req,'}')
+    test_expect(client.submit(&cli,parcel.Kind.Chat,room.all(&req),10000) > 0,"submit cleartext remote chat")
+    test_expect(wait_done() && st.failed && st.reason == parcel.Reason.Address,"remote cleartext http refused")
+
+    return test_finish()
+}
