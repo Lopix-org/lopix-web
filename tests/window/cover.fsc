@@ -28,7 +28,7 @@ var calls: i64
 var no: i64
 fn heard(name: *const u8, rd: *wire.Reader) -> bool {
     if str_equal(name,"view_enqueue_key_event") || str_equal(name,"view_enqueue_mouse_event") || str_equal(name,"view_paste") || str_equal(name,"view_commit_text_from_input_method") { calls += 1; return true }
-    if str_equal(name,"view_alert_closed") || str_equal(name,"view_confirm_closed") { no += 1; return true }
+    if str_equal(name,"view_request_alert, answer") || str_equal(name,"view_request_confirm, answer") { no += 1; return true }
     return false
 }
 fn w() -> *kit.Window { return play.front().w }
@@ -78,7 +78,7 @@ fn main() -> i64 {
     cover(true)
     wire.put_wide(play.say("view_request_alert",1),"Hello"[..]); end()
     let u = t.URL { text:NEW[..str_len(NEW)] }
-    wire.put(play.say("view_request_authentication",1),9u64); t.write_URL(&play.fake.out,&u); wire.put_bool(&play.fake.out,true); end()
+    play.say("view_request_authentication",1); t.write_URL(&play.fake.out,&u); wire.put_bool(&play.fake.out,true); end()
     play.pump(); play.pump()
     address(NEW,"the address of who asks")
     test_expect(!seen(),"the old page is not in the picture")
@@ -95,7 +95,7 @@ fn main() -> i64 {
     play.told("","and none as a file")
 
     // The answer is on its way. The question is gone, the cover is not.
-    wire.put(play.say("view_cancel_authentication_request",1),9u64); end()
+    wire.control(&play.fake.out,play.HUB,wire.CANCELLED,play.fake.out.last_request)
     play.pump()
     test_expect(asks.current(f) == null && !seen(),"the cover stays longer than the question")
     state_of(NEW,NEW); cover(false)

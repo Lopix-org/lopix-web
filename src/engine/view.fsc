@@ -48,7 +48,7 @@ fn open(e: *engine.Engine, o: *const Open) -> u64 {
     q.system_theme = hub.theme_of(&e.h)
     if o.private { q.is_private = t.IsPrivate.Yes; v.page.private = true }
     if v.early == null || !to_hub.create_view(&e.h.link.out,&q) { engine.drop_view(e,v); return 0 }
-    engine.wait_for(e,to_hub.CREATE_VIEW_ANSWER,v.number,0)
+    engine.wait_for(e,to_hub.CREATE_VIEW_ANSWER,v.number)
     begin(e,v)
     resize(e,v.number,o.width,o.height,scale)
     show(e,v.number,false)
@@ -103,17 +103,25 @@ fn load_typed(e: *engine.Engine, view: u64, line: []const u8, search: []const u8
 fn go(e: *engine.Engine, view: u64, r: *const address.Ready, typed: bool) -> bool {
     let v = engine.find(e,view)
     if v == null || r.way == address.Way.Bad { return false }
-    if r.way == address.Way.Page { return to_hub.view_load_html(engine.out(e,v),v.id,r.text) }
+    var room: wire.Room
+    defer wire.room_free(&room)
+    var target = r.text
+    if r.way == address.Way.Page {
+        var w = address.words(&room,r.text.len*3+32)
+        hub.add(&w,"data:text/html;charset=utf-8,")
+        for c in r.text { address.add_encoded(&w,c) }
+        if w.bad { return false }
+        target = (w.data as *const u8)[0..w.len]
+    }
     if typed && !to_hub.view_set_next_history_visit_transition(engine.out(e,v),v.id,t.HistoryVisitTransition.Omnibox) { return false }
-    let url = wire.some(t.URL { text:r.text })
+    let url = t.URL { text:target }
     return to_hub.view_load(engine.out(e,v),v.id,&url,t.NavigationHistoryBehavior.Auto)
 }
 // Loads what `Opened.start` describes, inside that event.
 fn follow(e: *engine.Engine, view: u64, start: []const u8) {
     let v = engine.find(e,view)
     if v == null || start.len == 0 || !text.same(start,e.start) { return }
-    let n = t.PreparedNavigationDescriptor { raw:start }
-    e.followed = to_hub.view_load_navigation(engine.out(e,v),v.id,&n)
+    e.followed = to_hub.view_load_held_navigation(engine.out(e,v),v.id,start)
 }
 fn act(e: *engine.Engine, view: u64, what: Act) {
     let v = engine.find(e,view)
@@ -138,11 +146,18 @@ fn act(e: *engine.Engine, view: u64, what: Act) {
     Act.PastePlain => { to_hub.view_paste(o,v.id,t.PasteMode.PlainTextOnly) }
     Act.Undo => { to_hub.view_undo(o,v.id) }
     Act.Redo => { to_hub.view_redo(o,v.id) }
-    Act.Selection => { to_hub.view_request_selected_text(o,v.id,v.number) }
+    Act.Selection => {
+        if to_hub.view_request_selected_text(o,v.id) { engine.ask(e,v,to_hub.VIEW_REQUEST_SELECTED_TEXT_ANSWER) }
+    }
     Act.FindNext => { to_hub.view_find_in_page_next_match(o,v.id) }
     Act.FindPrevious => { to_hub.view_find_in_page_previous_match(o,v.id) }
     Act.FindEnd => { to_hub.view_find_in_page_end(o,v.id) }
-    Act.AskClose => { v.close += 1; to_hub.view_request_close_preflight(o,v.id,v.close) }
+    Act.AskClose => {
+        if to_hub.view_request_close_preflight(o,v.id) {
+            v.close = o.last_request
+            engine.ask(e,v,to_hub.VIEW_REQUEST_CLOSE_PREFLIGHT_ANSWER)
+        }
+    }
     }
 }
 // The visible part or the whole page as a file. One at a time: the engine asks for its place with
@@ -212,7 +227,7 @@ fn full(e: *engine.Engine, view: u64, on: bool) {
 fn entries(e: *engine.Engine, view: u64, direction: i32) {
     let v = engine.find(e,view)
     if v == null || (direction != 1 && direction != -1) { return }
-    if to_hub.view_session_history_traversal_items(engine.out(e,v),v.id,direction) { engine.ask(e,v,to_hub.VIEW_SESSION_HISTORY_TRAVERSAL_ITEMS_ANSWER,direction as i64) }
+    if to_hub.view_session_history_traversal_items(engine.out(e,v),v.id,direction) { engine.ask(e,v,to_hub.VIEW_SESSION_HISTORY_TRAVERSAL_ITEMS_ANSWER) }
 }
 fn go_to(e: *engine.Engine, view: u64, step: i32) {
     let v = engine.find(e,view)
@@ -221,7 +236,7 @@ fn go_to(e: *engine.Engine, view: u64, step: i32) {
 // Everything that `restore` needs, as bytes. Ends with `history`.
 fn save(e: *engine.Engine, view: u64) {
     let v = engine.find(e,view)
-    if v != null && to_hub.view_session_history_snapshot(engine.out(e,v),v.id) { engine.ask(e,v,to_hub.VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER,0) }
+    if v != null && to_hub.view_session_history_snapshot(engine.out(e,v),v.id) { engine.ask(e,v,to_hub.VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER) }
 }
 // Into a new view. False when the bytes are damaged or come from another version of the engine:
 // then load the address instead.
@@ -233,22 +248,22 @@ fn restore(e: *engine.Engine, view: u64, bytes: []const u8) -> bool {
     if mark != history_mark(bytes[8..]) { return false }
     let s = t.SessionHistorySnapshot { raw:bytes[8..] }
     if !to_hub.view_restore_session_history_from_snapshot(engine.out(e,v),v.id,&s) { return false }
-    engine.ask(e,v,to_hub.VIEW_RESTORE_SESSION_HISTORY_FROM_SNAPSHOT_ANSWER,0)
+    engine.ask(e,v,to_hub.VIEW_RESTORE_SESSION_HISTORY_FROM_SNAPSHOT_ANSWER)
     return true
 }
 // ---- Giving up a hidden page ----
 // By hand, whatever its age. Ends with Proposed or Kept. Other tabs in its process may be proposed as well.
 fn unload(e: *engine.Engine, view: u64) {
     let v = engine.find(e,view)
-    if v != null && v.early == null && to_hub.view_unload_by_user_check(engine.out(e,v),v.id) { engine.ask(e,v,to_hub.VIEW_UNLOAD_BY_USER_CHECK_ANSWER,0) }
+    if v != null && v.early == null && to_hub.view_unload_by_user_check(engine.out(e,v),v.id) { engine.ask(e,v,to_hub.VIEW_UNLOAD_BY_USER_CHECK_ANSWER) }
 }
 // After Proposed: yes. Its history comes first, as `history`, then Given or Kept.
 fn give_up(e: *engine.Engine, view: u64) {
     save(e,view)
     let v = engine.find(e,view)
-    if v != null && to_hub.view_keep_state_for_discarding(engine.out(e,v),v.id) { engine.ask(e,v,to_hub.VIEW_KEEP_STATE_FOR_DISCARDING_ANSWER,0) }
+    if v != null && to_hub.view_keep_state_for_discarding(engine.out(e,v),v.id,v.discard_generation) { engine.ask(e,v,to_hub.VIEW_KEEP_STATE_FOR_DISCARDING_ANSWER) }
 }
-fn decline(e: *engine.Engine, view: u64) { let v = engine.find(e,view); if v != null { to_hub.view_decline_discard(engine.out(e,v),v.id) } }
+fn decline(e: *engine.Engine, view: u64) { let v = engine.find(e,view); if v != null { to_hub.view_decline_discard(engine.out(e,v),v.id,v.discard_generation) } }
 // Into a new view, before it loads anything. The engine keeps it in memory: it is gone when the engine ends.
 fn remember(e: *engine.Engine, view: u64, kept: u64) { let v = engine.find(e,view); if v != null { to_hub.view_restore_state_of_discarded_tab(engine.out(e,v),v.id,kept) } }
 fn forget(e: *engine.Engine, kept: u64) { if engine.fd(e) >= 0 { to_hub.forget_state_of_discarded_tab(&e.h.link.out,kept) } }
@@ -256,13 +271,21 @@ fn forget(e: *engine.Engine, kept: u64) { if engine.fd(e) >= 0 { to_hub.forget_s
 fn history_mark(raw: []const u8) -> u64 { return text.sum(text.sum(0,stamp.FINGERPRINT[..str_len(stamp.FINGERPRINT)]),raw) }
 
 // ---- Answers ----
-fn has_answer(number: i32) -> bool {
-    return number == to_hub.VIEW_SESSION_HISTORY_TRAVERSAL_ITEMS_ANSWER || number == to_hub.VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER || number == to_hub.VIEW_RESTORE_SESSION_HISTORY_FROM_SNAPSHOT_ANSWER
-        || number == to_hub.EXTENSION_BUTTON_MENU_ITEMS_ANSWER || number == to_hub.VIEW_KEEP_STATE_FOR_DISCARDING_ANSWER
-}
 fn answer(e: *engine.Engine, rd: *wire.Reader, w: *const engine.Waiting) -> bool {
     let v = engine.find(e,w.view)
     match w.number {
+    to_hub.VIEW_REQUEST_SELECTED_TEXT_ANSWER => {
+        var a: to_hub.ViewRequestSelectedTextAnswer
+        if !to_hub.read_view_request_selected_text_answer(rd,&a) { return false }
+        if v != null && e.on.selected != null { e.on.selected(e.on.to,v.number,a.text) }
+    }
+    to_hub.VIEW_REQUEST_CLOSE_PREFLIGHT_ANSWER => {
+        var a: to_hub.ViewRequestClosePreflightAnswer
+        if !to_hub.read_view_request_close_preflight_answer(rd,&a) { return false }
+        if v == null || v.close != rd.request_id { return true }
+        v.close = 0
+        if a.may_close { engine.tell(e,v,ev.Change.MayClose,""[..]) } else { engine.tell(e,v,ev.Change.Stays,""[..]) }
+    }
     to_hub.VIEW_SESSION_HISTORY_TRAVERSAL_ITEMS_ANSWER => {
         var a: to_hub.ViewSessionHistoryTraversalItemsAnswer
         if !to_hub.read_view_session_history_traversal_items_answer(rd,&a) { return false }
@@ -321,9 +344,7 @@ fn hear(h: *from_hub.Heard) {
     h.view_show_validation_message = on_hint
     h.view_cursor_change = on_pointer
     h.view_find_in_page = on_found
-    h.view_selected_text = on_selected
     h.view_close = on_close
-    h.view_close_preflight_finished = on_may_close
     h.view_discard = on_discard
     h.view_activate_tab = on_raise
     h.view_activate_tab_and_window = on_raise_window
@@ -359,11 +380,17 @@ fn state(e: *engine.Engine, v: *engine.View, rd: *wire.Reader, s: *const t.ViewS
     p.undo = s.can_undo
     p.redo = s.can_redo
     p.source = s.can_view_source
-    p.sound = s.plays_audio_indicator_visible
+    p.sound = false
+    p.camera = false
+    p.microphone = false
+    p.place = false
+    for flag in s.visible_tab_indicators {
+        if flag == t.TabIndicator.PlayingAudio { p.sound = true }
+        if flag == t.TabIndicator.UsingCamera { p.camera = true }
+        if flag == t.TabIndicator.UsingMicrophone { p.microphone = true }
+        if flag == t.TabIndicator.UsingLocation { p.place = true }
+    }
     p.muted = s.page_mute_state == t.MuteState.Muted
-    p.camera = s.uses_camera_indicator_visible
-    p.microphone = s.uses_microphone_indicator_visible
-    p.place = s.uses_location_indicator_visible
     p.zoom = s.zoom_level
     p.background = s.page_background_color
     p.crashed = s.crash_overlay_active
@@ -385,7 +412,10 @@ fn state(e: *engine.Engine, v: *engine.View, rd: *wire.Reader, s: *const t.ViewS
     // The question about a certificate stands in the place of the page that failed, so that one's address stays.
     let asks = asks_trust(s.displayed_url.text) && old.safety == ev.Safety.Broken
     if address != v.address || title != v.title { p.safety = safety(e,v,s.displayed_url.text,s.title) }
-    if address != v.address {
+    // On Back the Hub can change the displayed URL before it identifies
+    // the source document. Both states use the same internal address.
+    let source_changed = p.source != old.source && text.same(s.displayed_url.text,"about:srcdoc"[..])
+    if address != v.address || source_changed {
         v.address = address
         if !asks {
             let next = text.tidy(rd.room,s.displayed_url.text,text.LONG)
@@ -558,22 +588,12 @@ fn on_found(to: *void, rd: *wire.Reader, m: *const from_hub.ViewFindInPage) {
     if total == 0 { one = 0 }
     e.on.found(e.on.to,v.number,one,total)
 }
-fn on_selected(to: *void, rd: *wire.Reader, m: *const from_hub.ViewSelectedText) {
-    let e = to as *engine.Engine
-    let v = engine.seen(e,m.view_id)
-    if v != null && e.on.selected != null { e.on.selected(e.on.to,v.number,m.text.value) }
-}
 fn on_close(to: *void, rd: *wire.Reader, m: *const from_hub.ViewClose) { say(to,rd,m.view_id,ev.Change.Close,""[..]) }
-fn on_may_close(to: *void, rd: *wire.Reader, m: *const from_hub.ViewClosePreflightFinished) {
-    let v = engine.seen(to as *engine.Engine,m.view_id)
-    if v == null || v.close != m.request_id { return }
-    v.close += 1
-    if m.may_close { say(to,rd,m.view_id,ev.Change.MayClose,""[..]) } else { say(to,rd,m.view_id,ev.Change.Stays,""[..]) }
-}
 // The engine may give up hidden pages to save memory. Which page sleeps is for the window to say.
 fn on_discard(to: *void, rd: *wire.Reader, m: *const from_hub.ViewDiscard) {
     let v = engine.seen(to as *engine.Engine,m.view_id)
-    if v == null || v.kind != engine.Kind.Tab { to_hub.view_decline_discard(&(to as *engine.Engine).h.link.out,m.view_id); return }
+    if v == null || v.kind != engine.Kind.Tab { to_hub.view_decline_discard(&(to as *engine.Engine).h.link.out,m.view_id,m.generation); return }
+    v.discard_generation = m.generation
     say(to,rd,m.view_id,ev.Change.Proposed,""[..])
 }
 fn on_raise(to: *void, rd: *wire.Reader, m: *const from_hub.ViewActivateTab) { say(to,rd,m.view_id,ev.Change.Raise,""[..]) }
@@ -662,6 +682,8 @@ fn on_url_in_window(to: *void, rd: *wire.Reader, m: *const from_hub.AppOpenUrlIn
 fn on_navigation_in_tab(to: *void, rd: *wire.Reader, m: *const from_hub.AppOpenNavigationInNewTab) {
     let e = to as *engine.Engine
     var o = ev.Opened { from:number_of(e,&m.source_view_id),front:m.activate_tab == t.ActivateTab.Yes,private:m.is_private == t.IsPrivate.Yes }
+    let source = engine.find(e,o.from)
+    if source != null && source.front { o.front = true; source.front = false }
     offer_start(e,rd,&m.navigation,&o)
 }
 fn on_navigation_in_window(to: *void, rd: *wire.Reader, m: *const from_hub.AppOpenNavigationInNewWindow) {
@@ -670,12 +692,12 @@ fn on_navigation_in_window(to: *void, rd: *wire.Reader, m: *const from_hub.AppOp
 }
 fn offer_start(e: *engine.Engine, rd: *wire.Reader, n: *const t.PreparedNavigationDescriptor, o: *ev.Opened) {
     o.address = text.tidy(rd.room,n.url.text,text.LONG)
-    o.start = n.raw
-    e.start = n.raw
+    o.start = n.navigation_id
+    e.start = n.navigation_id
     e.followed = false
     offer(e,o)
     // The engine keeps the page that it came from until somebody loads it.
-    if !e.followed { to_hub.release_held_source_of_navigation(&e.h.link.out,n.navigation_id) }
+    if !e.followed { to_hub.release_held_navigation(&e.h.link.out,n.navigation_id) }
     e.start = ""[..]
 }
 fn on_new_tab(to: *void, rd: *wire.Reader, m: *const from_hub.AppOpenNewTab) { wanted(to,rd,m.urls,false,false) }

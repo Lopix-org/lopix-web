@@ -32,6 +32,7 @@ import window.page_store as page_store
 import window.popup as popup
 import window.window as play
 import wire.wire as wire
+import mock_hub as mock
 
 const SITE = "https://northridge.example/"
 const QUIET = "quiet@northridge.example"
@@ -41,18 +42,19 @@ const SIDE = 32
 fn text(s: *const u8) -> []const u8 { return s[..str_len(s)] }
 // The calls that are about extensions, with what they carry.
 fn heard(name: *const u8, rd: *wire.Reader) -> bool {
+    if str_equal(name,"view_hide_extension_menu") { hidden += 1; return true }
     let views = ["extension_action_clicked","extension_command_activated","open_extension_options_page"]
     for v in views { if str_equal(v,name) { play.word(name); play.word(" "); play.num(wire.get[u64](rd)); play.word(" "); say(wire.get_text(rd)); return true } }
     if str_equal(name,"view_click_extension_menu_item") { play.word("line "); let _ = wire.get[u64](rd); play.num(wire.get[u64](rd)); play.word("; "); return true }
-    if str_equal(name,"answer_extension_install") { play.word("answer "); play.num(wire.get[u64](rd)); if wire.get_bool(rd) { play.word(" yes; ") } else { play.word(" no; ") }; return true }
-    for v in ["view_alert_closed","view_confirm_closed","view_file_picker_closed","view_answer_permission_request"] {
+    if str_equal(name,"extension_install_prompt, answer") { play.word("answer "); play.num(rd.request_id); if wire.get_bool(rd) { play.word(" yes; ") } else { play.word(" no; ") }; return true }
+    for v in ["view_request_alert, answer","view_request_confirm, answer","view_request_file_picker, answer","view_request_permission, answer"] {
         if !str_equal(v,name) { continue }
-        play.word(name); play.word(" "); play.num(wire.get[u64](rd))
-        if str_equal(name,"view_confirm_closed") && wire.get_bool(rd) { play.word(" yes") }
+        play.word(name); play.word(" "); play.num(mock.view(rd.request_id))
+        if str_equal(name,"view_request_confirm, answer") && wire.get_bool(rd) { play.word(" yes") }
         play.word("; "); return true
     }
-    if str_equal(name,"view_select_dropdown_closed") {
-        play.word(name); play.word(" "); play.num(wire.get[u64](rd)); let _ = wire.get[u64](rd)
+    if str_equal(name,"view_request_select_dropdown, answer") {
+        play.word(name); play.word(" "); play.num(mock.view(rd.request_id))
         if wire.get_bool(rd) { play.word(" "); play.num(wire.get[u32](rd) as u64) } else { play.word(" none") }
         play.word("; "); return true
     }
@@ -60,9 +62,10 @@ fn heard(name: *const u8, rd: *wire.Reader) -> bool {
     if str_equal(name,"install_extension_from_file") { play.word("offer; "); return true }
     if str_equal(name,"set_extension_pinned") { play.word("pin "); let who = wire.get_text(rd); if wire.get_bool(rd) { play.word("on ") } else { play.word("off ") }; say(who); return true }
     if str_equal(name,"view_mouse_event") || str_equal(name,"view_key_event") { return true }
-    if number_is(name) { menu(); return true }
+    if number_is(name) { menu(rd.request_id); return true }
     return false
 }
+var hidden: i64
 fn number_is(name: *const u8) -> bool { return str_equal(name,"extension_button_menu_items") }
 fn say(s: []const u8) {
     var b: [128]u8
@@ -72,8 +75,8 @@ fn say(s: []const u8) {
     play.word(&b[0]); play.word("; ")
 }
 fn end() { let _ = wire.end(&play.fake.out) }
-fn menu() {
-    wire.begin(&play.fake.out,to_hub.SIDE,to_hub.EXTENSION_BUTTON_MENU_ITEMS_ANSWER)
+fn menu(id: u64) {
+    wire.begin_id(&play.fake.out,to_hub.SIDE,to_hub.EXTENSION_BUTTON_MENU_ITEMS_ANSWER,id)
     let w = &play.fake.out
     var lines = [t.ExtensionMenuItem { id:5,type_:"normal"[..],title:"Pause on this website"[..],enabled:true },t.ExtensionMenuItem { id:6,type_:"checkbox"[..],title:"Strict"[..],enabled:true,checked:true }]
     wire.put(w,1u32)
@@ -115,13 +118,13 @@ fn shows(list: []const Shown) {
     play.pump()
 }
 fn asks(request: u64, update: bool, version: *const u8, fresh: *const u8) {
-    wire.begin(&play.fake.out,play.HUB,play.number_of("extension_install_prompt"))
+    wire.begin_id(&play.fake.out,play.HUB,play.number_of("extension_install_prompt"),request)
     var words = [text(fresh)]
     var every = ["Read and change every website you visit, including what you type"[..]]
     var own = ["Save its own data"[..]]
     var old = [t.ExtensionPermissionGroup { heading:"Websites"[..],lines:every[..] },t.ExtensionPermissionGroup { heading:"Other"[..],lines:own[..] }]
     var more = [t.ExtensionPermissionGroup { heading:"Browser and data"[..],lines:words[..] }]
-    var p = t.ExtensionInstallPrompt { request_id:request,is_update:update,title:"Add “Quiet Blocker”?"[..],version_line:text(version),intro:"It can:"[..],groups:old[..],is_signed:true }
+    var p = t.ExtensionInstallPrompt { is_update:update,title:"Add “Quiet Blocker”?"[..],version_line:text(version),intro:"It can:"[..],groups:old[..],is_signed:true }
     if update { p.title = "Update “Quiet Blocker”?"[..]; p.groups = more[..]; p.kept_intro = wire.some("It can already:"[..]); p.kept_groups = old[..] }
     t.write_ExtensionInstallPrompt(&play.fake.out,&p)
     end()
@@ -224,8 +227,10 @@ fn beside() {
     let rma = f.w.app.menu.popup.request.anchor
     test_expect(kit_menu.shown(f.w) && same_key(f.w.app.menu.anchor,kit.key(addons.Id.RowMenu as i64,2)),"RowMenu anchors its menu to the More button")
     test_expect(rma.x == f.w.native.client.x+rb.x && rma.y == f.w.native.client.y+rb.y && abs_i64(rmb.y-(rma.y+rma.h)) < 80,"RowMenu opens beside the button, not at stale middle screen")
+    let before_hide = hidden
     let _ = trial.key(f.w,play.ESCAPE,0)
     play.pump()
+    test_expect(hidden == before_hide+1,"Escape retires the extension menu once")
     let _ = trial.key(f.w,play.ESCAPE,0)
     play.pump()
     let _ = trial.right_click(f.w,addons.Id.Button as i64,1)
@@ -250,10 +255,9 @@ fn beside() {
     play.pump(); play.log_len = 0
 }
 // The list of a field in a small page.
-fn list(key: u64) {
+fn list() {
     let w = play.say("view_request_select_dropdown",90)
     let k = play.scale as i32
-    wire.put(w,key)
     wire.put(w,20*k/100); wire.put(w,60*k/100); wire.put(w,150*k/100); wire.put(w,24*k/100); wire.put(w,16.0f32)
     let names = ["Every website","Only this one","Not here","Never"]
     var some = [t.SelectItemOption { id:23,label:"Never"[..] }]
@@ -272,22 +276,22 @@ fn listed() -> bool { return play.front().w.popup.kind == input.PopupKind.Combo 
 fn lists() {
     let w = play.front().w
     play.log_len = 0
-    list(5)
+    list()
     test_expect(listed() && is_open(addons.Id.PopupPanel),"the list of a field opens above the small page")
     play.picture("ext-popup-list")
     let _ = trial.key(w,0xff54,0)
     play.told("","an arrow only moves, from the chosen row")
     let _ = trial.key(w,0xff0d,0)
     play.pump()
-    play.told("view_select_dropdown_closed 90 23; ","Enter takes the row, past those that cannot be chosen")
+    play.told("view_request_select_dropdown, answer 90 23; ","Enter takes the row, past those that cannot be chosen")
     test_expect(!listed() && is_open(addons.Id.PopupPanel) && kit.focused(w) == addons.Id.Popup,"and the keyboard is back in the small page")
-    list(6)
+    list()
     let _ = trial.key(w,play.ESCAPE,0)
     play.pump()
-    play.told("view_select_dropdown_closed 90 none; ","Escape is no choice")
+    play.told("view_request_select_dropdown, answer 90 none; ","Escape is no choice")
     test_expect(!listed() && is_open(addons.Id.PopupPanel),"and closes only the list")
-    list(7)
-    play.say("view_close_select_dropdown",90); end(); play.pump()
+    list()
+    wire.control(&play.fake.out,play.HUB,wire.CANCELLED,play.fake.out.last_request); play.pump()
     play.told("","the page took it back")
     test_expect(!listed() && is_open(addons.Id.PopupPanel),"so it goes")
 }
@@ -334,8 +338,8 @@ fn small_page() {
     play.say("view_request_alert",90); wire.put_wide(w,"Saved"[..]); end(); play.pump()
     play.say("view_request_confirm",90); wire.put_wide(w,"Delete all rules?"[..]); end(); play.pump()
     let files = t.FileFilter {}
-    play.say("view_request_file_picker",90); wire.put(w,5u64); t.write_FileFilter(w,&files); wire.put(w,0i32); end(); play.pump()
-    play.told("view_alert_closed 90; view_confirm_closed 90; view_file_picker_closed 90; ","what a small page asks is answered with no")
+    play.say("view_request_file_picker",90); t.write_FileFilter(w,&files); wire.put(w,0i32); end(); play.pump()
+    play.told("view_request_alert, answer 90; view_request_confirm, answer 90; view_request_file_picker, answer 90; ","what a small page asks is answered with no")
     test_expect(trial.message(f.w) != null && str_equal(trial.message(f.w),"Quiet Blocker asked something that cannot be shown here"),"and it says whose it was")
     test_expect(is_open(addons.Id.PopupPanel) && kit.has(f.w,frame.Id.AskYes) == false,"it stays open, and no website seems to ask")
     lists()

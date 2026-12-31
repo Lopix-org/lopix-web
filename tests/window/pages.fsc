@@ -29,7 +29,7 @@ import lopix.app.kit as kit
 import lopix.app.layouts as layouts
 import lopix.app.trial as trial
 import lopix.theme.index
-import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
 import sandbox
 import wire.wire as wire
 import window.browser as browser
@@ -938,7 +938,7 @@ var wants: i64
 var wanted_id: u64
 fn asked_for(name: *const u8, rd: *wire.Reader) -> bool {
     if !str_equal(name,"fetch_search_suggestions") { return false }
-    wanted_id = wire.get[u64](rd)
+    wanted_id = rd.request_id
     play.same(wire.get_text(rd),part_search.OURS,"by the name in its settings")
     let q = wire.get_text(rd)
     wanted_len = min_i64(128,q.len)
@@ -948,8 +948,7 @@ fn asked_for(name: *const u8, rd: *wire.Reader) -> bool {
     return true
 }
 fn proposes(id: u64, body: *const u8) {
-    wire.begin(&play.fake.out,from_hub.SIDE,play.number_of("request_finished"))
-    wire.put(&play.fake.out,id)
+    wire.begin_id(&play.fake.out,to_hub.SIDE,to_hub.FETCH_SEARCH_SUGGESTIONS_ANSWER,id)
     wire.put_bool(&play.fake.out,false)
     wire.put_bool(&play.fake.out,true)
     wire.put(&play.fake.out,200u32)

@@ -27,6 +27,7 @@ import lopix.extras as extras
 import lopix.player as player
 import lopix.ui.fields
 import window.addons as addons
+import window.buttons as buttons
 import window.agent as agent
 import window.background as background
 import window.asks as asks
@@ -112,7 +113,7 @@ struct Page {
     arrived: bool,
     // A website led to an address of ours. As soon as the engine has loaded that, it goes back.
     refused: bool,
-    // It shows the source of another page: "view-source:" and the address of that one.
+    // A source tab remembers its original address for history traversal.
     source: room.Bytes,
     // A selected address bar suggestion waiting for its actual visit.
     choice: suggestions.Choice,
@@ -429,6 +430,7 @@ fn pump(b: *Browser) -> bool {
     var more = false
     let until = os_clock_ns()+4000000
     var slow = join.follow_left(b)
+    buttons.follow_menu(&b.addons.lines)
     for &s in b.seats {
         if !s.used { continue }
         let heard = seat_fd(s) >= 0

@@ -47,6 +47,7 @@ import window.side as side
 import window.suggestions as suggestions
 import window.top as top
 import wire.wire as wire
+import mock_hub as mock
 
 const ESCAPE = 0xff1bu32
 const CTRL = 4u32
@@ -81,17 +82,17 @@ fn told(want: *const u8, what: *const u8) { pump(); same((&log[0] as *const u8)[
 
 // ---- The Hub ----
 
-fn on_call(to: *void, number: i32, rd: *wire.Reader) {
-    if number == to_hub.INITIALIZE_ANSWER-1 {
-        wire.begin(&fake.out,to_hub.SIDE,to_hub.INITIALIZE_ANSWER)
+fn on_call(to: *void, side: u32, number: i32, rd: *wire.Reader) {
+    if side == to_hub.SIDE && number == to_hub.INITIALIZE_ANSWER-1 {
+        wire.begin_id(&fake.out,to_hub.SIDE,to_hub.INITIALIZE_ANSWER,rd.request_id)
         let i = t.InitialState { scripting_enabled:true }
         t.write_InitialState(&fake.out,&i)
         let _ = wire.end(&fake.out)
         return
     }
-    if number == to_hub.CREATE_VIEW_ANSWER-1 {
+    if side == to_hub.SIDE && number == to_hub.CREATE_VIEW_ANSWER-1 {
         views += 1
-        wire.begin(&fake.out,to_hub.SIDE,to_hub.CREATE_VIEW_ANSWER)
+        wire.begin_id(&fake.out,to_hub.SIDE,to_hub.CREATE_VIEW_ANSWER,rd.request_id)
         wire.put(&fake.out,views)
         let s = t.ViewState { zoom_level:1.0,page_mute_state:t.MuteState.Unmuted }
         t.write_ViewState(&fake.out,&s)
@@ -99,7 +100,7 @@ fn on_call(to: *void, number: i32, rd: *wire.Reader) {
         word("open "); num(views); word("; ")
         return
     }
-    let name = to_hub.name_of(number)
+    let name = mock.name(side,number)
     if more != null && more(name,rd) { return }
     if str_equal(name,"update_settings") { let _ = wire.get[u64](rd); room.add(&update,wire.get_text(rd)); return }
     if str_equal(name,"view_enqueue_key_event") { let _ = wire.get[u64](rd); asked = wire.get[u64](rd); return }
@@ -131,9 +132,7 @@ fn number_of(what: *const u8) -> i32 {
     return 0
 }
 fn say(what: *const u8, id: u64) -> *wire.Writer {
-    wire.begin(&fake.out,from_hub.SIDE,number_of(what))
-    wire.put(&fake.out,id)
-    return &fake.out
+    return mock.send(&fake.out,number_of(what),id)
 }
 fn state(id: u64, where: *const u8, title: *const u8, loading: bool, back: bool) {
     let s = t.ViewState { url:t.URL { text:where[..str_len(where)] },displayed_url:t.URL { text:where[..str_len(where)] },title:title[..str_len(title)],
@@ -199,7 +198,7 @@ fn front() -> *browser.Frame { return b.frames[0] }
 fn seat() {
     let s = &b.seats[0]
     *s = browser.Seat { of:b,used:true,e:heap_alloc_zeroed(sizeof(engine.Engine)) as *engine.Engine }
-    fake = link.Link { late:on_call }
+    fake = link.Link { peer:on_call }
     var theirs: i64
     var other: i64
     test_expect(link.open(&s.e.h.link,&theirs) && link.open(&fake,&other),"a pair of sockets")
@@ -701,6 +700,21 @@ fn essentials() {
     pump()
     same(words.read(&x.face.address),"view-source:https://northridge.example/","the engine's own address is not shown")
     test_expect(!own_commands.possible(f,commands.Do.Bookmark,0) && !own_commands.possible(f,commands.Do.Source,0),"what makes no sense there is off")
+    state(50,"https://other.example/","Another page",false,true)
+    pump()
+    let other = t.URL { text:"about:srcdoc"[..] }
+    let unrelated = t.ViewState { url:other,displayed_url:other,can_view_source:true,title:"Other"[..],zoom_level:1.0 }
+    t.write_ViewState(say("view_state_changed",50),&unrelated)
+    let _ = wire.end(&fake.out)
+    pump()
+    test_expect(!join.is_source(x),"another document does not inherit the source address")
+    state(50,"https://other.example/","Another page",false,true)
+    // On Back the displayed URL arrives before the history entry becomes current.
+    t.write_ViewState(say("view_state_changed",50),&unrelated)
+    let _ = wire.end(&fake.out)
+    state(50,"about:srcdoc","View Source",false,false)
+    pump()
+    same(words.read(&x.face.address),"view-source:https://northridge.example/","Back restores the source document")
     let tabs = count()
     let bad = ev.Opened { from:view_of,address:"view-source:https://bank.example/"[..],front:true }
     join.on_opened(&b.seats[0] as *void,&bad)

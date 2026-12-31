@@ -97,11 +97,11 @@ fn waited(file: i64) {
     let f = &out.frames[1]
     var head: [3]u32
     var files: [2]i32
-    var body: [3]i64
+    var body: [4]i64
     mem_copy_bytes((&head[0]) as *u8,f.data,wire.HEAD)
-    test_expect(f.len == wire.HEAD && f.count == 2 && head[0] == 2 && head[1] as i64 == wire.INLINE_LIMIT+8 && head[2] == 2,"the large one is in shared memory")
+    test_expect(f.len == wire.HEAD && f.count == 2 && head[0] == 2 && head[1] as i64 == wire.INLINE_LIMIT+wire.HEADER && head[2] == 2,"the large one is in shared memory")
     mem_copy_bytes((&files[0]) as *u8,f.data+f.len,8)
-    test_expect(@syscall(17,files[1] as i64,&body[0],24,0) == 24 && body[1] == 0 && body[2] == 1,"which is its last file, and whole")
+    test_expect(@syscall(17,files[1] as i64,&body[0],32,0) == 32 && body[1] == 0 && body[2] == 0 && body[3] == 1,"which is its last file, and whole")
     wire.writer_free(&early)
     wire.writer_free(&out)
     test_eq_i64(next_file(),free,"no file stays open")
@@ -121,8 +121,8 @@ fn main() -> i64 {
     url.blob.value.origin = t.Origin { which:1,opaque:t.OpaqueData { nonce:"0123456789abcdef"[..],type_:t.OpaqueDataType.File } }
     check[t.URL](&c,&url,t.write_URL,t.read_URL,"an address with a secret origin")
     // Lists with a count of four bytes, text of two forms, files in a variant.
-    let ways = [t.FileFilterEntry { which:0,type_:t.FileType.Image },t.FileFilterEntry { which:1,mime:t.MimeType { value:"image/png"[..] } },t.FileFilterEntry { which:2,extension:t.Extension { value:"жук"[..] } }]
-    let filter = t.FileFilter { filters:ways[..] as []t.FileFilterEntry }
+    let ways = [t.FilterType { which:0,type_:t.FileType.Image },t.FilterType { which:1,mime:t.MimeType { value:"image/png"[..] } },t.FilterType { which:2,extension:t.Extension { value:"жук"[..] } }]
+    let filter = t.FileFilter { filters:ways[..] as []t.FilterType }
     check[t.FileFilter](&c,&filter,t.write_FileFilter,t.read_FileFilter,"a list of variants")
     var chosen = t.SelectedFile { name:"bild.png"[..],content:t.FileOrContents { which:0,file:c.files[0] },last_modified:wire.some(-5) }
     check[t.SelectedFile](&c,&chosen,t.write_SelectedFile,t.read_SelectedFile,"a chosen file")

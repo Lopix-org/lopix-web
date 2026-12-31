@@ -54,7 +54,7 @@ FETCH = curl --fail --silent --show-error --location --proto =https --proto-redi
 LADYBIRD := https://github.com/LadybirdBrowser/ladybird.git
 PACKAGE = $(ENGINES)/$(notdir $(call pin,address))
 # The .ipc files that the Hub's messages need, and the C++ in engine/types.tsv.
-SOURCE_FOLDERS := AK Meta Services/Hub UI $(addprefix Libraries/,LibCompositing LibCore LibGfx LibHTTP LibIPC LibURL \
+SOURCE_FOLDERS := AK Meta Services/Hub UI $(addprefix Libraries/,LibCompositing LibCore LibGfx LibHTTP LibIPC LibScreenCapture LibURL \
 	LibWeb/Bindings LibWeb/ContentSecurityPolicy LibWeb/DOM LibWeb/HTML LibWeb/MediaSession LibWeb/NotificationsAPI \
 	LibWebCommon LibWebView)
 VERIFY := build/verify

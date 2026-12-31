@@ -13,7 +13,7 @@ alias JsonValue = String;
 alias Utf16FlyString = Utf16String;
 alias Web::DevicePixels = i32;
 alias Web::UniqueNodeID = i64;
-alias Web::PageId = u64;
+alias Web::UpgradeInsecureRequests::UpgradeInsecureNavigationsSet = Vector<Web::UpgradeInsecureRequests::UpgradeInsecureTuple>;
 alias Web::CompositorContextId = u64;
 alias Web::HTML::EnvironmentId = String;
 alias Web::HTML::StorageSerializationRecord = ByteBuffer;
@@ -40,62 +40,38 @@ alias Gfx::ShareableBitmap = Optional<Gfx::Pixels>;
 struct Gfx::LinuxDmaBufPlane { u32 object_index; u32 offset; u32 pitch; }
 struct Gfx::LinuxDmaBufHandle { Gfx::IntSize size; u32 drm_format; u64 modifier; LongVector<Gfx::LinuxDmaBufPlane> planes; LongVector<File> objects; }
 variant Gfx::SharedImage { Gfx::ShareableBitmap bitmap; Gfx::LinuxDmaBufHandle dma_buf; }
-enum Gfx::StandardCursor : i32 { None, Hidden, Arrow, Crosshair, IBeam, ResizeHorizontal, ResizeVertical, ResizeDiagonalTLBR, ResizeDiagonalBLTR, ResizeColumn, ResizeRow, Hand, Help, OpenHand, Drag, DragCopy, DragLink, Move, Wait, Progress, Disallowed, Eyedropper, ZoomIn, ZoomOut, }
+enum Gfx::StandardCursor : i32 { None, Hidden, Arrow, Crosshair, IBeam, VerticalIBeam, ResizeHorizontal, ResizeVertical, ResizeDiagonalTLBR, ResizeDiagonalBLTR, ResizeColumn, ResizeRow, Hand, Help, OpenHand, Drag, DragCopy, DragLink, Move, Wait, Progress, Disallowed, Eyedropper, ZoomIn, ZoomOut, }
 struct Gfx::ImageCursor { Gfx::ShareableBitmap bitmap; Gfx::IntPoint hotspot; }
 variant Gfx::Cursor { Gfx::StandardCursor standard; Gfx::ImageCursor image; }
 struct Gfx::DrmRenderNode { u32 major; u32 minor; }
 struct Gfx::GpuDeviceIdentity { ByteBuffer bytes; }
 
 struct Web::CSSPixelPoint { i32 x; i32 y; }
-struct Web::HTML::CrossProcessId { u64 namespace_id; u64 local_id; }
 variant Web::HTML::FileOrContents { File file; ByteBuffer contents; }
 struct Web::HTML::SelectedFile { Utf16String name; Web::HTML::FileOrContents content; Optional<i64> last_modified; }
 enum Web::HTML::FileFilter::FileType : i32 { Audio, Image, Video, }
-struct Web::HTML::FileFilter::MimeType { Utf16String value; }
-struct Web::HTML::FileFilter::Extension { Utf16String value; }
-variant Web::HTML::FileFilterEntry { Web::HTML::FileFilter::FileType type; Web::HTML::FileFilter::MimeType mime; Web::HTML::FileFilter::Extension extension; }
-struct Web::HTML::FileFilter { Vector<Web::HTML::FileFilterEntry> filters; }
+variant Web::HTML::FileFilter::FilterType { Web::HTML::FileFilter::FileType type; Web::HTML::FileFilter::MimeType mime; Web::HTML::FileFilter::Extension extension; }
 struct Web::HTML::SelectItemOption { u32 id; Utf16String label; Utf16String value; bool selected; bool disabled; }
-struct Web::HTML::SelectItemOptionGroup { Utf16String label; Vector<Web::HTML::SelectItemOption> items; }
-struct Web::HTML::SelectItemSeparator { }
-struct Web::HTML::DataListSuggestion { u32 id; Utf16String value; Utf16String label; bool highlighted; }
 variant Web::HTML::SelectItem { Web::HTML::SelectItemOption option; Web::HTML::SelectItemOptionGroup group; Web::HTML::SelectItemSeparator separator; Web::HTML::DataListSuggestion suggestion; }
-struct Web::HTML::PictureInPictureWindowHints { Web::HTML::CrossProcessId navigable_id; Gfx::IntSize video_size; }
-struct Web::HTML::WebViewHints { bool popup; Optional<Web::HTML::PictureInPictureWindowHints> picture_in_picture_window; Optional<Web::DevicePixels> width; Optional<Web::DevicePixels> height; Optional<Web::DevicePixels> screen_x; Optional<Web::DevicePixels> screen_y; }
-struct Web::MediaContextMenu { Optional<URL::URL> media_url; bool is_video; bool is_playing; bool is_muted; bool has_user_agent_controls; bool is_looping; bool is_showing_statistics; bool is_fullscreen; bool is_picture_in_picture; bool can_enter_picture_in_picture; Optional<double> playback_rate; }
 struct Web::MediaSession::MediaSessionPositionState { double duration; double playback_rate; double position; i64 last_position_updated_time; }
 struct Web::MediaSession::MediaSessionState { u64 activation_counter; String title; String artist; String album; Web::Bindings::MediaSessionPlaybackState playback_state; Optional<Web::MediaSession::MediaSessionPositionState> position; Vector<Web::Bindings::MediaSessionAction> supported_actions; Optional<Gfx::ShareableBitmap> artwork; }
-struct Web::NotificationsAPI::NotificationData { Utf16String title; Utf16String body; Utf16String tag; Utf16String language; Web::Bindings::NotificationDirection direction; Optional<bool> silent; bool require_interaction; bool renotify; }
 variant Web::Clipboard::Data { ByteString bytes; Web::HTML::SelectedFile file; }
-struct Web::Clipboard::SystemClipboardRepresentation { String name; Web::Clipboard::Data data; }
-struct Web::Clipboard::SystemClipboardItem { Vector<Web::Clipboard::SystemClipboardRepresentation> representations; }
 enum Web::DragEvent::Type : u8 { DragStart, DragMove, DragEnd, Drop, }
 struct Web::DragEvent { Web::DragEvent::Type type; Web::DevicePixelPoint position; Web::DevicePixelPoint screen_position; Web::UIEvents::MouseButton button; Web::UIEvents::MouseButton buttons; Web::UIEvents::KeyModifier modifiers; Vector<Web::HTML::SelectedFile> files; u64 id; }
 
 // A navigation on its way to another tab, and the history of a tab. We only carry them.
 enum Web::HTML::POSTResource::RequestContentType : i32 { ApplicationXWWWFormUrlencoded, MultipartFormData, TextPlain, }
-struct Web::HTML::POSTResource::Directive { Utf16String type; Utf16String value; }
-struct Web::HTML::POSTResource { Optional<ByteBuffer> request_body; Web::HTML::POSTResource::RequestContentType request_content_type; Vector<Web::HTML::POSTResource::Directive> request_content_type_directives; }
 struct Web::HTML::NoResource { }
 variant Web::HTML::DocumentResource { Web::HTML::NoResource none; Utf16String text; Web::HTML::POSTResource post; }
-struct Web::ContentSecurityPolicy::Directives::SerializedDirective { Utf16FlyString name; Vector<Utf16String> value; }
-struct Web::ContentSecurityPolicy::SerializedPolicy { Vector<Web::ContentSecurityPolicy::Directives::SerializedDirective> directives; Web::Bindings::SecurityPolicyViolationEventDisposition disposition; Web::ContentSecurityPolicy::PolicySource source; URL::Origin self_origin; String pre_parsed_policy_string; }
 struct Web::HTML::EmbedderPolicy { Web::HTML::EmbedderPolicyValue value; Utf16String reporting_endpoint; Web::HTML::EmbedderPolicyValue report_only_value; Utf16String report_only_reporting_endpoint; }
 struct Web::UpgradeInsecureRequests::UpgradeInsecureTuple { URL::Host host; Optional<u16> port; }
-struct Web::HTML::SerializedPolicyContainer { Vector<Web::ContentSecurityPolicy::SerializedPolicy> csp_list; Web::HTML::EmbedderPolicy embedder_policy; Web::ReferrerPolicy::ReferrerPolicy referrer_policy; bool force_load_at_top; Web::UpgradeInsecureRequests::InsecureRequestsPolicy insecure_requests_policy; Vector<Web::UpgradeInsecureRequests::UpgradeInsecureTuple> upgrade_insecure_navigations_set; }
-struct Web::HTML::SerializedWindow { URL::URL url; URL::Origin site_for_cookies; bool is_secure_context; Web::HTML::SerializedPolicyContainer policy_container; bool navigable_is_top_level; }
-struct Web::HTML::SerializedWorkerGlobalScope { URL::Origin site_for_cookies; bool is_secure_context; Web::HTML::SerializedPolicyContainer policy_container; bool is_supported_animation_frame_provider; }
+struct Web::HTML::SerializedWindow { URL::URL url; URL::URL fallback_base_url; URL::Origin site_for_cookies; bool is_secure_context; Web::HTML::SerializedPolicyContainer policy_container; bool navigable_is_top_level; }
 variant Web::HTML::SerializedGlobal { Web::HTML::SerializedWindow window; Web::HTML::SerializedWorkerGlobalScope worker; }
 struct Web::HTML::SerializedEnvironmentSettingsObject { Web::HTML::EnvironmentId id; URL::URL creation_url; Optional<URL::URL> top_level_creation_url; Optional<URL::Origin> top_level_origin; URL::URL api_base_url; URL::Origin origin; bool has_cross_site_ancestor; bool is_part_of_the_browser; Web::HTML::SerializedPolicyContainer policy_container; Web::HTML::CanUseCrossOriginIsolatedAPIs cross_origin_isolated_capability; Web::MixedContent::ProhibitsMixedSecurityContexts prohibits_mixed_security_contexts; Optional<u64> agent_cluster_id; Web::HTML::CrossOriginIsolationMode agent_cluster_cross_origin_isolation_mode; double time_origin; Web::HTML::SerializedGlobal global; }
-struct Web::HTML::NavigationSourceSnapshot { bool has_transient_activation; Web::HTML::SandboxingFlagSet sandboxing_flags; bool allows_downloading; Optional<Web::HTML::SerializedEnvironmentSettingsObject> fetch_client; Web::HTML::SerializedPolicyContainer source_policy_container; bool browsing_context_group_has_multiple_contexts; bool browsing_context_group_has_remote_contexts; }
-struct Web::HTML::PreparedNavigationDescriptor { URL::URL url; Web::HTML::DocumentResource document_resource; Web::Bindings::NavigationHistoryBehavior history_handling; Optional<Web::HTML::StorageSerializationRecord> navigation_api_state; Web::ReferrerPolicy::ReferrerPolicy referrer_policy; Web::HTML::UserNavigationInvolvement user_involvement; Utf16String navigation_id; Web::HTML::InitialInsertion initial_insertion; Web::ContentSecurityPolicy::Directives::NavigationType csp_navigation_type; Web::HTML::NavigationSourceSnapshot source_snapshot_params; URL::Origin initiator_origin_snapshot; URL::URL initiator_base_url_snapshot; Optional<Web::PageId> source_page_id; }
-keep Web::HTML::PreparedNavigationDescriptor;
 
 variant Web::HTML::HistoryPolicyContainer { Web::HTML::SerializedPolicyContainer policy; Web::HTML::DocumentStateClient client; }
 variant Web::Fetch::Infrastructure::RequestReferrerType { Web::Fetch::Infrastructure::RequestReferrer named; URL::URL url; }
 struct Web::HTML::SessionHistoryDocumentStateDescriptor { Web::HTML::CrossProcessId id; Web::HTML::HistoryPolicyContainer history_policy_container; Web::Fetch::Infrastructure::RequestReferrerType request_referrer; Web::ReferrerPolicy::ReferrerPolicy request_referrer_policy; Optional<URL::Origin> initiator_origin; Optional<URL::Origin> origin; Optional<URL::URL> about_base_url; Web::HTML::DocumentResource resource; HTTP::Cookie::SameSiteStatus navigation_same_site_status; bool reload_pending; bool reload_bypasses_cache; bool ever_populated; Web::HTML::UserAgentInitiated user_agent_initiated; Utf16String navigable_target_name; }
-struct Web::HTML::SessionHistoryEntryScrollPositionData { Optional<Web::CSSPixelPoint> viewport_scroll_position; }
-struct Web::HTML::SessionHistoryEntryDescriptor { i32 step; URL::URL url; Web::HTML::SessionHistoryDocumentStateDescriptor document_state; Web::HTML::StorageSerializationRecord classic_history_api_state; Web::HTML::StorageSerializationRecord navigation_api_state; Utf16String navigation_api_key; Utf16String navigation_api_id; Web::HTML::ScrollRestorationMode scroll_restoration_mode; Web::HTML::SessionHistoryEntryScrollPositionData scroll_position_data; Web::HTML::CrossProcessId directive_state_id; Optional<String> directive_state_value; }
 keep WebView::SessionHistorySnapshot;
 
 // Enums out of C++ headers.
@@ -134,7 +110,7 @@ enum WebView::PinPromptReason : u8 { SecurityKeyRequired, SecurityKeyWrong, NewB
 enum WebView::SecurityKeyPromptKind : u8 { SignIn, CreatePasskey, }
 enum WebView::ViewImplementation::ScreenshotType : i32 { Visible, Full, }
 enum WebView::ViewImplementation::WebContentCrashReason : i32 { ProcessCrash, RejectedIPC, ExceededMemoryLimit, }
-enum WebView::WindowRequest::Kind : u8 { MoveTabs, ActivateTab, SetTabPinned, OpenWindow, ChangeWindow, RemoveWindow, }
+enum WebView::WindowRequest::Kind : u8 { MoveTabs, ActivateTab, SetTabPinned, OpenWindow, ChangeWindow, RemoveWindow, RemoveTab, }
 enum WebView::WindowState : u8 { Normal, Minimized, Maximized, Fullscreen, }
 enum Web::ReferrerPolicy::ReferrerPolicy : i32 { EmptyString, NoReferrer, NoReferrerWhenDowngrade, SameOrigin, Origin, StrictOrigin, OriginWhenCrossOrigin, StrictOriginWhenCrossOrigin, UnsafeURL, }
 enum Web::HTML::UserNavigationInvolvement : i32 { BrowserUI, Activation, None, }
@@ -155,3 +131,6 @@ enum Web::Bindings::MediaSessionAction : u8 { Play, Pause, Seekbackward, Seekfor
 enum Web::Bindings::NotificationDirection : u8 { Auto, Ltr, Rtl, }
 enum Web::Bindings::SecurityPolicyViolationEventDisposition : u8 { Enforce, Report, }
 enum Web::HTML::VisibilityState : u8 { Visible, Hidden, }
+enum WebView::ContextMenuNavigationTarget : u8 { Link, Resource, }
+enum WebView::ContextMenuNavigationAction : u8 { Open, OpenInNewTab, OpenInNewWindow, OpenInPrivateWindow, Download, SaveAs, }
+enum WebView::TabIndicator : u8 { PlayingAudio, UsingLocation, UsingMicrophone, UsingCamera, SharingDisplay, }

@@ -1,0 +1,37 @@
+// The Hub side of a test connection. Number requests in the header, and
+// remember which view asked so the test can check the corresponding reply.
+import std.mem
+import std.testing
+import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
+import protocol.types as t
+import wire.wire as wire
+
+struct Request { id: u64, view: u64 }
+var pending: [256]Request
+
+fn send(w: *wire.Writer, number: i32, view: u64) -> *wire.Writer {
+    let name = from_hub.name_of(number)
+    let next = from_hub.name_of(number+1)
+    let n = str_len(next)
+    if n >= 8 && str_equal(next+n-8,", answer") {
+        wire.request(w,from_hub.SIDE,number)
+        pending[w.last_request as i64&255] = Request { id:w.last_request,view:view }
+    } else { wire.begin(w,from_hub.SIDE,number) }
+    if str_equal(name,"app_ask_user_for_download_path") { return w }
+    wire.put(w,view)
+    if str_equal(name,"view_request_alert") || str_equal(name,"view_request_confirm") || str_equal(name,"view_request_prompt") {
+        let origin = t.Origin { which:1 }
+        t.write_Origin(w,&origin)
+    }
+    return w
+}
+fn view(id: u64) -> u64 {
+    let q = &pending[id as i64&255]
+    test_expect(q.id == id,"a reply to a known question")
+    return q.view
+}
+fn name(side: u32, number: i32) -> *const u8 {
+    if side == from_hub.SIDE { return from_hub.name_of(number) }
+    return to_hub.name_of(number)
+}

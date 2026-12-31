@@ -20,6 +20,7 @@ import protocol.from_hub as from_hub
 import protocol.to_hub as to_hub
 import protocol.types as t
 import wire.wire as wire
+import mock_hub as mock
 
 const ROOM = 8192
 struct Log { data: [ROOM]u8, len: i64 }
@@ -109,11 +110,13 @@ fn on_question_gone(to: *void, n: u64) {
 
 // ---- The Hub ----
 // The first number after the view tells which picture, answer or request is meant.
-fn on_call(to: *void, number: i32, rd: *wire.Reader) {
-    word(&sent,to_hub.name_of(number))
+fn on_call(to: *void, side: u32, number: i32, rd: *wire.Reader) {
+    if number == wire.ABANDONED { num(&sent,rd.request_id as i64); done(&sent); return }
+    word(&sent,mock.name(side,number))
+    if side == from_hub.SIDE { num(&sent,rd.request_id as i64); done(&sent); return }
     if number == to_hub.INITIALIZE_ANSWER-1 || number == to_hub.CREATE_VIEW_ANSWER-1 { done(&sent); return }
     num(&sent,wire.get[u64](rd) as i64)
-    if rd.data.len >= 20 { num(&sent,wire.get[i32](rd) as i64) }
+    if rd.data.len >= wire.HEADER+12 { num(&sent,wire.get[i32](rd) as i64) }
     done(&sent)
 }
 fn number_of(what: *const u8) -> i32 {
@@ -123,13 +126,19 @@ fn number_of(what: *const u8) -> i32 {
 }
 // Begins a message of the Hub about a view.
 fn say(what: *const u8, id: u64) -> *wire.Writer {
-    let w = &fake.out
-    wire.begin(w,from_hub.SIDE,number_of(what))
-    wire.put(w,id)
-    return w
+    return mock.send(&fake.out,number_of(what),id)
 }
 fn end() { test_expect(wire.end(&fake.out),"a message of the Hub") }
-fn reply(number: i32) -> *wire.Writer { wire.begin(&fake.out,to_hub.SIDE,number); return &fake.out }
+fn reply(number: i32) -> *wire.Writer {
+    var id: u64
+    for i in 0..e.count {
+        let q = &e.waiting[i]
+        if q.number == number && (id == 0 || q.request_id < id) { id = q.request_id }
+    }
+    test_expect(id != 0,"a matching request is pending")
+    wire.begin_id(&fake.out,to_hub.SIDE,number,id)
+    return &fake.out
+}
 fn pump() { for i in 0..4 { engine.round(&e); link.flush(&fake); while link.receive(&fake) {} } }
 fn simple(what: *const u8, id: u64) { say(what,id); end() }
 fn state(id: u64, where: *const u8, title: *const u8, loading: bool) {
@@ -150,7 +159,7 @@ fn start() {
     buffer_count = 0
     sent.len = 0
     told.len = 0
-    fake = link.Link { late:on_call }
+    fake = link.Link { peer:on_call }
     var theirs: i64
     var other: i64
     test_expect(link.open(&e.h.link,&theirs) && link.open(&fake,&other),"a pair of sockets")
@@ -201,7 +210,7 @@ fn early() {
     sent.len = 0
     created(7)
     pump()
-    is(&sent,"view_set_presents_from_cpu_memory 7; view_set_reports_session_history 7; view_set_viewport 7 100; view_set_system_visibility_state 7; view_set_current_tab_of_window 7; view_load 7 4865; view_traverse_the_history_by_delta 7 -1; view_load 7 25600001; view_session_history_traversal_items 7 -1; ","then all, with the right number")
+    is(&sent,"view_set_presents_from_cpu_memory 7; view_set_reports_session_history 7; view_set_viewport 7 100; view_set_system_visibility_state 7; view_set_current_tab_of_window 7; view_load 7 19; view_traverse_the_history_by_delta 7 -1; view_load 7 100000; view_session_history_traversal_items 7 -1; ","then all, with the right number")
     told.len = 0
     let w = reply(to_hub.VIEW_SESSION_HISTORY_TRAVERSAL_ITEMS_ANSWER)
     wire.put(w,1u32); wire.put(w,3i32); wire.put_text(w,"https://b.example/"[..]); wire.put_bool(w,false)
@@ -251,11 +260,11 @@ fn looks() {
     sent.len = 0
     engine.restyle(&e,&s,&colours[0])
     pump()
-    is(&sent,"ui_info_changed 281474976710656 0; view_set_page_background_color_to_system_canvas 7; view_set_system_theme 7 38913; view_update_interface_color_scheme 7; ","the desktop first, then the views")
+    is(&sent,"ui_info_changed 281474976710656 0; view_set_page_background_color_to_system_canvas 7; view_set_system_theme 7 28673; view_update_interface_color_scheme 7; ","the desktop first, then the views")
     sent.len = 0
     created(8)
     pump()
-    test_expect(late != 0 && holds(&sent,"view_set_system_theme 8 38913; view_update_interface_color_scheme 8; "),"a view that was on its way")
+    test_expect(late != 0 && holds(&sent,"view_set_system_theme 8 28673; view_update_interface_color_scheme 8; "),"a view that was on its way")
     test_expect(e.dark,"and all that open later")
     stop()
     test_expect(files() == before,"no file stays open")
@@ -269,13 +278,46 @@ fn closed() {
     view.close(&e,v)
     pump()
     sent.len = 0
+    let id = e.h.link.out.last_request
     created(7)
     pump()
     is(&sent,"destroy_view 7; ","the engine's view ends")
     test_expect(!view.load(&e,v,"https://a.example/"[..]),"calls for it do nothing")
-    created(8)
+    wire.begin_id(&fake.out,to_hub.SIDE,to_hub.CREATE_VIEW_ANSWER,id)
+    end()
     pump()
     test_expect(engine.fd(&e) == -1 && engine.trouble(&e) != null,"a repeated answer ends the connection")
+    stop()
+}
+fn on_selected(to: *void, v: u64, s: []const u8) {
+    word(&told,"selection"); num(&told,name(v)); put(&told,s); put(&told," "[..]); done(&told)
+}
+fn delayed() {
+    let a = one()
+    let b = open()
+    name(b)
+    created(8)
+    pump()
+    told.len = 0
+    e.on.selected = on_selected
+    view.act(&e,a,view.Act.Selection)
+    let first = e.h.link.out.last_request
+    view.act(&e,b,view.Act.Selection)
+    let second = e.h.link.out.last_request
+    wire.begin_id(&fake.out,to_hub.SIDE,to_hub.VIEW_REQUEST_SELECTED_TEXT_ANSWER,second)
+    wire.put_text(&fake.out,"B"[..]); end()
+    wire.begin_id(&fake.out,to_hub.SIDE,to_hub.VIEW_REQUEST_SELECTED_TEXT_ANSWER,first)
+    wire.put_text(&fake.out,"A"[..]); end()
+    pump()
+    is(&told,"selection 2 B; selection 1 A; ","reversed replies go to the right views")
+    view.act(&e,a,view.Act.AskClose)
+    wire.control(&fake.out,to_hub.SIDE,wire.ABANDONED,e.h.link.out.last_request)
+    view.act(&e,b,view.Act.Selection)
+    wire.control(&fake.out,to_hub.SIDE,wire.ABANDONED,e.h.link.out.last_request)
+    view.close(&e,b)
+    pump()
+    is(&told,"stays 1; ","an abandoned close keeps the page open")
+    test_expect(e.count == 0 && engine.fd(&e) >= 0,"abandonment after close leaves the other page connected")
     stop()
 }
 // State becomes changes, and pages cannot fake the address.
@@ -507,17 +549,16 @@ fn asking() {
     let yes = ev.Answer { yes:true }
     test_expect(questions.answer(&e,question,&yes) && !questions.answer(&e,question,&yes) && !questions.answer(&e,0,&yes),"one answer")
     pump()
-    is(&sent,"view_confirm_closed 7; ","sent once")
+    is(&sent,"view_request_confirm, answer 1; ","sent once")
     told.len = 0
     dialog("view_request_alert","one")
-    dialog("view_request_alert","two")
-    with_key("view_request_before_unload",5); wire.put_text(&fake.out,""[..]); end()
+    say("view_request_before_unload",7); wire.put_text(&fake.out,""[..]); end()
     pump()
-    is(&told,"ask 0 https://a.example one; ask 14 https://a.example ; ","an open one is not asked twice")
-    // Another page: only what has a number is answered, the rest could hit the new page.
+    is(&told,"ask 0 https://a.example one; ask 14 https://a.example ; ","an alert and a before-unload request can coexist")
+    // Each outstanding request is answered for its own page.
     wire.put_bool(say("view_top_level_navigation_commit",7),true); end()
     pump()
-    is(&sent,"view_answer 7 5; ","no")
+    is(&sent,"view_request_before_unload, answer 3; view_request_alert, answer 2; ","no")
     is(&told,"ask-gone it; ask-gone; committed 1; ","and the window knows")
     test_expect(!questions.answer(&e,question,&yes),"too late")
     // The engine's own pages have no website. A website cannot have their address, only one like it.
@@ -536,14 +577,15 @@ fn asking() {
     told.len = 0
     view.close(&e,v)
     pump()
-    is(&sent,"view_alert_closed 7; destroy_view 7; ","closing says no first")
+    is(&sent,"view_request_alert, answer 6; destroy_view 7; ","closing says no first")
     dialog("view_request_confirm","ghost")
     pump()
-    is(&sent,"view_confirm_closed 7; ","nobody could see this one")
+    is(&sent,"view_request_confirm, answer 7; ","nobody could see this one")
     stop()
 }
 fn list(key: u64, ids: []const u32) {
-    with_key("view_request_select_dropdown",key)
+    if key == 0 { say("view_update_select_dropdown",7) }
+    else { say("view_request_select_dropdown",7) }
     let w = &fake.out
     for i in 0..4 { wire.put(w,1i32) }
     wire.put(w,12.0 as f32)
@@ -557,18 +599,18 @@ fn choices() {
     list(4,[1u32,2][..])
     pump()
     let first = question
-    list(4,[1u32,2,3][..])
+    list(0,[1u32,2,3][..])
     pump()
     test_expect(first == question,"it stays the same question")
     is(&told,"ask 10   1 2; ask 10   1 2 3 again; ","with other lines")
-    simple("view_close_select_dropdown",7)
+    wire.control(&fake.out,from_hub.SIDE,wire.CANCELLED,fake.out.last_request)
     pump()
     is(&told,"ask-gone it; ","taken back")
-    is(&sent,"","which needs no answer")
+    is(&sent,"1; ","the cancelled request is abandoned once")
     // More questions than we keep: the last ones get a no at once.
     for i in 0..questions.MOST+1 { list(100+i as u64,[1u32][..]) }
     pump()
-    is(&sent,"view_select_dropdown_closed 7 164; ","a full table")
+    is(&sent,"view_request_select_dropdown, answer 66; ","a full table")
     stop()
 }
 fn move(v: u64, m: ev.Mouse) { input.mouse(&e,v,&m) }
@@ -618,7 +660,7 @@ fn histories() {
     let v = one()
     test_expect(view.load_typed(&e,v,"https://a.example/x"[..],""[..]),"navigation from the bar")
     pump()
-    is(&sent,"view_set_next_history_visit_transition 7; view_load 7 4865; ","tell the engine before loading a typed address")
+    is(&sent,"view_set_next_history_visit_transition 7; view_load 7 19; ","tell the engine before loading a typed address")
     e.on.visited = visited
     for how in [0u8,1u8,2u8,3u8,4u8,5u8,255u8] {
         let message = say("view_visited_page",7)
@@ -658,16 +700,16 @@ fn histories() {
 // The engine proposes a page, and it goes only when the window and the engine both agree.
 fn giving_up() {
     let v = one()
-    simple("view_discard",7)
+    wire.put(say("view_discard",7),27u64); end()
     pump()
     is(&told,"proposed 1; ","the window decides")
     is(&sent,"","and nothing happens before")
     view.decline(&e,v)
     pump()
-    is(&sent,"view_decline_discard 7; ","no")
+    is(&sent,"view_decline_discard 7 27; ","no")
     view.give_up(&e,v)
     pump()
-    is(&sent,"view_session_history_snapshot 7; view_keep_state_for_discarding 7; ","yes, its history first")
+    is(&sent,"view_session_history_snapshot 7; view_keep_state_for_discarding 7 27; ","yes, its history first")
     wire.put_bool(reply(to_hub.VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER),false); end()
     var w = reply(to_hub.VIEW_KEEP_STATE_FOR_DISCARDING_ANSWER)
     wire.put_bool(w,false); end()
@@ -845,6 +887,7 @@ fn main() -> i64 {
     early_fault()
     looks()
     closed()
+    delayed()
     states(); certificates()
     ownership()
     card()

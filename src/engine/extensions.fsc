@@ -25,10 +25,23 @@ fn shortcut(e: *engine.Engine, view: u64, keys: []const u8) {
     if v != null && text.is_utf8(keys) { to_hub.extension_command_activated(engine.out(e,v),v.id,keys) }
 }
 // The extension's own lines for the menu of its button. Ends with `button_menu`, then menu.choose.
-fn ask_menu(e: *engine.Engine, view: u64, extension: []const u8) {
+fn ask_menu(e: *engine.Engine, view: u64, extension: []const u8) -> u64 {
     let v = engine.find(e,view)
-    if v == null || !text.is_utf8(extension) { return }
-    if to_hub.extension_button_menu_items(engine.out(e,v),v.id,extension) { engine.ask(e,v,to_hub.EXTENSION_BUTTON_MENU_ITEMS_ANSWER,0) }
+    if v == null || !text.is_utf8(extension) { return 0 }
+    // As in the Hub's other clients, the upper half belongs to UI menus.
+    e.next += 1
+    v.menu_id = e.next | (1u64<<63)
+    let out = engine.out(e,v)
+    if !to_hub.extension_button_menu_items(out,v.id,v.menu_id,extension) { return 0 }
+    v.menu_reply = out.last_request
+    engine.ask(e,v,to_hub.EXTENSION_BUTTON_MENU_ITEMS_ANSWER)
+    return v.menu_id
+}
+fn hide_menu(e: *engine.Engine, view: u64, request: u64) {
+    let v = engine.find(e,view)
+    if v == null { return }
+    if v.menu_id == request { v.menu_id = 0; v.menu_reply = 0 }
+    to_hub.view_hide_extension_menu(engine.out(e,v),v.id,request)
 }
 fn options(e: *engine.Engine, view: u64, extension: []const u8) {
     let v = engine.find(e,view)
@@ -40,6 +53,7 @@ fn install(e: *engine.Engine, path: []const u8) -> bool { return text.is_utf8(pa
 
 // ---- Events ----
 fn hear(h: *from_hub.Heard) {
+    h.view_refresh_extension_menu = on_refresh
     h.extension_actions_changed = on_buttons
     h.extension_shortcuts_changed = on_shortcuts
     h.extension_popup_open = on_popup
@@ -47,6 +61,13 @@ fn hear(h: *from_hub.Heard) {
     h.extension_popup_show = on_show
     h.extension_popup_close = on_close
     h.extension_sidebar_open = on_sidebar
+}
+fn on_refresh(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRefreshExtensionMenu) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v == null || v.menu_id == 0 || v.menu_id != m.request_id || e.on.button_menu == null { return }
+    let menus = [m.menu]
+    e.on.button_menu(e.on.to,v.number,menu_items(rd,menus[..]))
 }
 fn on_buttons(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionActionsChanged) {
     let e = to as *engine.Engine
@@ -113,7 +134,8 @@ fn menu_items(rd: *wire.Reader, menus: []const t.ExtensionMenu) -> []const ev.Me
 fn button_menu(e: *engine.Engine, rd: *wire.Reader, number: u64) -> bool {
     var a: to_hub.ExtensionButtonMenuItemsAnswer
     if !to_hub.read_extension_button_menu_items_answer(rd,&a) { return false }
-    if engine.find(e,number) != null && e.on.button_menu != null { e.on.button_menu(e.on.to,number,menu_items(rd,a.menus)) }
+    let v = engine.find(e,number)
+    if v != null && v.menu_reply == rd.request_id && e.on.button_menu != null { e.on.button_menu(e.on.to,number,menu_items(rd,a.menus)) }
     return true
 }
 

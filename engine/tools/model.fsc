@@ -73,6 +73,7 @@ fn read_kind(m: *Model, s: *Scan) -> i64 {
     }
     // Others, such as HashMap, are unknown types. That matters only when we need one.
     else if is(s,"<") {
+        if same(k.name,"Variant"[..]) { k.inner = m.kinds.len }
         loop {
             next(s)
             read_kind(m,s)
@@ -84,13 +85,16 @@ fn read_kind(m: *Model, s: *Scan) -> i64 {
     return m.kinds.len-1
 }
 // Members up to the closing sign.
-fn read_fields(m: *Model, s: *Scan, close: *const u8, between: *const u8) -> i64 {
+fn read_fields(m: *Model, s: *Scan, close: *const u8, between: *const u8, name_first: bool) -> i64 {
     var count: i64
     while !is(s,close) && s.word.len > 0 {
+        // Ladybird declares variant alternatives as "Name Type, ...".
+        var name = s.word
+        if name_first { next(s) }
         let kind = read_kind(m,s)
-        vec_push(&m.fields,Field { name:s.word,kind:kind })
+        if !name_first { name = s.word; next(s) }
+        vec_push(&m.fields,Field { name:name,kind:kind })
         count += 1
-        next(s)
         if is(s,between) { next(s) } else if !is(s,close) { expect(s,between) }
     }
     next(s)
@@ -171,7 +175,8 @@ fn read_file(m: *Model, path: []const u8, ours: bool) {
         else if same(what,"struct"[..]) || same(what,"variant"[..]) {
             if same(what,"variant"[..]) { d.shape = Shape.Variant }
             expect(&s,"{")
-            d.count = read_fields(m,&s,"}",";")
+            if d.shape == Shape.Variant && !ours { d.count = read_fields(m,&s,"}",",",true) }
+            else { d.count = read_fields(m,&s,"}",";",false) }
         }
         else { complain("$1: not understood near '$2'",path,what); return }
         if declared(m,d.cpp) >= 0 { complain("$1 is declared twice, the second time in $2",d.cpp,path) }
@@ -186,13 +191,15 @@ fn read_messages(m: *Model, s: *Scan, list: *Vec[Message]) {
         var g = Message { name:s.word,number:number,first:m.fields.len }
         next(s)
         expect(s,"(")
-        g.count = read_fields(m,s,")",",")
+        g.count = read_fields(m,s,")",",",false)
         if is(s,"=>") {
             next(s)
+            // Both immediate and deferred replies get a message number.
+            if is(s,"async") { next(s) }
             expect(s,"(")
             g.answers = true
             g.answer_first = m.fields.len
-            g.answer_count = read_fields(m,s,")",",")
+            g.answer_count = read_fields(m,s,")",",",false)
             number += 1
         }
         else { expect(s,"=|") }
@@ -241,6 +248,21 @@ fn order(a: []const u8, b: []const u8) -> bool {
 fn read_source(m: *Model, source: []const u8, ours: []const u8) {
     read_engine(m,source)
     read_file(m,ours,true)
+    // An anonymous Variant<A, B> can use a named codec from types.ipc only
+    // when the complete ordered list of alternatives agrees.
+    for i, &k in vec_slice(&m.kinds) {
+        if k.inner < 0 || !same(k.name,"Variant"[..]) { continue }
+        for d in vec_slice(&m.declared) {
+            if !d.ours || d.shape != Shape.Variant || d.count != i-k.inner { continue }
+            var matches = true
+            for j in 0..d.count {
+                let a = m.kinds.data[k.inner+j]
+                let b = m.kinds.data[m.fields.data[d.first+j].kind]
+                if a.form != Form.Name || b.form != Form.Name || !same(a.name,b.name) { matches = false; break }
+            }
+            if matches { k.name = d.cpp; break }
+        }
+    }
 }
 fn read_engine(m: *Model, source: []const u8) {
     read_folder(m,join("$1/Libraries",source,""[..]))

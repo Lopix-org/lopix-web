@@ -6,7 +6,7 @@ import wire.wire as wire
 const SIDE = 622382276u32
 
 fn initialize(wr: *wire.Writer) -> bool {
-    wire.begin(wr,SIDE,1)
+    wire.request(wr,SIDE,1)
     return wire.end(wr)
 }
 const INITIALIZE_ANSWER = 2i32
@@ -17,7 +17,7 @@ fn read_initialize_answer(rd: *wire.Reader, v: *InitializeAnswer) -> bool {
 }
 
 fn create_view(wr: *wire.Writer, request: *const t.NewViewRequest) -> bool {
-    wire.begin(wr,SIDE,3)
+    wire.request(wr,SIDE,3)
     t.write_NewViewRequest(wr,&(*request))
     return wire.end(wr)
 }
@@ -30,7 +30,7 @@ fn read_create_view_answer(rd: *wire.Reader, v: *CreateViewAnswer) -> bool {
 }
 
 fn view_description(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,5)
+    wire.request(wr,SIDE,5)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
@@ -62,7 +62,7 @@ fn send_web_ui_message(wr: *wire.Writer, web_ui_id: u64, name: []const u8, data_
 }
 
 fn web_ui_consume_user_activation(wr: *wire.Writer, web_ui_id: u64) -> bool {
-    wire.begin(wr,SIDE,10)
+    wire.request(wr,SIDE,10)
     wire.put(wr,web_ui_id)
     return wire.end(wr)
 }
@@ -73,74 +73,73 @@ fn read_web_ui_consume_user_activation_answer(rd: *wire.Reader, v: *WebUiConsume
     return !rd.bad && rd.at == rd.data.len
 }
 
-fn fetch_search_suggestions(wr: *wire.Writer, request_id: u64, engine_name: []const u8, query: []const u8, is_private: t.IsPrivate) -> bool {
-    wire.begin(wr,SIDE,12)
-    wire.put(wr,request_id)
+fn fetch_search_suggestions(wr: *wire.Writer, engine_name: []const u8, query: []const u8, is_private: t.IsPrivate) -> bool {
+    wire.request(wr,SIDE,12)
     wire.put_text(wr,engine_name)
     wire.put_text(wr,query)
     wire.put(wr,is_private as u8)
     return wire.end(wr)
 }
-
-fn stop_request(wr: *wire.Writer, request_id: u64) -> bool {
-    wire.begin(wr,SIDE,14)
-    wire.put(wr,request_id)
-    return wire.end(wr)
+const FETCH_SEARCH_SUGGESTIONS_ANSWER = 13i32
+struct FetchSearchSuggestionsAnswer { response: t.RequestResponse, }
+fn read_fetch_search_suggestions_answer(rd: *wire.Reader, v: *FetchSearchSuggestionsAnswer) -> bool {
+    t.read_RequestResponse(rd,&v.response)
+    return !rd.bad && rd.at == rd.data.len
 }
 
 fn set_preferred_contrast(wr: *wire.Writer, contrast: t.PreferredContrast) -> bool {
-    wire.begin(wr,SIDE,18)
+    wire.begin(wr,SIDE,20)
     wire.put(wr,contrast as i32)
     return wire.end(wr)
 }
 
 fn set_preferred_motion(wr: *wire.Writer, motion: t.PreferredMotion) -> bool {
-    wire.begin(wr,SIDE,19)
+    wire.begin(wr,SIDE,21)
     wire.put(wr,motion as i32)
     return wire.end(wr)
 }
 
 fn set_user_agent_string(wr: *wire.Writer, user_agent: []const u8) -> bool {
-    wire.begin(wr,SIDE,20)
+    wire.begin(wr,SIDE,22)
     wire.put_text(wr,user_agent)
     return wire.end(wr)
 }
 
 fn set_navigator_compatibility_mode(wr: *wire.Writer, mode: t.NavigatorCompatibilityMode) -> bool {
-    wire.begin(wr,SIDE,21)
+    wire.begin(wr,SIDE,23)
     wire.put(wr,mode as i32)
     return wire.end(wr)
 }
 
 fn set_scripting_enabled(wr: *wire.Writer, enabled: bool) -> bool {
-    wire.begin(wr,SIDE,22)
+    wire.begin(wr,SIDE,24)
     wire.put_bool(wr,enabled)
     return wire.end(wr)
 }
 
 fn set_blocks_pop_ups(wr: *wire.Writer, blocks: bool) -> bool {
-    wire.begin(wr,SIDE,23)
+    wire.begin(wr,SIDE,25)
     wire.put_bool(wr,blocks)
     return wire.end(wr)
 }
 
 fn reset_private_browsing_session(wr: *wire.Writer) -> bool {
-    wire.begin(wr,SIDE,30)
+    wire.begin(wr,SIDE,32)
     return wire.end(wr)
 }
 
 fn ui_info_changed(wr: *wire.Writer, info: *const t.UIInfo) -> bool {
-    wire.begin(wr,SIDE,31)
+    wire.begin(wr,SIDE,33)
     t.write_UIInfo(wr,&(*info))
     return wire.end(wr)
 }
 
 fn view_needs_beforeunload_check(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,36)
+    wire.request(wr,SIDE,38)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
-const VIEW_NEEDS_BEFOREUNLOAD_CHECK_ANSWER = 37i32
+const VIEW_NEEDS_BEFOREUNLOAD_CHECK_ANSWER = 39i32
 struct ViewNeedsBeforeunloadCheckAnswer { needs_check: bool, }
 fn read_view_needs_beforeunload_check_answer(rd: *wire.Reader, v: *ViewNeedsBeforeunloadCheckAnswer) -> bool {
     v.needs_check = wire.get_bool(rd)
@@ -148,12 +147,12 @@ fn read_view_needs_beforeunload_check_answer(rd: *wire.Reader, v: *ViewNeedsBefo
 }
 
 fn view_session_history_traversal_items(wr: *wire.Writer, view_id: u64, direction: i32) -> bool {
-    wire.begin(wr,SIDE,38)
+    wire.request(wr,SIDE,44)
     wire.put(wr,view_id)
     wire.put(wr,direction)
     return wire.end(wr)
 }
-const VIEW_SESSION_HISTORY_TRAVERSAL_ITEMS_ANSWER = 39i32
+const VIEW_SESSION_HISTORY_TRAVERSAL_ITEMS_ANSWER = 45i32
 struct ViewSessionHistoryTraversalItemsAnswer { items: []t.SessionHistoryTraversalItem, }
 fn read_view_session_history_traversal_items_answer(rd: *wire.Reader, v: *ViewSessionHistoryTraversalItemsAnswer) -> bool {
     let list1 = wire.get_many[t.SessionHistoryTraversalItem](rd,wire.get[u32](rd) as u64)
@@ -165,11 +164,11 @@ fn read_view_session_history_traversal_items_answer(rd: *wire.Reader, v: *ViewSe
 }
 
 fn view_session_history_snapshot(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,40)
+    wire.request(wr,SIDE,46)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
-const VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER = 41i32
+const VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER = 47i32
 struct ViewSessionHistorySnapshotAnswer { snapshot: wire.Optional[t.SessionHistorySnapshot], }
 fn read_view_session_history_snapshot_answer(rd: *wire.Reader, v: *ViewSessionHistorySnapshotAnswer) -> bool {
     v.snapshot.has = wire.get_bool(rd)
@@ -180,24 +179,25 @@ fn read_view_session_history_snapshot_answer(rd: *wire.Reader, v: *ViewSessionHi
 }
 
 fn view_restore_session_history_from_snapshot(wr: *wire.Writer, view_id: u64, snapshot: *const t.SessionHistorySnapshot) -> bool {
-    wire.begin(wr,SIDE,42)
+    wire.request(wr,SIDE,48)
     wire.put(wr,view_id)
     t.write_SessionHistorySnapshot(wr,&(*snapshot))
     return wire.end(wr)
 }
-const VIEW_RESTORE_SESSION_HISTORY_FROM_SNAPSHOT_ANSWER = 43i32
+const VIEW_RESTORE_SESSION_HISTORY_FROM_SNAPSHOT_ANSWER = 49i32
 struct ViewRestoreSessionHistoryFromSnapshotAnswer { restored: bool, }
 fn read_view_restore_session_history_from_snapshot_answer(rd: *wire.Reader, v: *ViewRestoreSessionHistoryFromSnapshotAnswer) -> bool {
     v.restored = wire.get_bool(rd)
     return !rd.bad && rd.at == rd.data.len
 }
 
-fn view_keep_state_for_discarding(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,44)
+fn view_keep_state_for_discarding(wr: *wire.Writer, view_id: u64, generation: u64) -> bool {
+    wire.request(wr,SIDE,50)
     wire.put(wr,view_id)
+    wire.put(wr,generation)
     return wire.end(wr)
 }
-const VIEW_KEEP_STATE_FOR_DISCARDING_ANSWER = 45i32
+const VIEW_KEEP_STATE_FOR_DISCARDING_ANSWER = 51i32
 struct ViewKeepStateForDiscardingAnswer { discarded_tab_state_id: wire.Optional[u64], }
 fn read_view_keep_state_for_discarding_answer(rd: *wire.Reader, v: *ViewKeepStateForDiscardingAnswer) -> bool {
     v.discarded_tab_state_id.has = wire.get_bool(rd)
@@ -208,24 +208,25 @@ fn read_view_keep_state_for_discarding_answer(rd: *wire.Reader, v: *ViewKeepStat
 }
 
 fn view_restore_state_of_discarded_tab(wr: *wire.Writer, view_id: u64, discarded_tab_state_id: u64) -> bool {
-    wire.begin(wr,SIDE,46)
+    wire.begin(wr,SIDE,52)
     wire.put(wr,view_id)
     wire.put(wr,discarded_tab_state_id)
     return wire.end(wr)
 }
 
-fn view_decline_discard(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,47)
+fn view_decline_discard(wr: *wire.Writer, view_id: u64, generation: u64) -> bool {
+    wire.begin(wr,SIDE,53)
     wire.put(wr,view_id)
+    wire.put(wr,generation)
     return wire.end(wr)
 }
 
 fn view_unload_by_user_check(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,48)
+    wire.request(wr,SIDE,54)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
-const VIEW_UNLOAD_BY_USER_CHECK_ANSWER = 49i32
+const VIEW_UNLOAD_BY_USER_CHECK_ANSWER = 55i32
 struct ViewUnloadByUserCheckAnswer { other_view_ids: wire.Optional[[]u64], }
 fn read_view_unload_by_user_check_answer(rd: *wire.Reader, v: *ViewUnloadByUserCheckAnswer) -> bool {
     v.other_view_ids.has = wire.get_bool(rd)
@@ -240,30 +241,30 @@ fn read_view_unload_by_user_check_answer(rd: *wire.Reader, v: *ViewUnloadByUserC
 }
 
 fn view_unload_by_user(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,50)
+    wire.begin(wr,SIDE,56)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn forget_state_of_discarded_tab(wr: *wire.Writer, discarded_tab_state_id: u64) -> bool {
-    wire.begin(wr,SIDE,51)
+    wire.begin(wr,SIDE,57)
     wire.put(wr,discarded_tab_state_id)
     return wire.end(wr)
 }
 
-fn release_held_source_of_navigation(wr: *wire.Writer, navigation_id: []const u8) -> bool {
-    wire.begin(wr,SIDE,52)
+fn release_held_navigation(wr: *wire.Writer, navigation_id: []const u8) -> bool {
+    wire.begin(wr,SIDE,58)
     wire.put_wide(wr,navigation_id)
     return wire.end(wr)
 }
 
 fn view_history_step_at_delta(wr: *wire.Writer, view_id: u64, delta: i32) -> bool {
-    wire.begin(wr,SIDE,53)
+    wire.request(wr,SIDE,59)
     wire.put(wr,view_id)
     wire.put(wr,delta)
     return wire.end(wr)
 }
-const VIEW_HISTORY_STEP_AT_DELTA_ANSWER = 54i32
+const VIEW_HISTORY_STEP_AT_DELTA_ANSWER = 60i32
 struct ViewHistoryStepAtDeltaAnswer { step: wire.Optional[i32], }
 fn read_view_history_step_at_delta_answer(rd: *wire.Reader, v: *ViewHistoryStepAtDeltaAnswer) -> bool {
     v.step.has = wire.get_bool(rd)
@@ -274,7 +275,7 @@ fn read_view_history_step_at_delta_answer(rd: *wire.Reader, v: *ViewHistoryStepA
 }
 
 fn view_set_site_permission(wr: *wire.Writer, view_id: u64, origin: *const t.Origin, name: t.PermissionName, decision: wire.Optional[t.PermissionDecision]) -> bool {
-    wire.begin(wr,SIDE,59)
+    wire.begin(wr,SIDE,65)
     wire.put(wr,view_id)
     t.write_Origin(wr,&(*origin))
     wire.put(wr,name as u8)
@@ -286,123 +287,100 @@ fn view_set_site_permission(wr: *wire.Writer, view_id: u64, origin: *const t.Ori
 }
 
 fn view_did_show_permission_prompt(wr: *wire.Writer, view_id: u64, request: *const t.PermissionPromptRequest) -> bool {
-    wire.begin(wr,SIDE,60)
+    wire.begin(wr,SIDE,66)
     wire.put(wr,view_id)
     t.write_PermissionPromptRequest(wr,&(*request))
     return wire.end(wr)
 }
 
 fn view_did_choose_permission_prompt_device(wr: *wire.Writer, view_id: u64, request: *const t.PermissionPromptRequest, device_id: []const u8) -> bool {
-    wire.begin(wr,SIDE,61)
+    wire.begin(wr,SIDE,67)
     wire.put(wr,view_id)
     t.write_PermissionPromptRequest(wr,&(*request))
     wire.put_text(wr,device_id)
     return wire.end(wr)
 }
 
-fn view_load_navigation(wr: *wire.Writer, view_id: u64, navigation: *const t.PreparedNavigationDescriptor) -> bool {
-    wire.begin(wr,SIDE,62)
+fn view_load_held_navigation(wr: *wire.Writer, view_id: u64, navigation_id: []const u8) -> bool {
+    wire.begin(wr,SIDE,68)
     wire.put(wr,view_id)
-    t.write_PreparedNavigationDescriptor(wr,&(*navigation))
-    return wire.end(wr)
-}
-
-fn view_open_navigation_in_new_tab(wr: *wire.Writer, view_id: u64, navigation: *const t.PreparedNavigationDescriptor, activate_tab: t.ActivateTab) -> bool {
-    wire.begin(wr,SIDE,63)
-    wire.put(wr,view_id)
-    t.write_PreparedNavigationDescriptor(wr,&(*navigation))
-    wire.put(wr,activate_tab as i32)
-    return wire.end(wr)
-}
-
-fn view_open_navigation_in_new_window(wr: *wire.Writer, view_id: u64, navigation: *const t.PreparedNavigationDescriptor, is_private: t.IsPrivate) -> bool {
-    wire.begin(wr,SIDE,64)
-    wire.put(wr,view_id)
-    t.write_PreparedNavigationDescriptor(wr,&(*navigation))
-    wire.put(wr,is_private as u8)
+    wire.put_wide(wr,navigation_id)
     return wire.end(wr)
 }
 
 fn view_traverse_the_history_to_step(wr: *wire.Writer, view_id: u64, step: i32) -> bool {
-    wire.begin(wr,SIDE,65)
+    wire.begin(wr,SIDE,69)
     wire.put(wr,view_id)
     wire.put(wr,step)
     return wire.end(wr)
 }
 
 fn view_traverse_the_history_by_delta(wr: *wire.Writer, view_id: u64, delta: i32) -> bool {
-    wire.begin(wr,SIDE,66)
+    wire.begin(wr,SIDE,70)
     wire.put(wr,view_id)
     wire.put(wr,delta)
     return wire.end(wr)
 }
 
-fn view_download_url(wr: *wire.Writer, view_id: u64, url: *const t.URL, prompt_for_path: bool, image_mime_type: wire.Optional[[]const u8]) -> bool {
-    wire.begin(wr,SIDE,71)
+fn view_inspect_context_menu_element(wr: *wire.Writer, view_id: u64) -> bool {
+    wire.begin(wr,SIDE,75)
     wire.put(wr,view_id)
-    t.write_URL(wr,&(*url))
-    wire.put_bool(wr,prompt_for_path)
-    wire.put_bool(wr,image_mime_type.has)
-    if image_mime_type.has {
-        wire.put_text(wr,image_mime_type.value)
-    }
     return wire.end(wr)
 }
 
-fn view_inspect_context_menu_element(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,72)
+fn view_do_context_menu_navigation_action(wr: *wire.Writer, view_id: u64, context_menu_id: u64, target: t.ContextMenuNavigationTarget, action: t.ContextMenuNavigationAction) -> bool {
+    wire.begin(wr,SIDE,79)
     wire.put(wr,view_id)
+    wire.put(wr,context_menu_id)
+    wire.put(wr,target as u8)
+    wire.put(wr,action as u8)
     return wire.end(wr)
 }
 
 fn view_do_context_menu_media_action(wr: *wire.Writer, view_id: u64, action: t.ContextMenuMediaAction) -> bool {
-    wire.begin(wr,SIDE,76)
+    wire.begin(wr,SIDE,80)
     wire.put(wr,view_id)
     wire.put(wr,action as u8)
     return wire.end(wr)
 }
 
 fn view_copy_context_menu_image(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,77)
+    wire.begin(wr,SIDE,81)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_click_extension_menu_item(wr: *wire.Writer, view_id: u64, item_id: u64, modifiers: u32) -> bool {
-    wire.begin(wr,SIDE,78)
+    wire.begin(wr,SIDE,86)
     wire.put(wr,view_id)
     wire.put(wr,item_id)
     wire.put(wr,modifiers)
     return wire.end(wr)
 }
 
+fn view_hide_extension_menu(wr: *wire.Writer, view_id: u64, request_id: u64) -> bool {
+    wire.begin(wr,SIDE,87)
+    wire.put(wr,view_id)
+    wire.put(wr,request_id)
+    return wire.end(wr)
+}
+
 fn view_set_context_menu_media_playback_rate(wr: *wire.Writer, view_id: u64, playback_rate: f64) -> bool {
-    wire.begin(wr,SIDE,79)
+    wire.begin(wr,SIDE,88)
     wire.put(wr,view_id)
     wire.put(wr,playback_rate)
     return wire.end(wr)
 }
 
 fn view_set_reports_session_history(wr: *wire.Writer, view_id: u64, reports_session_history: bool) -> bool {
-    wire.begin(wr,SIDE,80)
+    wire.begin(wr,SIDE,89)
     wire.put(wr,view_id)
     wire.put_bool(wr,reports_session_history)
     return wire.end(wr)
 }
 
-fn view_file_picker_closed(wr: *wire.Writer, view_id: u64, picker_id: u64, selected_files: []t.SelectedFile) -> bool {
-    wire.begin(wr,SIDE,87)
-    wire.put(wr,view_id)
-    wire.put(wr,picker_id)
-    wire.put(wr,selected_files.len as u32)
-    for &e1 in selected_files {
-        t.write_SelectedFile(wr,&(*e1))
-    }
-    return wire.end(wr)
-}
-
 fn view_save_screenshot(wr: *wire.Writer, view_id: u64, bitmap: *const wire.Optional[t.Pixels]) -> bool {
-    wire.begin(wr,SIDE,88)
+    wire.begin(wr,SIDE,96)
     wire.put(wr,view_id)
     wire.put_bool(wr,bitmap.has)
     if bitmap.has {
@@ -411,67 +389,78 @@ fn view_save_screenshot(wr: *wire.Writer, view_id: u64, bitmap: *const wire.Opti
     return wire.end(wr)
 }
 
-fn view_request_selected_text(wr: *wire.Writer, view_id: u64, request_id: u64) -> bool {
-    wire.begin(wr,SIDE,89)
+fn view_request_selected_text(wr: *wire.Writer, view_id: u64) -> bool {
+    wire.request(wr,SIDE,97)
     wire.put(wr,view_id)
-    wire.put(wr,request_id)
     return wire.end(wr)
 }
+const VIEW_REQUEST_SELECTED_TEXT_ANSWER = 98i32
+struct ViewRequestSelectedTextAnswer { text: []const u8, }
+fn read_view_request_selected_text_answer(rd: *wire.Reader, v: *ViewRequestSelectedTextAnswer) -> bool {
+    v.text = wire.get_text(rd)
+    return !rd.bad && rd.at == rd.data.len
+}
 
-fn view_request_close_preflight(wr: *wire.Writer, view_id: u64, request_id: u64) -> bool {
-    wire.begin(wr,SIDE,90)
+fn view_request_close_preflight(wr: *wire.Writer, view_id: u64) -> bool {
+    wire.request(wr,SIDE,99)
     wire.put(wr,view_id)
-    wire.put(wr,request_id)
     return wire.end(wr)
+}
+const VIEW_REQUEST_CLOSE_PREFLIGHT_ANSWER = 100i32
+struct ViewRequestClosePreflightAnswer { may_close: bool, }
+fn read_view_request_close_preflight_answer(rd: *wire.Reader, v: *ViewRequestClosePreflightAnswer) -> bool {
+    v.may_close = wire.get_bool(rd)
+    return !rd.bad && rd.at == rd.data.len
 }
 
 fn view_prepare_for_immediate_close(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,93)
+    wire.begin(wr,SIDE,105)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_prepare_for_close_without_prompting(wr: *wire.Writer, view_id: u64, close_id: u64) -> bool {
-    wire.begin(wr,SIDE,94)
+    wire.begin(wr,SIDE,106)
     wire.put(wr,view_id)
     wire.put(wr,close_id)
     return wire.end(wr)
 }
 
 fn finish_prepared_close(wr: *wire.Writer, close_id: u64) -> bool {
-    wire.begin(wr,SIDE,95)
+    wire.begin(wr,SIDE,107)
     wire.put(wr,close_id)
     return wire.end(wr)
 }
 
 fn extension_sidebar_opened(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,98)
+    wire.begin(wr,SIDE,110)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn extension_command_activated(wr: *wire.Writer, view_id: u64, shortcut: []const u8) -> bool {
-    wire.begin(wr,SIDE,99)
+    wire.begin(wr,SIDE,111)
     wire.put(wr,view_id)
     wire.put_text(wr,shortcut)
     return wire.end(wr)
 }
 
 fn extension_action_clicked(wr: *wire.Writer, owner_view_id: u64, extension_id: []const u8, sidebar: bool) -> bool {
-    wire.begin(wr,SIDE,100)
+    wire.begin(wr,SIDE,112)
     wire.put(wr,owner_view_id)
     wire.put_text(wr,extension_id)
     wire.put_bool(wr,sidebar)
     return wire.end(wr)
 }
 
-fn extension_button_menu_items(wr: *wire.Writer, owner_view_id: u64, extension_id: []const u8) -> bool {
-    wire.begin(wr,SIDE,101)
+fn extension_button_menu_items(wr: *wire.Writer, owner_view_id: u64, request_id: u64, extension_id: []const u8) -> bool {
+    wire.request(wr,SIDE,113)
     wire.put(wr,owner_view_id)
+    wire.put(wr,request_id)
     wire.put_text(wr,extension_id)
     return wire.end(wr)
 }
-const EXTENSION_BUTTON_MENU_ITEMS_ANSWER = 102i32
+const EXTENSION_BUTTON_MENU_ITEMS_ANSWER = 114i32
 struct ExtensionButtonMenuItemsAnswer { menus: []t.ExtensionMenu, }
 fn read_extension_button_menu_items_answer(rd: *wire.Reader, v: *ExtensionButtonMenuItemsAnswer) -> bool {
     let list1 = wire.get_many[t.ExtensionMenu](rd,wire.get[u32](rd) as u64)
@@ -483,78 +472,64 @@ fn read_extension_button_menu_items_answer(rd: *wire.Reader, v: *ExtensionButton
 }
 
 fn open_extension_options_page(wr: *wire.Writer, owner_view_id: u64, extension_id: []const u8) -> bool {
-    wire.begin(wr,SIDE,103)
+    wire.begin(wr,SIDE,115)
     wire.put(wr,owner_view_id)
     wire.put_text(wr,extension_id)
     return wire.end(wr)
 }
 
 fn set_extension_pinned(wr: *wire.Writer, extension_id: []const u8, pinned: bool) -> bool {
-    wire.begin(wr,SIDE,104)
+    wire.begin(wr,SIDE,116)
     wire.put_text(wr,extension_id)
     wire.put_bool(wr,pinned)
     return wire.end(wr)
 }
 
 fn extension_popup_did_show(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,105)
+    wire.begin(wr,SIDE,117)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn extension_popup_dismissed(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,106)
+    wire.begin(wr,SIDE,118)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn install_extension_from_file(wr: *wire.Writer, path: []const u8) -> bool {
-    wire.begin(wr,SIDE,107)
+    wire.begin(wr,SIDE,119)
     wire.put_text(wr,path)
     return wire.end(wr)
 }
 
-fn answer_extension_install(wr: *wire.Writer, request_id: u64, accepted: bool) -> bool {
-    wire.begin(wr,SIDE,108)
-    wire.put(wr,request_id)
-    wire.put_bool(wr,accepted)
-    return wire.end(wr)
-}
-
-fn answer_extension_permission_prompt(wr: *wire.Writer, request_id: u64, accepted: bool) -> bool {
-    wire.begin(wr,SIDE,109)
-    wire.put(wr,request_id)
-    wire.put_bool(wr,accepted)
-    return wire.end(wr)
-}
-
 fn notification_shown(wr: *wire.Writer, id: u64) -> bool {
-    wire.begin(wr,SIDE,110)
+    wire.begin(wr,SIDE,120)
     wire.put(wr,id)
     return wire.end(wr)
 }
 
 fn notification_failed(wr: *wire.Writer, id: u64) -> bool {
-    wire.begin(wr,SIDE,111)
+    wire.begin(wr,SIDE,121)
     wire.put(wr,id)
     return wire.end(wr)
 }
 
 fn notification_clicked(wr: *wire.Writer, id: u64) -> bool {
-    wire.begin(wr,SIDE,112)
+    wire.begin(wr,SIDE,122)
     wire.put(wr,id)
     return wire.end(wr)
 }
 
 fn notification_closed(wr: *wire.Writer, id: u64, by_user: bool) -> bool {
-    wire.begin(wr,SIDE,113)
+    wire.begin(wr,SIDE,123)
     wire.put(wr,id)
     wire.put_bool(wr,by_user)
     return wire.end(wr)
 }
 
 fn media_session_action(wr: *wire.Writer, action: t.MediaSessionAction, seek_offset: wire.Optional[f64], seek_time: wire.Optional[f64], fast_seek: wire.Optional[bool]) -> bool {
-    wire.begin(wr,SIDE,114)
+    wire.begin(wr,SIDE,124)
     wire.put(wr,action as u8)
     wire.put_bool(wr,seek_offset.has)
     if seek_offset.has {
@@ -572,33 +547,14 @@ fn media_session_action(wr: *wire.Writer, action: t.MediaSessionAction, seek_off
 }
 
 fn geolocation_error(wr: *wire.Writer, id: u64, error: *const t.GeolocationError) -> bool {
-    wire.begin(wr,SIDE,116)
+    wire.begin(wr,SIDE,126)
     wire.put(wr,id)
     t.write_GeolocationError(wr,&(*error))
     return wire.end(wr)
 }
 
 fn system_time_zone_changed(wr: *wire.Writer) -> bool {
-    wire.begin(wr,SIDE,124)
-    return wire.end(wr)
-}
-
-fn external_url_handler_resolved(wr: *wire.Writer, request_id: u64, handler_id: wire.Optional[u64], application_name: []const u8, is_ladybird: bool) -> bool {
     wire.begin(wr,SIDE,133)
-    wire.put(wr,request_id)
-    wire.put_bool(wr,handler_id.has)
-    if handler_id.has {
-        wire.put(wr,handler_id.value)
-    }
-    wire.put_text(wr,application_name)
-    wire.put_bool(wr,is_ladybird)
-    return wire.end(wr)
-}
-
-fn external_url_launched(wr: *wire.Writer, request_id: u64, launched: bool) -> bool {
-    wire.begin(wr,SIDE,134)
-    wire.put(wr,request_id)
-    wire.put_bool(wr,launched)
     return wire.end(wr)
 }
 
@@ -663,38 +619,14 @@ fn window_did_report(wr: *wire.Writer, report: *const t.WindowReport) -> bool {
     return wire.end(wr)
 }
 
-fn window_request_done(wr: *wire.Writer, request_id: u64, error: wire.Optional[[]const u8], window_key: wire.Optional[u64]) -> bool {
-    wire.begin(wr,SIDE,145)
-    wire.put(wr,request_id)
-    wire.put_bool(wr,error.has)
-    if error.has {
-        wire.put_text(wr,error.value)
-    }
-    wire.put_bool(wr,window_key.has)
-    if window_key.has {
-        wire.put(wr,window_key.value)
-    }
-    return wire.end(wr)
-}
-
-fn extension_history_search_done(wr: *wire.Writer, search_id: u64, pages: []t.ExtensionHistoryPage) -> bool {
-    wire.begin(wr,SIDE,146)
-    wire.put(wr,search_id)
-    wire.put(wr,pages.len as u32)
-    for &e1 in pages {
-        t.write_ExtensionHistoryPage(wr,&(*e1))
-    }
-    return wire.end(wr)
-}
-
 fn history_page_visited(wr: *wire.Writer, page: *const t.ExtensionHistoryPage) -> bool {
-    wire.begin(wr,SIDE,147)
+    wire.begin(wr,SIDE,145)
     t.write_ExtensionHistoryPage(wr,&(*page))
     return wire.end(wr)
 }
 
 fn history_pages_removed(wr: *wire.Writer, all_history: bool, urls: [][]const u8) -> bool {
-    wire.begin(wr,SIDE,148)
+    wire.begin(wr,SIDE,146)
     wire.put_bool(wr,all_history)
     wire.put(wr,urls.len as u32)
     for &e1 in urls {
@@ -703,69 +635,20 @@ fn history_pages_removed(wr: *wire.Writer, all_history: bool, urls: [][]const u8
     return wire.end(wr)
 }
 
-fn extension_bookmarks_read(wr: *wire.Writer, request_id: u64, items_json: []const u8) -> bool {
-    wire.begin(wr,SIDE,149)
-    wire.put(wr,request_id)
-    wire.put_text(wr,items_json)
-    return wire.end(wr)
-}
-
-fn extension_closed_tabs_read(wr: *wire.Writer, request_id: u64, closed_tabs_json: []const u8) -> bool {
-    wire.begin(wr,SIDE,150)
-    wire.put(wr,request_id)
-    wire.put_text(wr,closed_tabs_json)
-    return wire.end(wr)
-}
-
-fn extension_closed_tab_restored(wr: *wire.Writer, request_id: u64, error: wire.Optional[[]const u8], tab_id: u64) -> bool {
-    wire.begin(wr,SIDE,151)
-    wire.put(wr,request_id)
-    wire.put_bool(wr,error.has)
-    if error.has {
-        wire.put_text(wr,error.value)
-    }
-    wire.put(wr,tab_id)
-    return wire.end(wr)
-}
-
 fn closed_tabs_changed(wr: *wire.Writer) -> bool {
-    wire.begin(wr,SIDE,152)
-    return wire.end(wr)
-}
-
-fn answer_clipboard_text(wr: *wire.Writer, request_id: u64, text: []const u8) -> bool {
-    wire.begin(wr,SIDE,153)
-    wire.put(wr,request_id)
-    wire.put_wide(wr,text)
-    return wire.end(wr)
-}
-
-fn answer_clipboard_item(wr: *wire.Writer, request_id: u64, item: *const t.SystemClipboardItem) -> bool {
-    wire.begin(wr,SIDE,154)
-    wire.put(wr,request_id)
-    t.write_SystemClipboardItem(wr,&(*item))
-    return wire.end(wr)
-}
-
-fn answer_download_path(wr: *wire.Writer, request_id: u64, path: wire.Optional[[]const u8]) -> bool {
-    wire.begin(wr,SIDE,155)
-    wire.put(wr,request_id)
-    wire.put_bool(wr,path.has)
-    if path.has {
-        wire.put_text(wr,path.value)
-    }
+    wire.begin(wr,SIDE,147)
     return wire.end(wr)
 }
 
 fn update_settings(wr: *wire.Writer, change_id: u64, changes_json: []const u8) -> bool {
-    wire.begin(wr,SIDE,156)
+    wire.begin(wr,SIDE,148)
     wire.put(wr,change_id)
     wire.put_text(wr,changes_json)
     return wire.end(wr)
 }
 
 fn set_private_force_dark_for_host(wr: *wire.Writer, host: []const u8, enabled: wire.Optional[bool]) -> bool {
-    wire.begin(wr,SIDE,157)
+    wire.begin(wr,SIDE,149)
     wire.put_text(wr,host)
     wire.put_bool(wr,enabled.has)
     if enabled.has {
@@ -774,52 +657,14 @@ fn set_private_force_dark_for_host(wr: *wire.Writer, host: []const u8, enabled: 
     return wire.end(wr)
 }
 
-fn view_answer(wr: *wire.Writer, view_id: u64, answer_id: u64, answer: bool) -> bool {
-    wire.begin(wr,SIDE,158)
-    wire.put(wr,view_id)
-    wire.put(wr,answer_id)
-    wire.put_bool(wr,answer)
-    return wire.end(wr)
-}
-
-fn view_answer_permission_request(wr: *wire.Writer, view_id: u64, answer_id: u64, outcome: t.PromptOutcome) -> bool {
-    wire.begin(wr,SIDE,159)
-    wire.put(wr,view_id)
-    wire.put(wr,answer_id)
-    wire.put(wr,outcome as u8)
-    return wire.end(wr)
-}
-
-fn view_answer_passkey_choice(wr: *wire.Writer, view_id: u64, answer_id: u64, index: wire.Optional[u32]) -> bool {
-    wire.begin(wr,SIDE,160)
-    wire.put(wr,view_id)
-    wire.put(wr,answer_id)
-    wire.put_bool(wr,index.has)
-    if index.has {
-        wire.put(wr,index.value)
-    }
-    return wire.end(wr)
-}
-
-fn view_answer_pin(wr: *wire.Writer, view_id: u64, answer_id: u64, pin: wire.Optional[[]const u8]) -> bool {
-    wire.begin(wr,SIDE,161)
-    wire.put(wr,view_id)
-    wire.put(wr,answer_id)
-    wire.put_bool(wr,pin.has)
-    if pin.has {
-        wire.put_text(wr,pin.value)
-    }
-    return wire.end(wr)
-}
-
 fn destroy_view(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,162)
+    wire.begin(wr,SIDE,150)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_set_viewport(wr: *wire.Writer, view_id: u64, size: *const t.DevicePixelSize, device_pixel_ratio: f64) -> bool {
-    wire.begin(wr,SIDE,163)
+    wire.begin(wr,SIDE,151)
     wire.put(wr,view_id)
     t.write_DevicePixelSize(wr,&(*size))
     wire.put(wr,device_pixel_ratio)
@@ -827,7 +672,7 @@ fn view_set_viewport(wr: *wire.Writer, view_id: u64, size: *const t.DevicePixelS
 }
 
 fn view_set_system_theme(wr: *wire.Writer, view_id: u64, theme: *const wire.Optional[t.SharedBytes]) -> bool {
-    wire.begin(wr,SIDE,164)
+    wire.begin(wr,SIDE,152)
     wire.put(wr,view_id)
     wire.put_bool(wr,theme.has)
     if theme.has {
@@ -837,28 +682,28 @@ fn view_set_system_theme(wr: *wire.Writer, view_id: u64, theme: *const wire.Opti
 }
 
 fn view_set_screen_rects(wr: *wire.Writer, view_id: u64, screen_rects: *const t.ScreenRects) -> bool {
-    wire.begin(wr,SIDE,165)
+    wire.begin(wr,SIDE,153)
     wire.put(wr,view_id)
     t.write_ScreenRects(wr,&(*screen_rects))
     return wire.end(wr)
 }
 
 fn view_set_page_background_color_to_system_canvas(wr: *wire.Writer, view_id: u64, dark: bool) -> bool {
-    wire.begin(wr,SIDE,166)
+    wire.begin(wr,SIDE,154)
     wire.put(wr,view_id)
     wire.put_bool(wr,dark)
     return wire.end(wr)
 }
 
 fn release_backing_store(wr: *wire.Writer, page_id: u64, bitmap_id: i32) -> bool {
-    wire.begin(wr,SIDE,167)
+    wire.begin(wr,SIDE,155)
     wire.put(wr,page_id)
     wire.put(wr,bitmap_id)
     return wire.end(wr)
 }
 
 fn did_refresh_display(wr: *wire.Writer, display_id: u64, refresh_time: i64, refresh_interval: *const t.Duration) -> bool {
-    wire.begin(wr,SIDE,168)
+    wire.begin(wr,SIDE,156)
     wire.put(wr,display_id)
     wire.put(wr,refresh_time)
     t.write_Duration(wr,&(*refresh_interval))
@@ -866,7 +711,7 @@ fn did_refresh_display(wr: *wire.Writer, display_id: u64, refresh_time: i64, ref
 }
 
 fn view_enqueue_key_event(wr: *wire.Writer, view_id: u64, input_id: u64, event: *const t.KeyEvent) -> bool {
-    wire.begin(wr,SIDE,169)
+    wire.begin(wr,SIDE,157)
     wire.put(wr,view_id)
     wire.put(wr,input_id)
     t.write_KeyEvent(wr,&(*event))
@@ -874,7 +719,7 @@ fn view_enqueue_key_event(wr: *wire.Writer, view_id: u64, input_id: u64, event: 
 }
 
 fn view_enqueue_mouse_event(wr: *wire.Writer, view_id: u64, input_id: u64, event: *const t.MouseEvent) -> bool {
-    wire.begin(wr,SIDE,170)
+    wire.begin(wr,SIDE,158)
     wire.put(wr,view_id)
     wire.put(wr,input_id)
     t.write_MouseEvent(wr,&(*event))
@@ -882,7 +727,7 @@ fn view_enqueue_mouse_event(wr: *wire.Writer, view_id: u64, input_id: u64, event
 }
 
 fn view_enqueue_drag_event(wr: *wire.Writer, view_id: u64, input_id: u64, event: *const t.DragEvent) -> bool {
-    wire.begin(wr,SIDE,171)
+    wire.begin(wr,SIDE,159)
     wire.put(wr,view_id)
     wire.put(wr,input_id)
     t.write_DragEvent(wr,&(*event))
@@ -890,40 +735,35 @@ fn view_enqueue_drag_event(wr: *wire.Writer, view_id: u64, input_id: u64, event:
 }
 
 fn view_enqueue_pinch_event(wr: *wire.Writer, view_id: u64, event: *const t.PinchEvent) -> bool {
-    wire.begin(wr,SIDE,172)
+    wire.begin(wr,SIDE,160)
     wire.put(wr,view_id)
     t.write_PinchEvent(wr,&(*event))
     return wire.end(wr)
 }
 
-fn view_load(wr: *wire.Writer, view_id: u64, url: *const wire.Optional[t.URL], history_behavior: t.NavigationHistoryBehavior) -> bool {
-    wire.begin(wr,SIDE,173)
+fn view_load(wr: *wire.Writer, view_id: u64, url: *const t.URL, history_behavior: t.NavigationHistoryBehavior) -> bool {
+    wire.begin(wr,SIDE,161)
     wire.put(wr,view_id)
-    wire.put_bool(wr,url.has)
-    if url.has {
-        t.write_URL(wr,&url.value)
-    }
+    t.write_URL(wr,&(*url))
     wire.put(wr,history_behavior as u8)
     return wire.end(wr)
 }
 
-fn view_check_single_word_search(wr: *wire.Writer, view_id: u64, lookup_id: u64, input: []const u8) -> bool {
-    wire.begin(wr,SIDE,174)
+fn view_check_single_word_search(wr: *wire.Writer, view_id: u64, input: []const u8) -> bool {
+    wire.request(wr,SIDE,162)
     wire.put(wr,view_id)
-    wire.put(wr,lookup_id)
     wire.put_text(wr,input)
     return wire.end(wr)
 }
-
-fn view_load_html(wr: *wire.Writer, view_id: u64, html: []const u8) -> bool {
-    wire.begin(wr,SIDE,175)
-    wire.put(wr,view_id)
-    wire.put_text(wr,html)
-    return wire.end(wr)
+const VIEW_CHECK_SINGLE_WORD_SEARCH_ANSWER = 163i32
+struct ViewCheckSingleWordSearchAnswer { url: t.URL, }
+fn read_view_check_single_word_search_answer(rd: *wire.Reader, v: *ViewCheckSingleWordSearchAnswer) -> bool {
+    t.read_URL(rd,&v.url)
+    return !rd.bad && rd.at == rd.data.len
 }
 
 fn view_find_in_page(wr: *wire.Writer, view_id: u64, query: []const u8, case_sensitivity: t.CaseSensitivity) -> bool {
-    wire.begin(wr,SIDE,176)
+    wire.begin(wr,SIDE,164)
     wire.put(wr,view_id)
     wire.put_wide(wr,query)
     wire.put(wr,case_sensitivity as i32)
@@ -931,56 +771,56 @@ fn view_find_in_page(wr: *wire.Writer, view_id: u64, query: []const u8, case_sen
 }
 
 fn view_set_window_position(wr: *wire.Writer, view_id: u64, position: *const t.IntPoint) -> bool {
-    wire.begin(wr,SIDE,177)
+    wire.begin(wr,SIDE,165)
     wire.put(wr,view_id)
     t.write_IntPoint(wr,&(*position))
     return wire.end(wr)
 }
 
 fn view_set_window_size(wr: *wire.Writer, view_id: u64, size: *const t.IntSize) -> bool {
-    wire.begin(wr,SIDE,178)
+    wire.begin(wr,SIDE,166)
     wire.put(wr,view_id)
     t.write_IntSize(wr,&(*size))
     return wire.end(wr)
 }
 
 fn view_set_system_visibility_state(wr: *wire.Writer, view_id: u64, visibility_state: t.VisibilityState) -> bool {
-    wire.begin(wr,SIDE,179)
+    wire.begin(wr,SIDE,167)
     wire.put(wr,view_id)
     wire.put(wr,visibility_state as u8)
     return wire.end(wr)
 }
 
 fn view_set_pinned(wr: *wire.Writer, view_id: u64, pinned: bool) -> bool {
-    wire.begin(wr,SIDE,180)
+    wire.begin(wr,SIDE,169)
     wire.put(wr,view_id)
     wire.put_bool(wr,pinned)
     return wire.end(wr)
 }
 
 fn view_set_current_tab_of_window(wr: *wire.Writer, view_id: u64, current_tab_of_window: bool) -> bool {
-    wire.begin(wr,SIDE,181)
+    wire.begin(wr,SIDE,170)
     wire.put(wr,view_id)
     wire.put_bool(wr,current_tab_of_window)
     return wire.end(wr)
 }
 
 fn view_set_presents_from_cpu_memory(wr: *wire.Writer, view_id: u64, presents_from_cpu_memory: bool) -> bool {
-    wire.begin(wr,SIDE,182)
+    wire.begin(wr,SIDE,171)
     wire.put(wr,view_id)
     wire.put_bool(wr,presents_from_cpu_memory)
     return wire.end(wr)
 }
 
 fn view_set_has_system_focus(wr: *wire.Writer, view_id: u64, has_system_focus: bool) -> bool {
-    wire.begin(wr,SIDE,192)
+    wire.begin(wr,SIDE,184)
     wire.put(wr,view_id)
     wire.put_bool(wr,has_system_focus)
     return wire.end(wr)
 }
 
 fn view_open_url_in_new_tab(wr: *wire.Writer, view_id: u64, url: *const t.URL, activate_tab: t.ActivateTab) -> bool {
-    wire.begin(wr,SIDE,193)
+    wire.begin(wr,SIDE,185)
     wire.put(wr,view_id)
     t.write_URL(wr,&(*url))
     wire.put(wr,activate_tab as i32)
@@ -988,7 +828,7 @@ fn view_open_url_in_new_tab(wr: *wire.Writer, view_id: u64, url: *const t.URL, a
 }
 
 fn view_open_url_in_new_window(wr: *wire.Writer, view_id: u64, url: *const t.URL, is_private: t.IsPrivate) -> bool {
-    wire.begin(wr,SIDE,194)
+    wire.begin(wr,SIDE,186)
     wire.put(wr,view_id)
     t.write_URL(wr,&(*url))
     wire.put(wr,is_private as u8)
@@ -996,88 +836,88 @@ fn view_open_url_in_new_window(wr: *wire.Writer, view_id: u64, url: *const t.URL
 }
 
 fn view_set_next_history_visit_transition(wr: *wire.Writer, view_id: u64, transition: t.HistoryVisitTransition) -> bool {
-    wire.begin(wr,SIDE,195)
+    wire.begin(wr,SIDE,187)
     wire.put(wr,view_id)
     wire.put(wr,transition as u8)
     return wire.end(wr)
 }
 
 fn view_reload(wr: *wire.Writer, view_id: u64, bypass_cache: t.BypassCache) -> bool {
-    wire.begin(wr,SIDE,196)
+    wire.begin(wr,SIDE,188)
     wire.put(wr,view_id)
     wire.put(wr,bypass_cache as u8)
     return wire.end(wr)
 }
 
 fn view_stop_loading(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,197)
+    wire.begin(wr,SIDE,189)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_undo(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,198)
+    wire.begin(wr,SIDE,190)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_redo(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,199)
+    wire.begin(wr,SIDE,191)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_copy_selection(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,200)
+    wire.begin(wr,SIDE,192)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_cut_selection(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,201)
+    wire.begin(wr,SIDE,193)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_paste(wr: *wire.Writer, view_id: u64, paste_mode: t.PasteMode) -> bool {
-    wire.begin(wr,SIDE,202)
+    wire.begin(wr,SIDE,194)
     wire.put(wr,view_id)
     wire.put(wr,paste_mode as u8)
     return wire.end(wr)
 }
 
 fn view_select_all(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,203)
+    wire.begin(wr,SIDE,195)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_get_source(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,204)
+    wire.begin(wr,SIDE,196)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_zoom_in(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,207)
+    wire.begin(wr,SIDE,199)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_zoom_out(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,208)
+    wire.begin(wr,SIDE,200)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_reset_zoom(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,209)
+    wire.begin(wr,SIDE,201)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_set_display_metadata(wr: *wire.Writer, view_id: u64, display_id: wire.Optional[u64], maximum_frames_per_second: f64, high_dynamic_range_headroom: wire.Optional[f32]) -> bool {
-    wire.begin(wr,SIDE,210)
+    wire.begin(wr,SIDE,202)
     wire.put(wr,view_id)
     wire.put_bool(wr,display_id.has)
     if display_id.has {
@@ -1092,73 +932,38 @@ fn view_set_display_metadata(wr: *wire.Writer, view_id: u64, display_id: wire.Op
 }
 
 fn view_set_scales_frames_to_fit(wr: *wire.Writer, view_id: u64, scales_frames_to_fit: bool) -> bool {
-    wire.begin(wr,SIDE,211)
+    wire.begin(wr,SIDE,203)
     wire.put(wr,view_id)
     wire.put_bool(wr,scales_frames_to_fit)
     return wire.end(wr)
 }
 
 fn view_update_interface_color_scheme(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,213)
+    wire.begin(wr,SIDE,205)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_find_in_page_next_match(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,214)
+    wire.begin(wr,SIDE,206)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_find_in_page_previous_match(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,215)
+    wire.begin(wr,SIDE,207)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_find_in_page_end(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,216)
+    wire.begin(wr,SIDE,208)
     wire.put(wr,view_id)
-    return wire.end(wr)
-}
-
-fn view_alert_closed(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,225)
-    wire.put(wr,view_id)
-    return wire.end(wr)
-}
-
-fn view_confirm_closed(wr: *wire.Writer, view_id: u64, accepted: bool) -> bool {
-    wire.begin(wr,SIDE,226)
-    wire.put(wr,view_id)
-    wire.put_bool(wr,accepted)
-    return wire.end(wr)
-}
-
-fn view_prompt_closed(wr: *wire.Writer, view_id: u64, response: wire.Optional[[]const u8]) -> bool {
-    wire.begin(wr,SIDE,227)
-    wire.put(wr,view_id)
-    wire.put_bool(wr,response.has)
-    if response.has {
-        wire.put_wide(wr,response.value)
-    }
-    return wire.end(wr)
-}
-
-fn view_authentication_closed(wr: *wire.Writer, view_id: u64, request_id: u64, username: wire.Optional[[]const u8], password: []const u8) -> bool {
-    wire.begin(wr,SIDE,228)
-    wire.put(wr,view_id)
-    wire.put(wr,request_id)
-    wire.put_bool(wr,username.has)
-    if username.has {
-        wire.put_wide(wr,username.value)
-    }
-    wire.put_wide(wr,password)
     return wire.end(wr)
 }
 
 fn view_color_picker_update(wr: *wire.Writer, view_id: u64, picker_id: u64, picked_color: wire.Optional[u32], state: t.ColorPickerUpdateState) -> bool {
-    wire.begin(wr,SIDE,229)
+    wire.begin(wr,SIDE,217)
     wire.put(wr,view_id)
     wire.put(wr,picker_id)
     wire.put_bool(wr,picked_color.has)
@@ -1169,37 +974,15 @@ fn view_color_picker_update(wr: *wire.Writer, view_id: u64, picker_id: u64, pick
     return wire.end(wr)
 }
 
-fn view_date_picker_closed(wr: *wire.Writer, view_id: u64, picker_id: u64, picked_value: wire.Optional[[]const u8]) -> bool {
-    wire.begin(wr,SIDE,230)
-    wire.put(wr,view_id)
-    wire.put(wr,picker_id)
-    wire.put_bool(wr,picked_value.has)
-    if picked_value.has {
-        wire.put_wide(wr,picked_value.value)
-    }
-    return wire.end(wr)
-}
-
-fn view_select_dropdown_closed(wr: *wire.Writer, view_id: u64, request_id: u64, selected_item_id: wire.Optional[u32]) -> bool {
-    wire.begin(wr,SIDE,231)
-    wire.put(wr,view_id)
-    wire.put(wr,request_id)
-    wire.put_bool(wr,selected_item_id.has)
-    if selected_item_id.has {
-        wire.put(wr,selected_item_id.value)
-    }
-    return wire.end(wr)
-}
-
 fn view_set_marked_text_from_input_method(wr: *wire.Writer, view_id: u64, text: []const u8) -> bool {
-    wire.begin(wr,SIDE,232)
+    wire.begin(wr,SIDE,218)
     wire.put(wr,view_id)
     wire.put_wide(wr,text)
     return wire.end(wr)
 }
 
 fn view_commit_text_from_input_method(wr: *wire.Writer, view_id: u64, text: []const u8, replacement_start: i32, replacement_length: i32) -> bool {
-    wire.begin(wr,SIDE,233)
+    wire.begin(wr,SIDE,219)
     wire.put(wr,view_id)
     wire.put_wide(wr,text)
     wire.put(wr,replacement_start)
@@ -1208,59 +991,280 @@ fn view_commit_text_from_input_method(wr: *wire.Writer, view_id: u64, text: []co
 }
 
 fn view_toggle_page_mute_state(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,234)
+    wire.begin(wr,SIDE,220)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_take_and_save_screenshot(wr: *wire.Writer, view_id: u64, screenshot_type: t.ScreenshotType) -> bool {
-    wire.begin(wr,SIDE,235)
+    wire.begin(wr,SIDE,222)
     wire.put(wr,view_id)
     wire.put(wr,screenshot_type as i32)
     return wire.end(wr)
 }
 
 fn view_request_close(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,236)
+    wire.begin(wr,SIDE,223)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_exit_fullscreen(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,237)
+    wire.begin(wr,SIDE,224)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_deny_fullscreen_window(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,238)
+    wire.begin(wr,SIDE,225)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_exit_pointer_lock(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,239)
+    wire.begin(wr,SIDE,226)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_did_capture_pointer(wr: *wire.Writer, view_id: u64) -> bool {
-    wire.begin(wr,SIDE,240)
+    wire.begin(wr,SIDE,227)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
 
 fn view_set_is_fullscreen(wr: *wire.Writer, view_id: u64, is_fullscreen: t.ViewportIsFullscreen) -> bool {
-    wire.begin(wr,SIDE,241)
+    wire.begin(wr,SIDE,228)
     wire.put(wr,view_id)
     wire.put(wr,is_fullscreen as u8)
     return wire.end(wr)
 }
 
 fn view_reset_site_permissions(wr: *wire.Writer, view_id: u64, origin: *const t.Origin) -> bool {
-    wire.begin(wr,SIDE,242)
+    wire.begin(wr,SIDE,229)
     wire.put(wr,view_id)
     t.write_Origin(wr,&(*origin))
+    return wire.end(wr)
+}
+
+const CLIENT_SIDE = 1702371772u32
+
+fn reply_extension_install_prompt(wr: *wire.Writer, request_id: u64, accepted: bool) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,19,request_id)
+    wire.put_bool(wr,accepted)
+    return wire.end(wr)
+}
+
+fn reply_extension_permission_prompt(wr: *wire.Writer, request_id: u64, accepted: bool) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,21,request_id)
+    wire.put_bool(wr,accepted)
+    return wire.end(wr)
+}
+
+fn reply_geolocation_request_position(wr: *wire.Writer, request_id: u64, result: *const t.GeolocationResult) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,29,request_id)
+    t.write_GeolocationResult(wr,&(*result))
+    return wire.end(wr)
+}
+
+fn reply_external_url_resolve_handler(wr: *wire.Writer, request_id: u64, handler_id: wire.Optional[u64], application_name: []const u8, is_ladybird: bool) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,66,request_id)
+    wire.put_bool(wr,handler_id.has)
+    if handler_id.has {
+        wire.put(wr,handler_id.value)
+    }
+    wire.put_text(wr,application_name)
+    wire.put_bool(wr,is_ladybird)
+    return wire.end(wr)
+}
+
+fn reply_external_url_launch(wr: *wire.Writer, request_id: u64, launched: bool) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,68,request_id)
+    wire.put_bool(wr,launched)
+    return wire.end(wr)
+}
+
+fn reply_window_request(wr: *wire.Writer, request_id: u64, error: wire.Optional[[]const u8], window_key: wire.Optional[u64]) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,89,request_id)
+    wire.put_bool(wr,error.has)
+    if error.has {
+        wire.put_text(wr,error.value)
+    }
+    wire.put_bool(wr,window_key.has)
+    if window_key.has {
+        wire.put(wr,window_key.value)
+    }
+    return wire.end(wr)
+}
+
+fn reply_extension_idle_time(wr: *wire.Writer, request_id: u64, seconds: u64) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,91,request_id)
+    wire.put(wr,seconds)
+    return wire.end(wr)
+}
+
+fn reply_extension_history_search(wr: *wire.Writer, request_id: u64, pages: []t.ExtensionHistoryPage) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,93,request_id)
+    wire.put(wr,pages.len as u32)
+    for &e1 in pages {
+        t.write_ExtensionHistoryPage(wr,&(*e1))
+    }
+    return wire.end(wr)
+}
+
+fn reply_extension_bookmarks_read(wr: *wire.Writer, request_id: u64, items_json: []const u8) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,95,request_id)
+    wire.put_text(wr,items_json)
+    return wire.end(wr)
+}
+
+fn reply_extension_read_closed_tabs(wr: *wire.Writer, request_id: u64, closed_tabs_json: []const u8) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,97,request_id)
+    wire.put_text(wr,closed_tabs_json)
+    return wire.end(wr)
+}
+
+fn reply_extension_restore_closed_tab(wr: *wire.Writer, request_id: u64, error: wire.Optional[[]const u8], tab_id: u64) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,99,request_id)
+    wire.put_bool(wr,error.has)
+    if error.has {
+        wire.put_text(wr,error.value)
+    }
+    wire.put(wr,tab_id)
+    return wire.end(wr)
+}
+
+fn reply_app_read_clipboard_text(wr: *wire.Writer, request_id: u64, text: []const u8) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,106,request_id)
+    wire.put_wide(wr,text)
+    return wire.end(wr)
+}
+
+fn reply_app_read_clipboard_item(wr: *wire.Writer, request_id: u64, item: *const t.SystemClipboardItem) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,108,request_id)
+    t.write_SystemClipboardItem(wr,&(*item))
+    return wire.end(wr)
+}
+
+fn reply_app_ask_user_for_download_path(wr: *wire.Writer, request_id: u64, path: wire.Optional[[]const u8]) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,110,request_id)
+    wire.put_bool(wr,path.has)
+    if path.has {
+        wire.put_text(wr,path.value)
+    }
+    return wire.end(wr)
+}
+
+fn reply_view_request_before_unload(wr: *wire.Writer, request_id: u64, answer: bool) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,125,request_id)
+    wire.put_bool(wr,answer)
+    return wire.end(wr)
+}
+
+fn reply_view_request_external_url_confirmation(wr: *wire.Writer, request_id: u64, answer: bool) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,127,request_id)
+    wire.put_bool(wr,answer)
+    return wire.end(wr)
+}
+
+fn reply_view_request_permission(wr: *wire.Writer, request_id: u64, outcome: t.PromptOutcome) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,129,request_id)
+    wire.put(wr,outcome as u8)
+    return wire.end(wr)
+}
+
+fn reply_view_request_passkey_choice(wr: *wire.Writer, request_id: u64, index: wire.Optional[u32]) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,131,request_id)
+    wire.put_bool(wr,index.has)
+    if index.has {
+        wire.put(wr,index.value)
+    }
+    return wire.end(wr)
+}
+
+fn reply_view_request_security_key_prompt(wr: *wire.Writer, request_id: u64) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,133,request_id)
+    return wire.end(wr)
+}
+
+fn reply_view_request_pin(wr: *wire.Writer, request_id: u64, pin: wire.Optional[[]const u8]) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,137,request_id)
+    wire.put_bool(wr,pin.has)
+    if pin.has {
+        wire.put_text(wr,pin.value)
+    }
+    return wire.end(wr)
+}
+
+fn reply_view_request_date_picker(wr: *wire.Writer, request_id: u64, picked_value: wire.Optional[[]const u8]) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,140,request_id)
+    wire.put_bool(wr,picked_value.has)
+    if picked_value.has {
+        wire.put_wide(wr,picked_value.value)
+    }
+    return wire.end(wr)
+}
+
+fn reply_view_request_alert(wr: *wire.Writer, request_id: u64) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,180,request_id)
+    return wire.end(wr)
+}
+
+fn reply_view_request_confirm(wr: *wire.Writer, request_id: u64, accepted: bool) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,182,request_id)
+    wire.put_bool(wr,accepted)
+    return wire.end(wr)
+}
+
+fn reply_view_request_prompt(wr: *wire.Writer, request_id: u64, response: wire.Optional[[]const u8]) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,184,request_id)
+    wire.put_bool(wr,response.has)
+    if response.has {
+        wire.put_wide(wr,response.value)
+    }
+    return wire.end(wr)
+}
+
+fn reply_view_request_authentication(wr: *wire.Writer, request_id: u64, username: wire.Optional[[]const u8], password: []const u8) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,187,request_id)
+    wire.put_bool(wr,username.has)
+    if username.has {
+        wire.put_wide(wr,username.value)
+    }
+    wire.put_wide(wr,password)
+    return wire.end(wr)
+}
+
+fn reply_view_request_display_capture_choice(wr: *wire.Writer, request_id: u64, choice: *const wire.Optional[t.DisplayCaptureChoice]) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,209,request_id)
+    wire.put_bool(wr,choice.has)
+    if choice.has {
+        t.write_DisplayCaptureChoice(wr,&choice.value)
+    }
+    return wire.end(wr)
+}
+
+fn reply_view_request_paste_confirmation(wr: *wire.Writer, request_id: u64, answer: bool) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,211,request_id)
+    wire.put_bool(wr,answer)
+    return wire.end(wr)
+}
+
+fn reply_view_request_file_picker(wr: *wire.Writer, request_id: u64, selected_files: []t.SelectedFile) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,214,request_id)
+    wire.put(wr,selected_files.len as u32)
+    for &e1 in selected_files {
+        t.write_SelectedFile(wr,&(*e1))
+    }
+    return wire.end(wr)
+}
+
+fn reply_view_request_select_dropdown(wr: *wire.Writer, request_id: u64, selected_item_id: wire.Optional[u32]) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,217,request_id)
+    wire.put_bool(wr,selected_item_id.has)
+    if selected_item_id.has {
+        wire.put(wr,selected_item_id.value)
+    }
     return wire.end(wr)
 }
 
@@ -1279,128 +1283,128 @@ fn name_of(number: i32) -> *const u8 {
     10 => { return "web_ui_consume_user_activation" }
     11 => { return "web_ui_consume_user_activation, answer" }
     12 => { return "fetch_search_suggestions" }
-    13 => { return "post_report" }
-    14 => { return "stop_request" }
-    15 => { return "toggle_devtools_enabled" }
-    16 => { return "check_for_updates" }
-    17 => { return "skip_update_version" }
-    18 => { return "set_preferred_contrast" }
-    19 => { return "set_preferred_motion" }
-    20 => { return "set_user_agent_string" }
-    21 => { return "set_navigator_compatibility_mode" }
-    22 => { return "set_scripting_enabled" }
-    23 => { return "set_blocks_pop_ups" }
-    24 => { return "set_shows_line_box_borders" }
-    25 => { return "set_shows_caret_hit_test_debug_overlay" }
-    26 => { return "set_shows_compositor_layers" }
-    27 => { return "dump_cookies" }
-    28 => { return "crash_compositor_process" }
-    29 => { return "launch_devtools_client" }
-    30 => { return "reset_private_browsing_session" }
-    31 => { return "ui_info_changed" }
-    32 => { return "process_snapshots" }
-    33 => { return "process_snapshots, answer" }
-    34 => { return "terminate_process" }
-    35 => { return "terminate_process, answer" }
-    36 => { return "view_needs_beforeunload_check" }
-    37 => { return "view_needs_beforeunload_check, answer" }
-    38 => { return "view_session_history_traversal_items" }
-    39 => { return "view_session_history_traversal_items, answer" }
-    40 => { return "view_session_history_snapshot" }
-    41 => { return "view_session_history_snapshot, answer" }
-    42 => { return "view_restore_session_history_from_snapshot" }
-    43 => { return "view_restore_session_history_from_snapshot, answer" }
-    44 => { return "view_keep_state_for_discarding" }
-    45 => { return "view_keep_state_for_discarding, answer" }
-    46 => { return "view_restore_state_of_discarded_tab" }
-    47 => { return "view_decline_discard" }
-    48 => { return "view_unload_by_user_check" }
-    49 => { return "view_unload_by_user_check, answer" }
-    50 => { return "view_unload_by_user" }
-    51 => { return "forget_state_of_discarded_tab" }
-    52 => { return "release_held_source_of_navigation" }
-    53 => { return "view_history_step_at_delta" }
-    54 => { return "view_history_step_at_delta, answer" }
-    55 => { return "view_look_up_selected_text_at" }
-    56 => { return "view_look_up_selected_text_at, answer" }
-    57 => { return "view_page_description" }
-    58 => { return "view_page_description, answer" }
-    59 => { return "view_set_site_permission" }
-    60 => { return "view_did_show_permission_prompt" }
-    61 => { return "view_did_choose_permission_prompt_device" }
-    62 => { return "view_load_navigation" }
-    63 => { return "view_open_navigation_in_new_tab" }
-    64 => { return "view_open_navigation_in_new_window" }
-    65 => { return "view_traverse_the_history_to_step" }
-    66 => { return "view_traverse_the_history_by_delta" }
-    67 => { return "view_translate_to" }
-    68 => { return "view_show_original" }
-    69 => { return "view_download_translation_languages" }
-    70 => { return "view_prefer_higher_quality_translation" }
-    71 => { return "view_download_url" }
-    72 => { return "view_inspect_context_menu_element" }
-    73 => { return "view_replace_context_menu_misspelling" }
-    74 => { return "view_ignore_misspelling" }
-    75 => { return "view_learn_misspelling" }
-    76 => { return "view_do_context_menu_media_action" }
-    77 => { return "view_copy_context_menu_image" }
-    78 => { return "view_click_extension_menu_item" }
-    79 => { return "view_set_context_menu_media_playback_rate" }
-    80 => { return "view_set_reports_session_history" }
-    81 => { return "view_set_compositor_layer_hidden" }
-    82 => { return "view_set_selected_compositor_layers" }
-    83 => { return "view_set_hovered_compositor_layer" }
-    84 => { return "view_show_only_compositor_layers" }
-    85 => { return "view_show_all_compositor_layers" }
-    86 => { return "view_reset_compositor_layer_raster_counts" }
-    87 => { return "view_file_picker_closed" }
-    88 => { return "view_save_screenshot" }
-    89 => { return "view_request_selected_text" }
-    90 => { return "view_request_close_preflight" }
-    91 => { return "view_request_page_dumps" }
-    92 => { return "request_platform_features_description" }
-    93 => { return "view_prepare_for_immediate_close" }
-    94 => { return "view_prepare_for_close_without_prompting" }
-    95 => { return "finish_prepared_close" }
-    96 => { return "pip_did_resize" }
-    97 => { return "pip_did_close" }
-    98 => { return "extension_sidebar_opened" }
-    99 => { return "extension_command_activated" }
-    100 => { return "extension_action_clicked" }
-    101 => { return "extension_button_menu_items" }
-    102 => { return "extension_button_menu_items, answer" }
-    103 => { return "open_extension_options_page" }
-    104 => { return "set_extension_pinned" }
-    105 => { return "extension_popup_did_show" }
-    106 => { return "extension_popup_dismissed" }
-    107 => { return "install_extension_from_file" }
-    108 => { return "answer_extension_install" }
-    109 => { return "answer_extension_permission_prompt" }
-    110 => { return "notification_shown" }
-    111 => { return "notification_failed" }
-    112 => { return "notification_clicked" }
-    113 => { return "notification_closed" }
-    114 => { return "media_session_action" }
-    115 => { return "geolocation_position" }
-    116 => { return "geolocation_error" }
-    117 => { return "geolocation_authorization_changed" }
-    118 => { return "capture_authorization_changed" }
-    119 => { return "default_browser_status_changed" }
-    120 => { return "default_browser_make_default_finished" }
-    121 => { return "gamepad_connected" }
-    122 => { return "gamepad_disconnected" }
-    123 => { return "gamepad_states_changed" }
-    124 => { return "system_time_zone_changed" }
-    125 => { return "translator_language_detected" }
-    126 => { return "translator_target_languages_ready" }
-    127 => { return "translator_translation_finished" }
-    128 => { return "translator_languages_changed" }
-    129 => { return "spell_checker_checked" }
-    130 => { return "spell_checker_guessed" }
-    131 => { return "spell_checker_suggested" }
-    132 => { return "spell_checker_found_text_replacement" }
-    133 => { return "external_url_handler_resolved" }
-    134 => { return "external_url_launched" }
+    13 => { return "fetch_search_suggestions, answer" }
+    14 => { return "post_report" }
+    15 => { return "post_report, answer" }
+    16 => { return "toggle_devtools_enabled" }
+    17 => { return "check_for_updates" }
+    18 => { return "skip_update_version" }
+    19 => { return "download_update" }
+    20 => { return "set_preferred_contrast" }
+    21 => { return "set_preferred_motion" }
+    22 => { return "set_user_agent_string" }
+    23 => { return "set_navigator_compatibility_mode" }
+    24 => { return "set_scripting_enabled" }
+    25 => { return "set_blocks_pop_ups" }
+    26 => { return "set_shows_line_box_borders" }
+    27 => { return "set_shows_caret_hit_test_debug_overlay" }
+    28 => { return "set_shows_compositor_layers" }
+    29 => { return "dump_cookies" }
+    30 => { return "crash_compositor_process" }
+    31 => { return "launch_devtools_client" }
+    32 => { return "reset_private_browsing_session" }
+    33 => { return "ui_info_changed" }
+    34 => { return "process_snapshots" }
+    35 => { return "process_snapshots, answer" }
+    36 => { return "terminate_process" }
+    37 => { return "terminate_process, answer" }
+    38 => { return "view_needs_beforeunload_check" }
+    39 => { return "view_needs_beforeunload_check, answer" }
+    40 => { return "view_close_preflight_state" }
+    41 => { return "view_close_preflight_state, answer" }
+    42 => { return "view_confirm_extension_close" }
+    43 => { return "view_confirm_extension_close, answer" }
+    44 => { return "view_session_history_traversal_items" }
+    45 => { return "view_session_history_traversal_items, answer" }
+    46 => { return "view_session_history_snapshot" }
+    47 => { return "view_session_history_snapshot, answer" }
+    48 => { return "view_restore_session_history_from_snapshot" }
+    49 => { return "view_restore_session_history_from_snapshot, answer" }
+    50 => { return "view_keep_state_for_discarding" }
+    51 => { return "view_keep_state_for_discarding, answer" }
+    52 => { return "view_restore_state_of_discarded_tab" }
+    53 => { return "view_decline_discard" }
+    54 => { return "view_unload_by_user_check" }
+    55 => { return "view_unload_by_user_check, answer" }
+    56 => { return "view_unload_by_user" }
+    57 => { return "forget_state_of_discarded_tab" }
+    58 => { return "release_held_navigation" }
+    59 => { return "view_history_step_at_delta" }
+    60 => { return "view_history_step_at_delta, answer" }
+    61 => { return "view_look_up_selected_text_at" }
+    62 => { return "view_look_up_selected_text_at, answer" }
+    63 => { return "view_page_description" }
+    64 => { return "view_page_description, answer" }
+    65 => { return "view_set_site_permission" }
+    66 => { return "view_did_show_permission_prompt" }
+    67 => { return "view_did_choose_permission_prompt_device" }
+    68 => { return "view_load_held_navigation" }
+    69 => { return "view_traverse_the_history_to_step" }
+    70 => { return "view_traverse_the_history_by_delta" }
+    71 => { return "view_translate_to" }
+    72 => { return "view_show_original" }
+    73 => { return "view_download_translation_languages" }
+    74 => { return "view_prefer_higher_quality_translation" }
+    75 => { return "view_inspect_context_menu_element" }
+    76 => { return "view_replace_context_menu_misspelling" }
+    77 => { return "view_ignore_misspelling" }
+    78 => { return "view_learn_misspelling" }
+    79 => { return "view_do_context_menu_navigation_action" }
+    80 => { return "view_do_context_menu_media_action" }
+    81 => { return "view_copy_context_menu_image" }
+    82 => { return "view_bookmark_menu_items" }
+    83 => { return "view_bookmark_menu_items, answer" }
+    84 => { return "view_tab_menu_items" }
+    85 => { return "view_tab_menu_items, answer" }
+    86 => { return "view_click_extension_menu_item" }
+    87 => { return "view_hide_extension_menu" }
+    88 => { return "view_set_context_menu_media_playback_rate" }
+    89 => { return "view_set_reports_session_history" }
+    90 => { return "view_set_compositor_layer_hidden" }
+    91 => { return "view_set_selected_compositor_layers" }
+    92 => { return "view_set_hovered_compositor_layer" }
+    93 => { return "view_show_only_compositor_layers" }
+    94 => { return "view_show_all_compositor_layers" }
+    95 => { return "view_reset_compositor_layer_raster_counts" }
+    96 => { return "view_save_screenshot" }
+    97 => { return "view_request_selected_text" }
+    98 => { return "view_request_selected_text, answer" }
+    99 => { return "view_request_close_preflight" }
+    100 => { return "view_request_close_preflight, answer" }
+    101 => { return "view_request_page_dumps" }
+    102 => { return "view_request_page_dumps, answer" }
+    103 => { return "request_platform_features_description" }
+    104 => { return "request_platform_features_description, answer" }
+    105 => { return "view_prepare_for_immediate_close" }
+    106 => { return "view_prepare_for_close_without_prompting" }
+    107 => { return "finish_prepared_close" }
+    108 => { return "pip_did_resize" }
+    109 => { return "pip_did_close" }
+    110 => { return "extension_sidebar_opened" }
+    111 => { return "extension_command_activated" }
+    112 => { return "extension_action_clicked" }
+    113 => { return "extension_button_menu_items" }
+    114 => { return "extension_button_menu_items, answer" }
+    115 => { return "open_extension_options_page" }
+    116 => { return "set_extension_pinned" }
+    117 => { return "extension_popup_did_show" }
+    118 => { return "extension_popup_dismissed" }
+    119 => { return "install_extension_from_file" }
+    120 => { return "notification_shown" }
+    121 => { return "notification_failed" }
+    122 => { return "notification_clicked" }
+    123 => { return "notification_closed" }
+    124 => { return "media_session_action" }
+    125 => { return "geolocation_position" }
+    126 => { return "geolocation_error" }
+    127 => { return "geolocation_authorization_changed" }
+    128 => { return "capture_authorization_changed" }
+    129 => { return "default_browser_status_changed" }
+    130 => { return "gamepad_connected" }
+    131 => { return "gamepad_disconnected" }
+    132 => { return "gamepad_states_changed" }
+    133 => { return "system_time_zone_changed" }
+    134 => { return "translator_languages_changed" }
     135 => { return "cancel_download" }
     136 => { return "pause_download" }
     137 => { return "resume_download" }
@@ -1411,104 +1415,91 @@ fn name_of(number: i32) -> *const u8 {
     142 => { return "cancel_unresumable_downloads" }
     143 => { return "active_view_changed" }
     144 => { return "window_did_report" }
-    145 => { return "window_request_done" }
-    146 => { return "extension_history_search_done" }
-    147 => { return "history_page_visited" }
-    148 => { return "history_pages_removed" }
-    149 => { return "extension_bookmarks_read" }
-    150 => { return "extension_closed_tabs_read" }
-    151 => { return "extension_closed_tab_restored" }
-    152 => { return "closed_tabs_changed" }
-    153 => { return "answer_clipboard_text" }
-    154 => { return "answer_clipboard_item" }
-    155 => { return "answer_download_path" }
-    156 => { return "update_settings" }
-    157 => { return "set_private_force_dark_for_host" }
-    158 => { return "view_answer" }
-    159 => { return "view_answer_permission_request" }
-    160 => { return "view_answer_passkey_choice" }
-    161 => { return "view_answer_pin" }
-    162 => { return "destroy_view" }
-    163 => { return "view_set_viewport" }
-    164 => { return "view_set_system_theme" }
-    165 => { return "view_set_screen_rects" }
-    166 => { return "view_set_page_background_color_to_system_canvas" }
-    167 => { return "release_backing_store" }
-    168 => { return "did_refresh_display" }
-    169 => { return "view_enqueue_key_event" }
-    170 => { return "view_enqueue_mouse_event" }
-    171 => { return "view_enqueue_drag_event" }
-    172 => { return "view_enqueue_pinch_event" }
-    173 => { return "view_load" }
-    174 => { return "view_check_single_word_search" }
-    175 => { return "view_load_html" }
-    176 => { return "view_find_in_page" }
-    177 => { return "view_set_window_position" }
-    178 => { return "view_set_window_size" }
-    179 => { return "view_set_system_visibility_state" }
-    180 => { return "view_set_pinned" }
-    181 => { return "view_set_current_tab_of_window" }
-    182 => { return "view_set_presents_from_cpu_memory" }
-    183 => { return "page_host_create" }
-    184 => { return "page_host_destroy" }
-    185 => { return "page_host_show_view" }
-    186 => { return "page_host_begin_synchronized_resize" }
-    187 => { return "page_host_await_synchronized_resize_frame" }
-    188 => { return "page_host_commit_synchronized_resize" }
-    189 => { return "view_set_page_host" }
-    190 => { return "view_set_wants_frame_notifications" }
-    191 => { return "view_take_frame_snapshot" }
-    192 => { return "view_set_has_system_focus" }
-    193 => { return "view_open_url_in_new_tab" }
-    194 => { return "view_open_url_in_new_window" }
-    195 => { return "view_set_next_history_visit_transition" }
-    196 => { return "view_reload" }
-    197 => { return "view_stop_loading" }
-    198 => { return "view_undo" }
-    199 => { return "view_redo" }
-    200 => { return "view_copy_selection" }
-    201 => { return "view_cut_selection" }
-    202 => { return "view_paste" }
-    203 => { return "view_select_all" }
-    204 => { return "view_get_source" }
-    205 => { return "view_debug_request" }
-    206 => { return "view_dump_gc_graph" }
-    207 => { return "view_zoom_in" }
-    208 => { return "view_zoom_out" }
-    209 => { return "view_reset_zoom" }
-    210 => { return "view_set_display_metadata" }
-    211 => { return "view_set_scales_frames_to_fit" }
-    212 => { return "view_enable_picture_in_picture_controls" }
-    213 => { return "view_update_interface_color_scheme" }
-    214 => { return "view_find_in_page_next_match" }
-    215 => { return "view_find_in_page_previous_match" }
-    216 => { return "view_find_in_page_end" }
-    217 => { return "view_report_website_issue" }
-    218 => { return "view_request_accessibility_tree" }
-    219 => { return "view_perform_accessibility_action" }
-    220 => { return "view_clear_node_picker" }
-    221 => { return "view_node_picker_hover" }
-    222 => { return "view_node_picker_pick" }
-    223 => { return "view_node_picker_preview" }
-    224 => { return "view_node_picker_cancel" }
-    225 => { return "view_alert_closed" }
-    226 => { return "view_confirm_closed" }
-    227 => { return "view_prompt_closed" }
-    228 => { return "view_authentication_closed" }
-    229 => { return "view_color_picker_update" }
-    230 => { return "view_date_picker_closed" }
-    231 => { return "view_select_dropdown_closed" }
-    232 => { return "view_set_marked_text_from_input_method" }
-    233 => { return "view_commit_text_from_input_method" }
-    234 => { return "view_toggle_page_mute_state" }
-    235 => { return "view_take_and_save_screenshot" }
-    236 => { return "view_request_close" }
-    237 => { return "view_exit_fullscreen" }
-    238 => { return "view_deny_fullscreen_window" }
-    239 => { return "view_exit_pointer_lock" }
-    240 => { return "view_did_capture_pointer" }
-    241 => { return "view_set_is_fullscreen" }
-    242 => { return "view_reset_site_permissions" }
+    145 => { return "history_page_visited" }
+    146 => { return "history_pages_removed" }
+    147 => { return "closed_tabs_changed" }
+    148 => { return "update_settings" }
+    149 => { return "set_private_force_dark_for_host" }
+    150 => { return "destroy_view" }
+    151 => { return "view_set_viewport" }
+    152 => { return "view_set_system_theme" }
+    153 => { return "view_set_screen_rects" }
+    154 => { return "view_set_page_background_color_to_system_canvas" }
+    155 => { return "release_backing_store" }
+    156 => { return "did_refresh_display" }
+    157 => { return "view_enqueue_key_event" }
+    158 => { return "view_enqueue_mouse_event" }
+    159 => { return "view_enqueue_drag_event" }
+    160 => { return "view_enqueue_pinch_event" }
+    161 => { return "view_load" }
+    162 => { return "view_check_single_word_search" }
+    163 => { return "view_check_single_word_search, answer" }
+    164 => { return "view_find_in_page" }
+    165 => { return "view_set_window_position" }
+    166 => { return "view_set_window_size" }
+    167 => { return "view_set_system_visibility_state" }
+    168 => { return "view_allow_scripts_to_close" }
+    169 => { return "view_set_pinned" }
+    170 => { return "view_set_current_tab_of_window" }
+    171 => { return "view_set_presents_from_cpu_memory" }
+    172 => { return "page_host_create" }
+    173 => { return "page_host_destroy" }
+    174 => { return "page_host_show_view" }
+    175 => { return "page_host_begin_synchronized_resize" }
+    176 => { return "page_host_await_synchronized_resize_frame" }
+    177 => { return "page_host_await_synchronized_resize_frame, answer" }
+    178 => { return "page_host_commit_synchronized_resize" }
+    179 => { return "page_host_commit_synchronized_resize, answer" }
+    180 => { return "view_set_page_host" }
+    181 => { return "view_set_wants_frame_notifications" }
+    182 => { return "view_take_frame_snapshot" }
+    183 => { return "view_take_frame_snapshot, answer" }
+    184 => { return "view_set_has_system_focus" }
+    185 => { return "view_open_url_in_new_tab" }
+    186 => { return "view_open_url_in_new_window" }
+    187 => { return "view_set_next_history_visit_transition" }
+    188 => { return "view_reload" }
+    189 => { return "view_stop_loading" }
+    190 => { return "view_undo" }
+    191 => { return "view_redo" }
+    192 => { return "view_copy_selection" }
+    193 => { return "view_cut_selection" }
+    194 => { return "view_paste" }
+    195 => { return "view_select_all" }
+    196 => { return "view_get_source" }
+    197 => { return "view_debug_request" }
+    198 => { return "view_dump_gc_graph" }
+    199 => { return "view_zoom_in" }
+    200 => { return "view_zoom_out" }
+    201 => { return "view_reset_zoom" }
+    202 => { return "view_set_display_metadata" }
+    203 => { return "view_set_scales_frames_to_fit" }
+    204 => { return "view_enable_picture_in_picture_controls" }
+    205 => { return "view_update_interface_color_scheme" }
+    206 => { return "view_find_in_page_next_match" }
+    207 => { return "view_find_in_page_previous_match" }
+    208 => { return "view_find_in_page_end" }
+    209 => { return "view_report_website_issue" }
+    210 => { return "view_request_accessibility_tree" }
+    211 => { return "view_perform_accessibility_action" }
+    212 => { return "view_clear_node_picker" }
+    213 => { return "view_node_picker_hover" }
+    214 => { return "view_node_picker_pick" }
+    215 => { return "view_node_picker_preview" }
+    216 => { return "view_node_picker_cancel" }
+    217 => { return "view_color_picker_update" }
+    218 => { return "view_set_marked_text_from_input_method" }
+    219 => { return "view_commit_text_from_input_method" }
+    220 => { return "view_toggle_page_mute_state" }
+    221 => { return "view_stop_sharing_display" }
+    222 => { return "view_take_and_save_screenshot" }
+    223 => { return "view_request_close" }
+    224 => { return "view_exit_fullscreen" }
+    225 => { return "view_deny_fullscreen_window" }
+    226 => { return "view_exit_pointer_lock" }
+    227 => { return "view_did_capture_pointer" }
+    228 => { return "view_set_is_fullscreen" }
+    229 => { return "view_reset_site_permissions" }
     _ => { return "unknown" }
     }
 }

@@ -32,11 +32,11 @@ const LAYOUTS = 64
 enum Kind { Tab, Popup }
 struct View {
     number: u64, id: u64, kind: Kind, owner: u64, closing: bool, gone: bool, focused: bool, early: *wire.Writer,
-    page: ev.Page, address: u64, title: u64, site: [256]u8, site_len: i64, origin: sites.Site, close: u64,
+    page: ev.Page, address: u64, title: u64, site: [256]u8, site_len: i64, origin: sites.Site, close: u64, discard_generation: u64,
     pictures: pictures.Set,
     moved: bool, move: ev.Mouse,
     // Its source was asked for, and the view with it has not come yet.
-    source: bool,
+    source: bool, front: bool, menu_id: u64, menu_reply: u64,
     // Something is dragged above it.
     dragged: bool,
     // The last website with encryption, as a sum. See view.safety.
@@ -44,15 +44,15 @@ struct View {
     // The address of another website than that of the page, until it is known whether the page is covered. See view.hold.
     held: wire.Room, next: []const u8, held_at: i64,
 }
-// An answer that has to come, in the order of the questions.
-struct Waiting { number: i32, view: u64, extra: i64 }
+// Async replies may arrive in any order, including multiple requests of the same kind.
+struct Waiting { request_id: u64, cancelled: bool, number: i32, view: u64 }
 // What the engine has found in its environment: a proxy that turns names into addresses itself. Then the DNS
 // settings count for nothing, or only for what does not go through it.
 enum Proxy { None, Some, All }
 struct Engine {
     h: hub.Hub, on: ev.Events, stage: ev.Stage, inside: bool, ending: bool, gone: i64,
     views: [VIEWS]*View, next: u64, used: i64,
-    waiting: [ANSWERS]Waiting, first: i64, count: i64,
+    waiting: [ANSWERS]Waiting, count: i64,
     // What Setup said of the graphics card.
     card: bool, layouts: [LAYOUTS]u64, layout_count: i64, dark: bool,
     // Websites whose certificate the engine did not accept by itself, the oldest go first.
@@ -102,13 +102,12 @@ fn begin(e: *Engine, s: *const hub.Setup, on: *const ev.Events) {
     extensions.hear(heard)
     windows.hear(heard)
     desktop.hear(heard)
-    search.hear(heard)
+    e.h.link.cancelled = questions.cancelled
     heard.settings_changed = on_settings
     e.stage = ev.Stage.Starting
-    e.first = 0
     e.count = 0
     to_hub.initialize(&e.h.link.out)
-    wait_for(e,to_hub.INITIALIZE_ANSWER,0,0)
+    wait_for(e,to_hub.INITIALIZE_ANSWER,0)
     // Before anything else: it would look for new versions of Ladybird at its second start. And a wrong certificate
     // is a question, not the end: the engine's own page warns, and a yes holds for this one until the engine ends.
     change(e,"{\"backgroundNetworking\":{\"features\":{\"updateChecks\":false}},\"configVariables\":{\"security.certificates.offer_to_trust_self_signed\":true,\"security.certificates.offer_to_trust_invalid\":true}}"[..])
@@ -141,6 +140,7 @@ fn leave(e: *Engine) -> hub.Leaving {
     menu.forget(e)
     windows.forget(e)
     for &a in e.asked { a.number = 0 }
+    for &p in e.pastes { p.number = 0 }
     e.programs = 0
     e.used = 0
     e.gone = 0
@@ -286,23 +286,44 @@ fn tell(e: *Engine, v: *View, what: ev.Change, s: []const u8) {
 }
 
 // ---- Answers that come later ----
-fn wait_for(e: *Engine, number: i32, v: u64, extra: i64) {
+fn wait_for(e: *Engine, number: i32, v: u64) {
     // So many open questions mean that nobody answers.
     if e.count == ANSWERS { link.fail(&e.h.link,"the engine does not answer"); return }
-    e.waiting[(e.first+e.count)&(ANSWERS-1)] = Waiting { number:number,view:v,extra:extra }
+    e.waiting[e.count] = Waiting { request_id:e.h.link.out.last_request,number:number,view:v }
     e.count += 1
 }
 // For a question about a view that was just written. While the view waits, so does this.
-fn ask(e: *Engine, v: *View, number: i32, extra: i64) { if v.early == null { wait_for(e,number,v.number,extra) } }
+fn ask(e: *Engine, v: *View, number: i32) { if v.early == null { wait_for(e,number,v.number) } }
 fn answer(to: *void, number: i32, rd: *wire.Reader) {
     let e = to as *Engine
     let l = &e.h.link
-    if e.count == 0 || e.waiting[e.first].number != number { link.fail(l,"an answer without a question"); return }
-    let w = e.waiting[e.first]
-    e.first = (e.first+1)&(ANSWERS-1)
+    var i: i64
+    while i < e.count && e.waiting[i].request_id != rd.request_id { i += 1 }
+    if i == e.count { link.fail(l,"an answer without a question"); return }
+    let w = e.waiting[i]
     e.count -= 1
+    e.waiting[i] = e.waiting[e.count]
+    if number != w.number && number != wire.ABANDONED { link.fail(l,"wrong reply type"); return }
+    if w.cancelled { return }
+    if number == wire.ABANDONED {
+        // A page may disappear while an asynchronous request is in flight.
+        // Complete just that request, leaving the other views connected.
+        if w.number == to_hub.FETCH_SEARCH_SUGGESTIONS_ANSWER { search.offer(e,w.view,""[..]); return }
+        let v = find(e,w.view)
+        if w.number == to_hub.VIEW_REQUEST_SELECTED_TEXT_ANSWER {
+            if v != null && e.on.selected != null { e.on.selected(e.on.to,v.number,""[..]) }
+            return
+        }
+        if w.number == to_hub.VIEW_REQUEST_CLOSE_PREFLIGHT_ANSWER {
+            if v != null && v.close == w.request_id { v.close = 0; tell(e,v,ev.Change.Stays,""[..]) }
+            return
+        }
+        link.fail(l,"the engine abandoned a request")
+        return
+    }
     var good = true
     match number {
+    to_hub.FETCH_SEARCH_SUGGESTIONS_ANSWER => { good = search.finished(e,rd,w.view) }
     to_hub.INITIALIZE_ANSWER => { good = started(e,rd) }
     to_hub.CREATE_VIEW_ANSWER => { good = created(e,rd,w.view) }
     to_hub.EXTENSION_BUTTON_MENU_ITEMS_ANSWER => { good = extensions.button_menu(e,rd,w.view) }
@@ -345,14 +366,24 @@ fn send_early(e: *Engine, v: *View, early: *wire.Writer) -> bool {
     let f = early.frames+early.first
     let body = f.data+wire.HEAD
     let size = f.len-wire.HEAD
-    if size < 16 { return false }
-    mem_copy_bytes(body+8,(&v.id) as *const u8,8)
+    if size < wire.HEADER+8 { return false }
+    mem_copy_bytes(body+wire.HEADER,(&v.id) as *const u8,8)
     var number: i32
-    var extra: i32
     mem_copy_bytes((&number) as *u8,body+4,4)
-    if size >= 20 { mem_copy_bytes((&extra) as *u8,body+16,4) }
+    // Views have separate early writers. Give each request a connection-wide
+    // ID before hand_on can seal it in shared memory.
+    var id: u64
+    mem_copy_bytes((&id) as *u8,body+8,8)
+    if id != 0 {
+        id = wire.next_id(&e.h.link.out)
+        mem_copy_bytes(body+8,(&id) as *const u8,8)
+    }
     if !wire.hand_on(early,&e.h.link.out) { return false }
-    if view.has_answer(number+1) { wait_for(e,number+1,v.number,extra as i64) }
+    if id != 0 {
+        if number+1 == to_hub.VIEW_REQUEST_CLOSE_PREFLIGHT_ANSWER { v.close = id }
+        if number+1 == to_hub.EXTENSION_BUTTON_MENU_ITEMS_ANSWER { v.menu_reply = id }
+        wait_for(e,number+1,v.number)
+    }
     return true
 }
 

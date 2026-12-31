@@ -13,6 +13,7 @@ import extensions.shelf as shelf
 import lopix.app.input as kit_input
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
+import lopix.app.menu as kit_menu
 import lopix.app.panel_rows as rows
 import lopix.app.panels as panels
 import lopix.draw.canvas as canvas
@@ -285,7 +286,10 @@ fn look(f: *browser.Frame, row: i64) {
 // ---- The menu of a button ----
 
 // The extension may have lines of its own there, which only the engine knows.
-struct Lines { room: room.Room, items: []ev.MenuItem, extension: []const u8, frame: *browser.Frame, view: u64, row: i64, anchor: ControlKey }
+struct Lines {
+    room: room.Room, items: []ev.MenuItem, extension: []const u8, frame: *browser.Frame, view: u64, row: i64, anchor: ControlKey,
+    seat: *browser.Seat, request: u64, shown: bool,
+}
 fn open_menu(f: *browser.Frame, row: i64, anchor: ControlKey) {
     let b = at(f,row)
     let s = seat_of(f)
@@ -298,14 +302,26 @@ fn open_menu(f: *browser.Frame, row: i64, anchor: ControlKey) {
     l.row = row
     l.anchor = anchor
     if l.view == 0 || !join.runs(s) { show_menu(f); return }
-    extensions.ask_menu(s.e,l.view,b.extension)
+    l.seat = s
+    l.request = extensions.ask_menu(s.e,l.view,b.extension)
+    if l.request == 0 { show_menu(f); return }
     browser.wake(f.of)
 }
-fn forget(l: *Lines) { room.empty(&l.room); *l = Lines { items:l.items[..0],extension:""[..] } }
+fn forget(l: *Lines) {
+    if l.request != 0 && join.runs(l.seat) { extensions.hide_menu(l.seat.e,l.view,l.request) }
+    room.empty(&l.room)
+    *l = Lines { items:l.items[..0],extension:""[..] }
+}
+// A refresh can arrive after Escape. Retire its request before processing more messages.
+fn follow_menu(l: *Lines) {
+    if !l.shown || l.frame == null { return }
+    let w = l.frame.w
+    if w == null || (w.want.kind != kit_input.PopupKind.Menu && !kit_menu.shown(w)) { forget(l) }
+}
 fn on_button_menu(to: *void, view: u64, from: []const ev.MenuItem) {
     let s = to as *browser.Seat
     let l = &s.of.addons.lines
-    if l.frame == null || l.frame.w == null || l.view != view { return }
+    if l.frame == null || l.frame.w == null || l.seat != s || l.view != view || l.extension.len == 0 { return }
     copy_lines(l,from)
     show_menu(l.frame)
     kit.refresh(l.frame.w)
@@ -328,6 +344,9 @@ fn of_page_menu(f: *browser.Frame, out: *menus.List, m: *const ev.Menu) -> bool 
     forget(l)
     if m.items.len == 0 { return false }
     l.frame = f
+    l.seat = seat_of(f)
+    l.request = m.request
+    l.shown = true
     l.view = m.view
     copy_lines(l,m.items)
     if l.items.len == 0 { return false }
@@ -353,6 +372,7 @@ fn show_menu(f: *browser.Frame) {
     let l = &f.of.addons.lines
     let b = shelf.find(shelf_of(f),l.extension)
     if b == null || f.w == null { return }
+    l.shown = true
     let w = f.w
     var out: menus.List
     add_lines(w,&out,l.items,0)

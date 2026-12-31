@@ -1,5 +1,4 @@
 // The menu of a page after a right click: what is below the pointer, and what can be done with it.
-import std.mem
 import engine.engine as engine
 import engine.events as ev
 import engine.extensions as extensions
@@ -9,9 +8,8 @@ import protocol.to_hub as to_hub
 import protocol.types as t
 import wire.wire as wire
 
-const LIMIT = 1048576
-// The last menu. Links keep the form of the engine, which knows who may open them.
-struct Last { view: u64, room: wire.Room, link: []const u8, picture: []const u8, link_address: []const u8, picture_address: []const u8, kind: []const u8, media: []const u8 }
+// Ladybird retains a menu's navigations. Only its ID may be sent back, once.
+struct Last { view: u64, id: u64 }
 enum Act {
     OpenLink, OpenLinkBehind, OpenLinkWindow, OpenLinkPrivate, SaveLink,
     OpenPicture, SavePicture, CopyPicture, SaveMedia,
@@ -25,14 +23,14 @@ fn act(e: *engine.Engine, view: u64, what: Act) {
     if v == null || m.view != view { return }
     let o = &e.h.link.out
     match what {
-    Act.OpenLink => { open(e,v,m.link,t.ActivateTab.Yes) }
-    Act.OpenLinkBehind => { open(e,v,m.link,t.ActivateTab.No) }
-    Act.OpenLinkWindow => { open_window(e,v,t.IsPrivate.No) }
-    Act.OpenLinkPrivate => { open_window(e,v,t.IsPrivate.Yes) }
-    Act.OpenPicture => { open(e,v,m.picture,t.ActivateTab.Yes) }
-    Act.SaveLink => { save(e,v,m.link_address,""[..]) }
-    Act.SavePicture => { save(e,v,m.picture_address,m.kind) }
-    Act.SaveMedia => { save(e,v,m.media,""[..]) }
+    Act.OpenLink => { navigate(e,v,t.ContextMenuNavigationTarget.Link,t.ContextMenuNavigationAction.OpenInNewTab,true) }
+    Act.OpenLinkBehind => { navigate(e,v,t.ContextMenuNavigationTarget.Link,t.ContextMenuNavigationAction.OpenInNewTab,false) }
+    Act.OpenLinkWindow => { navigate(e,v,t.ContextMenuNavigationTarget.Link,t.ContextMenuNavigationAction.OpenInNewWindow,false) }
+    Act.OpenLinkPrivate => { navigate(e,v,t.ContextMenuNavigationTarget.Link,t.ContextMenuNavigationAction.OpenInPrivateWindow,false) }
+    Act.OpenPicture => { navigate(e,v,t.ContextMenuNavigationTarget.Resource,t.ContextMenuNavigationAction.OpenInNewTab,true) }
+    Act.SaveLink => { navigate(e,v,t.ContextMenuNavigationTarget.Link,t.ContextMenuNavigationAction.SaveAs,false) }
+    Act.SavePicture => { navigate(e,v,t.ContextMenuNavigationTarget.Resource,t.ContextMenuNavigationAction.SaveAs,false) }
+    Act.SaveMedia => { navigate(e,v,t.ContextMenuNavigationTarget.Resource,t.ContextMenuNavigationAction.SaveAs,false) }
     Act.CopyPicture => { to_hub.view_copy_context_menu_image(o,v.id) }
     Act.PlayPause => { to_hub.view_do_context_menu_media_action(o,v.id,t.ContextMenuMediaAction.TogglePlay) }
     Act.Mute => { to_hub.view_do_context_menu_media_action(o,v.id,t.ContextMenuMediaAction.ToggleMute) }
@@ -46,24 +44,13 @@ fn choose(e: *engine.Engine, view: u64, item: u64) {
     let v = engine.find(e,view)
     if v != null && v.id != 0 { to_hub.view_click_extension_menu_item(&e.h.link.out,v.id,item,0) }
 }
-fn open(e: *engine.Engine, v: *engine.View, raw: []const u8, front: t.ActivateTab) {
-    if raw.len == 0 { return }
-    let n = t.PreparedNavigationDescriptor { raw:raw }
-    to_hub.view_open_navigation_in_new_tab(&e.h.link.out,v.id,&n,front)
+fn navigate(e: *engine.Engine, v: *engine.View, target: t.ContextMenuNavigationTarget, action: t.ContextMenuNavigationAction, front: bool) {
+    if to_hub.view_do_context_menu_navigation_action(&e.h.link.out,v.id,e.menu.id,target,action) {
+        v.front = front
+        forget(e)
+    }
 }
-fn open_window(e: *engine.Engine, v: *engine.View, private: t.IsPrivate) {
-    if e.menu.link.len == 0 { return }
-    let n = t.PreparedNavigationDescriptor { raw:e.menu.link }
-    to_hub.view_open_navigation_in_new_window(&e.h.link.out,v.id,&n,private)
-}
-fn save(e: *engine.Engine, v: *engine.View, address: []const u8, kind: []const u8) {
-    if address.len == 0 { return }
-    let url = t.URL { text:address }
-    var mime: wire.Optional[[]const u8]
-    if kind.len > 0 { mime = wire.some(kind) }
-    to_hub.view_download_url(&e.h.link.out,v.id,&url,true,mime)
-}
-fn forget(e: *engine.Engine) { wire.room_free(&e.menu.room); e.menu = Last { view:0 } }
+fn forget(e: *engine.Engine) { e.menu = Last { view:0 } }
 
 // ---- Events ----
 fn hear(h: *from_hub.Heard) { h.view_request_context_menu = on_menu }
@@ -73,26 +60,15 @@ fn on_menu(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestContextMen
     if v == null { return }
     let r = &m.request
     forget(e)
-    let k = &e.menu
-    k.view = v.number
+    e.menu = Last { view:v.number,id:r.id }
     let room = rd.room
-    var q = ev.Menu { view:v.number,x:r.widget_position.x,y:r.widget_position.y,editable:r.is_editable,can_copy_picture:r.image_can_be_copied }
+    var q = ev.Menu { view:v.number,request:r.id,x:r.widget_position.x,y:r.widget_position.y,editable:r.is_editable,can_copy_picture:r.image_can_be_copied }
     q.selected = text.tidy(room,r.selected_text.value,text.LONG)
-    if r.link_navigation.has {
-        k.link = keep(k,r.link_navigation.value.raw)
-        k.link_address = keep(k,r.link_navigation.value.url.text)
-        q.link = text.tidy(room,k.link_address,text.LONG)
-    }
-    if r.kind == t.ContextMenuKind.Image && r.navigation.has {
-        k.picture = keep(k,r.navigation.value.raw)
-        k.picture_address = keep(k,r.navigation.value.url.text)
-        k.kind = keep(k,r.image_mime_type.value)
-        q.picture = text.tidy(room,k.picture_address,text.LONG)
-    }
+    if r.link_url.has { q.link = text.tidy(room,r.link_url.value.text,text.LONG) }
+    if r.kind == t.ContextMenuKind.Image && r.resource_url.has { q.picture = text.tidy(room,r.resource_url.value.text,text.LONG) }
     if r.media.has {
         let d = &r.media.value
-        k.media = keep(k,d.media_url.value.text)
-        q.media = text.tidy(room,k.media,text.LONG)
+        q.media = text.tidy(room,d.media_url.value.text,text.LONG)
         q.video = d.is_video
         q.playing = d.is_playing
         q.muted = d.is_muted
@@ -101,8 +77,4 @@ fn on_menu(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestContextMen
     }
     q.items = extensions.menu_items(rd,r.extension_menus)
     if e.on.menu != null { e.on.menu(e.on.to,&q) }
-}
-fn keep(k: *Last, s: []const u8) -> []const u8 {
-    if s.len == 0 || s.len > LIMIT { return ""[..] }
-    return text.join(&k.room,[s][..])
 }

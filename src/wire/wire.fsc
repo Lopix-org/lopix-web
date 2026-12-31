@@ -3,7 +3,10 @@
 import std.math
 import std.mem
 
-const HEAD = 12
+const HEAD = 12 // Transport header, outside the message (also for shared memory).
+const HEADER = 16 // Endpoint, message number and request ID.
+const ABANDONED = 0i32
+const CANCELLED = -1i32
 // Larger ones travel in shared memory, with exactly these seals.
 const INLINE_LIMIT = 65536
 const MESSAGE_LIMIT = 268435456
@@ -68,7 +71,7 @@ fn room_free(r: *Room) {
 
 // ---- Reading ----
 // The message says what its bytes mean, so any surprise makes it bad and the rest is zero.
-struct Reader { data: []const u8, at: i64, files: []i64, file_at: i64, room: *Room, bad: bool }
+struct Reader { request_id: u64, data: []const u8, at: i64, files: []i64, file_at: i64, room: *Room, bad: bool }
 
 fn take(r: *Reader, count: i64) -> *const u8 {
     if r.bad || count < 0 || count > r.data.len-r.at { r.bad = true; return null }
@@ -165,7 +168,7 @@ fn get_many[T](r: *Reader, count: u64) -> []T {
 struct Frame { cost: i64, data: *u8, len: i64, sent: i64, count: i64 }
 struct Body { data: *u8, len: i64, cap: i64 }
 // `early`: nothing is sent from here. Large messages stay as they are until hand_on, because something in them is still missing.
-struct Writer { queued: i64, full: bool, body: Body, files: [FILES_OUT]i32, count: i64, bad: bool, frames: *Frame, first: i64, len: i64, cap: i64, early: bool }
+struct Writer { last_request: u64, queued: i64, full: bool, body: Body, files: [FILES_OUT]i32, count: i64, bad: bool, frames: *Frame, first: i64, len: i64, cap: i64, early: bool }
 
 fn put[T](w: *Writer, value: T) {
     var v = value
@@ -249,12 +252,24 @@ fn put_file(w: *Writer, file: i64) {
     w.files[w.count] = copy as i32
     w.count += 1
 }
-fn begin(w: *Writer, side: u32, number: i32) {
+fn begin(w: *Writer, side: u32, number: i32) { begin_id(w,side,number,0) }
+fn next_id(w: *Writer) -> u64 {
+    w.last_request += 1
+    if w.last_request == 0 { w.last_request = 1 }
+    return w.last_request
+}
+fn request(w: *Writer, side: u32, number: i32) { begin_id(w,side,number,next_id(w)) }
+fn begin_id(w: *Writer, side: u32, number: i32, id: u64) {
     w.body.len = 0
     w.count = 0
     w.bad = false
     put(w,side)
     put(w,number)
+    put(w,id)
+}
+fn control(w: *Writer, side: u32, number: i32, id: u64) {
+    begin_id(w,side,number,id)
+    if !end(w) { w.full = true }
 }
 // False when the message could not be made. Nothing of it is sent then.
 @must_use

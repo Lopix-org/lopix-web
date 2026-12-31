@@ -161,7 +161,9 @@ fn schedule(b: *browser.Browser, p: *browser.Page, tab: u64, at: u64, wide: i64,
     if i == 0 { i = r.front; w = r.width; h = r.height }
     if i == 0 { return }
     let slot = &r.slots[i-1]
-    if slot.file <= 0 || !slot.held || slot.gone { return }
+    // A hidden tab's front buffer may be retired by the Hub. The kit
+    // continues to hold that frame until it is replaced or released.
+    if slot.file <= 0 || !slot.held { return }
     let j = background.job[Preview](reduce,ready)
     if j == null { return }
     let fd = @syscall(72,slot.file-1,1030,0) // F_DUPFD_CLOEXEC
@@ -206,6 +208,10 @@ fn ready(b: *browser.Browser, j: *background.Job) {
         if out == null { return }
         out.page = r.page; out.number = r.number
         mem_copy_bytes(out.dots as *u8,j.bytes,a.wide*a.high*4)
+        // The card may already be showing its title. No later page event
+        // is guaranteed to refresh it once the background copy is ready.
+        let f = browser.home(b,t)
+        if f != null && f.w != null { kit.refresh(f.w) }
         return
     }
 }

@@ -80,21 +80,22 @@ fn done(e: *engine.Engine, number: u64, why_not: []const u8, key: u64) {
     if why_not.len > 0 && text.is_utf8(why_not) { error = wire.some(why_not) }
     var made: wire.Optional[u64]
     if key != 0 { made = wire.some(key) }
-    to_hub.window_request_done(&e.h.link.out,number,error,made)
+    to_hub.reply_window_request(&e.h.link.out,number,error,made)
 }
 
 // ---- Events ----
 fn hear(h: *from_hub.Heard) {
     h.window_request = on_wish
-    h.extension_sessions_request = on_sessions
+    h.extension_read_closed_tabs = on_closed
+    h.extension_restore_closed_tab = on_restore
 }
 const NO = "This browser does not do that."
 fn on_wish(to: *void, rd: *wire.Reader, m: *const from_hub.WindowRequest) {
     let e = to as *engine.Engine
     let r = &m.request
     let id = view.number_of(e,&r.view_id)
-    if e.on.window == null || (r.view_id.has && id == 0) || r.moves.len > TABS { done(e,r.id,NO[..],0); return }
-    var w = ev.WindowWish { number:r.id,view:id,window:r.window_key,private:r.is_private,popup:r.is_popup,focus:r.focused.has && r.focused.value }
+    if e.on.window == null || (r.view_id.has && id == 0) || r.moves.len > TABS { done(e,rd.request_id,NO[..],0); return }
+    var w = ev.WindowWish { number:rd.request_id,view:id,window:r.window_key,private:r.is_private,popup:r.is_popup,focus:r.focused.has && r.focused.value }
     match r.kind {
     t.WindowRequestKind.MoveTabs => { w.wish = ev.Wish.Move }
     t.WindowRequestKind.ActivateTab => { w.wish = ev.Wish.Activate }
@@ -102,13 +103,13 @@ fn on_wish(to: *void, rd: *wire.Reader, m: *const from_hub.WindowRequest) {
     t.WindowRequestKind.OpenWindow => { w.wish = ev.Wish.NewWindow }
     t.WindowRequestKind.ChangeWindow => { w.wish = ev.Wish.ChangeWindow }
     t.WindowRequestKind.RemoveWindow => { w.wish = ev.Wish.CloseWindow }
-    _ => { done(e,r.id,NO[..],0); return }
+    _ => { done(e,rd.request_id,NO[..],0); return }
     }
     let list = wire.room_take(rd.room,r.moves.len*sizeof(ev.Place)) as *ev.Place
-    if list == null { done(e,r.id,NO[..],0); return }
+    if list == null { done(e,rd.request_id,NO[..],0); return }
     for i, &p in r.moves {
         let v = engine.seen(e,p.view_id)
-        if v == null { done(e,r.id,NO[..],0); return }
+        if v == null { done(e,rd.request_id,NO[..],0); return }
         list[i] = ev.Place { view:v.number,window:p.window_key,index:p.index as i64 }
     }
     w.places = list[0..r.moves.len]
@@ -118,8 +119,9 @@ fn on_wish(to: *void, rd: *wire.Reader, m: *const from_hub.WindowRequest) {
     e.on.window(e.on.to,&w)
 }
 // Closed tabs are not shown to extensions yet.
-fn on_sessions(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionSessionsRequest) {
-    let o = &(to as *engine.Engine).h.link.out
-    if m.restore { to_hub.extension_closed_tab_restored(o,m.request_id,wire.some(NO[..]),0) }
-    else { to_hub.extension_closed_tabs_read(o,m.request_id,"[]"[..]) }
+fn on_closed(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionReadClosedTabs) {
+    to_hub.reply_extension_read_closed_tabs(&(to as *engine.Engine).h.link.out,rd.request_id,"[]"[..])
+}
+fn on_restore(to: *void, rd: *wire.Reader, m: *const from_hub.ExtensionRestoreClosedTab) {
+    to_hub.reply_extension_restore_closed_tab(&(to as *engine.Engine).h.link.out,rd.request_id,wire.some(NO[..]),0)
 }

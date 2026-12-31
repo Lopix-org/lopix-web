@@ -261,29 +261,39 @@ fn emit_names(o: *StrBuf, list: *Vec[Message]) {
     }
     say0(o,"    _ => { return \"unknown\" }\n    }\n}\n")
 }
+fn reply_of(g: *const Message) -> Message {
+    return Message { name:join("reply_$1",g.name,""[..]),number:g.number+1,first:g.answer_first,count:g.answer_count,use_:Use.Use }
+}
+fn emit_call(m: *Model, o: *StrBuf, g: *const Message, reply: bool) {
+    say1(o,"\nfn $1(wr: *wire.Writer",g.name)
+    if reply { say0(o,", request_id: u64") }
+    for i in 0..g.count {
+        let f = m.fields.data[g.first+i]
+        var by = ""[..]
+        if is_large(m,f.kind) { by = "*const "[..] }
+        say3(o,", $1: $2$3",safe(f.name),by,spelled(m,f.kind,"t."[..]))
+    }
+    say0(o,") -> bool {\n")
+    if reply { say1(o,"    wire.begin_id(wr,CLIENT_SIDE,$1,request_id)\n",number(g.number)) }
+    else if g.answers { say1(o,"    wire.request(wr,SIDE,$1)\n",number(g.number)) }
+    else { say1(o,"    wire.begin(wr,SIDE,$1)\n",number(g.number)) }
+    for i in 0..g.count {
+        let f = m.fields.data[g.first+i]
+        var from = safe(f.name)
+        let k = m.kinds.data[real(m,f.kind)]
+        // write_X(wr,&(*p)) for a struct that already is an address.
+        if is_large(m,f.kind) && k.form == Form.Name { from = join("(*$1)",from,""[..]) }
+        write_value(m,o,f.kind,from,"t."[..],1)
+    }
+    say0(o,"    return wire.end(wr)\n}\n")
+}
 fn emit_to_hub(m: *Model, o: *StrBuf) {
     say0(o,TOP)
     say0(o,"// Calls to the engine. They return false when the message could not be made.\nimport protocol.types as t\nimport wire.wire as wire\n\n")
     say1(o,"const SIDE = $1u32\n",number(sorted_by("HubServer"[..]) as i64))
     for g in vec_slice(&m.to_hub) {
         if g.use_ != Use.Use { continue }
-        say1(o,"\nfn $1(wr: *wire.Writer",g.name)
-        for i in 0..g.count {
-            let f = m.fields.data[g.first+i]
-            var by = ""[..]
-            if is_large(m,f.kind) { by = "*const "[..] }
-            say3(o,", $1: $2$3",safe(f.name),by,spelled(m,f.kind,"t."[..]))
-        }
-        say1(o,") -> bool {\n    wire.begin(wr,SIDE,$1)\n",number(g.number))
-        for i in 0..g.count {
-            let f = m.fields.data[g.first+i]
-            var from = safe(f.name)
-            let k = m.kinds.data[real(m,f.kind)]
-            // write_X(wr,&(*p)) for a struct that already is an address.
-            if is_large(m,f.kind) && k.form == Form.Name { from = join("(*$1)",from,""[..]) }
-            write_value(m,o,f.kind,from,"t."[..],1)
-        }
-        say0(o,"    return wire.end(wr)\n}\n")
+        emit_call(m,o,&g,false)
         if !g.answers { continue }
         say2(o,"const $1_ANSWER = $2i32\n",shout(g.name),number(g.number+1))
         say1(o,"struct $1Answer {",camel(g.name))
@@ -291,6 +301,12 @@ fn emit_to_hub(m: *Model, o: *StrBuf) {
         say2(o," }\nfn read_$2_answer(rd: *wire.Reader, v: *$1Answer) -> bool {\n",camel(g.name),g.name)
         for i in 0..g.answer_count { let f = m.fields.data[g.answer_first+i]; read_value(m,o,f.kind,join("v.$1",safe(f.name),""[..]),"t."[..],1) }
         say0(o,"    return !rd.bad && rd.at == rd.data.len\n}\n")
+    }
+    say1(o,"\nconst CLIENT_SIDE = $1u32\n",number(sorted_by("HubClient"[..]) as i64))
+    for g in vec_slice(&m.from_hub) {
+        if !g.answers || (g.use_ != Use.Use && g.use_ != Use.Refuse) { continue }
+        let reply = reply_of(&g)
+        emit_call(m,o,&reply,true)
     }
     emit_names(o,&m.to_hub)
 }
@@ -313,6 +329,8 @@ fn emit_from_hub(m: *Model, o: *StrBuf) {
     for g in vec_slice(&m.from_hub) {
         if g.use_ != Use.Use && g.use_ != Use.Refuse { continue }
         say2(o,"fn on_$1(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {\n    var v: $2\n",g.name,camel(g.name))
+        if g.answers { say0(o,"    if rd.request_id == 0 { return Outcome.Damaged }\n") }
+        else { say0(o,"    if rd.request_id != 0 { return Outcome.Damaged }\n") }
         for i in 0..g.count { let f = m.fields.data[g.first+i]; read_value(m,o,f.kind,join("v.$1",safe(f.name),""[..]),"t."[..],1) }
         say0(o,"    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }\n")
         if g.use_ == Use.Use {
@@ -322,11 +340,16 @@ fn emit_from_hub(m: *Model, o: *StrBuf) {
     }
     emit_names(o,&m.from_hub)
 }
-// "view_answer answer=false": the fields of the answer by name, the rest from the question.
+// "reply answer=false": the fields of the answer by name, the rest from the question.
 fn refuse(m: *Model, o: *StrBuf, g: *const Message) {
     var rest = g.note
     let to = cut(&rest,' ')
-    let a = message(&m.to_hub,to)
+    var reply = reply_of(g)
+    var a = message(&m.to_hub,to)
+    if g.answers {
+        if !same(to,"reply"[..]) { complain("$1 needs a reply",g.name,""[..]); return }
+        a = &reply
+    }
     if a == null || a.use_ != Use.Use { complain("$1 is refused with $2, which must be a used message",g.name,to); return }
     for i in 0..a.count {
         let f = m.fields.data[a.first+i]
@@ -361,6 +384,7 @@ fn refuse(m: *Model, o: *StrBuf, g: *const Message) {
         }
     }
     say1(o,"    to_hub.$1(wr",a.name)
+    if g.answers { say0(o,",rd.request_id") }
     for i in 0..a.count {
         let f = m.fields.data[a.first+i]
         if is_large(m,f.kind) { say1(o,",&a_$1",safe(f.name)) } else { say1(o,",a_$1",safe(f.name)) }

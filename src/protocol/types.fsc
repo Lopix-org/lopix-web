@@ -52,8 +52,475 @@ fn write_IntSize(wr: *wire.Writer, v: *const IntSize) {
 // HTTP::Cookie::SameSiteStatus
 enum SameSiteStatus: u8 { CrossSite = 0, SameSite = 1, _ }
 
+// ScreenCapture::SurfaceKind
+enum SurfaceKind: u8 { Monitor = 0, Window = 1, _ }
+
+// ScreenCapture::SelectionOptions
+struct SelectionOptions { offer_monitors: bool, offer_windows: bool, }
+fn read_SelectionOptions(rd: *wire.Reader, v: *SelectionOptions) {
+    v.offer_monitors = wire.get_bool(rd)
+    v.offer_windows = wire.get_bool(rd)
+}
+fn write_SelectionOptions(wr: *wire.Writer, v: *const SelectionOptions) {
+    wire.put_bool(wr,v.offer_monitors)
+    wire.put_bool(wr,v.offer_windows)
+}
+
+// ScreenCapture::SourceDescription
+struct SourceDescription { kind: SurfaceKind, label: []const u8, }
+fn read_SourceDescription(rd: *wire.Reader, v: *SourceDescription) {
+    v.kind = wire.get[u8](rd) as SurfaceKind
+    v.label = wire.get_text(rd)
+}
+fn write_SourceDescription(wr: *wire.Writer, v: *const SourceDescription) {
+    wire.put(wr,v.kind as u8)
+    wire.put_text(wr,v.label)
+}
+
+// Web::Clipboard::SystemClipboardRepresentation
+struct SystemClipboardRepresentation { name: []const u8, data_: Data, }
+fn read_SystemClipboardRepresentation(rd: *wire.Reader, v: *SystemClipboardRepresentation) {
+    v.name = wire.get_text(rd)
+    read_Data(rd,&v.data_)
+}
+fn write_SystemClipboardRepresentation(wr: *wire.Writer, v: *const SystemClipboardRepresentation) {
+    wire.put_text(wr,v.name)
+    write_Data(wr,&v.data_)
+}
+
+// Web::Clipboard::SystemClipboardItem
+struct SystemClipboardItem { system_clipboard_representations: []SystemClipboardRepresentation, }
+fn read_SystemClipboardItem(rd: *wire.Reader, v: *SystemClipboardItem) {
+    let list1 = wire.get_many[SystemClipboardRepresentation](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        read_SystemClipboardRepresentation(rd,&(*e1))
+    }
+    v.system_clipboard_representations = list1
+}
+fn write_SystemClipboardItem(wr: *wire.Writer, v: *const SystemClipboardItem) {
+    wire.put(wr,v.system_clipboard_representations.len as u32)
+    for &e1 in v.system_clipboard_representations {
+        write_SystemClipboardRepresentation(wr,&(*e1))
+    }
+}
+
+// Web::ContentSecurityPolicy::Directives::SerializedDirective
+struct SerializedDirective { name: []const u8, value: [][]const u8, }
+fn read_SerializedDirective(rd: *wire.Reader, v: *SerializedDirective) {
+    v.name = wire.get_wide(rd)
+    let list1 = wire.get_many[[]const u8](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        (*e1) = wire.get_wide(rd)
+    }
+    v.value = list1
+}
+fn write_SerializedDirective(wr: *wire.Writer, v: *const SerializedDirective) {
+    wire.put_wide(wr,v.name)
+    wire.put(wr,v.value.len as u32)
+    for &e1 in v.value {
+        wire.put_wide(wr,(*e1))
+    }
+}
+
+// Web::ContentSecurityPolicy::SerializedPolicy
+struct SerializedPolicy { directives: []SerializedDirective, disposition: SecurityPolicyViolationEventDisposition, source: PolicySource, self_origin: Origin, pre_parsed_policy_string: []const u8, }
+fn read_SerializedPolicy(rd: *wire.Reader, v: *SerializedPolicy) {
+    let list1 = wire.get_many[SerializedDirective](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        read_SerializedDirective(rd,&(*e1))
+    }
+    v.directives = list1
+    v.disposition = wire.get[u8](rd) as SecurityPolicyViolationEventDisposition
+    v.source = wire.get[i32](rd) as PolicySource
+    read_Origin(rd,&v.self_origin)
+    v.pre_parsed_policy_string = wire.get_text(rd)
+}
+fn write_SerializedPolicy(wr: *wire.Writer, v: *const SerializedPolicy) {
+    wire.put(wr,v.directives.len as u32)
+    for &e1 in v.directives {
+        write_SerializedDirective(wr,&(*e1))
+    }
+    wire.put(wr,v.disposition as u8)
+    wire.put(wr,v.source as i32)
+    write_Origin(wr,&v.self_origin)
+    wire.put_text(wr,v.pre_parsed_policy_string)
+}
+
+// Web::HTML::CrossProcessId
+struct CrossProcessId { namespace_id: u64, local_id: u64, }
+fn read_CrossProcessId(rd: *wire.Reader, v: *CrossProcessId) {
+    v.namespace_id = wire.get[u64](rd)
+    v.local_id = wire.get[u64](rd)
+}
+fn write_CrossProcessId(wr: *wire.Writer, v: *const CrossProcessId) {
+    wire.put(wr,v.namespace_id)
+    wire.put(wr,v.local_id)
+}
+
+// Web::HTML::FileFilter::MimeType
+struct MimeType { value: []const u8, }
+fn read_MimeType(rd: *wire.Reader, v: *MimeType) {
+    v.value = wire.get_wide(rd)
+}
+fn write_MimeType(wr: *wire.Writer, v: *const MimeType) {
+    wire.put_wide(wr,v.value)
+}
+
+// Web::HTML::FileFilter::Extension
+struct Extension { value: []const u8, }
+fn read_Extension(rd: *wire.Reader, v: *Extension) {
+    v.value = wire.get_wide(rd)
+}
+fn write_Extension(wr: *wire.Writer, v: *const Extension) {
+    wire.put_wide(wr,v.value)
+}
+
+// Web::HTML::FileFilter
+struct FileFilter { filters: []FilterType, }
+fn read_FileFilter(rd: *wire.Reader, v: *FileFilter) {
+    let list1 = wire.get_many[FilterType](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        read_FilterType(rd,&(*e1))
+    }
+    v.filters = list1
+}
+fn write_FileFilter(wr: *wire.Writer, v: *const FileFilter) {
+    wire.put(wr,v.filters.len as u32)
+    for &e1 in v.filters {
+        write_FilterType(wr,&(*e1))
+    }
+}
+
+// Web::HTML::NavigationSourceSnapshot
+struct NavigationSourceSnapshot { has_transient_activation: bool, sandboxing_flags: SandboxingFlagSet, allows_downloading: bool, fetch_client: wire.Optional[SerializedEnvironmentSettingsObject], source_policy_container: SerializedPolicyContainer, browsing_context_group_has_multiple_contexts: bool, browsing_context_group_has_remote_contexts: bool, }
+fn read_NavigationSourceSnapshot(rd: *wire.Reader, v: *NavigationSourceSnapshot) {
+    v.has_transient_activation = wire.get_bool(rd)
+    v.sandboxing_flags = wire.get[u32](rd) as SandboxingFlagSet
+    v.allows_downloading = wire.get_bool(rd)
+    v.fetch_client.has = wire.get_bool(rd)
+    if v.fetch_client.has {
+        read_SerializedEnvironmentSettingsObject(rd,&v.fetch_client.value)
+    }
+    read_SerializedPolicyContainer(rd,&v.source_policy_container)
+    v.browsing_context_group_has_multiple_contexts = wire.get_bool(rd)
+    v.browsing_context_group_has_remote_contexts = wire.get_bool(rd)
+}
+fn write_NavigationSourceSnapshot(wr: *wire.Writer, v: *const NavigationSourceSnapshot) {
+    wire.put_bool(wr,v.has_transient_activation)
+    wire.put(wr,v.sandboxing_flags as u32)
+    wire.put_bool(wr,v.allows_downloading)
+    wire.put_bool(wr,v.fetch_client.has)
+    if v.fetch_client.has {
+        write_SerializedEnvironmentSettingsObject(wr,&v.fetch_client.value)
+    }
+    write_SerializedPolicyContainer(wr,&v.source_policy_container)
+    wire.put_bool(wr,v.browsing_context_group_has_multiple_contexts)
+    wire.put_bool(wr,v.browsing_context_group_has_remote_contexts)
+}
+
+// Web::HTML::POSTResource::Directive
+struct Directive { type_: []const u8, value: []const u8, }
+fn read_Directive(rd: *wire.Reader, v: *Directive) {
+    v.type_ = wire.get_wide(rd)
+    v.value = wire.get_wide(rd)
+}
+fn write_Directive(wr: *wire.Writer, v: *const Directive) {
+    wire.put_wide(wr,v.type_)
+    wire.put_wide(wr,v.value)
+}
+
+// Web::HTML::POSTResource
+struct POSTResource { request_body: wire.Optional[[]const u8], request_content_type: RequestContentType, request_content_type_directives: []Directive, }
+fn read_POSTResource(rd: *wire.Reader, v: *POSTResource) {
+    v.request_body.has = wire.get_bool(rd)
+    if v.request_body.has {
+        v.request_body.value = wire.get_text(rd)
+    }
+    v.request_content_type = wire.get[i32](rd) as RequestContentType
+    let list1 = wire.get_many[Directive](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        read_Directive(rd,&(*e1))
+    }
+    v.request_content_type_directives = list1
+}
+fn write_POSTResource(wr: *wire.Writer, v: *const POSTResource) {
+    wire.put_bool(wr,v.request_body.has)
+    if v.request_body.has {
+        wire.put_text(wr,v.request_body.value)
+    }
+    wire.put(wr,v.request_content_type as i32)
+    wire.put(wr,v.request_content_type_directives.len as u32)
+    for &e1 in v.request_content_type_directives {
+        write_Directive(wr,&(*e1))
+    }
+}
+
+// Web::HTML::PreparedNavigationDescriptor
+struct PreparedNavigationDescriptor { url: URL, document_resource: DocumentResource, history_handling: NavigationHistoryBehavior, navigation_api_state: wire.Optional[[]const u8], referrer_policy: ReferrerPolicy, user_involvement: UserNavigationInvolvement, navigation_id: []const u8, initial_insertion: InitialInsertion, csp_navigation_type: NavigationType, source_snapshot_params: NavigationSourceSnapshot, initiator_origin_snapshot: Origin, initiator_base_url_snapshot: URL, }
+fn read_PreparedNavigationDescriptor(rd: *wire.Reader, v: *PreparedNavigationDescriptor) {
+    read_URL(rd,&v.url)
+    read_DocumentResource(rd,&v.document_resource)
+    v.history_handling = wire.get[u8](rd) as NavigationHistoryBehavior
+    v.navigation_api_state.has = wire.get_bool(rd)
+    if v.navigation_api_state.has {
+        v.navigation_api_state.value = wire.get_text(rd)
+    }
+    v.referrer_policy = wire.get[i32](rd) as ReferrerPolicy
+    v.user_involvement = wire.get[i32](rd) as UserNavigationInvolvement
+    v.navigation_id = wire.get_wide(rd)
+    v.initial_insertion = wire.get[u8](rd) as InitialInsertion
+    v.csp_navigation_type = wire.get[i32](rd) as NavigationType
+    read_NavigationSourceSnapshot(rd,&v.source_snapshot_params)
+    read_Origin(rd,&v.initiator_origin_snapshot)
+    read_URL(rd,&v.initiator_base_url_snapshot)
+}
+fn write_PreparedNavigationDescriptor(wr: *wire.Writer, v: *const PreparedNavigationDescriptor) {
+    write_URL(wr,&v.url)
+    write_DocumentResource(wr,&v.document_resource)
+    wire.put(wr,v.history_handling as u8)
+    wire.put_bool(wr,v.navigation_api_state.has)
+    if v.navigation_api_state.has {
+        wire.put_text(wr,v.navigation_api_state.value)
+    }
+    wire.put(wr,v.referrer_policy as i32)
+    wire.put(wr,v.user_involvement as i32)
+    wire.put_wide(wr,v.navigation_id)
+    wire.put(wr,v.initial_insertion as u8)
+    wire.put(wr,v.csp_navigation_type as i32)
+    write_NavigationSourceSnapshot(wr,&v.source_snapshot_params)
+    write_Origin(wr,&v.initiator_origin_snapshot)
+    write_URL(wr,&v.initiator_base_url_snapshot)
+}
+
+// Web::HTML::SerializedWorkerGlobalScope
+struct SerializedWorkerGlobalScope { site_for_cookies: Origin, relevant_settings_object_is_secure_context: bool, relevant_settings_object_policy_container: SerializedPolicyContainer, is_supported_animation_frame_provider: bool, }
+fn read_SerializedWorkerGlobalScope(rd: *wire.Reader, v: *SerializedWorkerGlobalScope) {
+    read_Origin(rd,&v.site_for_cookies)
+    v.relevant_settings_object_is_secure_context = wire.get_bool(rd)
+    read_SerializedPolicyContainer(rd,&v.relevant_settings_object_policy_container)
+    v.is_supported_animation_frame_provider = wire.get_bool(rd)
+}
+fn write_SerializedWorkerGlobalScope(wr: *wire.Writer, v: *const SerializedWorkerGlobalScope) {
+    write_Origin(wr,&v.site_for_cookies)
+    wire.put_bool(wr,v.relevant_settings_object_is_secure_context)
+    write_SerializedPolicyContainer(wr,&v.relevant_settings_object_policy_container)
+    wire.put_bool(wr,v.is_supported_animation_frame_provider)
+}
+
+// Web::HTML::SelectItemOptionGroup
+struct SelectItemOptionGroup { label: []const u8, items: []SelectItemOption, }
+fn read_SelectItemOptionGroup(rd: *wire.Reader, v: *SelectItemOptionGroup) {
+    v.label = wire.get_wide(rd)
+    let list1 = wire.get_many[SelectItemOption](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        read_SelectItemOption(rd,&(*e1))
+    }
+    v.items = list1
+}
+fn write_SelectItemOptionGroup(wr: *wire.Writer, v: *const SelectItemOptionGroup) {
+    wire.put_wide(wr,v.label)
+    wire.put(wr,v.items.len as u32)
+    for &e1 in v.items {
+        write_SelectItemOption(wr,&(*e1))
+    }
+}
+
+// Web::HTML::SelectItemSeparator
+struct SelectItemSeparator { nothing: u8, }
+fn read_SelectItemSeparator(rd: *wire.Reader, v: *SelectItemSeparator) {
+}
+fn write_SelectItemSeparator(wr: *wire.Writer, v: *const SelectItemSeparator) {
+}
+
+// Web::HTML::DataListSuggestion
+struct DataListSuggestion { id: u32, value: []const u8, label: []const u8, highlighted: bool, }
+fn read_DataListSuggestion(rd: *wire.Reader, v: *DataListSuggestion) {
+    v.id = wire.get[u32](rd)
+    v.value = wire.get_wide(rd)
+    v.label = wire.get_wide(rd)
+    v.highlighted = wire.get_bool(rd)
+}
+fn write_DataListSuggestion(wr: *wire.Writer, v: *const DataListSuggestion) {
+    wire.put(wr,v.id)
+    wire.put_wide(wr,v.value)
+    wire.put_wide(wr,v.label)
+    wire.put_bool(wr,v.highlighted)
+}
+
+// Web::HTML::SerializedPolicyContainer
+struct SerializedPolicyContainer { csp_list: []SerializedPolicy, embedder_policy: EmbedderPolicy, referrer_policy: ReferrerPolicy, force_load_at_top: bool, insecure_requests_policy: InsecureRequestsPolicy, upgrade_insecure_navigations_set: []UpgradeInsecureTuple, }
+fn read_SerializedPolicyContainer(rd: *wire.Reader, v: *SerializedPolicyContainer) {
+    let list1 = wire.get_many[SerializedPolicy](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        read_SerializedPolicy(rd,&(*e1))
+    }
+    v.csp_list = list1
+    read_EmbedderPolicy(rd,&v.embedder_policy)
+    v.referrer_policy = wire.get[i32](rd) as ReferrerPolicy
+    v.force_load_at_top = wire.get_bool(rd)
+    v.insecure_requests_policy = wire.get[u8](rd) as InsecureRequestsPolicy
+    let list1 = wire.get_many[UpgradeInsecureTuple](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        read_UpgradeInsecureTuple(rd,&(*e1))
+    }
+    v.upgrade_insecure_navigations_set = list1
+}
+fn write_SerializedPolicyContainer(wr: *wire.Writer, v: *const SerializedPolicyContainer) {
+    wire.put(wr,v.csp_list.len as u32)
+    for &e1 in v.csp_list {
+        write_SerializedPolicy(wr,&(*e1))
+    }
+    write_EmbedderPolicy(wr,&v.embedder_policy)
+    wire.put(wr,v.referrer_policy as i32)
+    wire.put_bool(wr,v.force_load_at_top)
+    wire.put(wr,v.insecure_requests_policy as u8)
+    wire.put(wr,v.upgrade_insecure_navigations_set.len as u32)
+    for &e1 in v.upgrade_insecure_navigations_set {
+        write_UpgradeInsecureTuple(wr,&(*e1))
+    }
+}
+
+// Web::HTML::SessionHistoryEntryDescriptor
+struct SessionHistoryEntryDescriptor { step: i32, url: URL, document_state: SessionHistoryDocumentStateDescriptor, classic_history_api_state: []const u8, navigation_api_state: []const u8, navigation_api_key: []const u8, navigation_api_id: []const u8, scroll_restoration_mode: ScrollRestorationMode, scroll_position_data: SessionHistoryEntryScrollPositionData, directive_state_id: CrossProcessId, directive_state_value: wire.Optional[[]const u8], }
+fn read_SessionHistoryEntryDescriptor(rd: *wire.Reader, v: *SessionHistoryEntryDescriptor) {
+    v.step = wire.get[i32](rd)
+    read_URL(rd,&v.url)
+    read_SessionHistoryDocumentStateDescriptor(rd,&v.document_state)
+    v.classic_history_api_state = wire.get_text(rd)
+    v.navigation_api_state = wire.get_text(rd)
+    v.navigation_api_key = wire.get_wide(rd)
+    v.navigation_api_id = wire.get_wide(rd)
+    v.scroll_restoration_mode = wire.get[i32](rd) as ScrollRestorationMode
+    read_SessionHistoryEntryScrollPositionData(rd,&v.scroll_position_data)
+    read_CrossProcessId(rd,&v.directive_state_id)
+    v.directive_state_value.has = wire.get_bool(rd)
+    if v.directive_state_value.has {
+        v.directive_state_value.value = wire.get_text(rd)
+    }
+}
+fn write_SessionHistoryEntryDescriptor(wr: *wire.Writer, v: *const SessionHistoryEntryDescriptor) {
+    wire.put(wr,v.step)
+    write_URL(wr,&v.url)
+    write_SessionHistoryDocumentStateDescriptor(wr,&v.document_state)
+    wire.put_text(wr,v.classic_history_api_state)
+    wire.put_text(wr,v.navigation_api_state)
+    wire.put_wide(wr,v.navigation_api_key)
+    wire.put_wide(wr,v.navigation_api_id)
+    wire.put(wr,v.scroll_restoration_mode as i32)
+    write_SessionHistoryEntryScrollPositionData(wr,&v.scroll_position_data)
+    write_CrossProcessId(wr,&v.directive_state_id)
+    wire.put_bool(wr,v.directive_state_value.has)
+    if v.directive_state_value.has {
+        wire.put_text(wr,v.directive_state_value.value)
+    }
+}
+
+// Web::HTML::SessionHistoryEntryScrollPositionData
+struct SessionHistoryEntryScrollPositionData { viewport_scroll_position: wire.Optional[CSSPixelPoint], }
+fn read_SessionHistoryEntryScrollPositionData(rd: *wire.Reader, v: *SessionHistoryEntryScrollPositionData) {
+    v.viewport_scroll_position.has = wire.get_bool(rd)
+    if v.viewport_scroll_position.has {
+        read_CSSPixelPoint(rd,&v.viewport_scroll_position.value)
+    }
+}
+fn write_SessionHistoryEntryScrollPositionData(wr: *wire.Writer, v: *const SessionHistoryEntryScrollPositionData) {
+    wire.put_bool(wr,v.viewport_scroll_position.has)
+    if v.viewport_scroll_position.has {
+        write_CSSPixelPoint(wr,&v.viewport_scroll_position.value)
+    }
+}
+
+// Web::HTML::PictureInPictureWindowHints
+struct PictureInPictureWindowHints { navigable_id: CrossProcessId, video_size: IntSize, }
+fn read_PictureInPictureWindowHints(rd: *wire.Reader, v: *PictureInPictureWindowHints) {
+    read_CrossProcessId(rd,&v.navigable_id)
+    read_IntSize(rd,&v.video_size)
+}
+fn write_PictureInPictureWindowHints(wr: *wire.Writer, v: *const PictureInPictureWindowHints) {
+    write_CrossProcessId(wr,&v.navigable_id)
+    write_IntSize(wr,&v.video_size)
+}
+
+// Web::HTML::WebViewHints
+struct WebViewHints { popup: bool, picture_in_picture_window: wire.Optional[PictureInPictureWindowHints], width: wire.Optional[i32], height: wire.Optional[i32], screen_x: wire.Optional[i32], screen_y: wire.Optional[i32], }
+fn read_WebViewHints(rd: *wire.Reader, v: *WebViewHints) {
+    v.popup = wire.get_bool(rd)
+    v.picture_in_picture_window.has = wire.get_bool(rd)
+    if v.picture_in_picture_window.has {
+        read_PictureInPictureWindowHints(rd,&v.picture_in_picture_window.value)
+    }
+    v.width.has = wire.get_bool(rd)
+    if v.width.has {
+        v.width.value = wire.get[i32](rd)
+    }
+    v.height.has = wire.get_bool(rd)
+    if v.height.has {
+        v.height.value = wire.get[i32](rd)
+    }
+    v.screen_x.has = wire.get_bool(rd)
+    if v.screen_x.has {
+        v.screen_x.value = wire.get[i32](rd)
+    }
+    v.screen_y.has = wire.get_bool(rd)
+    if v.screen_y.has {
+        v.screen_y.value = wire.get[i32](rd)
+    }
+}
+fn write_WebViewHints(wr: *wire.Writer, v: *const WebViewHints) {
+    wire.put_bool(wr,v.popup)
+    wire.put_bool(wr,v.picture_in_picture_window.has)
+    if v.picture_in_picture_window.has {
+        write_PictureInPictureWindowHints(wr,&v.picture_in_picture_window.value)
+    }
+    wire.put_bool(wr,v.width.has)
+    if v.width.has {
+        wire.put(wr,v.width.value)
+    }
+    wire.put_bool(wr,v.height.has)
+    if v.height.has {
+        wire.put(wr,v.height.value)
+    }
+    wire.put_bool(wr,v.screen_x.has)
+    if v.screen_x.has {
+        wire.put(wr,v.screen_x.value)
+    }
+    wire.put_bool(wr,v.screen_y.has)
+    if v.screen_y.has {
+        wire.put(wr,v.screen_y.value)
+    }
+}
+
 // Web::MixedContent::ProhibitsMixedSecurityContexts
 enum ProhibitsMixedSecurityContexts: u8 { ProhibitsMixedSecurityContexts = 0, DoesNotRestrictMixedSecurityContexts = 1, _ }
+
+// Web::NotificationsAPI::NotificationData
+struct NotificationData { title: []const u8, body: []const u8, tag: []const u8, language: []const u8, direction: NotificationDirection, silent: wire.Optional[bool], require_interaction: bool, renotify: bool, }
+fn read_NotificationData(rd: *wire.Reader, v: *NotificationData) {
+    v.title = wire.get_wide(rd)
+    v.body = wire.get_wide(rd)
+    v.tag = wire.get_wide(rd)
+    v.language = wire.get_wide(rd)
+    v.direction = wire.get[u8](rd) as NotificationDirection
+    v.silent.has = wire.get_bool(rd)
+    if v.silent.has {
+        v.silent.value = wire.get_bool(rd)
+    }
+    v.require_interaction = wire.get_bool(rd)
+    v.renotify = wire.get_bool(rd)
+}
+fn write_NotificationData(wr: *wire.Writer, v: *const NotificationData) {
+    wire.put_wide(wr,v.title)
+    wire.put_wide(wr,v.body)
+    wire.put_wide(wr,v.tag)
+    wire.put_wide(wr,v.language)
+    wire.put(wr,v.direction as u8)
+    wire.put_bool(wr,v.silent.has)
+    if v.silent.has {
+        wire.put_bool(wr,v.silent.value)
+    }
+    wire.put_bool(wr,v.require_interaction)
+    wire.put_bool(wr,v.renotify)
+}
 
 // Web::AsyncScrollNodeKind
 enum AsyncScrollNodeKind: u8 { Viewport = 0, Element = 1, PseudoElement = 2, VisualViewport = 3, _ }
@@ -288,6 +755,47 @@ fn write_PinchEvent(wr: *wire.Writer, v: *const PinchEvent) {
     wire.put(wr,v.id)
 }
 
+// Web::MediaContextMenu
+struct MediaContextMenu { media_url: wire.Optional[URL], is_video: bool, is_playing: bool, is_muted: bool, has_user_agent_controls: bool, is_looping: bool, is_showing_statistics: bool, is_fullscreen: bool, is_picture_in_picture: bool, can_enter_picture_in_picture: bool, playback_rate: wire.Optional[f64], }
+fn read_MediaContextMenu(rd: *wire.Reader, v: *MediaContextMenu) {
+    v.media_url.has = wire.get_bool(rd)
+    if v.media_url.has {
+        read_URL(rd,&v.media_url.value)
+    }
+    v.is_video = wire.get_bool(rd)
+    v.is_playing = wire.get_bool(rd)
+    v.is_muted = wire.get_bool(rd)
+    v.has_user_agent_controls = wire.get_bool(rd)
+    v.is_looping = wire.get_bool(rd)
+    v.is_showing_statistics = wire.get_bool(rd)
+    v.is_fullscreen = wire.get_bool(rd)
+    v.is_picture_in_picture = wire.get_bool(rd)
+    v.can_enter_picture_in_picture = wire.get_bool(rd)
+    v.playback_rate.has = wire.get_bool(rd)
+    if v.playback_rate.has {
+        v.playback_rate.value = wire.get[f64](rd)
+    }
+}
+fn write_MediaContextMenu(wr: *wire.Writer, v: *const MediaContextMenu) {
+    wire.put_bool(wr,v.media_url.has)
+    if v.media_url.has {
+        write_URL(wr,&v.media_url.value)
+    }
+    wire.put_bool(wr,v.is_video)
+    wire.put_bool(wr,v.is_playing)
+    wire.put_bool(wr,v.is_muted)
+    wire.put_bool(wr,v.has_user_agent_controls)
+    wire.put_bool(wr,v.is_looping)
+    wire.put_bool(wr,v.is_showing_statistics)
+    wire.put_bool(wr,v.is_fullscreen)
+    wire.put_bool(wr,v.is_picture_in_picture)
+    wire.put_bool(wr,v.can_enter_picture_in_picture)
+    wire.put_bool(wr,v.playback_rate.has)
+    if v.playback_rate.has {
+        wire.put(wr,v.playback_rate.value)
+    }
+}
+
 // Web::TextEditingCommand::Type
 enum TextEditingCommandType: u8 { MoveBackward = 0, MoveForward = 1, MoveWordBackward = 2, MoveWordForward = 3, MoveUp = 4, MoveDown = 5, MoveToBeginningOfParagraph = 6, MoveToEndOfParagraph = 7, MoveToBeginningOfLine = 8, MoveToEndOfLine = 9, MoveToLeftEndOfLine = 10, MoveToRightEndOfLine = 11, PageUp = 12, PageDown = 13, DeleteBackward = 14, DeleteForward = 15, DeleteWordBackward = 16, DeleteWordForward = 17, DeleteToEndOfParagraph = 18, _ }
 
@@ -399,6 +907,102 @@ fn write_DictionaryLookup(wr: *wire.Writer, v: *const DictionaryLookup) {
     }
 }
 
+// Core::GeolocationCoordinates
+struct GeolocationCoordinates { latitude: f64, longitude: f64, accuracy: f64, altitude: wire.Optional[f64], altitude_accuracy: wire.Optional[f64], heading: wire.Optional[f64], speed: wire.Optional[f64], }
+fn read_GeolocationCoordinates(rd: *wire.Reader, v: *GeolocationCoordinates) {
+    v.latitude = wire.get[f64](rd)
+    v.longitude = wire.get[f64](rd)
+    v.accuracy = wire.get[f64](rd)
+    v.altitude.has = wire.get_bool(rd)
+    if v.altitude.has {
+        v.altitude.value = wire.get[f64](rd)
+    }
+    v.altitude_accuracy.has = wire.get_bool(rd)
+    if v.altitude_accuracy.has {
+        v.altitude_accuracy.value = wire.get[f64](rd)
+    }
+    v.heading.has = wire.get_bool(rd)
+    if v.heading.has {
+        v.heading.value = wire.get[f64](rd)
+    }
+    v.speed.has = wire.get_bool(rd)
+    if v.speed.has {
+        v.speed.value = wire.get[f64](rd)
+    }
+}
+fn write_GeolocationCoordinates(wr: *wire.Writer, v: *const GeolocationCoordinates) {
+    wire.put(wr,v.latitude)
+    wire.put(wr,v.longitude)
+    wire.put(wr,v.accuracy)
+    wire.put_bool(wr,v.altitude.has)
+    if v.altitude.has {
+        wire.put(wr,v.altitude.value)
+    }
+    wire.put_bool(wr,v.altitude_accuracy.has)
+    if v.altitude_accuracy.has {
+        wire.put(wr,v.altitude_accuracy.value)
+    }
+    wire.put_bool(wr,v.heading.has)
+    if v.heading.has {
+        wire.put(wr,v.heading.value)
+    }
+    wire.put_bool(wr,v.speed.has)
+    if v.speed.has {
+        wire.put(wr,v.speed.value)
+    }
+}
+
+// Core::GeolocationError
+struct GeolocationError { type_: GeolocationErrorType, message: []const u8, }
+fn read_GeolocationError(rd: *wire.Reader, v: *GeolocationError) {
+    v.type_ = wire.get[u8](rd) as GeolocationErrorType
+    v.message = wire.get_text(rd)
+}
+fn write_GeolocationError(wr: *wire.Writer, v: *const GeolocationError) {
+    wire.put(wr,v.type_ as u8)
+    wire.put_text(wr,v.message)
+}
+
+// Hub::GeolocationResult
+struct GeolocationResult { which: u8, Position: GeolocationCoordinates, Error: GeolocationError, }
+fn read_GeolocationResult(rd: *wire.Reader, v: *GeolocationResult) {
+    v.which = wire.get[u8](rd)
+    match v.which {
+    0 => {
+        read_GeolocationCoordinates(rd,&v.Position)
+    }
+    1 => {
+        read_GeolocationError(rd,&v.Error)
+    }
+    _ => { rd.bad = true }
+    }
+}
+fn write_GeolocationResult(wr: *wire.Writer, v: *const GeolocationResult) {
+    wire.put(wr,v.which)
+    match v.which {
+    0 => {
+        write_GeolocationCoordinates(wr,&v.Position)
+    }
+    1 => {
+        write_GeolocationError(wr,&v.Error)
+    }
+    _ => { wr.bad = true }
+    }
+}
+
+// WebView::DisplayCaptureChoice
+struct DisplayCaptureChoice { kind: SurfaceKind, native_handle: u64, label: []const u8, }
+fn read_DisplayCaptureChoice(rd: *wire.Reader, v: *DisplayCaptureChoice) {
+    v.kind = wire.get[u8](rd) as SurfaceKind
+    v.native_handle = wire.get[u64](rd)
+    v.label = wire.get_text(rd)
+}
+fn write_DisplayCaptureChoice(wr: *wire.Writer, v: *const DisplayCaptureChoice) {
+    wire.put(wr,v.kind as u8)
+    wire.put(wr,v.native_handle)
+    wire.put_text(wr,v.label)
+}
+
 // WebView::TabMove
 struct TabMove { view_id: u64, window_key: u64, index: u32, }
 fn read_TabMove(rd: *wire.Reader, v: *TabMove) {
@@ -412,17 +1016,36 @@ fn write_TabMove(wr: *wire.Writer, v: *const TabMove) {
     wire.put(wr,v.index)
 }
 
+// WebView::ExtensionHistoryPage
+struct ExtensionHistoryPage { url: []const u8, title: wire.Optional[[]const u8], visit_count: i64, last_visit_time: i64, }
+fn read_ExtensionHistoryPage(rd: *wire.Reader, v: *ExtensionHistoryPage) {
+    v.url = wire.get_text(rd)
+    v.title.has = wire.get_bool(rd)
+    if v.title.has {
+        v.title.value = wire.get_text(rd)
+    }
+    v.visit_count = wire.get[i64](rd)
+    v.last_visit_time = wire.get[i64](rd)
+}
+fn write_ExtensionHistoryPage(wr: *wire.Writer, v: *const ExtensionHistoryPage) {
+    wire.put_text(wr,v.url)
+    wire.put_bool(wr,v.title.has)
+    if v.title.has {
+        wire.put_text(wr,v.title.value)
+    }
+    wire.put(wr,v.visit_count)
+    wire.put(wr,v.last_visit_time)
+}
+
 // WebView::ExtensionHistorySearch
-struct ExtensionHistorySearch { id: u64, text: []const u8, visited_since: i64, visited_until: i64, max_results: u32, }
+struct ExtensionHistorySearch { text: []const u8, visited_since: i64, visited_until: i64, max_results: u32, }
 fn read_ExtensionHistorySearch(rd: *wire.Reader, v: *ExtensionHistorySearch) {
-    v.id = wire.get[u64](rd)
     v.text = wire.get_text(rd)
     v.visited_since = wire.get[i64](rd)
     v.visited_until = wire.get[i64](rd)
     v.max_results = wire.get[u32](rd)
 }
 fn write_ExtensionHistorySearch(wr: *wire.Writer, v: *const ExtensionHistorySearch) {
-    wire.put(wr,v.id)
     wire.put_text(wr,v.text)
     wire.put(wr,v.visited_since)
     wire.put(wr,v.visited_until)
@@ -430,10 +1053,9 @@ fn write_ExtensionHistorySearch(wr: *wire.Writer, v: *const ExtensionHistorySear
 }
 
 // WebView::WindowRequest
-struct WindowRequest { kind: WindowRequestKind, id: u64, moves: []TabMove, view_id: wire.Optional[u64], window_key: u64, pinned: bool, urls: []URL, extension_name: []const u8, focused: wire.Optional[bool], state: wire.Optional[WindowState], is_popup: bool, left: wire.Optional[i32], top: wire.Optional[i32], width: wire.Optional[i32], height: wire.Optional[i32], draw_attention: bool, is_private: bool, }
+struct WindowRequest { kind: WindowRequestKind, moves: []TabMove, view_id: wire.Optional[u64], window_key: u64, pinned: bool, urls: []URL, allow_scripts_to_close: bool, extension_name: []const u8, focused: wire.Optional[bool], state: wire.Optional[WindowState], is_popup: bool, left: wire.Optional[i32], top: wire.Optional[i32], width: wire.Optional[i32], height: wire.Optional[i32], draw_attention: bool, title_preface: wire.Optional[[]const u8], is_private: bool, }
 fn read_WindowRequest(rd: *wire.Reader, v: *WindowRequest) {
     v.kind = wire.get[u8](rd) as WindowRequestKind
-    v.id = wire.get[u64](rd)
     let list1 = wire.get_many[TabMove](rd,wire.get[u32](rd) as u64)
     for &e1 in list1 {
         read_TabMove(rd,&(*e1))
@@ -450,6 +1072,7 @@ fn read_WindowRequest(rd: *wire.Reader, v: *WindowRequest) {
         read_URL(rd,&(*e1))
     }
     v.urls = list1
+    v.allow_scripts_to_close = wire.get_bool(rd)
     v.extension_name = wire.get_text(rd)
     v.focused.has = wire.get_bool(rd)
     if v.focused.has {
@@ -477,11 +1100,14 @@ fn read_WindowRequest(rd: *wire.Reader, v: *WindowRequest) {
         v.height.value = wire.get[i32](rd)
     }
     v.draw_attention = wire.get_bool(rd)
+    v.title_preface.has = wire.get_bool(rd)
+    if v.title_preface.has {
+        v.title_preface.value = wire.get_text(rd)
+    }
     v.is_private = wire.get_bool(rd)
 }
 fn write_WindowRequest(wr: *wire.Writer, v: *const WindowRequest) {
     wire.put(wr,v.kind as u8)
-    wire.put(wr,v.id)
     wire.put(wr,v.moves.len as u32)
     for &e1 in v.moves {
         write_TabMove(wr,&(*e1))
@@ -496,6 +1122,7 @@ fn write_WindowRequest(wr: *wire.Writer, v: *const WindowRequest) {
     for &e1 in v.urls {
         write_URL(wr,&(*e1))
     }
+    wire.put_bool(wr,v.allow_scripts_to_close)
     wire.put_text(wr,v.extension_name)
     wire.put_bool(wr,v.focused.has)
     if v.focused.has {
@@ -523,6 +1150,10 @@ fn write_WindowRequest(wr: *wire.Writer, v: *const WindowRequest) {
         wire.put(wr,v.height.value)
     }
     wire.put_bool(wr,v.draw_attention)
+    wire.put_bool(wr,v.title_preface.has)
+    if v.title_preface.has {
+        wire.put_text(wr,v.title_preface.value)
+    }
     wire.put_bool(wr,v.is_private)
 }
 
@@ -830,9 +1461,8 @@ fn write_ExtensionPermissionGroup(wr: *wire.Writer, v: *const ExtensionPermissio
 }
 
 // Hub::ExtensionInstallPrompt
-struct ExtensionInstallPrompt { request_id: u64, is_update: bool, title: []const u8, version_line: []const u8, intro: []const u8, groups: []ExtensionPermissionGroup, kept_intro: wire.Optional[[]const u8], kept_groups: []ExtensionPermissionGroup, notice: []const u8, is_signed: bool, is_reapproval: bool, replaces_folder_copy: bool, }
+struct ExtensionInstallPrompt { is_update: bool, title: []const u8, version_line: []const u8, intro: []const u8, groups: []ExtensionPermissionGroup, kept_intro: wire.Optional[[]const u8], kept_groups: []ExtensionPermissionGroup, notice: []const u8, is_signed: bool, is_reapproval: bool, replaces_folder_copy: bool, }
 fn read_ExtensionInstallPrompt(rd: *wire.Reader, v: *ExtensionInstallPrompt) {
-    v.request_id = wire.get[u64](rd)
     v.is_update = wire.get_bool(rd)
     v.title = wire.get_text(rd)
     v.version_line = wire.get_text(rd)
@@ -857,7 +1487,6 @@ fn read_ExtensionInstallPrompt(rd: *wire.Reader, v: *ExtensionInstallPrompt) {
     v.replaces_folder_copy = wire.get_bool(rd)
 }
 fn write_ExtensionInstallPrompt(wr: *wire.Writer, v: *const ExtensionInstallPrompt) {
-    wire.put(wr,v.request_id)
     wire.put_bool(wr,v.is_update)
     wire.put_text(wr,v.title)
     wire.put_text(wr,v.version_line)
@@ -881,9 +1510,8 @@ fn write_ExtensionInstallPrompt(wr: *wire.Writer, v: *const ExtensionInstallProm
 }
 
 // Hub::ExtensionPermissionPrompt
-struct ExtensionPermissionPrompt { request_id: u64, title: []const u8, intro: []const u8, groups: []ExtensionPermissionGroup, }
+struct ExtensionPermissionPrompt { title: []const u8, intro: []const u8, groups: []ExtensionPermissionGroup, }
 fn read_ExtensionPermissionPrompt(rd: *wire.Reader, v: *ExtensionPermissionPrompt) {
-    v.request_id = wire.get[u64](rd)
     v.title = wire.get_text(rd)
     v.intro = wire.get_text(rd)
     let list1 = wire.get_many[ExtensionPermissionGroup](rd,wire.get[u32](rd) as u64)
@@ -893,7 +1521,6 @@ fn read_ExtensionPermissionPrompt(rd: *wire.Reader, v: *ExtensionPermissionPromp
     v.groups = list1
 }
 fn write_ExtensionPermissionPrompt(wr: *wire.Writer, v: *const ExtensionPermissionPrompt) {
-    wire.put(wr,v.request_id)
     wire.put_text(wr,v.title)
     wire.put_text(wr,v.intro)
     wire.put(wr,v.groups.len as u32)
@@ -1029,8 +1656,12 @@ fn write_UIInfo(wr: *wire.Writer, v: *const UIInfo) {
 }
 
 // Hub::InitialState
-struct InitialState { settings_json: []const u8, config_directory: []const u8, data_directory: []const u8, persists_sessions: bool, uses_sql_database: bool, user_agent: []const u8, navigator_compatibility_mode: NavigatorCompatibilityMode, scripting_enabled: bool, blocks_pop_ups: bool, devtools_enabled: bool, sandbox_is_disabled: bool, gpu_painting_enabled: bool, downloads: []DownloadState, urls: []URL, raw_urls: [][]const u8, new_window: NewWindow, crash_report_directory: []const u8, devtools_port: wire.Optional[u16], profile_identifier: []const u8, profile_identity: []const u8, profile_is_temporary: bool, }
+struct InitialState { new_tab_page_override: wire.Optional[URL], settings_json: []const u8, config_directory: []const u8, data_directory: []const u8, persists_sessions: bool, uses_sql_database: bool, user_agent: []const u8, navigator_compatibility_mode: NavigatorCompatibilityMode, scripting_enabled: bool, blocks_pop_ups: bool, devtools_enabled: bool, sandbox_is_disabled: bool, gpu_painting_enabled: bool, has_detached_downloads: bool, downloads: []DownloadState, urls: []URL, raw_urls: [][]const u8, new_window: NewWindow, crash_report_directory: []const u8, devtools_port: wire.Optional[u16], profile_identifier: []const u8, profile_identity: []const u8, profile_is_temporary: bool, }
 fn read_InitialState(rd: *wire.Reader, v: *InitialState) {
+    v.new_tab_page_override.has = wire.get_bool(rd)
+    if v.new_tab_page_override.has {
+        read_URL(rd,&v.new_tab_page_override.value)
+    }
     v.settings_json = wire.get_text(rd)
     v.config_directory = wire.get_text(rd)
     v.data_directory = wire.get_text(rd)
@@ -1043,6 +1674,7 @@ fn read_InitialState(rd: *wire.Reader, v: *InitialState) {
     v.devtools_enabled = wire.get_bool(rd)
     v.sandbox_is_disabled = wire.get_bool(rd)
     v.gpu_painting_enabled = wire.get_bool(rd)
+    v.has_detached_downloads = wire.get_bool(rd)
     let list1 = wire.get_many[DownloadState](rd,wire.get[u32](rd) as u64)
     for &e1 in list1 {
         read_DownloadState(rd,&(*e1))
@@ -1069,6 +1701,10 @@ fn read_InitialState(rd: *wire.Reader, v: *InitialState) {
     v.profile_is_temporary = wire.get_bool(rd)
 }
 fn write_InitialState(wr: *wire.Writer, v: *const InitialState) {
+    wire.put_bool(wr,v.new_tab_page_override.has)
+    if v.new_tab_page_override.has {
+        write_URL(wr,&v.new_tab_page_override.value)
+    }
     wire.put_text(wr,v.settings_json)
     wire.put_text(wr,v.config_directory)
     wire.put_text(wr,v.data_directory)
@@ -1081,6 +1717,7 @@ fn write_InitialState(wr: *wire.Writer, v: *const InitialState) {
     wire.put_bool(wr,v.devtools_enabled)
     wire.put_bool(wr,v.sandbox_is_disabled)
     wire.put_bool(wr,v.gpu_painting_enabled)
+    wire.put_bool(wr,v.has_detached_downloads)
     wire.put(wr,v.downloads.len as u32)
     for &e1 in v.downloads {
         write_DownloadState(wr,&(*e1))
@@ -1150,11 +1787,13 @@ fn write_ExtensionMenu(wr: *wire.Writer, v: *const ExtensionMenu) {
 }
 
 // WebView::ContextMenuRequest
-struct ContextMenuRequest { kind: ContextMenuKind, widget_position: IntPoint, is_editable: bool, selected_text: wire.Optional[[]const u8], dictionary_lookup: wire.Optional[DictionaryLookup], dictionary_lookup_position: IntPoint, misspelled_word: wire.Optional[[]const u8], spelling_guesses: [][]const u8, makes_link_to_highlight: bool, can_inspect_element: bool, link_navigation: wire.Optional[PreparedNavigationDescriptor], navigation: wire.Optional[PreparedNavigationDescriptor], image_can_be_copied: bool, image_mime_type: wire.Optional[[]const u8], media: wire.Optional[MediaContextMenu], extension_menus: []ExtensionMenu, }
+struct ContextMenuRequest { id: u64, kind: ContextMenuKind, widget_position: IntPoint, is_editable: bool, has_selection: bool, selected_text: wire.Optional[[]const u8], dictionary_lookup: wire.Optional[DictionaryLookup], dictionary_lookup_position: IntPoint, misspelled_word: wire.Optional[[]const u8], spelling_guesses: [][]const u8, makes_link_to_highlight: bool, can_inspect_element: bool, link_url: wire.Optional[URL], resource_url: wire.Optional[URL], image_can_be_copied: bool, media: wire.Optional[MediaContextMenu], overriding_extension: wire.Optional[[]const u8], hide_default_items: bool, extension_menus: []ExtensionMenu, }
 fn read_ContextMenuRequest(rd: *wire.Reader, v: *ContextMenuRequest) {
+    v.id = wire.get[u64](rd)
     v.kind = wire.get[u8](rd) as ContextMenuKind
     read_IntPoint(rd,&v.widget_position)
     v.is_editable = wire.get_bool(rd)
+    v.has_selection = wire.get_bool(rd)
     v.selected_text.has = wire.get_bool(rd)
     if v.selected_text.has {
         v.selected_text.value = wire.get_text(rd)
@@ -1175,23 +1814,24 @@ fn read_ContextMenuRequest(rd: *wire.Reader, v: *ContextMenuRequest) {
     v.spelling_guesses = list1
     v.makes_link_to_highlight = wire.get_bool(rd)
     v.can_inspect_element = wire.get_bool(rd)
-    v.link_navigation.has = wire.get_bool(rd)
-    if v.link_navigation.has {
-        read_PreparedNavigationDescriptor(rd,&v.link_navigation.value)
+    v.link_url.has = wire.get_bool(rd)
+    if v.link_url.has {
+        read_URL(rd,&v.link_url.value)
     }
-    v.navigation.has = wire.get_bool(rd)
-    if v.navigation.has {
-        read_PreparedNavigationDescriptor(rd,&v.navigation.value)
+    v.resource_url.has = wire.get_bool(rd)
+    if v.resource_url.has {
+        read_URL(rd,&v.resource_url.value)
     }
     v.image_can_be_copied = wire.get_bool(rd)
-    v.image_mime_type.has = wire.get_bool(rd)
-    if v.image_mime_type.has {
-        v.image_mime_type.value = wire.get_text(rd)
-    }
     v.media.has = wire.get_bool(rd)
     if v.media.has {
         read_MediaContextMenu(rd,&v.media.value)
     }
+    v.overriding_extension.has = wire.get_bool(rd)
+    if v.overriding_extension.has {
+        v.overriding_extension.value = wire.get_text(rd)
+    }
+    v.hide_default_items = wire.get_bool(rd)
     let list1 = wire.get_many[ExtensionMenu](rd,wire.get[u32](rd) as u64)
     for &e1 in list1 {
         read_ExtensionMenu(rd,&(*e1))
@@ -1199,9 +1839,11 @@ fn read_ContextMenuRequest(rd: *wire.Reader, v: *ContextMenuRequest) {
     v.extension_menus = list1
 }
 fn write_ContextMenuRequest(wr: *wire.Writer, v: *const ContextMenuRequest) {
+    wire.put(wr,v.id)
     wire.put(wr,v.kind as u8)
     write_IntPoint(wr,&v.widget_position)
     wire.put_bool(wr,v.is_editable)
+    wire.put_bool(wr,v.has_selection)
     wire.put_bool(wr,v.selected_text.has)
     if v.selected_text.has {
         wire.put_text(wr,v.selected_text.value)
@@ -1221,23 +1863,24 @@ fn write_ContextMenuRequest(wr: *wire.Writer, v: *const ContextMenuRequest) {
     }
     wire.put_bool(wr,v.makes_link_to_highlight)
     wire.put_bool(wr,v.can_inspect_element)
-    wire.put_bool(wr,v.link_navigation.has)
-    if v.link_navigation.has {
-        write_PreparedNavigationDescriptor(wr,&v.link_navigation.value)
+    wire.put_bool(wr,v.link_url.has)
+    if v.link_url.has {
+        write_URL(wr,&v.link_url.value)
     }
-    wire.put_bool(wr,v.navigation.has)
-    if v.navigation.has {
-        write_PreparedNavigationDescriptor(wr,&v.navigation.value)
+    wire.put_bool(wr,v.resource_url.has)
+    if v.resource_url.has {
+        write_URL(wr,&v.resource_url.value)
     }
     wire.put_bool(wr,v.image_can_be_copied)
-    wire.put_bool(wr,v.image_mime_type.has)
-    if v.image_mime_type.has {
-        wire.put_text(wr,v.image_mime_type.value)
-    }
     wire.put_bool(wr,v.media.has)
     if v.media.has {
         write_MediaContextMenu(wr,&v.media.value)
     }
+    wire.put_bool(wr,v.overriding_extension.has)
+    if v.overriding_extension.has {
+        wire.put_text(wr,v.overriding_extension.value)
+    }
+    wire.put_bool(wr,v.hide_default_items)
     wire.put(wr,v.extension_menus.len as u32)
     for &e1 in v.extension_menus {
         write_ExtensionMenu(wr,&(*e1))
@@ -1310,10 +1953,18 @@ fn write_TranslationTarget(wr: *wire.Writer, v: *const TranslationTarget) {
 }
 
 // Hub::ViewState
-struct ViewState { url: URL, displayed_url: URL, title: []const u8, handle: []const u8, is_loading: bool, crash_overlay_active: bool, crash_overlay_failed_url: []const u8, crash_overlay_is_for_memory_limit: bool, crash_report_name: wire.Optional[[]const u8], crash_report_website: wire.Optional[[]const u8], zoom_level: f64, host_for_settings: []const u8, web_content_pid: i32, can_report_website_issue: bool, can_undo: bool, can_redo: bool, can_view_source: bool, can_navigate_back: bool, can_navigate_forward: bool, is_node_picker_active: bool, is_translated: bool, translation_offered: bool, translation_targets: []TranslationTarget, translation_target_language: wire.Optional[[]const u8], translation_prefers_higher_quality: bool, content_blocking_snapshot: ContentBlockingSnapshot, input_method_state: InputMethodState, page_mute_state: MuteState, plays_audio_indicator_visible: bool, uses_location_indicator_visible: bool, uses_microphone_indicator_visible: bool, uses_camera_indicator_visible: bool, page_background_color: u32, permission_origin: wire.Optional[Origin], site_permission_rows: []SitePermissionRow, }
+struct ViewState { url: URL, displayed_url: URL, deferred_first_load: wire.Optional[URL], extension_document_url: wire.Optional[URL], title: []const u8, handle: []const u8, is_loading: bool, crash_overlay_active: bool, crash_overlay_failed_url: []const u8, crash_overlay_is_for_memory_limit: bool, crash_report_name: wire.Optional[[]const u8], crash_report_website: wire.Optional[[]const u8], zoom_level: f64, host_for_settings: []const u8, web_content_pid: i32, can_report_website_issue: bool, can_undo: bool, can_redo: bool, can_view_source: bool, can_navigate_back: bool, can_navigate_forward: bool, is_node_picker_active: bool, is_translated: bool, translation_offered: bool, translation_targets: []TranslationTarget, translation_target_language: wire.Optional[[]const u8], translation_prefers_higher_quality: bool, content_blocking_snapshot: ContentBlockingSnapshot, input_method_state: InputMethodState, page_mute_state: MuteState, visible_tab_indicators: []TabIndicator, shared_display_sources: []SourceDescription, page_background_color: u32, permission_origin: wire.Optional[Origin], site_permission_rows: []SitePermissionRow, }
 fn read_ViewState(rd: *wire.Reader, v: *ViewState) {
     read_URL(rd,&v.url)
     read_URL(rd,&v.displayed_url)
+    v.deferred_first_load.has = wire.get_bool(rd)
+    if v.deferred_first_load.has {
+        read_URL(rd,&v.deferred_first_load.value)
+    }
+    v.extension_document_url.has = wire.get_bool(rd)
+    if v.extension_document_url.has {
+        read_URL(rd,&v.extension_document_url.value)
+    }
     v.title = wire.get_wide(rd)
     v.handle = wire.get_text(rd)
     v.is_loading = wire.get_bool(rd)
@@ -1353,10 +2004,16 @@ fn read_ViewState(rd: *wire.Reader, v: *ViewState) {
     read_ContentBlockingSnapshot(rd,&v.content_blocking_snapshot)
     read_InputMethodState(rd,&v.input_method_state)
     v.page_mute_state = wire.get[i32](rd) as MuteState
-    v.plays_audio_indicator_visible = wire.get_bool(rd)
-    v.uses_location_indicator_visible = wire.get_bool(rd)
-    v.uses_microphone_indicator_visible = wire.get_bool(rd)
-    v.uses_camera_indicator_visible = wire.get_bool(rd)
+    let list1 = wire.get_many[TabIndicator](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        (*e1) = wire.get[u8](rd) as TabIndicator
+    }
+    v.visible_tab_indicators = list1
+    let list1 = wire.get_many[SourceDescription](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        read_SourceDescription(rd,&(*e1))
+    }
+    v.shared_display_sources = list1
     v.page_background_color = wire.get[u32](rd)
     v.permission_origin.has = wire.get_bool(rd)
     if v.permission_origin.has {
@@ -1371,6 +2028,14 @@ fn read_ViewState(rd: *wire.Reader, v: *ViewState) {
 fn write_ViewState(wr: *wire.Writer, v: *const ViewState) {
     write_URL(wr,&v.url)
     write_URL(wr,&v.displayed_url)
+    wire.put_bool(wr,v.deferred_first_load.has)
+    if v.deferred_first_load.has {
+        write_URL(wr,&v.deferred_first_load.value)
+    }
+    wire.put_bool(wr,v.extension_document_url.has)
+    if v.extension_document_url.has {
+        write_URL(wr,&v.extension_document_url.value)
+    }
     wire.put_wide(wr,v.title)
     wire.put_text(wr,v.handle)
     wire.put_bool(wr,v.is_loading)
@@ -1409,10 +2074,14 @@ fn write_ViewState(wr: *wire.Writer, v: *const ViewState) {
     write_ContentBlockingSnapshot(wr,&v.content_blocking_snapshot)
     write_InputMethodState(wr,&v.input_method_state)
     wire.put(wr,v.page_mute_state as i32)
-    wire.put_bool(wr,v.plays_audio_indicator_visible)
-    wire.put_bool(wr,v.uses_location_indicator_visible)
-    wire.put_bool(wr,v.uses_microphone_indicator_visible)
-    wire.put_bool(wr,v.uses_camera_indicator_visible)
+    wire.put(wr,v.visible_tab_indicators.len as u32)
+    for &e1 in v.visible_tab_indicators {
+        wire.put(wr,(*e1) as u8)
+    }
+    wire.put(wr,v.shared_display_sources.len as u32)
+    for &e1 in v.shared_display_sources {
+        write_SourceDescription(wr,&(*e1))
+    }
     wire.put(wr,v.page_background_color)
     wire.put_bool(wr,v.permission_origin.has)
     if v.permission_origin.has {
@@ -1424,40 +2093,8 @@ fn write_ViewState(wr: *wire.Writer, v: *const ViewState) {
     }
 }
 
-// Core::GeolocationError
-struct GeolocationError { type_: GeolocationErrorType, message: []const u8, }
-fn read_GeolocationError(rd: *wire.Reader, v: *GeolocationError) {
-    v.type_ = wire.get[u8](rd) as GeolocationErrorType
-    v.message = wire.get_text(rd)
-}
-fn write_GeolocationError(wr: *wire.Writer, v: *const GeolocationError) {
-    wire.put(wr,v.type_ as u8)
-    wire.put_text(wr,v.message)
-}
-
-// WebView::ExtensionHistoryPage
-struct ExtensionHistoryPage { url: []const u8, title: wire.Optional[[]const u8], visit_count: i64, last_visit_time: i64, }
-fn read_ExtensionHistoryPage(rd: *wire.Reader, v: *ExtensionHistoryPage) {
-    v.url = wire.get_text(rd)
-    v.title.has = wire.get_bool(rd)
-    if v.title.has {
-        v.title.value = wire.get_text(rd)
-    }
-    v.visit_count = wire.get[i64](rd)
-    v.last_visit_time = wire.get[i64](rd)
-}
-fn write_ExtensionHistoryPage(wr: *wire.Writer, v: *const ExtensionHistoryPage) {
-    wire.put_text(wr,v.url)
-    wire.put_bool(wr,v.title.has)
-    if v.title.has {
-        wire.put_text(wr,v.title.value)
-    }
-    wire.put(wr,v.visit_count)
-    wire.put(wr,v.last_visit_time)
-}
-
 // WebView::WindowReport
-struct WindowReport { window_key: u64, is_popup: bool, state: WindowState, is_focused: bool, is_closing: bool, bounds: IntRect, view_ids: []wire.Optional[u64], current_index: wire.Optional[u32], moved_view_id: wire.Optional[u64], is_private: bool, }
+struct WindowReport { window_key: u64, is_popup: bool, state: WindowState, is_focused: bool, is_closing: bool, bounds: IntRect, title_preface: []const u8, view_ids: []wire.Optional[u64], current_index: wire.Optional[u32], moved_view_id: wire.Optional[u64], is_private: bool, }
 fn read_WindowReport(rd: *wire.Reader, v: *WindowReport) {
     v.window_key = wire.get[u64](rd)
     v.is_popup = wire.get_bool(rd)
@@ -1465,6 +2102,7 @@ fn read_WindowReport(rd: *wire.Reader, v: *WindowReport) {
     v.is_focused = wire.get_bool(rd)
     v.is_closing = wire.get_bool(rd)
     read_IntRect(rd,&v.bounds)
+    v.title_preface = wire.get_text(rd)
     let list1 = wire.get_many[wire.Optional[u64]](rd,wire.get[u32](rd) as u64)
     for &e1 in list1 {
         (*e1).has = wire.get_bool(rd)
@@ -1490,6 +2128,7 @@ fn write_WindowReport(wr: *wire.Writer, v: *const WindowReport) {
     wire.put_bool(wr,v.is_focused)
     wire.put_bool(wr,v.is_closing)
     write_IntRect(wr,&v.bounds)
+    wire.put_text(wr,v.title_preface)
     wire.put(wr,v.view_ids.len as u32)
     for &e1 in v.view_ids {
         wire.put_bool(wr,(*e1).has)
@@ -1609,6 +2248,34 @@ fn write_NewViewRequest(wr: *wire.Writer, v: *const NewViewRequest) {
     }
     wire.put_bool(wr,v.websites_prefer_dark)
     wire.put_bool(wr,v.is_tab)
+}
+
+// Hub::RequestResponse
+struct RequestResponse { had_network_error: bool, response_code: wire.Optional[u32], headers: []Header, body: []const u8, }
+fn read_RequestResponse(rd: *wire.Reader, v: *RequestResponse) {
+    v.had_network_error = wire.get_bool(rd)
+    v.response_code.has = wire.get_bool(rd)
+    if v.response_code.has {
+        v.response_code.value = wire.get[u32](rd)
+    }
+    let list1 = wire.get_many[Header](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        read_Header(rd,&(*e1))
+    }
+    v.headers = list1
+    v.body = wire.get_text(rd)
+}
+fn write_RequestResponse(wr: *wire.Writer, v: *const RequestResponse) {
+    wire.put_bool(wr,v.had_network_error)
+    wire.put_bool(wr,v.response_code.has)
+    if v.response_code.has {
+        wire.put(wr,v.response_code.value)
+    }
+    wire.put(wr,v.headers.len as u32)
+    for &e1 in v.headers {
+        write_Header(wr,&(*e1))
+    }
+    wire.put_text(wr,v.body)
 }
 
 // HTTP::Header
@@ -1907,7 +2574,7 @@ fn write_SharedImage(wr: *wire.Writer, v: *const SharedImage) {
 }
 
 // Gfx::StandardCursor
-enum StandardCursor: i32 { None = 0, Hidden = 1, Arrow = 2, Crosshair = 3, IBeam = 4, ResizeHorizontal = 5, ResizeVertical = 6, ResizeDiagonalTLBR = 7, ResizeDiagonalBLTR = 8, ResizeColumn = 9, ResizeRow = 10, Hand = 11, Help = 12, OpenHand = 13, Drag = 14, DragCopy = 15, DragLink = 16, Move = 17, Wait = 18, Progress = 19, Disallowed = 20, Eyedropper = 21, ZoomIn = 22, ZoomOut = 23, _ }
+enum StandardCursor: i32 { None = 0, Hidden = 1, Arrow = 2, Crosshair = 3, IBeam = 4, VerticalIBeam = 5, ResizeHorizontal = 6, ResizeVertical = 7, ResizeDiagonalTLBR = 8, ResizeDiagonalBLTR = 9, ResizeColumn = 10, ResizeRow = 11, Hand = 12, Help = 13, OpenHand = 14, Drag = 15, DragCopy = 16, DragLink = 17, Move = 18, Wait = 19, Progress = 20, Disallowed = 21, Eyedropper = 22, ZoomIn = 23, ZoomOut = 24, _ }
 
 // Gfx::ImageCursor
 struct ImageCursor { bitmap: wire.Optional[Pixels], hotspot: IntPoint, }
@@ -1984,17 +2651,6 @@ fn write_CSSPixelPoint(wr: *wire.Writer, v: *const CSSPixelPoint) {
     wire.put(wr,v.y)
 }
 
-// Web::HTML::CrossProcessId
-struct CrossProcessId { namespace_id: u64, local_id: u64, }
-fn read_CrossProcessId(rd: *wire.Reader, v: *CrossProcessId) {
-    v.namespace_id = wire.get[u64](rd)
-    v.local_id = wire.get[u64](rd)
-}
-fn write_CrossProcessId(wr: *wire.Writer, v: *const CrossProcessId) {
-    wire.put(wr,v.namespace_id)
-    wire.put(wr,v.local_id)
-}
-
 // Web::HTML::FileOrContents
 struct FileOrContents { which: u8, file: i64, contents: []const u8, }
 fn read_FileOrContents(rd: *wire.Reader, v: *FileOrContents) {
@@ -2044,27 +2700,9 @@ fn write_SelectedFile(wr: *wire.Writer, v: *const SelectedFile) {
 // Web::HTML::FileFilter::FileType
 enum FileType: i32 { Audio = 0, Image = 1, Video = 2, _ }
 
-// Web::HTML::FileFilter::MimeType
-struct MimeType { value: []const u8, }
-fn read_MimeType(rd: *wire.Reader, v: *MimeType) {
-    v.value = wire.get_wide(rd)
-}
-fn write_MimeType(wr: *wire.Writer, v: *const MimeType) {
-    wire.put_wide(wr,v.value)
-}
-
-// Web::HTML::FileFilter::Extension
-struct Extension { value: []const u8, }
-fn read_Extension(rd: *wire.Reader, v: *Extension) {
-    v.value = wire.get_wide(rd)
-}
-fn write_Extension(wr: *wire.Writer, v: *const Extension) {
-    wire.put_wide(wr,v.value)
-}
-
-// Web::HTML::FileFilterEntry
-struct FileFilterEntry { which: u8, type_: FileType, mime: MimeType, extension: Extension, }
-fn read_FileFilterEntry(rd: *wire.Reader, v: *FileFilterEntry) {
+// Web::HTML::FileFilter::FilterType
+struct FilterType { which: u8, type_: FileType, mime: MimeType, extension: Extension, }
+fn read_FilterType(rd: *wire.Reader, v: *FilterType) {
     v.which = wire.get[u8](rd)
     match v.which {
     0 => {
@@ -2079,7 +2717,7 @@ fn read_FileFilterEntry(rd: *wire.Reader, v: *FileFilterEntry) {
     _ => { rd.bad = true }
     }
 }
-fn write_FileFilterEntry(wr: *wire.Writer, v: *const FileFilterEntry) {
+fn write_FilterType(wr: *wire.Writer, v: *const FilterType) {
     wire.put(wr,v.which)
     match v.which {
     0 => {
@@ -2092,22 +2730,6 @@ fn write_FileFilterEntry(wr: *wire.Writer, v: *const FileFilterEntry) {
         write_Extension(wr,&v.extension)
     }
     _ => { wr.bad = true }
-    }
-}
-
-// Web::HTML::FileFilter
-struct FileFilter { filters: []FileFilterEntry, }
-fn read_FileFilter(rd: *wire.Reader, v: *FileFilter) {
-    let list1 = wire.get_many[FileFilterEntry](rd,wire.get[u32](rd) as u64)
-    for &e1 in list1 {
-        read_FileFilterEntry(rd,&(*e1))
-    }
-    v.filters = list1
-}
-fn write_FileFilter(wr: *wire.Writer, v: *const FileFilter) {
-    wire.put(wr,v.filters.len as u32)
-    for &e1 in v.filters {
-        write_FileFilterEntry(wr,&(*e1))
     }
 }
 
@@ -2126,46 +2748,6 @@ fn write_SelectItemOption(wr: *wire.Writer, v: *const SelectItemOption) {
     wire.put_wide(wr,v.value)
     wire.put_bool(wr,v.selected)
     wire.put_bool(wr,v.disabled)
-}
-
-// Web::HTML::SelectItemOptionGroup
-struct SelectItemOptionGroup { label: []const u8, items: []SelectItemOption, }
-fn read_SelectItemOptionGroup(rd: *wire.Reader, v: *SelectItemOptionGroup) {
-    v.label = wire.get_wide(rd)
-    let list1 = wire.get_many[SelectItemOption](rd,wire.get[u32](rd) as u64)
-    for &e1 in list1 {
-        read_SelectItemOption(rd,&(*e1))
-    }
-    v.items = list1
-}
-fn write_SelectItemOptionGroup(wr: *wire.Writer, v: *const SelectItemOptionGroup) {
-    wire.put_wide(wr,v.label)
-    wire.put(wr,v.items.len as u32)
-    for &e1 in v.items {
-        write_SelectItemOption(wr,&(*e1))
-    }
-}
-
-// Web::HTML::SelectItemSeparator
-struct SelectItemSeparator { nothing: u8, }
-fn read_SelectItemSeparator(rd: *wire.Reader, v: *SelectItemSeparator) {
-}
-fn write_SelectItemSeparator(wr: *wire.Writer, v: *const SelectItemSeparator) {
-}
-
-// Web::HTML::DataListSuggestion
-struct DataListSuggestion { id: u32, value: []const u8, label: []const u8, highlighted: bool, }
-fn read_DataListSuggestion(rd: *wire.Reader, v: *DataListSuggestion) {
-    v.id = wire.get[u32](rd)
-    v.value = wire.get_wide(rd)
-    v.label = wire.get_wide(rd)
-    v.highlighted = wire.get_bool(rd)
-}
-fn write_DataListSuggestion(wr: *wire.Writer, v: *const DataListSuggestion) {
-    wire.put(wr,v.id)
-    wire.put_wide(wr,v.value)
-    wire.put_wide(wr,v.label)
-    wire.put_bool(wr,v.highlighted)
 }
 
 // Web::HTML::SelectItem
@@ -2204,107 +2786,6 @@ fn write_SelectItem(wr: *wire.Writer, v: *const SelectItem) {
         write_DataListSuggestion(wr,&v.suggestion)
     }
     _ => { wr.bad = true }
-    }
-}
-
-// Web::HTML::PictureInPictureWindowHints
-struct PictureInPictureWindowHints { navigable_id: CrossProcessId, video_size: IntSize, }
-fn read_PictureInPictureWindowHints(rd: *wire.Reader, v: *PictureInPictureWindowHints) {
-    read_CrossProcessId(rd,&v.navigable_id)
-    read_IntSize(rd,&v.video_size)
-}
-fn write_PictureInPictureWindowHints(wr: *wire.Writer, v: *const PictureInPictureWindowHints) {
-    write_CrossProcessId(wr,&v.navigable_id)
-    write_IntSize(wr,&v.video_size)
-}
-
-// Web::HTML::WebViewHints
-struct WebViewHints { popup: bool, picture_in_picture_window: wire.Optional[PictureInPictureWindowHints], width: wire.Optional[i32], height: wire.Optional[i32], screen_x: wire.Optional[i32], screen_y: wire.Optional[i32], }
-fn read_WebViewHints(rd: *wire.Reader, v: *WebViewHints) {
-    v.popup = wire.get_bool(rd)
-    v.picture_in_picture_window.has = wire.get_bool(rd)
-    if v.picture_in_picture_window.has {
-        read_PictureInPictureWindowHints(rd,&v.picture_in_picture_window.value)
-    }
-    v.width.has = wire.get_bool(rd)
-    if v.width.has {
-        v.width.value = wire.get[i32](rd)
-    }
-    v.height.has = wire.get_bool(rd)
-    if v.height.has {
-        v.height.value = wire.get[i32](rd)
-    }
-    v.screen_x.has = wire.get_bool(rd)
-    if v.screen_x.has {
-        v.screen_x.value = wire.get[i32](rd)
-    }
-    v.screen_y.has = wire.get_bool(rd)
-    if v.screen_y.has {
-        v.screen_y.value = wire.get[i32](rd)
-    }
-}
-fn write_WebViewHints(wr: *wire.Writer, v: *const WebViewHints) {
-    wire.put_bool(wr,v.popup)
-    wire.put_bool(wr,v.picture_in_picture_window.has)
-    if v.picture_in_picture_window.has {
-        write_PictureInPictureWindowHints(wr,&v.picture_in_picture_window.value)
-    }
-    wire.put_bool(wr,v.width.has)
-    if v.width.has {
-        wire.put(wr,v.width.value)
-    }
-    wire.put_bool(wr,v.height.has)
-    if v.height.has {
-        wire.put(wr,v.height.value)
-    }
-    wire.put_bool(wr,v.screen_x.has)
-    if v.screen_x.has {
-        wire.put(wr,v.screen_x.value)
-    }
-    wire.put_bool(wr,v.screen_y.has)
-    if v.screen_y.has {
-        wire.put(wr,v.screen_y.value)
-    }
-}
-
-// Web::MediaContextMenu
-struct MediaContextMenu { media_url: wire.Optional[URL], is_video: bool, is_playing: bool, is_muted: bool, has_user_agent_controls: bool, is_looping: bool, is_showing_statistics: bool, is_fullscreen: bool, is_picture_in_picture: bool, can_enter_picture_in_picture: bool, playback_rate: wire.Optional[f64], }
-fn read_MediaContextMenu(rd: *wire.Reader, v: *MediaContextMenu) {
-    v.media_url.has = wire.get_bool(rd)
-    if v.media_url.has {
-        read_URL(rd,&v.media_url.value)
-    }
-    v.is_video = wire.get_bool(rd)
-    v.is_playing = wire.get_bool(rd)
-    v.is_muted = wire.get_bool(rd)
-    v.has_user_agent_controls = wire.get_bool(rd)
-    v.is_looping = wire.get_bool(rd)
-    v.is_showing_statistics = wire.get_bool(rd)
-    v.is_fullscreen = wire.get_bool(rd)
-    v.is_picture_in_picture = wire.get_bool(rd)
-    v.can_enter_picture_in_picture = wire.get_bool(rd)
-    v.playback_rate.has = wire.get_bool(rd)
-    if v.playback_rate.has {
-        v.playback_rate.value = wire.get[f64](rd)
-    }
-}
-fn write_MediaContextMenu(wr: *wire.Writer, v: *const MediaContextMenu) {
-    wire.put_bool(wr,v.media_url.has)
-    if v.media_url.has {
-        write_URL(wr,&v.media_url.value)
-    }
-    wire.put_bool(wr,v.is_video)
-    wire.put_bool(wr,v.is_playing)
-    wire.put_bool(wr,v.is_muted)
-    wire.put_bool(wr,v.has_user_agent_controls)
-    wire.put_bool(wr,v.is_looping)
-    wire.put_bool(wr,v.is_showing_statistics)
-    wire.put_bool(wr,v.is_fullscreen)
-    wire.put_bool(wr,v.is_picture_in_picture)
-    wire.put_bool(wr,v.can_enter_picture_in_picture)
-    wire.put_bool(wr,v.playback_rate.has)
-    if v.playback_rate.has {
-        wire.put(wr,v.playback_rate.value)
     }
 }
 
@@ -2371,35 +2852,6 @@ fn write_MediaSessionState(wr: *wire.Writer, v: *const MediaSessionState) {
     }
 }
 
-// Web::NotificationsAPI::NotificationData
-struct NotificationData { title: []const u8, body: []const u8, tag: []const u8, language: []const u8, direction: NotificationDirection, silent: wire.Optional[bool], require_interaction: bool, renotify: bool, }
-fn read_NotificationData(rd: *wire.Reader, v: *NotificationData) {
-    v.title = wire.get_wide(rd)
-    v.body = wire.get_wide(rd)
-    v.tag = wire.get_wide(rd)
-    v.language = wire.get_wide(rd)
-    v.direction = wire.get[u8](rd) as NotificationDirection
-    v.silent.has = wire.get_bool(rd)
-    if v.silent.has {
-        v.silent.value = wire.get_bool(rd)
-    }
-    v.require_interaction = wire.get_bool(rd)
-    v.renotify = wire.get_bool(rd)
-}
-fn write_NotificationData(wr: *wire.Writer, v: *const NotificationData) {
-    wire.put_wide(wr,v.title)
-    wire.put_wide(wr,v.body)
-    wire.put_wide(wr,v.tag)
-    wire.put_wide(wr,v.language)
-    wire.put(wr,v.direction as u8)
-    wire.put_bool(wr,v.silent.has)
-    if v.silent.has {
-        wire.put_bool(wr,v.silent.value)
-    }
-    wire.put_bool(wr,v.require_interaction)
-    wire.put_bool(wr,v.renotify)
-}
-
 // Web::Clipboard::Data
 struct Data { which: u8, bytes: []const u8, file: SelectedFile, }
 fn read_Data(rd: *wire.Reader, v: *Data) {
@@ -2424,33 +2876,6 @@ fn write_Data(wr: *wire.Writer, v: *const Data) {
         write_SelectedFile(wr,&v.file)
     }
     _ => { wr.bad = true }
-    }
-}
-
-// Web::Clipboard::SystemClipboardRepresentation
-struct SystemClipboardRepresentation { name: []const u8, data_: Data, }
-fn read_SystemClipboardRepresentation(rd: *wire.Reader, v: *SystemClipboardRepresentation) {
-    v.name = wire.get_text(rd)
-    read_Data(rd,&v.data_)
-}
-fn write_SystemClipboardRepresentation(wr: *wire.Writer, v: *const SystemClipboardRepresentation) {
-    wire.put_text(wr,v.name)
-    write_Data(wr,&v.data_)
-}
-
-// Web::Clipboard::SystemClipboardItem
-struct SystemClipboardItem { representations: []SystemClipboardRepresentation, }
-fn read_SystemClipboardItem(rd: *wire.Reader, v: *SystemClipboardItem) {
-    let list1 = wire.get_many[SystemClipboardRepresentation](rd,wire.get[u32](rd) as u64)
-    for &e1 in list1 {
-        read_SystemClipboardRepresentation(rd,&(*e1))
-    }
-    v.representations = list1
-}
-fn write_SystemClipboardItem(wr: *wire.Writer, v: *const SystemClipboardItem) {
-    wire.put(wr,v.representations.len as u32)
-    for &e1 in v.representations {
-        write_SystemClipboardRepresentation(wr,&(*e1))
     }
 }
 
@@ -2489,43 +2914,6 @@ fn write_DragEvent(wr: *wire.Writer, v: *const DragEvent) {
 
 // Web::HTML::POSTResource::RequestContentType
 enum RequestContentType: i32 { ApplicationXWWWFormUrlencoded = 0, MultipartFormData = 1, TextPlain = 2, _ }
-
-// Web::HTML::POSTResource::Directive
-struct Directive { type_: []const u8, value: []const u8, }
-fn read_Directive(rd: *wire.Reader, v: *Directive) {
-    v.type_ = wire.get_wide(rd)
-    v.value = wire.get_wide(rd)
-}
-fn write_Directive(wr: *wire.Writer, v: *const Directive) {
-    wire.put_wide(wr,v.type_)
-    wire.put_wide(wr,v.value)
-}
-
-// Web::HTML::POSTResource
-struct POSTResource { request_body: wire.Optional[[]const u8], request_content_type: RequestContentType, request_content_type_directives: []Directive, }
-fn read_POSTResource(rd: *wire.Reader, v: *POSTResource) {
-    v.request_body.has = wire.get_bool(rd)
-    if v.request_body.has {
-        v.request_body.value = wire.get_text(rd)
-    }
-    v.request_content_type = wire.get[i32](rd) as RequestContentType
-    let list1 = wire.get_many[Directive](rd,wire.get[u32](rd) as u64)
-    for &e1 in list1 {
-        read_Directive(rd,&(*e1))
-    }
-    v.request_content_type_directives = list1
-}
-fn write_POSTResource(wr: *wire.Writer, v: *const POSTResource) {
-    wire.put_bool(wr,v.request_body.has)
-    if v.request_body.has {
-        wire.put_text(wr,v.request_body.value)
-    }
-    wire.put(wr,v.request_content_type as i32)
-    wire.put(wr,v.request_content_type_directives.len as u32)
-    for &e1 in v.request_content_type_directives {
-        write_Directive(wr,&(*e1))
-    }
-}
 
 // Web::HTML::NoResource
 struct NoResource { nothing: u8, }
@@ -2567,48 +2955,6 @@ fn write_DocumentResource(wr: *wire.Writer, v: *const DocumentResource) {
     }
 }
 
-// Web::ContentSecurityPolicy::Directives::SerializedDirective
-struct SerializedDirective { name: []const u8, value: [][]const u8, }
-fn read_SerializedDirective(rd: *wire.Reader, v: *SerializedDirective) {
-    v.name = wire.get_wide(rd)
-    let list1 = wire.get_many[[]const u8](rd,wire.get[u32](rd) as u64)
-    for &e1 in list1 {
-        (*e1) = wire.get_wide(rd)
-    }
-    v.value = list1
-}
-fn write_SerializedDirective(wr: *wire.Writer, v: *const SerializedDirective) {
-    wire.put_wide(wr,v.name)
-    wire.put(wr,v.value.len as u32)
-    for &e1 in v.value {
-        wire.put_wide(wr,(*e1))
-    }
-}
-
-// Web::ContentSecurityPolicy::SerializedPolicy
-struct SerializedPolicy { directives: []SerializedDirective, disposition: SecurityPolicyViolationEventDisposition, source: PolicySource, self_origin: Origin, pre_parsed_policy_string: []const u8, }
-fn read_SerializedPolicy(rd: *wire.Reader, v: *SerializedPolicy) {
-    let list1 = wire.get_many[SerializedDirective](rd,wire.get[u32](rd) as u64)
-    for &e1 in list1 {
-        read_SerializedDirective(rd,&(*e1))
-    }
-    v.directives = list1
-    v.disposition = wire.get[u8](rd) as SecurityPolicyViolationEventDisposition
-    v.source = wire.get[i32](rd) as PolicySource
-    read_Origin(rd,&v.self_origin)
-    v.pre_parsed_policy_string = wire.get_text(rd)
-}
-fn write_SerializedPolicy(wr: *wire.Writer, v: *const SerializedPolicy) {
-    wire.put(wr,v.directives.len as u32)
-    for &e1 in v.directives {
-        write_SerializedDirective(wr,&(*e1))
-    }
-    wire.put(wr,v.disposition as u8)
-    wire.put(wr,v.source as i32)
-    write_Origin(wr,&v.self_origin)
-    wire.put_text(wr,v.pre_parsed_policy_string)
-}
-
 // Web::HTML::EmbedderPolicy
 struct EmbedderPolicy { value: EmbedderPolicyValue, reporting_endpoint: []const u8, report_only_value: EmbedderPolicyValue, report_only_reporting_endpoint: []const u8, }
 fn read_EmbedderPolicy(rd: *wire.Reader, v: *EmbedderPolicy) {
@@ -2641,43 +2987,11 @@ fn write_UpgradeInsecureTuple(wr: *wire.Writer, v: *const UpgradeInsecureTuple) 
     }
 }
 
-// Web::HTML::SerializedPolicyContainer
-struct SerializedPolicyContainer { csp_list: []SerializedPolicy, embedder_policy: EmbedderPolicy, referrer_policy: ReferrerPolicy, force_load_at_top: bool, insecure_requests_policy: InsecureRequestsPolicy, upgrade_insecure_navigations_set: []UpgradeInsecureTuple, }
-fn read_SerializedPolicyContainer(rd: *wire.Reader, v: *SerializedPolicyContainer) {
-    let list1 = wire.get_many[SerializedPolicy](rd,wire.get[u32](rd) as u64)
-    for &e1 in list1 {
-        read_SerializedPolicy(rd,&(*e1))
-    }
-    v.csp_list = list1
-    read_EmbedderPolicy(rd,&v.embedder_policy)
-    v.referrer_policy = wire.get[i32](rd) as ReferrerPolicy
-    v.force_load_at_top = wire.get_bool(rd)
-    v.insecure_requests_policy = wire.get[u8](rd) as InsecureRequestsPolicy
-    let list1 = wire.get_many[UpgradeInsecureTuple](rd,wire.get[u32](rd) as u64)
-    for &e1 in list1 {
-        read_UpgradeInsecureTuple(rd,&(*e1))
-    }
-    v.upgrade_insecure_navigations_set = list1
-}
-fn write_SerializedPolicyContainer(wr: *wire.Writer, v: *const SerializedPolicyContainer) {
-    wire.put(wr,v.csp_list.len as u32)
-    for &e1 in v.csp_list {
-        write_SerializedPolicy(wr,&(*e1))
-    }
-    write_EmbedderPolicy(wr,&v.embedder_policy)
-    wire.put(wr,v.referrer_policy as i32)
-    wire.put_bool(wr,v.force_load_at_top)
-    wire.put(wr,v.insecure_requests_policy as u8)
-    wire.put(wr,v.upgrade_insecure_navigations_set.len as u32)
-    for &e1 in v.upgrade_insecure_navigations_set {
-        write_UpgradeInsecureTuple(wr,&(*e1))
-    }
-}
-
 // Web::HTML::SerializedWindow
-struct SerializedWindow { url: URL, site_for_cookies: Origin, is_secure_context: bool, policy_container: SerializedPolicyContainer, navigable_is_top_level: bool, }
+struct SerializedWindow { url: URL, fallback_base_url: URL, site_for_cookies: Origin, is_secure_context: bool, policy_container: SerializedPolicyContainer, navigable_is_top_level: bool, }
 fn read_SerializedWindow(rd: *wire.Reader, v: *SerializedWindow) {
     read_URL(rd,&v.url)
+    read_URL(rd,&v.fallback_base_url)
     read_Origin(rd,&v.site_for_cookies)
     v.is_secure_context = wire.get_bool(rd)
     read_SerializedPolicyContainer(rd,&v.policy_container)
@@ -2685,25 +2999,11 @@ fn read_SerializedWindow(rd: *wire.Reader, v: *SerializedWindow) {
 }
 fn write_SerializedWindow(wr: *wire.Writer, v: *const SerializedWindow) {
     write_URL(wr,&v.url)
+    write_URL(wr,&v.fallback_base_url)
     write_Origin(wr,&v.site_for_cookies)
     wire.put_bool(wr,v.is_secure_context)
     write_SerializedPolicyContainer(wr,&v.policy_container)
     wire.put_bool(wr,v.navigable_is_top_level)
-}
-
-// Web::HTML::SerializedWorkerGlobalScope
-struct SerializedWorkerGlobalScope { site_for_cookies: Origin, is_secure_context: bool, policy_container: SerializedPolicyContainer, is_supported_animation_frame_provider: bool, }
-fn read_SerializedWorkerGlobalScope(rd: *wire.Reader, v: *SerializedWorkerGlobalScope) {
-    read_Origin(rd,&v.site_for_cookies)
-    v.is_secure_context = wire.get_bool(rd)
-    read_SerializedPolicyContainer(rd,&v.policy_container)
-    v.is_supported_animation_frame_provider = wire.get_bool(rd)
-}
-fn write_SerializedWorkerGlobalScope(wr: *wire.Writer, v: *const SerializedWorkerGlobalScope) {
-    write_Origin(wr,&v.site_for_cookies)
-    wire.put_bool(wr,v.is_secure_context)
-    write_SerializedPolicyContainer(wr,&v.policy_container)
-    wire.put_bool(wr,v.is_supported_animation_frame_provider)
 }
 
 // Web::HTML::SerializedGlobal
@@ -2786,81 +3086,6 @@ fn write_SerializedEnvironmentSettingsObject(wr: *wire.Writer, v: *const Seriali
     wire.put(wr,v.agent_cluster_cross_origin_isolation_mode as u8)
     wire.put(wr,v.time_origin)
     write_SerializedGlobal(wr,&v.global)
-}
-
-// Web::HTML::NavigationSourceSnapshot
-struct NavigationSourceSnapshot { has_transient_activation: bool, sandboxing_flags: SandboxingFlagSet, allows_downloading: bool, fetch_client: wire.Optional[SerializedEnvironmentSettingsObject], source_policy_container: SerializedPolicyContainer, browsing_context_group_has_multiple_contexts: bool, browsing_context_group_has_remote_contexts: bool, }
-fn read_NavigationSourceSnapshot(rd: *wire.Reader, v: *NavigationSourceSnapshot) {
-    v.has_transient_activation = wire.get_bool(rd)
-    v.sandboxing_flags = wire.get[u32](rd) as SandboxingFlagSet
-    v.allows_downloading = wire.get_bool(rd)
-    v.fetch_client.has = wire.get_bool(rd)
-    if v.fetch_client.has {
-        read_SerializedEnvironmentSettingsObject(rd,&v.fetch_client.value)
-    }
-    read_SerializedPolicyContainer(rd,&v.source_policy_container)
-    v.browsing_context_group_has_multiple_contexts = wire.get_bool(rd)
-    v.browsing_context_group_has_remote_contexts = wire.get_bool(rd)
-}
-fn write_NavigationSourceSnapshot(wr: *wire.Writer, v: *const NavigationSourceSnapshot) {
-    wire.put_bool(wr,v.has_transient_activation)
-    wire.put(wr,v.sandboxing_flags as u32)
-    wire.put_bool(wr,v.allows_downloading)
-    wire.put_bool(wr,v.fetch_client.has)
-    if v.fetch_client.has {
-        write_SerializedEnvironmentSettingsObject(wr,&v.fetch_client.value)
-    }
-    write_SerializedPolicyContainer(wr,&v.source_policy_container)
-    wire.put_bool(wr,v.browsing_context_group_has_multiple_contexts)
-    wire.put_bool(wr,v.browsing_context_group_has_remote_contexts)
-}
-
-// Web::HTML::PreparedNavigationDescriptor
-struct PreparedNavigationDescriptor { raw: []const u8, url: URL, document_resource: DocumentResource, history_handling: NavigationHistoryBehavior, navigation_api_state: wire.Optional[[]const u8], referrer_policy: ReferrerPolicy, user_involvement: UserNavigationInvolvement, navigation_id: []const u8, initial_insertion: InitialInsertion, csp_navigation_type: NavigationType, source_snapshot_params: NavigationSourceSnapshot, initiator_origin_snapshot: Origin, initiator_base_url_snapshot: URL, source_page_id: wire.Optional[u64], }
-fn read_PreparedNavigationDescriptor(rd: *wire.Reader, v: *PreparedNavigationDescriptor) {
-    let from = rd.at
-    read_URL(rd,&v.url)
-    read_DocumentResource(rd,&v.document_resource)
-    v.history_handling = wire.get[u8](rd) as NavigationHistoryBehavior
-    v.navigation_api_state.has = wire.get_bool(rd)
-    if v.navigation_api_state.has {
-        v.navigation_api_state.value = wire.get_text(rd)
-    }
-    v.referrer_policy = wire.get[i32](rd) as ReferrerPolicy
-    v.user_involvement = wire.get[i32](rd) as UserNavigationInvolvement
-    v.navigation_id = wire.get_wide(rd)
-    v.initial_insertion = wire.get[u8](rd) as InitialInsertion
-    v.csp_navigation_type = wire.get[i32](rd) as NavigationType
-    read_NavigationSourceSnapshot(rd,&v.source_snapshot_params)
-    read_Origin(rd,&v.initiator_origin_snapshot)
-    read_URL(rd,&v.initiator_base_url_snapshot)
-    v.source_page_id.has = wire.get_bool(rd)
-    if v.source_page_id.has {
-        v.source_page_id.value = wire.get[u64](rd)
-    }
-    if !rd.bad { v.raw = rd.data[from..rd.at] }
-}
-fn write_PreparedNavigationDescriptor(wr: *wire.Writer, v: *const PreparedNavigationDescriptor) {
-    if v.raw.len > 0 { wire.put_bytes(wr,v.raw.ptr,v.raw.len); return }
-    write_URL(wr,&v.url)
-    write_DocumentResource(wr,&v.document_resource)
-    wire.put(wr,v.history_handling as u8)
-    wire.put_bool(wr,v.navigation_api_state.has)
-    if v.navigation_api_state.has {
-        wire.put_text(wr,v.navigation_api_state.value)
-    }
-    wire.put(wr,v.referrer_policy as i32)
-    wire.put(wr,v.user_involvement as i32)
-    wire.put_wide(wr,v.navigation_id)
-    wire.put(wr,v.initial_insertion as u8)
-    wire.put(wr,v.csp_navigation_type as i32)
-    write_NavigationSourceSnapshot(wr,&v.source_snapshot_params)
-    write_Origin(wr,&v.initiator_origin_snapshot)
-    write_URL(wr,&v.initiator_base_url_snapshot)
-    wire.put_bool(wr,v.source_page_id.has)
-    if v.source_page_id.has {
-        wire.put(wr,v.source_page_id.value)
-    }
 }
 
 // Web::HTML::HistoryPolicyContainer
@@ -2970,56 +3195,6 @@ fn write_SessionHistoryDocumentStateDescriptor(wr: *wire.Writer, v: *const Sessi
     wire.put_wide(wr,v.navigable_target_name)
 }
 
-// Web::HTML::SessionHistoryEntryScrollPositionData
-struct SessionHistoryEntryScrollPositionData { viewport_scroll_position: wire.Optional[CSSPixelPoint], }
-fn read_SessionHistoryEntryScrollPositionData(rd: *wire.Reader, v: *SessionHistoryEntryScrollPositionData) {
-    v.viewport_scroll_position.has = wire.get_bool(rd)
-    if v.viewport_scroll_position.has {
-        read_CSSPixelPoint(rd,&v.viewport_scroll_position.value)
-    }
-}
-fn write_SessionHistoryEntryScrollPositionData(wr: *wire.Writer, v: *const SessionHistoryEntryScrollPositionData) {
-    wire.put_bool(wr,v.viewport_scroll_position.has)
-    if v.viewport_scroll_position.has {
-        write_CSSPixelPoint(wr,&v.viewport_scroll_position.value)
-    }
-}
-
-// Web::HTML::SessionHistoryEntryDescriptor
-struct SessionHistoryEntryDescriptor { step: i32, url: URL, document_state: SessionHistoryDocumentStateDescriptor, classic_history_api_state: []const u8, navigation_api_state: []const u8, navigation_api_key: []const u8, navigation_api_id: []const u8, scroll_restoration_mode: ScrollRestorationMode, scroll_position_data: SessionHistoryEntryScrollPositionData, directive_state_id: CrossProcessId, directive_state_value: wire.Optional[[]const u8], }
-fn read_SessionHistoryEntryDescriptor(rd: *wire.Reader, v: *SessionHistoryEntryDescriptor) {
-    v.step = wire.get[i32](rd)
-    read_URL(rd,&v.url)
-    read_SessionHistoryDocumentStateDescriptor(rd,&v.document_state)
-    v.classic_history_api_state = wire.get_text(rd)
-    v.navigation_api_state = wire.get_text(rd)
-    v.navigation_api_key = wire.get_wide(rd)
-    v.navigation_api_id = wire.get_wide(rd)
-    v.scroll_restoration_mode = wire.get[i32](rd) as ScrollRestorationMode
-    read_SessionHistoryEntryScrollPositionData(rd,&v.scroll_position_data)
-    read_CrossProcessId(rd,&v.directive_state_id)
-    v.directive_state_value.has = wire.get_bool(rd)
-    if v.directive_state_value.has {
-        v.directive_state_value.value = wire.get_text(rd)
-    }
-}
-fn write_SessionHistoryEntryDescriptor(wr: *wire.Writer, v: *const SessionHistoryEntryDescriptor) {
-    wire.put(wr,v.step)
-    write_URL(wr,&v.url)
-    write_SessionHistoryDocumentStateDescriptor(wr,&v.document_state)
-    wire.put_text(wr,v.classic_history_api_state)
-    wire.put_text(wr,v.navigation_api_state)
-    wire.put_wide(wr,v.navigation_api_key)
-    wire.put_wide(wr,v.navigation_api_id)
-    wire.put(wr,v.scroll_restoration_mode as i32)
-    write_SessionHistoryEntryScrollPositionData(wr,&v.scroll_position_data)
-    write_CrossProcessId(wr,&v.directive_state_id)
-    wire.put_bool(wr,v.directive_state_value.has)
-    if v.directive_state_value.has {
-        wire.put_text(wr,v.directive_state_value.value)
-    }
-}
-
 // AK::CaseSensitivity
 enum CaseSensitivity: i32 { CaseInsensitive = 0, CaseSensitive = 1, _ }
 
@@ -3126,7 +3301,7 @@ enum ScreenshotType: i32 { Visible = 0, Full = 1, _ }
 enum WebContentCrashReason: i32 { ProcessCrash = 0, RejectedIPC = 1, ExceededMemoryLimit = 2, _ }
 
 // WebView::WindowRequest::Kind
-enum WindowRequestKind: u8 { MoveTabs = 0, ActivateTab = 1, SetTabPinned = 2, OpenWindow = 3, ChangeWindow = 4, RemoveWindow = 5, _ }
+enum WindowRequestKind: u8 { MoveTabs = 0, ActivateTab = 1, SetTabPinned = 2, OpenWindow = 3, ChangeWindow = 4, RemoveWindow = 5, RemoveTab = 6, _ }
 
 // WebView::WindowState
 enum WindowState: u8 { Normal = 0, Minimized = 1, Maximized = 2, Fullscreen = 3, _ }
@@ -3187,3 +3362,12 @@ enum SecurityPolicyViolationEventDisposition: u8 { Enforce = 0, Report = 1, _ }
 
 // Web::HTML::VisibilityState
 enum VisibilityState: u8 { Visible = 0, Hidden = 1, _ }
+
+// WebView::ContextMenuNavigationTarget
+enum ContextMenuNavigationTarget: u8 { Link = 0, Resource = 1, _ }
+
+// WebView::ContextMenuNavigationAction
+enum ContextMenuNavigationAction: u8 { Open = 0, OpenInNewTab = 1, OpenInNewWindow = 2, OpenInPrivateWindow = 3, Download = 4, SaveAs = 5, _ }
+
+// WebView::TabIndicator
+enum TabIndicator: u8 { PlayingAudio = 0, UsingLocation = 1, UsingMicrophone = 2, UsingCamera = 3, SharingDisplay = 4, _ }

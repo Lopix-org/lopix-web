@@ -36,6 +36,23 @@ fn hears(what: *const u8) -> bool {
     for i in 0..600 { listen.read(&l); if listen.has(&l,what) { return true }; os_sleep_ms(10) }
     return false
 }
+// The Hub samples a three-second download about every 100 ms. Consecutive
+// updates can straddle the midpoint without landing on exactly 50 percent.
+fn halfway() -> bool {
+    var sample = "progress 50% progress-visible 1\0"[..]
+    var pattern: [40]u8
+    for i, c in sample { pattern[i] = c }
+    for i in 0..600 {
+        listen.read(&l)
+        for n in 48..53 {
+            pattern[9] = '0'+(n/10) as u8
+            pattern[10] = '0'+(n%10) as u8
+            if listen.has(&l,&pattern[0]) { return true }
+        }
+        os_sleep_ms(10)
+    }
+    return false
+}
 fn press(name: *const u8) { listen.clear(&l); listen.call(&l,PLAYER,name,null,null) }
 fn state(what: *const u8) -> bool {
     listen.clear(&l)
@@ -151,7 +168,7 @@ fn main() -> i64 {
     // How far a download is.
     listen.clear(&l)
     address("127.0.0.1:8080/slow")
-    check(hears("progress 50% progress-visible 1"),"a download on the taskbar")
+    check(halfway(),"a download on the taskbar")
     check(hears("progress-visible 0"),"until it is there")
     listen.show(&l)
     // The same page in a private window begins later, so it would be the one to show.

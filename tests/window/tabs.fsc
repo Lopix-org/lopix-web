@@ -54,7 +54,11 @@ fn settle() { browser.settle(play.b); play.pump() }
 
 // ---- The Hub ----
 
+var requests: [512]u64
 fn answers(name: *const u8, rd: *wire.Reader) -> bool {
+    if str_equal(name,"view_unload_by_user_check") { requests[to_hub.VIEW_UNLOAD_BY_USER_CHECK_ANSWER] = rd.request_id }
+    if str_equal(name,"view_keep_state_for_discarding") { requests[to_hub.VIEW_KEEP_STATE_FOR_DISCARDING_ANSWER] = rd.request_id }
+    if str_equal(name,"view_session_history_snapshot") { requests[to_hub.VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER] = rd.request_id }
     for want in ["view_unload_by_user_check","view_unload_by_user","view_decline_discard","view_keep_state_for_discarding","view_restore_state_of_discarded_tab","forget_state_of_discarded_tab","destroy_view"] {
         if !str_equal(want,name) { continue }
         play.word(name); play.word(" "); play.num(wire.get[u64](rd))
@@ -66,7 +70,7 @@ fn answers(name: *const u8, rd: *wire.Reader) -> bool {
     if str_equal(name,"view_session_history_snapshot") { wire.put_bool(reply(to_hub.VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER),false); let _ = wire.end(&play.fake.out); return true }
     return str_equal(name,"update_settings")
 }
-fn reply(number: i32) -> *wire.Writer { wire.begin(&play.fake.out,to_hub.SIDE,number); return &play.fake.out }
+fn reply(number: i32) -> *wire.Writer { wire.begin_id(&play.fake.out,to_hub.SIDE,number,requests[number]); return &play.fake.out }
 fn may_unload(yes: bool) {
     wire.put_bool(reply(to_hub.VIEW_UNLOAD_BY_USER_CHECK_ANSWER),yes)
     if yes { wire.put(&play.fake.out,0u32) }
@@ -77,7 +81,7 @@ fn state_kept(number: u64) {
     if number != 0 { wire.put(&play.fake.out,number) }
     let _ = wire.end(&play.fake.out)
 }
-fn propose(view: u64) { let _ = play.say("view_discard",view); let _ = wire.end(&play.fake.out) }
+fn propose(view: u64) { wire.put(play.say("view_discard",view),11u64); let _ = wire.end(&play.fake.out) }
 
 // ---- Tabs ----
 
@@ -301,7 +305,11 @@ fn proposed_stays(view: u64, what: *const u8) {
 // What the engine says of the page now.
 fn now(view: u64, camera: bool, sound: bool, typed: bool) {
     let a = t.URL { text:"https://maps.example/ridge"[..] }
-    let s = t.ViewState { url:a,displayed_url:a,title:"Map of the ridge and its huts"[..],zoom_level:1.0,page_mute_state:t.MuteState.Unmuted,uses_camera_indicator_visible:camera,plays_audio_indicator_visible:sound,can_undo:typed }
+    var flags: [2]t.TabIndicator
+    var count: i64
+    if camera { flags[count] = t.TabIndicator.UsingCamera; count += 1 }
+    if sound { flags[count] = t.TabIndicator.PlayingAudio; count += 1 }
+    let s = t.ViewState { url:a,displayed_url:a,title:"Map of the ridge and its huts"[..],zoom_level:1.0,page_mute_state:t.MuteState.Unmuted,visible_tab_indicators:flags[..count],can_undo:typed }
     t.write_ViewState(play.say("view_state_changed",view),&s)
     let _ = wire.end(&play.fake.out)
     play.pump()
@@ -412,6 +420,10 @@ fn picture_cards() {
     paint(hut,huts,true)
     let before = cards.count(&b.shots)
     test_expect(before == 0,"nothing is made for a switch")
+    let page = join.find(b,model.tab(m(),map).face.node.id)
+    let reel = &page.stage.reel
+    test_expect(reel.front > 0 && kit.stage_drop_buffer(&page.stage,reel.slots[reel.front-1].number),
+        "the engine retires the hidden tab's front buffer while the kit still holds it")
     test_expect(has(map,ridge) && cards.count(&b.shots) == 1,"one that was left, at the first rest")
     play.picture("tabs-card")
     custom.set(f(),settings.Key.TabsSide,1); play.pump()

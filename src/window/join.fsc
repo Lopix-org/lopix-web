@@ -474,9 +474,11 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
         ev.Change.Address => {
             p.refused = false
             if p.source.len > 0 {
-                if s.len == 0 || words.same(s,INSIDE[..]) || words.same(s,NOTHING[..]) { show_source(p); return }
-                // Something else is there now, and its empty pages are no source.
-                room.drop(&p.source)
+                // The Hub recognizes the source document by its history entry
+                // even after navigating away and back. An unrelated srcdoc
+                // in the same tab must never inherit the original address.
+                if words.same(s,INSIDE[..]) && !about.source { show_source(p); return }
+                if on_source(p) && (s.len == 0 || words.same(s,NOTHING[..])) { show_source(p); return }
             }
             // A new view first tells of the empty page in it.
             if (s.len == 0 || words.same(s,NOTHING[..])) && !p.arrived { return }

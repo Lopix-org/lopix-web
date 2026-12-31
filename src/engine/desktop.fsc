@@ -46,8 +46,8 @@ fn clipboard_picture(e: *engine.Engine, number: u64, kind: []const u8, bytes: []
         for c in kind[min_i64(from+1,kind.len)..] { if c == '+' || n == 32 { break }; name[n] = c; n += 1 }
         one[0].data_ = t.Data { which:1,file:t.SelectedFile { name:name[..n],content:t.FileOrContents { which:1,contents:bytes } } }
     }
-    let i = t.SystemClipboardItem { representations:one[..] }
-    to_hub.answer_clipboard_item(&e.h.link.out,p.key,&i)
+    let i = t.SystemClipboardItem { system_clipboard_representations:one[..] }
+    to_hub.reply_app_read_clipboard_item(&e.h.link.out,p.key,&i)
 }
 // Whole paths. A field for text gets s, which says where they are.
 fn clipboard_files(e: *engine.Engine, number: u64, paths: []const []const u8, s: []const u8) {
@@ -61,16 +61,16 @@ fn clipboard_files(e: *engine.Engine, number: u64, paths: []const []const u8, s:
     for i in 0..n { all[i] = t.SystemClipboardRepresentation { name:files.kind(list[i].name),data_:t.Data { which:1,file:list[i] } } }
     var many = n
     if s.len > 0 && text.is_utf8(s) { all[n] = t.SystemClipboardRepresentation { name:"text/plain"[..],data_:t.Data { which:0,bytes:s } }; many += 1 }
-    let i = t.SystemClipboardItem { representations:all[..many] }
-    to_hub.answer_clipboard_item(&e.h.link.out,p.key,&i)
+    let i = t.SystemClipboardItem { system_clipboard_representations:all[..many] }
+    to_hub.reply_app_read_clipboard_item(&e.h.link.out,p.key,&i)
     files.close(list[..n])
 }
 fn give(e: *engine.Engine, key: u64, item: bool, s: []const u8) {
-    if !item { to_hub.answer_clipboard_text(&e.h.link.out,key,s); return }
+    if !item { to_hub.reply_app_read_clipboard_text(&e.h.link.out,key,s); return }
     var parts = [t.SystemClipboardRepresentation { name:"text/plain"[..],data_:t.Data { which:0,bytes:s } }]
     var i: t.SystemClipboardItem
-    if s.len > 0 && text.is_utf8(s) { i.representations = parts[..] }
-    to_hub.answer_clipboard_item(&e.h.link.out,key,&i)
+    if s.len > 0 && text.is_utf8(s) { i.system_clipboard_representations = parts[..] }
+    to_hub.reply_app_read_clipboard_item(&e.h.link.out,key,&i)
 }
 enum Play { Play, Pause, Next, Previous, Stop, Seek }
 // For the media keys. `at` in seconds, for Seek.
@@ -122,8 +122,8 @@ fn on_copy_item(to: *void, rd: *wire.Reader, m: *const from_hub.AppInsertClipboa
     let e = to as *engine.Engine
     // The desktop has one thing at a time, and the picture is what a page means then.
     var picture = false
-    for &p in m.item.representations { if p.data_.which == 0 && text.same(p.name,"image/png"[..]) { picture = true } }
-    for &p in m.item.representations {
+    for &p in m.item.system_clipboard_representations { if p.data_.which == 0 && text.same(p.name,"image/png"[..]) { picture = true } }
+    for &p in m.item.system_clipboard_representations {
         if p.data_.which != 0 { continue }
         if text.same(p.name,"text/plain"[..]) { if picture { continue }; if e.on.copied != null { e.on.copied(e.on.to,p.data_.bytes,false) } }
         else if e.on.copied_data != null { e.on.copied_data(e.on.to,p.name,p.data_.bytes) }
@@ -139,8 +139,8 @@ fn paste(to: *void, key: u64, item: bool, selection: bool) {
     *p = Paste { number:e.paste,key:key,item:item }
     e.on.paste(e.on.to,e.paste,selection,item)
 }
-fn on_paste(to: *void, rd: *wire.Reader, m: *const from_hub.AppReadClipboardText) { paste(to,m.request_id,false,m.type_ == t.ClipboardType.Selection) }
-fn on_paste_item(to: *void, rd: *wire.Reader, m: *const from_hub.AppReadClipboardItem) { paste(to,m.request_id,true,false) }
+fn on_paste(to: *void, rd: *wire.Reader, m: *const from_hub.AppReadClipboardText) { paste(to,rd.request_id,false,m.type_ == t.ClipboardType.Selection) }
+fn on_paste_item(to: *void, rd: *wire.Reader, m: *const from_hub.AppReadClipboardItem) { paste(to,rd.request_id,true,false) }
 // The engine does not say that a private window plays. It only takes away what is known of the
 // song and puts its own name there. A page with that title and nothing more is taken for one, too.
 // What a person can do is still told, for the private window itself.
