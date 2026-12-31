@@ -1,6 +1,6 @@
-// "Install in Celest" in the page of an extension: the browser, the real engine, a page of our own at
-// https://addons.mozilla.org, and played.fsc in place of the store. Pictures go to /output. make window-helper
-//   in_page install | others     two parts that need nothing of each other
+// Celest's built-in helper with the real engine and local pages for the add-on store and YouTube comments.
+// played.fsc answers store requests. Pictures go to /output. make window-helper
+//   in_page install | others | comments
 //   in_page ADDRESS              only looks at this page, with network: make helper-try
 import std.env
 import std.fs
@@ -10,6 +10,8 @@ import std.os
 import std.process
 import std.testing
 import sandbox
+import extensions.store_button as store_button
+import protocol.stamp as stamp
 import store.secure as secure
 import window.browser as browser
 import window.desk as desk
@@ -88,6 +90,43 @@ fn others() {
     end(q)
 }
 fn end(p: *Process) { desk.ask_to_close(id); check(desk.ended(p),"it ends"); proc_close(p) }
+fn first_breaks(address: *const u8) {
+    go(address)
+    title("Comment ready","a comment field that preserves newlines")
+    desk.write("a")
+    desk.with(desk.SHIFT,desk.ENTER)
+    title("2 lines a| breaks 1","one Shift+Enter")
+    desk.write("b")
+    desk.with(desk.SHIFT,desk.ENTER)
+}
+fn comments() {
+    let p = start()
+    // Same page, outside the helper's YouTube match. Check both sides of an engine upgrade.
+    first_breaks("https://www.northridge.example/comments.html")
+    if store_button.comments_for(stamp.VERSION).len > 0 {
+        title("4 lines a|b| breaks 2","the engine still adds padding without the workaround (remove it if fixed)")
+    } else {
+        title("3 lines a|b| breaks 2","the new engine must handle consecutive line breaks unaided")
+    }
+    first_breaks("https://www.youtube.com/comments.html")
+    title("3 lines a|b| breaks 2","a second Shift+Enter adds only one line")
+    desk.with(desk.SHIFT,desk.ENTER)
+    desk.write("c")
+    title("4 lines a|b||c breaks 3","an intentional blank line and the next letter")
+    desk.with(desk.CTRL,'z')
+    title("4 lines a|b|| breaks 3","undo the last letter")
+    desk.with(desk.CTRL,'z')
+    title("3 lines a|b| breaks 3","undo a break")
+    desk.with(desk.CTRL,'y')
+    title("4 lines a|b|| breaks 3","redo the break")
+    desk.write("stop")
+    desk.with(desk.SHIFT,desk.ENTER)
+    title("Cancelled at the same caret","the page can cancel the break without selecting the padding")
+    desk.key(0xff51) // Left
+    desk.with(desk.SHIFT,desk.ENTER)
+    title("5 lines a|b||sto|p breaks 4","a break inside the text leaves both sides intact")
+    end(p)
+}
 fn installs() {
     let p = start()
     go(PLACE)
@@ -138,7 +177,9 @@ fn main(argc: i64, argv: **u8) -> i64 {
         return 0
     }
     if !secure.make() || !secure.serve(8441,"store") || !desk.open() { io_eprintln("no website or no desktop"); return 1 }
-    if argc > 1 && str_equal(argv[1],"install") { installs() } else { others() }
+    if argc > 1 && str_equal(argv[1],"install") { installs() }
+    else if argc > 1 && str_equal(argv[1],"comments") { comments() }
+    else { others() }
     desk.close()
     return test_finish()
 }

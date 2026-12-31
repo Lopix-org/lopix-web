@@ -4,6 +4,7 @@ import std.os
 import data.check as check
 import data.room as room
 import extensions.store_button as store_button
+import protocol.stamp as stamp
 import store.shop as shop
 
 const DATA = "/tmp/home/data"
@@ -27,6 +28,9 @@ fn main() -> i64 {
     let home = b.folder.text[..b.folder.len] as []const u8
     check.ok(store_button.holds(home,"manifest.json",store_button.MANIFEST) && !store_button.holds(home,"window.js",store_button.WINDOW),"the manifest as it is, the script with a secret")
     check.ok(room.find(store_button.MANIFEST,store_button.ID[..str_len(store_button.ID)]) > 0,"the ID is that of the manifest")
+    check.ok(store_button.holds(home,"comments.js",store_button.comments_for(stamp.VERSION)),"line breaks in YouTube comments")
+    check.ok(store_button.keep(home,"comments.js",store_button.comments_for("unknown")) &&
+        store_button.holds(home,"comments.js",""[..]),"a new engine clears the old editing workaround")
     check.ok(says(good,first[..],"/add/de/firefox/addon/one/","de/firefox/addon/one/") == store_button.Word.Add,"add")
     check.ok(says(good,first[..],"/look/en-US/firefox/addon/one/","en-US/firefox/addon/one/") == store_button.Word.Look && says(good,first[..],"/wait/x","x") == store_button.Word.Wait && says(good,first[..],"/gone/x","x") == store_button.Word.Gone,"look, wait and gone")
     check.ok(says(good,first[..],"/now/12/play/a/b","12/play/a/b") == store_button.Word.Now && says(good,first[..],"/next/","") == store_button.Word.Next && store_button.holds(home,"player.js",store_button.PLAYER),"what plays")

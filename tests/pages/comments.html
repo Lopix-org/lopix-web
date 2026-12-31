@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Loading</title>
+<style>
+  yt-formatted-string[split-lines] { display: block; white-space: pre-wrap; font: 14px/20px sans-serif }
+</style>
+<!-- The shape of YouTube's desktop comment field. No scripts or data from the site. -->
+<ytd-commentbox>
+  <yt-formatted-string id="contenteditable-textarea" split-lines>
+    <div id="contenteditable-root" contenteditable="true" dir="auto"></div>
+  </yt-formatted-string>
+</ytd-commentbox>
+<script>
+const field = document.getElementById("contenteditable-root");
+let breaks = 0;
+field.addEventListener("beforeinput", function cancelOnce(event) {
+  if (event.inputType !== "insertLineBreak" || !field.textContent.endsWith("stop")) return;
+  field.removeEventListener("beforeinput", cancelOnce);
+  event.preventDefault();
+  const selection = getSelection();
+  const {anchorNode, anchorOffset} = selection;
+  setTimeout(() => {
+    if (selection.isCollapsed && selection.anchorNode === anchorNode && selection.anchorOffset === anchorOffset)
+      document.title = "Cancelled at the same caret";
+  }, 0);
+});
+field.addEventListener("input", event => {
+  if (event.inputType === "insertLineBreak") ++breaks;
+  document.title = field.offsetHeight / 20 + " lines " + field.textContent.replaceAll("\n", "|") + " breaks " + breaks;
+});
+field.focus();
+document.title = "Comment ready";
+</script>

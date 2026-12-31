@@ -258,10 +258,9 @@ window-extensions: $(BUILD)/tests/engine/extended $(BUILD)/tests/store/played $(
 window-popup: $(BUILD)/tests/engine/small $(BUILD)/lopix-celest
 	mkdir -p build/popup
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/popup) /output /usr/bin/timeout -k 3 60 /suite/tests/engine/small
-# "Install in Celest" in a page at https://addons.mozilla.org, which the test itself serves as a proxy, without
-# network. The store is played. Pictures are in build/helper.
-# Two parts that need nothing of each other: make -j2 window-helper
-window-helper: in-page/install in-page/others
+# The helper on local copies of the store and a YouTube comment field, without network.
+# The store is played. Pictures are in build/helper.
+window-helper: in-page/install in-page/others in-page/comments
 in-page/%: $(BUILD)/tests/window/in_page $(BUILD)/tests/store/played $(BUILD)/lopix-celest $(EXTENSIONS)/.ready $(BUILD)/%.pem
 	mkdir -p build/helper
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) $(OWN_ROOTS) --ro-bind $(abspath $(EXTENSIONS)) /extensions --ro-bind $(abspath tests) /tests \
