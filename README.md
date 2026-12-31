@@ -2,7 +2,8 @@
 
 Celest is a preview browser for Linux and X11. Group tabs in spaces,
 compare two pages side by side and keep frequently used sites in the
-sidebar. The Lopix interface uses [Ladybird](https://ladybird.org) to
+sidebar. [Celest Agent](docs/guide.md#ask-celest-agent) can answer questions
+about a page using a local model or a cloud provider. The Lopix interface uses [Ladybird](https://ladybird.org) to
 display web pages.
 
 [Using Celest](docs/guide.md) · [Contributing](CONTRIBUTING.md) ·

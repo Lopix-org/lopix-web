@@ -84,6 +84,7 @@ fn named(address: []const u8) -> Kind {
 }
 // Is it one of ours, ready or not? The engine has pages of its own under some of these.
 fn taken(address: []const u8) -> bool {
+    if words.same(address,"about:agent"[..]) { return true }
     for &o in table { if o.address != null && words.same(address,o.address[..str_len(o.address)]) { return true } }
     return false
 }
@@ -224,7 +225,7 @@ fn place(f: *browser.Frame, box: Box) -> bool {
 // False: the number is of no page.
 fn act(f: *browser.Frame, a: *const kit.Action) -> bool {
     var kind = (a.id-FIRST)/EACH
-    if a.id >= MORE && a.id < MORE+2*EACH { kind = Kind.Settings as i64 }
+    if (a.id >= MORE && a.id < MORE+2*EACH) || (a.id >= 5000 && a.id < 5100) { kind = Kind.Settings as i64 }
     if a.id < FIRST || kind >= KINDS { return false }
     let o = of(kind as Kind)
     if o.act != null { o.act(f,a) }

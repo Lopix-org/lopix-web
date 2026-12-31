@@ -36,6 +36,25 @@ view**. Both tabs stay open.
 If only one page appears, widen the window or hide the sidebar. Blank tabs
 and browser pages such as Settings cannot join a split view.
 
+## Ask Celest Agent
+
+Enter `about:agent` in the address bar to choose a local model or a cloud
+provider. Check the endpoint and model name, enter an API key if needed,
+then select **Test connection**. Celest saves keys in plain text in
+`agent.json` in your settings folder. Keep this file out of bug reports.
+
+Press **Ctrl+Shift+K** to open the agent. You can pin it beside the page.
+Select **Point** and click an item to ask about it. With the page attached,
+Celest can send the page address, visible text, selected text and form
+content to your model. Select the site name to detach the page before
+asking. Clear the conversation to start over without earlier messages.
+**Web** controls background search. A local model can still use web services.
+
+Use **Settings → Agent → Page action permission** to choose how the agent
+interacts with pages. By default it can scroll and asks before clicking
+or typing. **Read only** disables page actions. **Autonomous** skips
+confirmation. Select **Stop** to interrupt a task.
+
 ## Find your way back
 
 | What you need | Default shortcut |

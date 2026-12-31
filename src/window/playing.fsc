@@ -48,7 +48,9 @@ const PEEK = 5
 // For the glides of each card, as in top.fsc.
 const SLOT = 1<<58
 const SLIDE_MS = 180
-const ORDERS = 8
+const ORDERS = 16
+const ORDER_ID = 32
+const ORDER_TEXT = 2048
 
 // What one engine plays. `picture`: another number is another picture, 0 is none.
 struct Song {
@@ -62,9 +64,16 @@ struct Told { tab: u64, now: Now, title: [LONG]u8, artist: [LONG]u8 }
 // again. `next`: it can go to the next one. The picture stays when the engine goes on to another tab, as long as the title does: `art_title`.
 struct Mine { now: Now, title: [LONG]u8, artist: [LONG]u8, since: u64, away: bool, again: bool, next: bool, art: *u32, picture: u64, art_title: u64 }
 // `poll`: the question of the helper that waits for the next one.
-enum OrderKind { Play, Pause, Search }
-struct Order { view: u64, kind: OrderKind }
-struct Orders { poll: u64, list: [ORDERS]Order, count: i64 }
+enum OrderKind { Play, Pause, Search, AgentSnap, AgentPick, AgentScroll, AgentClick, AgentType }
+struct Order {
+    view: u64,
+    kind: OrderKind,
+    a: i64,
+    b: i64,
+    id: [ORDER_ID]u8, id_len: i64,
+    text: [ORDER_TEXT]u8, text_len: i64,
+}
+struct Orders { poll: u64, connected: bool, list: [ORDERS]Order, count: i64 }
 
 // ---- Without a window ----
 
@@ -227,33 +236,100 @@ fn answer(s: *browser.Seat, number: u64, word: []const u8) {
 fn waits(s: *browser.Seat, number: u64) {
     if s.orders.poll != 0 { answer(s,s.orders.poll,"no"[..]) }
     s.orders.poll = number
+    s.orders.connected = true
     give(s)
+}
+fn helper_connected(p: *const browser.Page) -> bool {
+    return p != null && p.seat != null && p.seat.orders.connected
 }
 fn order(p: *browser.Page, pause: bool) {
     var kind = OrderKind.Play
     if pause { kind = OrderKind.Pause }
     enqueue(p,kind)
 }
-fn order_search(p: *browser.Page) { enqueue(p,OrderKind.Search) }
-fn enqueue(p: *browser.Page, kind: OrderKind) {
+fn order_search(p: *browser.Page) { let _ = enqueue_args(p,OrderKind.Search,0,0) }
+fn order_agent_snap(p: *browser.Page, budget: i64) { let _ = enqueue_args(p,OrderKind.AgentSnap,budget,0) }
+fn order_agent_pick(p: *browser.Page, x: i64, y: i64) { let _ = enqueue_args(p,OrderKind.AgentPick,x,y) }
+fn order_agent_scroll(p: *browser.Page, dy: i64, budget: i64) { let _ = enqueue_args(p,OrderKind.AgentScroll,dy,budget) }
+fn order_agent_click(p: *browser.Page, id: []const u8, budget: i64) -> bool {
+    return enqueue_full(p,OrderKind.AgentClick,budget,0,id,""[..])
+}
+fn order_agent_type(p: *browser.Page, id: []const u8, budget: i64, text: []const u8) -> bool {
+    return enqueue_full(p,OrderKind.AgentType,budget,0,id,text)
+}
+fn enqueue(p: *browser.Page, kind: OrderKind) { let _ = enqueue_args(p,kind,0,0) }
+fn enqueue_args(p: *browser.Page, kind: OrderKind, a: i64, b: i64) -> bool {
+    return enqueue_full(p,kind,a,b,""[..],""[..])
+}
+fn copy_order_bytes(dst: []u8, len: *i64, src: []const u8) {
+    var n = src.len
+    if n > dst.len { n = dst.len }
+    while n > 0 && n < src.len && (src[n]&0xc0) == 0x80 { n -= 1 }
+    *len = n
+    if n > 0 { mem_copy_bytes(dst.ptr,src.ptr,n) }
+}
+fn enqueue_full(p: *browser.Page, kind: OrderKind, a: i64, b: i64, id: []const u8, text: []const u8) -> bool {
     let v = engine.find(p.seat.e,p.view)
     let o = &p.seat.orders
-    if v == null || o.count == ORDERS { return }
-    o.list[o.count] = Order { view:v.id,kind:kind }
+    if v == null { return false }
+    // Coalesce duplicate pending snapshots for the same view so rapid refreshes never fill the queue.
+    if kind == OrderKind.AgentSnap {
+        for i in 0..o.count {
+            if o.list[i].kind == OrderKind.AgentSnap && o.list[i].view == v.id {
+                o.list[i].a = a
+                give(p.seat)
+                return true
+            }
+        }
+    }
+    if o.count == ORDERS { return false }
+    var ord = Order { view:v.id,kind:kind,a:a,b:b }
+    if id.len > 0 { copy_order_bytes(ord.id[..],&ord.id_len,id) }
+    if text.len > 0 { copy_order_bytes(ord.text[..],&ord.text_len,text) }
+    o.list[o.count] = ord
     o.count += 1
     give(p.seat)
+    return true
+}
+fn pct_encode(dst: *room.Bytes, src: []const u8) {
+    let hex = "0123456789ABCDEF"
+    for c in src {
+        let unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~'
+        if unreserved {
+            room.add_byte(dst,c)
+        } else {
+            room.add_byte(dst,'%')
+            room.add_byte(dst,hex[(c>>4) as i64])
+            room.add_byte(dst,hex[(c&15) as i64])
+        }
+    }
 }
 fn give(s: *browser.Seat) {
     let o = &s.orders
     if o.poll == 0 || o.count == 0 { return }
     var line: room.Bytes
     defer room.drop(&line)
-    match o.list[0].kind {
-        OrderKind.Pause => { room.add(&line,"pause "[..]) }
-        OrderKind.Play => { room.add(&line,"play "[..]) }
-        OrderKind.Search => { room.add(&line,"search "[..]) }
+    let ord = o.list[0]
+    match ord.kind {
+        OrderKind.Pause => { room.add(&line,"pause "[..]); room.add_number(&line,ord.view as i64) }
+        OrderKind.Play => { room.add(&line,"play "[..]); room.add_number(&line,ord.view as i64) }
+        OrderKind.Search => { room.add(&line,"search "[..]); room.add_number(&line,ord.view as i64) }
+        OrderKind.AgentSnap => { room.add(&line,"agent_snap "[..]); room.add_number(&line,ord.view as i64); room.add_byte(&line,' '); room.add_number(&line,ord.a) }
+        OrderKind.AgentPick => { room.add(&line,"agent_pick "[..]); room.add_number(&line,ord.view as i64); room.add_byte(&line,' '); room.add_number(&line,ord.a); room.add_byte(&line,' '); room.add_number(&line,ord.b) }
+        OrderKind.AgentScroll => { room.add(&line,"agent_scroll "[..]); room.add_number(&line,ord.view as i64); room.add_byte(&line,' '); room.add_number(&line,ord.a); room.add_byte(&line,' '); room.add_number(&line,ord.b) }
+        OrderKind.AgentClick => {
+            room.add(&line,"agent_click "[..]); room.add_number(&line,ord.view as i64); room.add_byte(&line,' ')
+            pct_encode(&line,ord.id[..ord.id_len])
+            room.add_byte(&line,' '); room.add_number(&line,ord.a)
+        }
+        OrderKind.AgentType => {
+            room.add(&line,"agent_type "[..]); room.add_number(&line,ord.view as i64); room.add_byte(&line,' ')
+            pct_encode(&line,ord.id[..ord.id_len])
+            room.add_byte(&line,' '); room.add_number(&line,ord.a); room.add_byte(&line,' ')
+            pct_encode(&line,ord.text[..ord.text_len])
+        }
     }
-    room.add_number(&line,o.list[0].view as i64)
     o.count -= 1
     for i in 0..o.count { o.list[i] = o.list[i+1] }
     let number = o.poll

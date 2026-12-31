@@ -38,6 +38,9 @@ import lopix.ui.paint
 import lopix.ui.splitter
 import lopix.ui.tab_rows
 import window.addons as addons
+import window.agent as agent
+import window.agent_cursor as agent_cursor
+import window.agent_ui as agent_ui
 import window.background as background
 import window.asks as asks
 import window.badge as badge
@@ -102,7 +105,8 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Bar, Mark, Find
     TopEdge, TopPeek, MoreMenu, ClosedMenu, Closed, Captured, LoadsEnd,
     Arrange, Home, Zoom, ColourMenu, Colour, Tint, Fade, MoreSpaces, Several, SeveralSpaces, SeveralSpace, SeveralFolders, SeveralFolder, SplitButton, SplitSwap, Lists, Offers, AddSearch,
     // What plays: up to five cards, and their buttons, which stand together: playing.press.
-    Playing, PlayingSecond, PlayingThird, PlayingFourth, PlayingFifth, PlayingPause, PlayingNext, PlayingMute, PlayingClose, Engine }
+    Playing, PlayingSecond, PlayingThird, PlayingFourth, PlayingFifth, PlayingPause, PlayingNext, PlayingMute, PlayingClose,
+    AgentOverlay, AgentSocket, AgentTick, AgentCursor, AgentWait, Engine }
 const COMMANDS = 1000
 const WIDTH = 1280
 const HEIGHT = 800
@@ -169,6 +173,8 @@ fn view(data: *void, w: *kit.Window) {
     buttons.list_panel(f)
     popup.place(f)
     install.place(f)
+    agent_cursor.place(f)
+    agent_ui.place_float(f,room)
     bar.carried(f)
 }
 // The window as it usually is. `area` becomes the room of the page.
@@ -206,9 +212,11 @@ fn bars(f: *browser.Frame, t: *model.Tab, area: *Box) {
     if pane.w > 0 { side.place(f,pane) }
     if f.side_width != f.kept_side { keep.geometry(f) }
     trouble.place(f,&room)
+    let rail = agent_ui.reserve_rail(f,&room)
     kit.end_ground(w)
     content(f,t,room)
     loading(f,t,room)
+    agent_ui.place_rail(f,rail)
     if !f.beside && pane.w == 0 { tabs_at_edge(f,room) }
     *area = room
 }
@@ -227,6 +235,7 @@ fn full(f: *browser.Frame, t: *model.Tab, area: *Box) {
     let w = f.w
     f.margins = false
     f.round = false
+    f.agent.rail_shown = false
     trouble.place(f,area)
     kit.end_ground(w)
     content(f,t,*area)
@@ -376,6 +385,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
     browser.begin(b)
     if addons.act(f,a) { browser.settle(b); return }
     if own_pages.act(f,a) { browser.settle(b); return }
+    if agent_ui.act(f,a) { browser.settle(b); return }
     match a.kind {
         kit.ActionKind.Press => { press(f,a) }
         kit.ActionKind.Change => {
@@ -407,6 +417,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
             if a.id == Id.Tabs { let s = browser.space_of(f); if s != null && edit.end_picks(m,s) { browser.settle(b); return } }
             if a.id == Id.Peek { f.peek = false }
             else if a.id == Id.TopPeek { f.over = false }
+            else if f.agent.cursor.picking || f.agent.gate.active { agent.cancel_overlay(f) }
             else if f.finding && kit.focused(w) != Id.Address { own_commands.end_find(f) }
             else if f.editing { back_to_page(f) }
             else { let _ = finding.leave(f) }
@@ -433,7 +444,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         kit.ActionKind.File => { if a.id == Id.AskFile { asks.file_chosen(b,a) }; if a.id == Id.LoadPlace { saving.chosen(f,a) }; if a.id == Id.CertificateSave { certificate.file(f,a) }; if a.id == Id.LoadShow { downloads.say(f,kit.text(w,a.text)) } }
         kit.ActionKind.Answer => { if a.id == Id.LoadsEnd && a.value == 1 { f.sure = true; kit.close(w) } }
         kit.ActionKind.Notified => { notices.act(f,a) }
-        kit.ActionKind.Ready => { if a.id == Id.Signs { unseen(f); return }; if a.id == Id.Outside { outside.round(b) }; if a.id >= Id.Engine { pump(f); return } }
+        kit.ActionKind.Ready => { if a.id == Id.Signs { unseen(f); return }; if a.id == Id.AgentSocket { agent.round(b); return }; if a.id == Id.Outside { outside.round(b) }; if a.id >= Id.Engine { pump(f); return } }
         kit.ActionKind.Timer => { timer(f,a.id); return }
         // If the message ring was full, an earlier message also picks up failed writes.
         kit.ActionKind.Message => {
@@ -522,6 +533,9 @@ fn timer(f: *browser.Frame, id: i64) {
         Id.Lists => { part_blocking.tick(b) }
         Id.Offers => { suggestions.tick(f) }
         Id.Steady => { keep.steady(b) }
+        Id.AgentTick => { agent.round(b) }
+        Id.AgentCursor => { agent_cursor.tick(f) }
+        Id.AgentWait => { agent.snap_timeout(f) }
         _ => {}
     }
 }
@@ -725,6 +739,7 @@ fn go(f: *browser.Frame, to: []const u8, mods: u32) -> *browser.Page {
     let b = f.of
     let from_bar = f.ask.accepted
     f.ask.accepted = false
+    if words.same(to,"about:agent"[..]) { page_settings.show(f,page_settings.Part.Agent); leave_address(f); browser.settle(b); return null }
     let own = own_pages.named(to)
     if own != own_pages.Kind.None { own_pages.show(f,own); browser.settle(b); return null }
     let p = browser.page_of(f)

@@ -1,0 +1,567 @@
+// Native Lopix UI for Lopix Agent:
+// 1. Bottom-right floating popout box (Sheet.Float via kit.floating_panel)
+// 2. Minimized bottom-right status pill (Sheet.Float)
+// 3. Pinned right-hand side rail (docked beside the page surface in frame.fsc)
+// Zero webviews or DOM injection: 100% native lopix.app.kit controls, metrics, and Theme tokens.
+import std.math
+import std.mem
+import agent.parse as parse
+import agent.site_prompts as prompts
+import core.text as words
+import data.address as address
+import data.agent_config as ac
+import data.room as room
+import lopix.access.bridge as at
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.draw.text as drawn
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.theme.roles
+import lopix.ui.fields
+import lopix.ui.layout
+import lopix.ui.paint
+import lopix.ui.push_button
+import lopix.ui.state
+import window.agent as agent
+import window.agent_cursor as cursor
+import window.agent_markdown as agent_md
+import window.browser as browser
+import window.frame as frame
+import window.looks as looks
+import window.own_pages as own_pages
+import window.page_settings as page_settings
+
+// Control IDs reserved for Agent UI: 5200..5299.
+enum Id {
+    Panel = 5200, Input = 5201, Send, Stop, Scroll, Close, Pin, Minimize, Expand, Settings,
+    Context, Pick, SearchToggle, ProfileNext, Clear,
+    GateCancel = 5215, GateAllow = 5216, YoloToggle = 5218, YoloHeader = 5219,
+    Chip0 = 5220, Chip1 = 5221, Chip2 = 5222,
+    Source0 = 5230, // up to 5237
+    OpenSettings = 5240,
+}
+
+// Dimensions aligned with Lopix panel_rows.fsc (EDGE=16) and metrics.fsc (inline_gap=8, field_height=34).
+const POP_W = 428
+const POP_H = 524
+const PILL_W = 316
+const PILL_H = 48
+const RAIL_W = 412
+const INSET = 16
+const EDGE = 16
+const GAP = 8
+
+// True when Agent is pinned as a side rail beside the webpage.
+fn is_rail(f: *const browser.Frame) -> bool {
+    return f.agent.open && f.agent.mode == ac.PopoutMode.Rail && f.of.agent.cfg.enabled
+}
+
+fn is_rail_active(f: *const browser.Frame, area_w: i64) -> bool {
+    return is_rail(f) && (f.w == null || !kit.is_full_screen(f.w)) && area_w >= 580
+}
+
+// Reserves width for the pinned side rail from `room` (like Split View, so the page resizes cleanly once).
+fn reserve_rail(f: *browser.Frame, room: *Box) -> Box {
+    if !is_rail_active(f,room.w) { f.agent.rail_shown = false; return Box {} }
+    f.agent.rail_shown = true
+    let w = min_i64(RAIL_W,room.w/2)
+    let gap = GAP
+    let rail = Box { x:room.x+room.w-w,y:room.y,w:w,h:room.h }
+    room.w -= w+gap
+    return rail
+}
+
+// Draws the docked side rail inside `box` (called from frame.bars).
+fn place_rail(f: *browser.Frame, box: Box) {
+    if box.w < 200 || box.h < 200 { return }
+    kit.drawing(f.w,box,draw_rail_frame,null)
+    place_body(f,inset(box,1),true)
+}
+
+// Draws the bottom-right floating popout OR minimized pill over Sheet.Float (called from frame.view).
+// Sheet.Float already draws the rounded t.base panel background, 1px Wash.Frame border, and drop shadow.
+fn place_float(f: *browser.Frame, area: Box) {
+    if !f.of.agent.cfg.enabled || !f.agent.open || f.agent.rail_shown { return }
+    if area.w < 240 || area.h < 160 { return }
+    if f.agent.mode == ac.PopoutMode.Pill {
+        let pw = min_i64(PILL_W,area.w-2*INSET)
+        let box = Box { x:area.x+area.w-pw-INSET,y:area.y+area.h-PILL_H-INSET,w:pw,h:PILL_H }
+        if !kit.floating_panel(f.w,Id.Panel as i64,"Celest Agent",box) { return }
+        place_pill(f,box)
+        kit.end_float(f.w)
+        return
+    }
+    let pw = min_i64(POP_W,area.w-2*INSET)
+    let ph = min_i64(POP_H,area.h-2*INSET)
+    let box = Box { x:area.x+area.w-pw-INSET,y:area.y+area.h-ph-INSET,w:pw,h:ph }
+    if !kit.floating_panel(f.w,Id.Panel as i64,"Celest Agent",box) { return }
+    place_body(f,box,false)
+    kit.end_float(f.w)
+}
+
+// ---- Minimized Bottom-Right Pill ----
+
+fn place_pill(f: *browser.Frame, box: Box) {
+    let w = f.w
+    let s = &f.agent
+    // Leave Sheet.Float's rounded t.base frame untouched; only arrange controls cleanly inside.
+    var r = Box { x:box.x+14,y:box.y+(box.h-32)/2,w:box.w-24,h:32 }
+    let open_btn = PushButton { name:"Open",plain:true,on:true }
+    let bw = kit.button_width(w,open_btn)
+    kit.button(w,Id.Expand as i64,kit.cut_end(w,&r,bw),open_btn,null)
+    kit.cut_end(w,&r,GAP)
+    if s.busy {
+        kit.button(w,Id.Stop as i64,kit.cut_end(w,&r,32),PushButton { name:"Stop agent",icon:icons.Icon.Stop as i64,plain:true,symbol:true },null)
+        kit.cut_end(w,&r,4)
+    }
+    let dot_box = kit.cut_start(w,&r,20)
+    kit.drawing(w,dot_box,draw_spark,f as *void)
+    kit.cut_start(w,&r,GAP)
+    var label: *const u8 = "Agent · Ready"
+    if s.status_len > 0 { label = kit.text(w,s.status[..s.status_len]) }
+    layouts.mark(w,r,layouts.Mark { name:label,style:TypeRole.Body,ink:layouts.Ink.Main,tone:layouts.Tone.Base })
+}
+
+// ---- Shared Popout & Rail Body ----
+
+fn url_of_active(f: *browser.Frame) -> []const u8 {
+    if !agent.can_read_page(f) { return ""[..] }
+    let t = browser.tab_of(f)
+    if t == null { return ""[..] }
+    return words.read(&t.face.address)
+}
+
+fn host_of_active(f: *browser.Frame) -> []const u8 {
+    let url = url_of_active(f)
+    if url.len == 0 { return ""[..] }
+    return address.split(url).host
+}
+
+fn place_body(f: *browser.Frame, box: Box, docked: bool) {
+    let w = f.w
+    let s = &f.agent
+    let cfg = &f.of.agent.cfg
+    var r = box
+
+    // 1. Native header strip (52px tall, matching metrics.strip_height; sits directly on t.base)
+    let head = kit.cut_top(w,&r,52)
+    kit.drawing(w,Box { x:head.x+1,y:head.y+head.h-1,w:head.w-2,h:1 },draw_rule,null)
+    var hr = Box { x:head.x+EDGE,y:head.y+(head.h-32)/2,w:head.w-EDGE-10,h:32 }
+    let spark_b = kit.cut_start(w,&hr,18)
+    kit.drawing(w,spark_b,draw_spark,f as *void)
+    kit.cut_start(w,&hr,GAP)
+
+    // Right-side header controls: borderless native Lopix symbol buttons (32x32, 4px gaps).
+    let btn_sz = 32
+    kit.button(w,Id.Close as i64,kit.cut_end(w,&hr,btn_sz),PushButton { name:"Close Agent",icon:icons.Icon.Close as i64,plain:true,symbol:true },null)
+    kit.cut_end(w,&hr,4)
+    kit.button(w,Id.Minimize as i64,kit.cut_end(w,&hr,btn_sz),PushButton { name:"Minimize to pill",icon:icons.Icon.Minus as i64,plain:true,symbol:true },null)
+    kit.cut_end(w,&hr,4)
+    var pin_name = "Pin to side rail"
+    var pin_icon = icons.Icon.SidePanel as i64
+    if docked { pin_name = "Float bottom-right"; pin_icon = icons.Icon.Windows as i64 }
+    kit.button(w,Id.Pin as i64,kit.cut_end(w,&hr,btn_sz),PushButton { name:pin_name,icon:pin_icon,plain:true,symbol:true },null)
+    kit.cut_end(w,&hr,4)
+    kit.button(w,Id.Settings as i64,kit.cut_end(w,&hr,btn_sz),PushButton { name:"Agent settings",icon:icons.Icon.Settings as i64,plain:true,symbol:true },null)
+    kit.cut_end(w,&hr,GAP)
+
+    let title_w = layouts.measure(w,"Agent",TypeRole.Emphasis,80).w+2
+    let tb = kit.cut_start(w,&hr,title_w)
+    layouts.mark(w,tb,layouts.Mark { name:"Agent",style:TypeRole.Emphasis,tone:layouts.Tone.Base })
+    kit.cut_start(w,&hr,10)
+
+    // Page context toggle chip: native Lopix accent tint (`plain:true, on:true`) when attached.
+    let host = host_of_active(f)
+    let ctx_on = s.attach_page && host.len > 0
+    var ctx_label: *const u8 = "Page off"
+    if ctx_on { ctx_label = kit.text(w,agent.utf8_prefix(host,20)) }
+    else if s.attach_page { ctx_label = "No page" }
+    let ctx_btn = PushButton { name:ctx_label,icon:icons.Icon.Browser as i64,plain:true,on:ctx_on,quiet:!ctx_on }
+    let cw = min_i64(hr.w,kit.button_width(w,ctx_btn))
+    if cw >= 56 {
+        let cb = kit.cut_start(w,&hr,cw)
+        kit.button(w,Id.Context as i64,Box { x:cb.x,y:cb.y+1,w:cb.w,h:30 },ctx_btn,null)
+    }
+    let yolo_on = cfg.action_policy == ac.ActionPolicy.Autonomous
+    if yolo_on {
+        let yb = PushButton { name:"YOLO",icon:icons.Icon.Bolt as i64,plain:true,on:true }
+        let yw = kit.button_width(w,yb)
+        if hr.w >= yw+6 {
+            kit.cut_start(w,&hr,6)
+            let spot = kit.cut_start(w,&hr,yw)
+            kit.button(w,Id.YoloHeader as i64,Box { x:spot.x,y:spot.y+1,w:spot.w,h:30 },yb,null)
+        }
+    }
+
+    // 2. Native composer footer (96px tall on t.base with top hairline, 16px side insets, 8px gaps)
+    let foot = kit.cut_bottom(w,&r,96)
+    kit.drawing(w,Box { x:foot.x+1,y:foot.y,w:foot.w-2,h:1 },draw_rule,null)
+    var fr = Box { x:foot.x+EDGE,y:foot.y+12,w:foot.w-2*EDGE,h:foot.h-22 }
+    var row1 = kit.cut_top(w,&fr,34)
+    var action_id = Id.Send as i64
+    var action_btn = PushButton { name:"Send",primary:true }
+    if s.busy { action_id = Id.Stop as i64; action_btn = PushButton { name:"Stop" } }
+    let sw = kit.button_width(w,action_btn)
+    let b_send = kit.cut_end(w,&row1,sw)
+    kit.cut_end(w,&row1,GAP)
+    var ph: *const u8 = "Ask or search the web…"
+    if host.len > 0 { ph = layouts.join(w,"Ask about ",kit.text(w,agent.utf8_prefix(host,24))) }
+    kit.field_as(w,row1,FieldSpec { key:kit.key(Id.Input as i64,1),name:"Ask Agent",placeholder:ph },&s.input)
+    kit.button(w,action_id,b_send,action_btn,null)
+
+    // Utility strip below composer: borderless Lopix `plain:true` icon+label toggles (`on:true` when active).
+    kit.cut_top(w,&fr,GAP)
+    var row2 = kit.cut_top(w,&fr,30)
+    var pt_name = "Point"
+    if s.cursor.picking { pt_name = "Picking…" }
+    var pt_reason: *const u8
+    if !agent.can_read_page(f) { pt_reason = "Open a website to pick an element" }
+    let pt_btn = PushButton { name:pt_name,icon:icons.Icon.SelectArea as i64,plain:true,on:s.cursor.picking,quiet:!s.cursor.picking }
+    let pw = kit.button_width(w,pt_btn)
+    kit.button(w,Id.Pick as i64,kit.cut_start(w,&row2,pw),pt_btn,pt_reason)
+
+    let web_on = s.web_search && cfg.search_engine != ac.SearchEngine.Off
+    let sr_btn = PushButton { name:"Web",icon:icons.Icon.Search as i64,plain:true,on:web_on,quiet:!web_on }
+    let srw = kit.button_width(w,sr_btn)
+    if row2.w > srw+60 {
+        kit.cut_start(w,&row2,6)
+        kit.button(w,Id.SearchToggle as i64,kit.cut_start(w,&row2,srw),sr_btn,null)
+    }
+
+    let yl_btn = PushButton { name:"Autonomous (YOLO) mode",icon:icons.Icon.Bolt as i64,plain:true,symbol:true,on:yolo_on,quiet:!yolo_on }
+    if row2.w > 130 {
+        kit.cut_start(w,&row2,4)
+        kit.button(w,Id.YoloToggle as i64,kit.cut_start(w,&row2,30),yl_btn,null)
+    }
+
+    if s.turn_count > 0 && row2.w > 76 {
+        kit.button(w,Id.Clear as i64,kit.cut_end(w,&row2,30),PushButton { name:"Clear conversation",icon:icons.Icon.Trash as i64,plain:true,symbol:true,quiet:true },null)
+        kit.cut_end(w,&row2,4)
+    }
+    let prof = ac.active_profile(cfg)
+    let pname = ac.profile_name(prof)
+    var picon = icons.Icon.Cloud as i64
+    if ac.profile_is_local(prof) { picon = icons.Icon.Chip as i64 }
+    let prof_btn = PushButton { name:kit.text(w,agent.utf8_prefix(pname,18)),icon:picon,plain:true,quiet:true }
+    let prw = min_i64(row2.w,kit.button_width(w,prof_btn))
+    if prw >= 56 { kit.button(w,Id.ProfileNext as i64,kit.cut_end(w,&row2,prw),prof_btn,null) }
+
+    // 3. Optional 500ms-guarded Safety Confirmation Gate above composer (16px horizontal margin, 34px Lopix buttons).
+    if s.gate.active {
+        var gh = 126
+        if s.gate.kind == parse.ActionKind.Type && s.gate.arg_len > 0 { gh = 148 }
+        let gbox = kit.cut_bottom(w,&r,gh)
+        place_gate(f,Box { x:gbox.x+EDGE,y:gbox.y+8,w:gbox.w-2*EDGE,h:gbox.h-16 })
+    }
+
+    // 4. Main scrollable conversation & activity stream (directly on t.base, 16px side insets).
+    kit.cut_top(w,&r,2)
+    kit.cut_bottom(w,&r,2)
+    let inside = kit.begin_scroll(w,Id.Scroll as i64,r,"Agent conversation",s.content_h,&s.scroll)
+    var cr = Box { x:inside.x+EDGE,y:inside.y+14,w:inside.w-2*EDGE,h:1<<20 }
+
+    // Unconfigured / status banner if needed.
+    if !ac.ready_to_ask(cfg) {
+        place_notice_card(f,&cr,"No model ready yet. Configure a local model (Ollama / llama.cpp) or cloud API key in Agent Settings.",true)
+    } else if s.status_len > 0 && s.turn_count == 0 {
+        place_notice_card(f,&cr,kit.text(w,s.status[..s.status_len]),false)
+    }
+
+    // Pointed element badge if user picked something via Point & Ask.
+    if s.snap.picked {
+        let ptxt = layouts.join(w,"Attached: ",kit.text(w,agent.utf8_prefix(s.snap.picked_elem.label[..s.snap.picked_elem.label_len],54)))
+        let ph2 = layouts.measure(w,ptxt,TypeRole.Auxiliary,cr.w-24).h+18
+        let pb = kit.cut_top(w,&cr,ph2)
+        kit.drawing(w,pb,draw_tint_card,null)
+        layouts.mark(w,Box { x:pb.x+12,y:pb.y+9,w:pb.w-24,h:pb.h-18 },layouts.Mark { name:ptxt,style:TypeRole.Auxiliary,ink:layouts.Ink.Main,tone:layouts.Tone.Base,wrap:true })
+        kit.cut_top(w,&cr,12)
+    }
+
+    if s.turn_count == 0 {
+        place_empty(f,&cr,host)
+    } else {
+        for i in 0..s.turn_count {
+            let t = &s.turns[i]
+            let txt = room.all(&t.text)
+            // Hide internal tool-observation turns injected between multi-step rounds.
+            if t.is_user && (room.starts(txt,"[BACKGROUND_SEARCH_RESULTS"[..]) || room.starts(txt,"[BACKGROUND_PAGE_CONTENT"[..]) ||
+                room.starts(txt,"[PAGE_SCROLLED"[..]) || room.starts(txt,"[BACKGROUND_TOOL_ERROR"[..]) ||
+                room.starts(txt,"[ACTION_COMPLETED"[..]) || room.starts(txt,"[ACTION_FAILED"[..]) ||
+                room.starts(txt,"[ACTION_TIMEOUT"[..]) || room.starts(txt,"[PAGE_NAVIGATED"[..]) ||
+                room.starts(txt,"[TOOL_LIMIT_REACHED"[..]) || room.starts(txt,"[TOOL_UNAVAILABLE"[..]) ||
+                room.starts(txt,"[NO_ACTION_EXECUTED"[..]) || room.starts(txt,"[FINAL_STEP"[..])) { continue }
+            if t.is_user {
+                let cstr = kit.text(w,txt)
+                let mw = min_i64(cr.w-20,max_i64(96,layouts.measure(w,cstr,TypeRole.Body,cr.w-44).w+28))
+                let mh = layouts.measure(w,cstr,TypeRole.Body,mw-24).h+18
+                let row_b = kit.cut_top(w,&cr,mh)
+                let bub = Box { x:row_b.x+row_b.w-mw,y:row_b.y,w:mw,h:mh }
+                kit.drawing(w,bub,draw_user_bubble,null)
+                layouts.mark(w,Box { x:bub.x+12,y:bub.y+9,w:bub.w-24,h:bub.h-18 },layouts.Mark { name:cstr,style:TypeRole.Body,tone:layouts.Tone.Base,wrap:true })
+                kit.cut_top(w,&cr,14)
+            } else {
+                // Activity & Sources trace card right above the latest assistant answer.
+                if i == s.turn_count-1 && (s.status_len > 0 || s.source_count > 0) {
+                    place_trace(f,&cr)
+                }
+                if txt.len > 0 {
+                    agent_md.place(w,&cr,txt)
+                    kit.cut_top(w,&cr,16)
+                } else if s.busy && i == s.turn_count-1 {
+                    let mb = kit.cut_top(w,&cr,22)
+                    layouts.mark(w,mb,layouts.Mark { name:"Working…",style:TypeRole.Auxiliary,ink:layouts.Ink.Sub,tone:layouts.Tone.Base })
+                    kit.cut_top(w,&cr,12)
+                }
+            }
+        }
+    }
+
+    kit.end_scroll(w)
+    let high = cr.y-inside.y+16
+    if high != s.content_h { s.content_h = high; kit.refresh(w) }
+}
+
+fn place_empty(f: *browser.Frame, cr: *Box, host: []const u8) {
+    let w = f.w
+    let set = prompts.for_url(url_of_active(f))
+    var intro = set.intro_prefix
+    if host.len > 0 && set.kind != prompts.SiteKind.None {
+        intro = layouts.join(w,set.intro_prefix,layouts.join(w,kit.text(w,host),set.intro_suffix))
+    }
+    let ih = layouts.measure(w,intro,TypeRole.Body,cr.w).h+6
+    layouts.mark(w,kit.cut_top(w,cr,ih),layouts.Mark { name:intro,style:TypeRole.Body,ink:layouts.Ink.Sub,tone:layouts.Tone.Base,wrap:true })
+    kit.cut_top(w,cr,16)
+
+    for i in 0..3 {
+        let card = &set.cards[i]
+        let cb = kit.cut_top(w,cr,38)
+        kit.button(w,Id.Chip0 as i64+i,cb,PushButton { name:card.label,icon:card.icon,start:true },null)
+        kit.cut_top(w,cr,GAP)
+    }
+}
+
+fn place_notice_card(f: *browser.Frame, cr: *Box, msg: *const u8, with_settings: bool) {
+    let w = f.w
+    let mh = layouts.measure(w,msg,TypeRole.Auxiliary,cr.w-24).h+4
+    var total = mh+24
+    if with_settings { total += 44 }
+    let box = kit.cut_top(w,cr,total)
+    kit.drawing(w,box,draw_outline_card,null)
+    var ir = inset(box,12)
+    layouts.mark(w,kit.cut_top(w,&ir,mh),layouts.Mark { name:msg,style:TypeRole.Auxiliary,ink:layouts.Ink.Sub,tone:layouts.Tone.Base,wrap:true })
+    if with_settings {
+        kit.cut_top(w,&ir,10)
+        let btn = PushButton { name:"Open Agent Settings",primary:true }
+        kit.button(w,Id.OpenSettings as i64,kit.cut_start(w,&ir,min_i64(ir.w,kit.button_width(w,btn))),btn,null)
+    }
+    kit.cut_top(w,cr,14)
+}
+
+fn place_trace(f: *browser.Frame, cr: *Box) {
+    let w = f.w
+    let s = &f.agent
+    var h = 42
+    if s.source_count > 0 {
+        let rows = (s.source_count+1)/2
+        h = 52+rows*32+(rows-1)*GAP
+    }
+    let card = kit.cut_top(w,cr,h)
+    kit.drawing(w,card,draw_outline_card,null)
+    var ir = inset(card,12)
+    var st_row = kit.cut_top(w,&ir,18)
+    var icon = icons.Icon.Effects as i64
+    if s.source_count > 0 { icon = icons.Icon.Search as i64 }
+    let ib = kit.cut_start(w,&st_row,16)
+    layouts.mark(w,Box { x:ib.x,y:ib.y+1,w:16,h:16 },layouts.Mark { icon:icon,ink:layouts.Ink.Sub,tone:layouts.Tone.Base })
+    kit.cut_start(w,&st_row,6)
+    var st_text: *const u8 = "Ready"
+    if s.status_len > 0 { st_text = kit.text(w,s.status[..s.status_len]) }
+    var ink = layouts.Ink.Sub
+    if s.status_bad { ink = layouts.Ink.Bad }
+    layouts.mark(w,st_row,layouts.Mark { name:st_text,style:TypeRole.Auxiliary,ink:ink,tone:layouts.Tone.Base })
+    if s.source_count > 0 {
+        kit.cut_top(w,&ir,10)
+        var i: i64
+        while i < s.source_count {
+            var srow = kit.cut_top(w,&ir,32)
+            let half = (srow.w-GAP)/2
+            for col in 0..2 {
+                if i >= s.source_count { break }
+                let src = &s.sources[i]
+                var tag: room.Bytes
+                defer room.drop(&tag)
+                room.add_byte(&tag,'['); room.add_number(&tag,i+1); room.add(&tag,"] "[..])
+                room.add(&tag,src.host[..min_i64(20,src.host_len)])
+                let sb = Box { x:srow.x+col*(half+GAP),y:srow.y,w:half,h:32 }
+                kit.button(w,Id.Source0 as i64+i,sb,PushButton { name:kit.text(w,room.all(&tag)),icon:icons.Icon.SplitView as i64,plain:true,on:true,start:true },null)
+                i += 1
+            }
+            if i < s.source_count { kit.cut_top(w,&ir,GAP) }
+        }
+    }
+    kit.cut_top(w,cr,12)
+}
+
+fn place_gate(f: *browser.Frame, box: Box) {
+    let w = f.w
+    let g = &f.agent.gate
+    kit.drawing(w,box,draw_gate_card,null)
+    var ir = inset(box,12)
+    var verb = "act"
+    if g.kind == parse.ActionKind.Click { verb = "click" }
+    else if g.kind == parse.ActionKind.Type { verb = "type" }
+    else if g.kind == parse.ActionKind.Scroll { verb = "scroll" }
+    var head = layouts.join(w,"Agent wants to ",verb)
+    if g.host_len > 0 { head = layouts.join(w,head,layouts.join(w," on ",kit.text(w,g.host[..g.host_len]))) }
+    var hrow = kit.cut_top(w,&ir,20)
+    let wico = kit.cut_start(w,&hrow,18)
+    kit.drawing(w,wico,draw_caution_icon,null)
+    kit.cut_start(w,&hrow,GAP)
+    layouts.mark(w,hrow,layouts.Mark { name:head,style:TypeRole.Emphasis,tone:layouts.Tone.Base })
+    kit.cut_top(w,&ir,4)
+    let detail = layouts.join(w,"Target: ",kit.text(w,g.label[..g.label_len]))
+    layouts.mark(w,kit.cut_top(w,&ir,18),layouts.Mark { name:detail,style:TypeRole.Auxiliary,ink:layouts.Ink.Sub,tone:layouts.Tone.Base })
+    if g.kind == parse.ActionKind.Type && g.arg_len > 0 {
+        kit.cut_top(w,&ir,4)
+        let preview = layouts.join(w,"Text: ",kit.text(w,agent.utf8_prefix(g.arg[..g.arg_len],72)))
+        layouts.mark(w,kit.cut_top(w,&ir,18),layouts.Mark { name:preview,style:TypeRole.Auxiliary,ink:layouts.Ink.Main,tone:layouts.Tone.Base })
+    }
+    kit.cut_top(w,&ir,10)
+    var brow = kit.cut_top(w,&ir,34)
+    let allow = PushButton { name:"Allow once",primary:true }
+    let cancel = PushButton { name:"Cancel" }
+    let aw = kit.button_width(w,allow)
+    let cw = kit.button_width(w,cancel)
+    kit.button(w,Id.GateAllow as i64,kit.cut_end(w,&brow,aw),allow,null)
+    kit.cut_end(w,&brow,GAP)
+    kit.button(w,Id.GateCancel as i64,kit.cut_end(w,&brow,cw),cancel,null)
+}
+
+// ---- Drawing Helpers ----
+
+fn draw_rail_frame(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let t = v.theme
+    var bend: i64
+    if (w.data as *browser.Frame).round { bend = looks.RADIUS+1 }
+    edge_fill(c,v.box,v.percent,bend,1,wash(t,t.deep,Wash.Line),t.base)
+}
+fn draw_rule(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let t = v.theme
+    device_fill(c,snapped(v.box,v.percent),v.percent,wash(t,t.base,Wash.Line))
+}
+fn draw_user_bubble(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let t = v.theme
+    let bg = wash(t,t.base,Wash.Tint)
+    edge_fill(c,v.box,v.percent,t.radius,0,bg,bg)
+}
+fn draw_outline_card(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let t = v.theme
+    edge_fill(c,v.box,v.percent,t.radius,1,wash(t,t.base,Wash.Line),t.base)
+}
+fn draw_tint_card(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let t = v.theme
+    edge_fill(c,v.box,v.percent,t.radius,1,t.key,wash(t,t.base,Wash.Tint))
+}
+fn draw_gate_card(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let t = v.theme
+    let ca = caution_of(t)
+    edge_fill(c,v.box,v.percent,t.radius,1,ca.fill,t.base)
+}
+fn draw_caution_icon(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let b = v.box
+    let ca = caution_of(v.theme)
+    let spot = Box { x:b.x+(b.w-16)/2,y:b.y+(b.h-16)/2,w:16,h:16 }
+    icons.paint_icon(c,icons.Icon.Warning as i64,icons.measure_icon(spot.x,spot.y,16,v.percent),indicator_ink(v.theme.base,ca.fill),w.view.rtl)
+}
+fn draw_spark(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let b = v.box
+    let spot = Box { x:b.x+(b.w-18)/2,y:b.y+(b.h-18)/2,w:18,h:18 }
+    icons.paint_icon(c,icons.Icon.Effects as i64,icons.measure_icon(spot.x,spot.y,18,v.percent),indicator_ink(v.theme.base,v.theme.key),w.view.rtl)
+}
+
+// ---- Actions ----
+
+fn submit_input(f: *browser.Frame) {
+    let txt = address.trim(frame.field_text(&f.agent.input))
+    if txt.len == 0 { return }
+    var copy: room.Bytes
+    defer room.drop(&copy)
+    room.add(&copy,txt)
+    frame.put(&f.agent.input,""[..])
+    agent.send_prompt(f,room.all(&copy))
+}
+
+fn chip_prompt(f: *browser.Frame, idx: i64) {
+    if idx < 0 || idx >= 3 { return }
+    let set = prompts.for_url(url_of_active(f))
+    let p = set.cards[idx].prompt
+    agent.send_prompt(f,p[..str_len(p)])
+}
+
+// True when `a` belonged to Agent UI.
+fn act(f: *browser.Frame, a: *const kit.Action) -> bool {
+    if a.id < Id.Panel as i64 || a.id > 5299 { return false }
+    if a.kind == kit.ActionKind.Submit && a.id == Id.Input as i64 {
+        submit_input(f)
+        return true
+    }
+    if a.kind == kit.ActionKind.Escape {
+        if f.agent.cursor.picking { cursor.stop_pick(&f.agent.cursor,f); return true }
+        if f.agent.gate.active { agent.gate_cancel(f); return true }
+        frame.to_page(f)
+        return true
+    }
+    if a.kind != kit.ActionKind.Press { return true }
+    let s = &f.agent
+    match a.id {
+        Id.Send => { submit_input(f) }
+        Id.Stop => { agent.cancel(f) }
+        Id.Close => {
+            s.open = false
+            cursor.stop_pick(&s.cursor,f)
+            if !s.busy { cursor.clear(&s.cursor,f) }
+            frame.to_page(f)
+        }
+        Id.Pin => {
+            if s.mode == ac.PopoutMode.Rail { agent.set_mode(f,ac.PopoutMode.Floating) }
+            else { agent.set_mode(f,ac.PopoutMode.Rail) }
+        }
+        Id.Minimize => { agent.set_mode(f,ac.PopoutMode.Pill); frame.to_page(f) }
+        Id.Expand => { agent.set_mode(f,ac.PopoutMode.Floating); kit.focus(f.w,Id.Input as i64) }
+        Id.Settings, Id.OpenSettings => { page_settings.show(f,page_settings.Part.Agent) }
+        Id.Context => { s.attach_page = !s.attach_page; if s.attach_page { agent.request_snapshot(f) } }
+        Id.Pick => {
+            if s.cursor.picking { cursor.stop_pick(&s.cursor,f) }
+            else if agent.can_read_page(f) { cursor.start_pick(&s.cursor,f) }
+        }
+        Id.SearchToggle => { s.web_search = !s.web_search }
+        Id.YoloToggle, Id.YoloHeader => {
+            let cfg = &f.of.agent.cfg
+            if cfg.action_policy == ac.ActionPolicy.Autonomous { cfg.action_policy = ac.ActionPolicy.AutoReadAndScroll }
+            else { cfg.action_policy = ac.ActionPolicy.Autonomous }
+            cfg.changed = true
+            agent.save_config(f.of)
+        }
+        Id.ProfileNext => {
+            let cfg = &f.of.agent.cfg
+            if cfg.profile_count > 1 {
+                let _ = ac.select_profile(cfg,(cfg.active+1)%cfg.profile_count)
+                agent.save_config(f.of)
+            }
+        }
+        Id.Clear => { agent.clear_chat(f) }
+        Id.GateCancel => { agent.gate_cancel(f) }
+        Id.GateAllow => { agent.gate_allow(f) }
+        Id.Chip0, Id.Chip1, Id.Chip2 => { chip_prompt(f,a.id-Id.Chip0 as i64) }
+        _ => {
+            if a.id >= Id.Source0 as i64 && a.id < Id.Source0 as i64+agent.MAX_SOURCES {
+                agent.open_source(f,a.id-Id.Source0 as i64)
+            }
+        }
+    }
+    kit.refresh(f.w)
+    return true
+}

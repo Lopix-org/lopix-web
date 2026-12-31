@@ -19,6 +19,7 @@ import lopix.draw.icons as icons
 import lopix.ui.menu as items
 import lopix.ui.state
 import window.bar as bar
+import window.agent as agent
 import window.browser as browser
 import window.buttons as buttons
 import window.commands as own
@@ -75,6 +76,7 @@ fn program(f: *browser.Frame) {
     marks_bar.import_line(&l)
     command(f,&l,commands.Do.Downloads,null,icons.Icon.Download,false)
     command(f,&l,commands.Do.Extensions,null,icons.Icon.Puzzle,false)
+    command(f,&l,commands.Do.Agent,null,icons.Icon.Effects,false)
     line(&l)
     command(f,&l,commands.Do.Find,"Find in page…",icons.Icon.Search,false)
     add(&l,items.MenuItem { target:kit.key(frame.Id.ZoomMenu as i64,1),role:items.MenuRole.Submenu,name:"Zoom",shortcut:size_now(f),icon:icons.Icon.Maximize as i64 })
@@ -272,7 +274,7 @@ fn colours(f: *browser.Frame, s: *const model.Space) {
 // ---- The page ----
 
 enum Do { OpenLink = 1, OpenBeside, OpenWindow, OpenPrivate, CopyLink, SaveLink, OpenPicture, CopyPicture, SavePicture, Undo, Redo, Cut, Copy, Paste, PastePlain, All, Search,
-    Play, Mute, Loop, Controls, FullScreen, SaveMedia, Inspect }
+    Play, Mute, Loop, Controls, FullScreen, SaveMedia, AskAgent, Inspect }
 // What stays until the menu is closed: the selected words.
 struct Extras { room: room.Room, words: []const u8 }
 // A name of a menu item shows this much of the selected words.
@@ -341,6 +343,11 @@ fn on_menu(to: *void, m: *const ev.Menu) {
     }
     let _ = buttons.of_page_menu(f,&l,m)
     line(&l)
+    if f.of.agent.cfg.enabled {
+        var ask_label = "Ask Agent about this page"
+        if f.extras.words.len > 0 { ask_label = "Ask Agent about selection" }
+        of_page(&l,Do.AskAgent,ask_label,icons.Icon.Effects)
+    }
     // The engine has no tools for it that work without its own window.
     add(&l,items.MenuItem { target:kit.key(frame.Id.PageMenu as i64,Do.Inspect as i64),name:"Inspect",icon:icons.Icon.Code as i64,reason:"This comes later" })
     f.of.turn += 1
@@ -396,6 +403,18 @@ fn act(f: *browser.Frame, what: Do) {
         Do.Redo => { view.act(e,v,view.Act.Redo) }
         Do.PastePlain => { view.act(e,v,view.Act.PastePlain) }
         Do.Search => { search(f) }
+        Do.AskAgent => {
+            if f.extras.words.len > 0 {
+                var q: room.Bytes
+                defer room.drop(&q)
+                room.add(&q,"Explain this selected text in context: \""[..])
+                room.add(&q,f.extras.words)
+                room.add_byte(&q,'"')
+                agent.open_with_prompt(f,room.all(&q))
+            } else {
+                agent.open_with_prompt(f,"Explain what this page is about and highlight the key details."[..])
+            }
+        }
         Do.Inspect => {}
         Do.OpenPicture => { page_menu.act(e,v,page_menu.Act.OpenPicture) }
         Do.CopyPicture => { page_menu.act(e,v,page_menu.Act.CopyPicture) }

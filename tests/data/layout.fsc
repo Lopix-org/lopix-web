@@ -29,34 +29,34 @@ fn order() {
     var l: layout.Layout
     var none: [layout.MOST]bool
     layout.usual(&l)
-    is(&l,"{left:[tabs,back,forward,reload],right:[extensions,downloads,menu],foot:[],unused:[home,history,bookmarks,find,zoom,picture,private,settings,split]}","at first")
+    is(&l,"{left:[tabs,back,forward,reload],right:[extensions,downloads,agent,menu],foot:[],unused:[home,history,bookmarks,find,zoom,picture,private,settings,split]}","at first")
     let menu = layout.of_own(&l,layout.Own.Menu)
     check.ok(layout.move(&l,menu,layout.Place.Unused,-1) < 0 && layout.move(&l,menu,layout.Place.Foot,-1) < 0,"the menu stays in the bar")
     check.ok(layout.move(&l,layout.of_own(&l,layout.Own.Home),layout.Place.Left,layout.of_own(&l,layout.Own.Back)) >= 0,"box to bar")
     check.ok(layout.move(&l,layout.of_own(&l,layout.Own.Reload),layout.Place.Foot,-1) >= 0,"bar to foot")
     check.ok(layout.move(&l,layout.of_own(&l,layout.Own.Downloads),layout.Place.Unused,-1) >= 0,"bar to box")
-    is(&l,"{left:[tabs,home,back,forward],right:[extensions,menu],foot:[reload],unused:[history,bookmarks,find,zoom,picture,private,settings,split,downloads]}","after three moves")
+    is(&l,"{left:[tabs,home,back,forward],right:[extensions,agent,menu],foot:[reload],unused:[history,bookmarks,find,zoom,picture,private,settings,split,downloads]}","after three moves")
     let home = layout.of_own(&l,layout.Own.Home)
     check.ok(layout.move(&l,home,layout.Place.Left,home) < 0 && layout.move(&l,home,layout.Place.Left,layout.of_own(&l,layout.Own.Back)) < 0,"where it stands already is no change")
     // Steps go over the address and stop at the ends.
     check.ok(layout.step(&l,layout.of_own(&l,layout.Own.Forward),false,none[..],true) >= 0,"over the address")
-    is(&l,"{left:[tabs,home,back],right:[forward,extensions,menu],foot:[reload],unused:[history,bookmarks,find,zoom,picture,private,settings,split,downloads]}","to the start of the other side")
+    is(&l,"{left:[tabs,home,back],right:[forward,extensions,agent,menu],foot:[reload],unused:[history,bookmarks,find,zoom,picture,private,settings,split,downloads]}","to the start of the other side")
     check.ok(layout.step(&l,layout.of_own(&l,layout.Own.Forward),true,none[..],true) >= 0,"and back")
     check.ok(layout.step(&l,layout.of_own(&l,layout.Own.Tabs),true,none[..],false) < 0 && layout.step(&l,layout.of_own(&l,layout.Own.Menu),false,none[..],false) < 0
         && layout.step(&l,layout.of_own(&l,layout.Own.Reload),true,none[..],false) < 0 && layout.step(&l,layout.of_own(&l,layout.Own.Find),true,none[..],false) < 0,"not beyond the ends")
     let _ = layout.step(&l,layout.of_own(&l,layout.Own.Tabs),false,none[..],true)
-    is(&l,"{left:[home,tabs,back,forward],right:[extensions,menu],foot:[reload],unused:[history,bookmarks,find,zoom,picture,private,settings,split,downloads]}","one to the end")
+    is(&l,"{left:[home,tabs,back,forward],right:[extensions,agent,menu],foot:[reload],unused:[history,bookmarks,find,zoom,picture,private,settings,split,downloads]}","one to the end")
 }
 fn extensions() {
     var l: layout.Layout
     layout.usual(&l)
     check.ok(layout.learn(&l,"a"[..],true) && layout.learn(&l,"b"[..],true) && layout.learn(&l,"c"[..],false) && !layout.learn(&l,"a"[..],false),"each is learned once")
-    is(&l,"{left:[tabs,back,forward,reload],right:[extension:a,extension:b,extensions,downloads,menu],foot:[],unused:[home,history,bookmarks,find,zoom,picture,private,settings,split,extension:c]}","in their order")
+    is(&l,"{left:[tabs,back,forward,reload],right:[extension:a,extension:b,extensions,downloads,agent,menu],foot:[],unused:[home,history,bookmarks,find,zoom,picture,private,settings,split,extension:c]}","in their order")
     // One that is away does not count as a neighbour, and keeps its place.
     var away: [layout.MOST]bool
     away[layout.of_extension(&l,"b"[..])] = true
     let _ = layout.step(&l,layout.of_own(&l,layout.Own.Extensions),true,away[..],true)
-    is(&l,"{left:[tabs,back,forward,reload],right:[extensions,extension:a,extension:b,downloads,menu],foot:[],unused:[home,history,bookmarks,find,zoom,picture,private,settings,split,extension:c]}","over one that is away")
+    is(&l,"{left:[tabs,back,forward,reload],right:[extensions,extension:a,extension:b,downloads,agent,menu],foot:[],unused:[home,history,bookmarks,find,zoom,picture,private,settings,split,extension:c]}","over one that is away")
 }
 fn gaps() {
     var l: layout.Layout
@@ -73,7 +73,7 @@ fn files() {
     var l: layout.Layout
     // Unknown names stay, doubles and what may not be there go, and new ones wait in the box.
     read(&l,"{\"left\":[\"back\",\"later\",\"back\",7,\"gap\",\"gap\"],\"foot\":[\"menu\",\"extension:x\",\"home\"],\"right\":\"no\",\"unused\":[\"gap\",\"tabs\"]}")
-    is(&l,"{left:[back,later,gap,gap],right:[menu],foot:[extension:x,home],unused:[tabs,forward,reload,extensions,downloads,history,bookmarks,find,zoom,picture,private,settings,split]}","a damaged file")
+    is(&l,"{left:[back,later,gap,gap],right:[menu],foot:[extension:x,home],unused:[tabs,forward,reload,extensions,downloads,agent,history,bookmarks,find,zoom,picture,private,settings,split]}","a damaged file")
     check.ok(l.items[layout.find(&l,"later"[..])].own == -1 && layout.extension(&l.items[layout.find(&l,"later"[..])]).len == 0,"an unknown one is nothing to show")
     var junk: room.Bytes
     defer room.drop(&junk)
@@ -92,13 +92,13 @@ fn narrow() {
     let _ = layout.learn(&l,"b"[..],true)
     let _ = layout.move(&l,layout.of_own(&l,layout.Own.Find),layout.Place.Left,-1)
     var h: [layout.MOST]bool
-    layout.fit(&l,false,10*layout.STEP,1,h[..])
+    layout.fit(&l,false,11*layout.STEP,1,h[..])
     for x in h { check.ok(!x,"all have room") }
-    layout.fit(&l,false,9*layout.STEP,1,h[..])
+    layout.fit(&l,false,10*layout.STEP,1,h[..])
     check.ok(h[layout.of_extension(&l,"b"[..])] && !h[layout.of_extension(&l,"a"[..])],"the last extension goes first")
     layout.fit(&l,false,layout.STEP,1,h[..])
     check.ok(h[layout.of_extension(&l,"a"[..])] && !h[layout.of_own(&l,layout.Own.Find)],"but only extensions")
-    layout.fit(&l,false,7*layout.STEP,3,h[..])
+    layout.fit(&l,false,8*layout.STEP,3,h[..])
     check.ok(h[layout.of_own(&l,layout.Own.Find)] && !h[layout.of_own(&l,layout.Own.Tabs)],"then what was added")
     layout.fit(&l,false,0,3,h[..])
     check.ok(h[layout.of_own(&l,layout.Own.Tabs)] && !h[layout.of_own(&l,layout.Own.Menu)],"the menu stays")

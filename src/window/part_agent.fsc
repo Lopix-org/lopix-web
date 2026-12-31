@@ -1,0 +1,421 @@
+// Dedicated Agent Settings section in about:settings (also opened via about:agent).
+// Covers local & cloud API profiles, masked API keys, live connection testing,
+// background web search, context budgets, vision, action permissions, and performance tuning.
+import std.math
+import std.mem
+import data.agent_config as ac
+import data.room as room
+import lopix.access.bridge as at
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.draw.canvas
+import lopix.theme.metrics
+import lopix.ui.collection
+import lopix.ui.fields
+import lopix.ui.layout
+import lopix.ui.push_button
+import window.agent as agent
+import window.browser as browser
+import window.frame as frame
+import window.page_settings as page_settings
+import window.secret as secret
+
+const READY = true
+
+// Reserved settings control IDs: 5000..5099.
+enum Id {
+    First = 5000,
+    Enabled, PopoutMode, ShowCursor, CursorSpeed, PrivateLocal,
+    Profile, AddProfile, RemoveProfile, ProfileName, Provider, Protocol, Endpoint, Model, ApiKey, ClearKey, TestConn,
+    SearchEngine, SearchUrl, SearchKey, ClearSearchKey, MaxBgPages,
+    ContextBudget, VisionMode, ActionPolicy, MaxSteps, MaxTokens, TempPreset, IdleSleep, PauseHidden, StripTrackers, SystemPrompt,
+    Said = 5090,
+}
+
+struct State {
+    name: FieldState,
+    endpoint: FieldState,
+    model: FieldState,
+    api_key: secret.Secret,
+    search_url: FieldState,
+    search_key: secret.Secret,
+    prompt: FieldState,
+    bad_endpoint: bool,
+    bad_model: bool,
+    bad_name: bool,
+    bad_search_url: bool,
+}
+
+fn sync_profile_fields(f: *browser.Frame) {
+    let s = &f.set.agent
+    let p = ac.active_profile(&f.of.agent.cfg)
+    frame.put(&s.name,ac.profile_name(p))
+    frame.put(&s.endpoint,ac.profile_endpoint(p))
+    frame.put(&s.model,ac.profile_model(p))
+    secret.wipe(&s.api_key)
+    let k = ac.profile_key(p)
+    if k.len > 0 && k.len <= secret.MOST {
+        mem_copy_bytes(&s.api_key.bytes[0],k.ptr,k.len)
+        s.api_key.len = k.len
+        // Populate visual bullets matching stored key length.
+        var stars: [secret.MOST]u8
+        for i in 0..k.len { stars[i] = '*' }
+        frame.put(&s.api_key.stars,stars[..k.len])
+    }
+    s.bad_endpoint = false
+    s.bad_model = false
+    s.bad_name = false
+}
+
+fn enter(f: *browser.Frame) {
+    let s = &f.set.agent
+    let cfg = &f.of.agent.cfg
+    sync_profile_fields(f)
+    frame.put(&s.search_url,ac.search_url_of(cfg))
+    secret.wipe(&s.search_key)
+    let sk = ac.search_key_of(cfg)
+    if sk.len > 0 && sk.len <= secret.MOST {
+        mem_copy_bytes(&s.search_key.bytes[0],sk.ptr,sk.len)
+        s.search_key.len = sk.len
+        var stars: [secret.MOST]u8
+        for i in 0..sk.len { stars[i] = '*' }
+        frame.put(&s.search_key.stars,stars[..sk.len])
+    }
+    frame.put(&s.prompt,ac.prompt_of(cfg))
+    s.bad_search_url = false
+}
+
+fn commit_api_key(data: *void, w: *kit.Window) {
+    let f = data as *browser.Frame
+    let key = secret.text(&f.set.agent.api_key)
+    if ac.set_api_key(&f.of.agent.cfg,key) { agent.save_config(f.of) }
+    kit.refresh(w)
+}
+fn commit_search_key(data: *void, w: *kit.Window) {
+    let f = data as *browser.Frame
+    let key = secret.text(&f.set.agent.search_key)
+    if ac.set_search_key(&f.of.agent.cfg,key) { agent.save_config(f.of) }
+    kit.refresh(w)
+}
+
+fn line(f: *browser.Frame, r: *Box, id: i64, text: *const u8, ink: layouts.Ink) {
+    let w = f.w
+    kit.cut_top(w,r,10)
+    let b = kit.cut_top(w,r,layouts.measure(w,text,TypeRole.Auxiliary,r.w).h)
+    layouts.mark(w,b,layouts.Mark { name:text,style:TypeRole.Auxiliary,ink:ink,tone:layouts.Tone.Deep,wrap:true })
+    layouts.speak(w,Id.Said as i64,id,at.NativeRole.Label,text,b)
+    kit.cut_top(w,r,4)
+}
+
+fn place(f: *browser.Frame, r: *Box) {
+    let w = f.w
+    let s = &f.set.agent
+    let cfg = &f.of.agent.cfg
+    let p = ac.active_profile(cfg)
+    let wide = page_settings.control(r)
+    let field_w = min_i64(380,r.w*3/5)
+
+    // ---- General & Overlay ----
+    page_settings.toggle(f,r,Id.Enabled as i64,"Enable Celest Agent","Show the Agent button and allow asking questions about pages or searching the web.",cfg.enabled)
+
+    var modes: [3]CollectionItem
+    for i, lbl in ["Floating popout (bottom-right)","Pinned side rail","Minimized status pill"] {
+        modes[i] = CollectionItem { name:lbl,checked:cfg.popout_mode as i64 == i }
+    }
+    kit.dropdown(w,Id.PopoutMode as i64,page_settings.row(f,r,Id.PopoutMode as i64,"Default agent window","How the native Agent window opens by default. You can switch anytime from its header.",wide),"Default agent window",modes[..])
+
+    page_settings.toggle(f,r,Id.ShowCursor as i64,"Show Agent Cursor on pages","Draws a native click-through cursor and spotlight over elements the agent reads or targets.",cfg.show_cursor)
+
+    var speeds: [3]CollectionItem
+    for i, lbl in ["Smooth","Fast","Instant"] {
+        speeds[i] = CollectionItem { name:lbl,checked:cfg.cursor_speed as i64 == i }
+    }
+    kit.dropdown(w,Id.CursorSpeed as i64,page_settings.row(f,r,Id.CursorSpeed as i64,"Agent Cursor motion","How quickly the native cursor glides between elements. Automatically instant with Reduce motion.",wide),"Agent Cursor motion",speeds[..])
+
+    page_settings.toggle(f,r,Id.PrivateLocal as i64,"Allow local models in private windows","Cloud APIs are always blocked in private windows. Turn this on to allow localhost models only.",cfg.private_local_only)
+
+    // ---- Models & API (Local and Cloud) ----
+    page_settings.title(w,r,"Models and API",10)
+
+    var profs: [ac.PROFILES]CollectionItem
+    for i in 0..cfg.profile_count {
+        profs[i] = CollectionItem { name:kit.text(w,ac.profile_name(&cfg.profiles[i])),checked:i == cfg.active }
+    }
+    kit.dropdown(w,Id.Profile as i64,page_settings.row(f,r,Id.Profile as i64,"Active model profile","Switch between saved local and cloud models here or from the Agent popout.",wide),"Active model profile",profs[..cfg.profile_count])
+
+    // Add / Remove profile row.
+    let add_btn = PushButton { name:"Add profile" }
+    let rem_btn = PushButton { name:"Remove" }
+    let aw = kit.button_width(w,add_btn)
+    let rw = kit.button_width(w,rem_btn)
+    var pr_box = page_settings.row(f,r,Id.AddProfile as i64,"Saved profiles","Keep up to six local or cloud API configurations.",aw+rw+8)
+    var no_add: *const u8
+    if cfg.profile_count >= ac.PROFILES { no_add = "At most six profiles" }
+    var no_rem: *const u8
+    if cfg.profile_count <= 1 { no_rem = "Keep at least one profile" }
+    kit.button(w,Id.RemoveProfile as i64,kit.cut_end(w,&pr_box,rw),rem_btn,no_rem)
+    kit.cut_end(w,&pr_box,8)
+    kit.button(w,Id.AddProfile as i64,kit.cut_end(w,&pr_box,aw),add_btn,no_add)
+
+    var bad_n: *const u8
+    if s.bad_name { bad_n = "Enter a short profile name" }
+    kit.field_as(w,page_settings.row(f,r,Id.ProfileName as i64,"Profile name","Shown in the switcher and Agent footer.",field_w),
+        FieldSpec { key:kit.key(Id.ProfileName as i64,1),name:"Profile name",placeholder:"e.g. Local Ollama or Claude",error:bad_n },&s.name)
+    if s.bad_name { kit.cut_top(w,r,14) }
+
+    var provs: [ac.PROVIDERS]CollectionItem
+    for i in 0..ac.PROVIDERS {
+        provs[i] = CollectionItem { name:ac.preset(i as ac.Provider).name,checked:p.provider as i64 == i }
+    }
+    kit.dropdown(w,Id.Provider as i64,page_settings.row(f,r,Id.Provider as i64,"Provider preset","Pre-fills the endpoint and protocol for local servers (Ollama, llama.cpp) or cloud APIs.",wide),"Provider preset",provs[..])
+
+    var protos: [2]CollectionItem
+    protos[0] = CollectionItem { name:"OpenAI-compatible",checked:p.protocol == ac.Protocol.OpenAI }
+    protos[1] = CollectionItem { name:"Anthropic Messages",checked:p.protocol == ac.Protocol.Anthropic }
+    kit.dropdown(w,Id.Protocol as i64,page_settings.row(f,r,Id.Protocol as i64,"API protocol","Wire format used when streaming responses (/v1/chat/completions or /v1/messages).",wide),"API protocol",protos[..])
+
+    var bad_e: *const u8
+    if s.bad_endpoint { bad_e = "Use https:// for remote servers, or http:// for localhost / 127.0.0.1" }
+    kit.field_as(w,page_settings.row(f,r,Id.Endpoint as i64,"API endpoint","Paste a base URL (e.g. http://localhost:11434 or https://api.openai.com) — the API path is added automatically.",field_w),
+        FieldSpec { key:kit.key(Id.Endpoint as i64,1),name:"API endpoint",placeholder:"http://localhost:11434 or https://api.openai.com",error:bad_e },&s.endpoint)
+    if s.bad_endpoint { kit.cut_top(w,r,14) }
+    else {
+        let typed = frame.field_text(&s.endpoint)
+        let saved = ac.profile_endpoint(p)
+        if saved.len > 0 && !room.same(typed,saved) {
+            line(f,r,2,layouts.join(w,"Resolves to ",kit.text(w,saved)),layouts.Ink.Sub)
+        }
+    }
+
+    var bad_m: *const u8
+    if s.bad_model { bad_m = "Enter a valid model name" }
+    kit.field_as(w,page_settings.row(f,r,Id.Model as i64,"Model ID","Exact model identifier sent to the API (for example qwen3:8b, gpt-4.1-mini, claude-sonnet-4-5).",field_w),
+        FieldSpec { key:kit.key(Id.Model as i64,1),name:"Model ID",placeholder:"qwen3:8b",error:bad_m },&s.model)
+    if s.bad_model { kit.cut_top(w,r,14) }
+
+    var key_note = "Stored privately in agent.json (mode 0600). Press Enter after typing to save."
+    if ac.profile_is_local(p) { key_note = "Optional for local models on localhost. Stored privately (0600) if set." }
+    let clr_btn = PushButton { name:"Clear" }
+    let cw = kit.button_width(w,clr_btn)
+    var kbox = page_settings.row(f,r,Id.ApiKey as i64,"API key",key_note,field_w)
+    let b_clr = kit.cut_end(w,&kbox,cw)
+    kit.cut_end(w,&kbox,8)
+    secret.place(w,Id.ApiKey as i64,kbox,&s.api_key,commit_api_key)
+    var no_clr: *const u8
+    if p.api_key_len == 0 && s.api_key.len == 0 { no_clr = "No API key saved" }
+    kit.button(w,Id.ClearKey as i64,b_clr,clr_btn,no_clr)
+
+    var test_label = "Test connection"
+    if f.of.agent.ping_busy { test_label = "Testing…" }
+    let test_note: *const u8 = "Sends a minimal probe through lopix-celest-agent to verify endpoint reachability and credentials."
+    let tbtn = PushButton { name:test_label,primary:true }
+    var no_test: *const u8
+    if f.of.agent.ping_busy { no_test = "Already testing" }
+    kit.button(w,Id.TestConn as i64,page_settings.row(f,r,Id.TestConn as i64,"Connection test",test_note,kit.button_width(w,tbtn)),tbtn,no_test)
+    if f.of.agent.ping_msg_len > 0 && !f.of.agent.ping_busy {
+        var ink = layouts.Ink.Bad
+        if f.of.agent.ping_ok { ink = layouts.Ink.Main }
+        line(f,r,1,kit.text(w,f.of.agent.ping_msg[..f.of.agent.ping_msg_len]),ink)
+    }
+
+    // ---- Background Web Search ----
+    page_settings.title(w,r,"Background web search",20)
+
+    var se: [4]CollectionItem
+    for i, lbl in ["DuckDuckGo (no key required)","SearXNG (self-hosted URL)","Brave Search API","Off"] {
+        se[i] = CollectionItem { name:lbl,checked:cfg.search_engine as i64 == i }
+    }
+    kit.dropdown(w,Id.SearchEngine as i64,page_settings.row(f,r,Id.SearchEngine as i64,"Search provider","Used when the agent verifies claims or looks up background context without changing your tab.",wide),"Search provider",se[..])
+
+    if cfg.search_engine == ac.SearchEngine.SearXNG {
+        var bad_su: *const u8
+        if s.bad_search_url { bad_su = "Enter a valid https:// or localhost URL" }
+        kit.field_as(w,page_settings.row(f,r,Id.SearchUrl as i64,"SearXNG search URL","Paste your instance URL (e.g. https://searx.example) — /search is added automatically.",field_w),
+            FieldSpec { key:kit.key(Id.SearchUrl as i64,1),name:"SearXNG search URL",placeholder:"https://searx.example",error:bad_su },&s.search_url)
+        if s.bad_search_url { kit.cut_top(w,r,14) }
+        else {
+            let typed_su = frame.field_text(&s.search_url)
+            let saved_su = ac.search_url_of(cfg)
+            if saved_su.len > 0 && !room.same(typed_su,saved_su) {
+                line(f,r,3,layouts.join(w,"Resolves to ",kit.text(w,saved_su)),layouts.Ink.Sub)
+            }
+        }
+    }
+    if cfg.search_engine == ac.SearchEngine.Brave {
+        var skb = page_settings.row(f,r,Id.SearchKey as i64,"Brave Search API key","Subscription token stored privately (0600). Press Enter to save.",field_w)
+        let b_sclr = kit.cut_end(w,&skb,cw)
+        kit.cut_end(w,&skb,8)
+        secret.place(w,Id.SearchKey as i64,skb,&s.search_key,commit_search_key)
+        var no_sclr: *const u8
+        if cfg.search_key_len == 0 && s.search_key.len == 0 { no_sclr = "No key saved" }
+        kit.button(w,Id.ClearSearchKey as i64,b_sclr,clr_btn,no_sclr)
+    }
+
+    var bgp: [4]CollectionItem
+    let bg_vals = [1,3,5,8]
+    for i, lbl in ["1 page","3 pages (balanced)","5 pages","8 pages"] {
+        bgp[i] = CollectionItem { name:lbl,checked:cfg.max_bg_pages == bg_vals[i] }
+    }
+    kit.dropdown(w,Id.MaxBgPages as i64,page_settings.row(f,r,Id.MaxBgPages as i64,"Background pages per task","Caps how many web pages the agent may fetch and read in the background for one question.",wide),"Background pages per task",bgp[..])
+
+    // ---- Performance, Context & Browser Control ----
+    page_settings.title(w,r,"Performance and browser control",30)
+
+    var buds: [3]CollectionItem
+    for i, lbl in ["Compact (4K · fastest)","Balanced (16K)","Deep (48K · threads)"] {
+        buds[i] = CollectionItem { name:lbl,checked:cfg.context_budget as i64 == i }
+    }
+    kit.dropdown(w,Id.ContextBudget as i64,page_settings.row(f,r,Id.ContextBudget as i64,"Page context budget","Limits how much visible page text is sent to the model. Smaller budgets speed up local models.",wide),"Page context budget",buds[..])
+
+    var vis: [3]CollectionItem
+    for i, lbl in ["Never (text only)","On request & Point-to-Ask","Always attach viewport"] {
+        vis[i] = CollectionItem { name:lbl,checked:cfg.vision_mode as i64 == i }
+    }
+    kit.dropdown(w,Id.VisionMode as i64,page_settings.row(f,r,Id.VisionMode as i64,"Page screenshots for vision","Uses Celest’s shared-memory page buffer without forcing extra engine repaints.",wide),"Page screenshots for vision",vis[..])
+
+    var pols: [4]CollectionItem
+    for i, lbl in ["Read only","Ask before acting","Auto-scroll, ask on click","Autonomous (YOLO · no prompts)"] {
+        pols[i] = CollectionItem { name:lbl,checked:cfg.action_policy as i64 == i }
+    }
+    kit.dropdown(w,Id.ActionPolicy as i64,page_settings.row(f,r,Id.ActionPolicy as i64,"Page action permission","Controls whether the agent asks before clicking/typing or acts autonomously (YOLO). Click the page or press Stop anytime to take over.",wide),"Page action permission",pols[..])
+
+    var steps: [3]CollectionItem
+    let step_vals = [3,6,12]
+    for i, lbl in ["3 steps (fast)","6 steps (balanced)","12 steps (deep research)"] {
+        steps[i] = CollectionItem { name:lbl,checked:cfg.max_steps == step_vals[i] }
+    }
+    kit.dropdown(w,Id.MaxSteps as i64,page_settings.row(f,r,Id.MaxSteps as i64,"Maximum steps per turn","Caps multi-step search, fetch, and reading loops so a task never runs away.",wide),"Maximum steps per turn",steps[..])
+
+    var toks: [4]CollectionItem
+    let tok_vals = [512,1024,2048,4096]
+    for i, lbl in ["512 tokens","1024 tokens (balanced)","2048 tokens","4096 tokens"] {
+        toks[i] = CollectionItem { name:lbl,checked:cfg.max_tokens == tok_vals[i] }
+    }
+    kit.dropdown(w,Id.MaxTokens as i64,page_settings.row(f,r,Id.MaxTokens as i64,"Maximum response length","Upper token limit for each model reply.",wide),"Maximum response length",toks[..])
+
+    var temps: [3]CollectionItem
+    for i, lbl in ["Precise (0.1)","Balanced (0.3)","Creative (0.7)"] {
+        temps[i] = CollectionItem { name:lbl,checked:cfg.temp_preset == i }
+    }
+    kit.dropdown(w,Id.TempPreset as i64,page_settings.row(f,r,Id.TempPreset as i64,"Response style","Lower values give more factual, deterministic explanations.",wide),"Response style",temps[..])
+
+    var sleeps: [3]CollectionItem
+    for i, lbl in ["After 1 minute","After 5 minutes","Never sleep"] {
+        sleeps[i] = CollectionItem { name:lbl,checked:cfg.idle_sleep as i64 == i }
+    }
+    kit.dropdown(w,Id.IdleSleep as i64,page_settings.row(f,r,Id.IdleSleep as i64,"Sleep agent helper when idle","Ends the lopix-celest-agent helper process when unused to keep memory usage minimal.",wide),"Sleep agent helper when idle",sleeps[..])
+
+    page_settings.toggle(f,r,Id.PauseHidden as i64,"Pause observation when tab is hidden","Stops updating page overlays and snapshots when the browser window is hidden or minimized.",cfg.pause_when_hidden)
+
+    page_settings.toggle(f,r,Id.StripTrackers as i64,"Strip scripts and navigation clutter","Removes scripts, styles, and boilerplate before extracting readable text for the model.",cfg.strip_trackers)
+
+    kit.field_as(w,page_settings.row(f,r,Id.SystemPrompt as i64,"Custom instructions","Optional note added to the agent’s system prompt (for example preferred tone or language).",field_w),
+        FieldSpec { key:kit.key(Id.SystemPrompt as i64,1),name:"Custom instructions",placeholder:"e.g. Keep answers short and technical",clearable:true,clear_name:"Clear" },&s.prompt)
+}
+
+// ---- Actions ----
+
+fn act(f: *browser.Frame, a: *const kit.Action) -> bool {
+    if a.id < Id.First as i64 || a.id > 5099 { return false }
+    let b = f.of
+    let cfg = &b.agent.cfg
+    let s = &f.set.agent
+
+    if a.kind == kit.ActionKind.Paste {
+        if a.id == Id.ApiKey as i64 { secret.pasted(f.w,a.id,a.text); commit_api_key(f as *void,f.w); return true }
+        if a.id == Id.SearchKey as i64 { secret.pasted(f.w,a.id,a.text); commit_search_key(f as *void,f.w); return true }
+    }
+    if a.kind == kit.ActionKind.Press {
+        match a.id {
+            Id.AddProfile => {
+                if ac.add_profile(cfg,ac.Provider.Custom) >= 0 {
+                    sync_profile_fields(f)
+                    agent.save_config(b)
+                    kit.focus(f.w,Id.ProfileName as i64)
+                }
+            }
+            Id.RemoveProfile => {
+                if ac.remove_active(cfg) {
+                    sync_profile_fields(f)
+                    agent.save_config(b)
+                }
+            }
+            Id.ClearKey => {
+                secret.wipe(&s.api_key)
+                let _ = ac.set_api_key(cfg,""[..])
+                agent.save_config(b)
+            }
+            Id.ClearSearchKey => {
+                secret.wipe(&s.search_key)
+                let _ = ac.set_search_key(cfg,""[..])
+                agent.save_config(b)
+            }
+            Id.TestConn => {
+                // Persist any unsaved typed endpoint/key before running probe.
+                if ac.set_endpoint(cfg,frame.field_text(&s.endpoint)) {
+                    s.bad_endpoint = false
+                    frame.put(&s.endpoint,ac.profile_endpoint(ac.active_profile(cfg)))
+                }
+                if s.api_key.len > 0 { let _ = ac.set_api_key(cfg,secret.text(&s.api_key)) }
+                agent.save_config(b)
+                agent.test_connection(f)
+            }
+            _ => {}
+        }
+        browser.refresh(b)
+        return true
+    }
+    if a.kind != kit.ActionKind.Change && a.kind != kit.ActionKind.Toggle && a.kind != kit.ActionKind.Submit { return true }
+    match a.id {
+        Id.Enabled => { cfg.enabled = a.value != 0; cfg.changed = true; if !cfg.enabled { f.agent.open = false } }
+        Id.PopoutMode => { if a.value >= 0 && a.value <= 2 { cfg.popout_mode = a.value as ac.PopoutMode; cfg.changed = true } }
+        Id.ShowCursor => { cfg.show_cursor = a.value != 0; cfg.changed = true }
+        Id.CursorSpeed => { if a.value >= 0 && a.value <= 2 { cfg.cursor_speed = a.value as ac.CursorSpeed; cfg.changed = true } }
+        Id.PrivateLocal => { cfg.private_local_only = a.value != 0; cfg.changed = true }
+        Id.Profile => { if ac.select_profile(cfg,a.value) { sync_profile_fields(f) } }
+        Id.ProfileName => { s.bad_name = !ac.set_profile_name(cfg,frame.field_text(&s.name)) }
+        Id.Provider => {
+            if a.value >= 0 && a.value < ac.PROVIDERS {
+                ac.set_provider(cfg,a.value as ac.Provider)
+                sync_profile_fields(f)
+            }
+        }
+        Id.Protocol => {
+            if a.value >= 0 && a.value <= 1 {
+                ac.set_protocol(cfg,a.value as ac.Protocol)
+                frame.put(&s.endpoint,ac.profile_endpoint(ac.active_profile(cfg)))
+            }
+        }
+        Id.Endpoint => {
+            let ok = ac.set_endpoint(cfg,frame.field_text(&s.endpoint))
+            s.bad_endpoint = !ok
+            if ok && a.kind == kit.ActionKind.Submit {
+                frame.put(&s.endpoint,ac.profile_endpoint(ac.active_profile(cfg)))
+            }
+        }
+        Id.Model => { s.bad_model = !ac.set_model(cfg,frame.field_text(&s.model)) }
+        Id.SearchEngine => { if a.value >= 0 && a.value <= 3 { cfg.search_engine = a.value as ac.SearchEngine; cfg.changed = true } }
+        Id.SearchUrl => {
+            let ok = ac.set_search_url(cfg,frame.field_text(&s.search_url))
+            s.bad_search_url = !ok
+            if ok && a.kind == kit.ActionKind.Submit {
+                frame.put(&s.search_url,ac.search_url_of(cfg))
+            }
+        }
+        Id.MaxBgPages => { let vals = [1,3,5,8]; if a.value >= 0 && a.value < 4 { cfg.max_bg_pages = vals[a.value]; cfg.changed = true } }
+        Id.ContextBudget => { if a.value >= 0 && a.value <= 2 { cfg.context_budget = a.value as ac.ContextBudget; cfg.changed = true } }
+        Id.VisionMode => { if a.value >= 0 && a.value <= 2 { cfg.vision_mode = a.value as ac.VisionMode; cfg.changed = true } }
+        Id.ActionPolicy => { if a.value >= 0 && a.value <= 3 { cfg.action_policy = a.value as ac.ActionPolicy; cfg.changed = true } }
+        Id.MaxSteps => { let vals = [3,6,12]; if a.value >= 0 && a.value < 3 { cfg.max_steps = vals[a.value]; cfg.changed = true } }
+        Id.MaxTokens => { let vals = [512,1024,2048,4096]; if a.value >= 0 && a.value < 4 { cfg.max_tokens = vals[a.value]; cfg.changed = true } }
+        Id.TempPreset => { if a.value >= 0 && a.value <= 2 { cfg.temp_preset = a.value; cfg.changed = true } }
+        Id.IdleSleep => { if a.value >= 0 && a.value <= 2 { cfg.idle_sleep = a.value as ac.IdleSleep; cfg.changed = true } }
+        Id.PauseHidden => { cfg.pause_when_hidden = a.value != 0; cfg.changed = true }
+        Id.StripTrackers => { cfg.strip_trackers = a.value != 0; cfg.changed = true }
+        Id.SystemPrompt => { let _ = ac.set_system_prompt(cfg,frame.field_text(&s.prompt)) }
+        _ => {}
+    }
+    agent.save_config(b)
+    browser.refresh(b)
+    return true
+}

@@ -194,6 +194,11 @@ window-look: $(DRAWN:%=$(BUILD)/tests/window/%) $(BUILD)/tests/store/played
 	for way in '100 dark' '100 light' '200 dark'; do set -- $$way; mkdir -p build/look/$$1-$$2; \
 		for one in $(DRAWN); do $(ISOLATE) --chdir /tmp/home --ro-bind $(abspath tests) /tests --bind $(abspath build/look) /look /suite/tests/window/$$one /look/$$1-$$2 $$1 $$2 || touch build/look/failed & done; done; \
 		wait; test ! -e build/look/failed
+# The agent demo uses the loopback model and test pages inside the sandbox.
+.PHONY: look-agent
+look-agent: $(BUILD)/tests/window/agent $(BUILD)/agent/lopix-celest-agent
+	mkdir -p build/look-agent
+	$(ISOLATE) --chdir /tmp/home --ro-bind $(abspath tests) /tests --bind $(abspath build/look-agent) /look /suite/tests/window/agent /look 100 dark
 # The same for our own pages, in build/look-pages.
 LOOKS := 100-dark 100-light 200-dark 200-light
 look-pages: $(LOOKS:%=look-pages/%)

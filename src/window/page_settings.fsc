@@ -42,6 +42,7 @@ import window.looks as looks
 import window.own as own
 import window.own_pages as own_pages
 import window.page_import as page_import
+import window.part_agent as part_agent
 import window.part_blocking as part_blocking
 import window.part_downloads as part_downloads
 import window.part_network as part_network
@@ -50,8 +51,8 @@ import window.part_search as part_search
 import window.part_websites as part_websites
 import window.worker as worker
 
-enum Part { General, Websites, Search, Privacy, Blocking, Permissions, Network, Downloads, Shortcuts, Import, About }
-const PARTS = 11
+enum Part { General, Websites, Search, Privacy, Blocking, Permissions, Network, Downloads, Shortcuts, Import, About, Agent }
+const PARTS = 12
 // Large parts have a file of their own, `part_` and a name, with a State here, place, act and tell.
 // One that is not ready is not shown.
 fn ready(p: Part) -> bool {
@@ -61,6 +62,7 @@ fn ready(p: Part) -> bool {
         Part.Permissions => { return part_permissions.READY }
         Part.Network => { return part_network.READY }
         Part.Downloads => { return part_downloads.READY }
+        Part.Agent => { return part_agent.READY }
         _ => { return true }
     }
 }
@@ -77,7 +79,7 @@ const CONTROL = 250
 // `bad`: the field with this number holds what cannot be used. `days` waits
 // for the answer to the question.
 struct State { part: Part, offset: i64, new_tab: FieldState, bad: i64, days: i64, keys: Asking, told: page_import.Told,
-    blocking: part_blocking.State, permissions: part_permissions.State, network: part_network.State, downloads: part_downloads.State, search: part_search.State, websites: part_websites.State, find: finding.State }
+    blocking: part_blocking.State, permissions: part_permissions.State, network: part_network.State, downloads: part_downloads.State, search: part_search.State, websites: part_websites.State, agent: part_agent.State, find: finding.State }
 // Row numbers of commands are one more than the command. `row` waits for new keys, `super`: that key went down.
 // `clash` are keys that somebody has, which `for_row` wants. `why` says what was wrong with the last ones.
 struct Asking { seek: FieldState, row: i64, why: *const u8, super: bool, clash: shortcuts.Keys, for_row: i64, before: shortcuts.Table,
@@ -100,6 +102,7 @@ fn icon_of(p: Part) -> i64 {
         Part.Shortcuts => { return icons.Icon.Keyboard as i64 }
         Part.Import => { return icons.Icon.Upward as i64 }
         Part.About => { return icons.Icon.Info as i64 }
+        Part.Agent => { return icons.Icon.Effects as i64 }
     }
 }
 
@@ -148,6 +151,7 @@ fn enter(f: *browser.Frame) -> i64 {
     part_permissions.enter(f)
     part_network.enter(f)
     part_downloads.enter(f)
+    part_agent.enter(f)
     return Id.Part+s.part as i64
 }
 fn place(f: *browser.Frame, box: Box) {
@@ -204,6 +208,7 @@ fn place(f: *browser.Frame, box: Box) {
             fact(f,&r,3,"Your bookmarks, history and logins",kit.text(w,browser.folder_of(f.of)))
             fact(f,&r,4,"These settings",kit.text(w,browser.zero_ended(&f.of.config[0])))
         }
+        Part.Agent => { part_agent.place(f,&r) }
     }
     kit.end_scroll(w)
     clearing.place(f)
@@ -623,7 +628,7 @@ fn act(f: *browser.Frame, a: *const kit.Action) {
     let b = f.of
     let s = &f.set
     if finding.act(f,a) { return }
-    if part_websites.act(f,a) || part_search.act(f,a) || part_blocking.act(f,a) || part_permissions.act(f,a) || part_network.act(f,a) || part_downloads.act(f,a) || clearing.act(f,a) { return }
+    if part_websites.act(f,a) || part_search.act(f,a) || part_blocking.act(f,a) || part_permissions.act(f,a) || part_network.act(f,a) || part_downloads.act(f,a) || part_agent.act(f,a) || clearing.act(f,a) { return }
     if a.id >= page_import.Id.Go { page_import.act(f,a); return }
     if act_keys(f,a) { return }
     if a.kind == kit.ActionKind.Answer {

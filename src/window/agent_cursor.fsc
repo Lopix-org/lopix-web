@@ -1,0 +1,367 @@
+// Native click-through Cairo Agent Cursor, element spotlight, and Point & Ask overlay.
+// Drawn inside the browser window via lopix-libs Sheet.Overlay (in-window cached ARGB32 layer
+// composited onto the window backing and Stage veil): never injects into the webpage DOM,
+// cannot be spoofed by websites, never floats over other apps, and lets human clicks pass through.
+import std.math
+import std.mem
+import agent.page_data as pd
+import data.agent_config as ac
+import data.room as room
+import lopix.app.kit as kit
+import lopix.draw.canvas
+import lopix.draw.paths as paths
+import lopix.draw.text as drawn
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.theme.roles
+import lopix.ui.layout
+import window.browser as browser
+import window.frame as frame
+import window.own_pages as own_pages
+
+const TICK_MS = 16
+
+struct State {
+    active: bool,
+    watching: bool,
+    picking: bool,
+    is_gate: bool,
+    sticky: bool,
+    has_pointer: bool,
+    animating: bool,
+    // Viewport size captured when the spotlight rect was targeted (for reflow invalidation).
+    snap_view_w: i64,
+    snap_view_h: i64,
+    // Current & target cursor position in logical pixels relative to f.page_view.
+    x: f64, y: f64, tx: f64, ty: f64,
+    // Current & target spotlight box in logical pixels relative to f.page_view.
+    has_spot: bool,
+    rx: f64, ry: f64, rw: f64, rh: f64,
+    trx: f64, try_: f64, trw: f64, trh: f64,
+    tag: [36]u8,
+    badge: [80]u8,
+    pulse_phase: i64,
+}
+
+fn fmin(a: f64, b: f64) -> f64 { if a < b { return a }; return b }
+fn fmax(a: f64, b: f64) -> f64 { if a > b { return a }; return b }
+
+fn copy_cstr(dst: []u8, src: []const u8) {
+    var n = src.len
+    if n >= dst.len { n = dst.len-1 }
+    while n > 0 && n < src.len && (src[n]&0xc0) == 0x80 { n -= 1 }
+    if n > 0 { mem_copy_bytes(dst.ptr,src.ptr,n) }
+    dst[n] = 0
+}
+
+fn zoom_of(f: *const browser.Frame) -> f64 {
+    let p = f.placed
+    if p != null && p.about.zoom > 0.05 && p.about.zoom < 10.0 { return p.about.zoom }
+    return 1.0
+}
+
+fn clear(s: *State, f: *browser.Frame) {
+    s.active = false
+    s.watching = false
+    s.is_gate = false
+    s.sticky = false
+    s.has_spot = false
+    s.has_pointer = false
+    s.animating = false
+    s.snap_view_w = 0
+    s.snap_view_h = 0
+    s.rx = 0.0; s.ry = 0.0; s.rw = 0.0; s.rh = 0.0
+    s.trx = 0.0; s.try_ = 0.0; s.trw = 0.0; s.trh = 0.0
+    s.tag[0] = 0
+    s.badge[0] = 0
+    if f.w != null && !f.closed { kit.cancel(f.w,frame.Id.AgentCursor as i64) }
+}
+
+fn hide_spot(s: *State, f: *browser.Frame) {
+    if !s.has_spot && !s.has_pointer { return }
+    s.has_spot = false
+    s.has_pointer = false
+    s.animating = false
+    s.rx = 0.0; s.ry = 0.0; s.rw = 0.0; s.rh = 0.0
+    s.trx = 0.0; s.try_ = 0.0; s.trw = 0.0; s.trh = 0.0
+    if f.w != null && !f.closed {
+        kit.cancel(f.w,frame.Id.AgentCursor as i64)
+        kit.refresh(f.w)
+    }
+}
+
+fn start_pick(s: *State, f: *browser.Frame) {
+    s.picking = true
+    s.watching = true
+    if f.w != null && !f.closed { kit.refresh(f.w) }
+}
+fn stop_pick(s: *State, f: *browser.Frame) {
+    s.picking = false
+    if !s.active { s.watching = false }
+    if f.w != null && !f.closed { kit.refresh(f.w) }
+}
+
+// Shows an honest non-element status pill at top-center (for Scrolling, Searching web,
+// Navigating/Fetching without a matching link, or Confirm scroll) with NO fake spotlight box.
+fn set_status(s: *State, f: *browser.Frame, tag: []const u8, badge: []const u8, is_gate: bool) {
+    if !f.of.agent.cfg.show_cursor { clear(s,f); return }
+    s.active = true
+    s.watching = true
+    s.is_gate = is_gate
+    s.sticky = is_gate
+    s.has_spot = false
+    s.has_pointer = false
+    s.animating = false
+    s.snap_view_w = 0
+    s.snap_view_h = 0
+    s.rx = 0.0; s.ry = 0.0; s.rw = 0.0; s.rh = 0.0
+    s.trx = 0.0; s.try_ = 0.0; s.trw = 0.0; s.trh = 0.0
+    copy_cstr(s.tag[..],tag)
+    copy_cstr(s.badge[..],badge)
+    if f.w != null && !f.closed {
+        kit.cancel(f.w,frame.Id.AgentCursor as i64)
+        kit.refresh(f.w)
+    }
+}
+
+// Moves the Agent Cursor and spotlight to `rect` (viewport CSS px from getBoundingClientRect).
+// If `rect` is empty, delegates to `set_status` instead of drawing a fake box or floating arrow.
+fn target(s: *State, f: *browser.Frame, rect: pd.Rect, tag: []const u8, badge: []const u8, is_gate: bool, sticky: bool) {
+    if !f.of.agent.cfg.show_cursor { clear(s,f); return }
+    if rect.w <= 0 || rect.h <= 0 { set_status(s,f,tag,badge,is_gate); return }
+    let prev_spot = s.has_spot && s.has_pointer
+    s.active = true
+    s.watching = true
+    s.is_gate = is_gate
+    s.sticky = sticky || is_gate
+    copy_cstr(s.tag[..],tag)
+    copy_cstr(s.badge[..],badge)
+    let z = zoom_of(f)
+    s.has_spot = true
+    s.has_pointer = true
+    s.snap_view_w = f.page_view.w
+    s.snap_view_h = f.page_view.h
+    s.trx = (rect.x as f64)*z
+    s.try_ = (rect.y as f64)*z
+    s.trw = (rect.w as f64)*z
+    s.trh = (rect.h as f64)*z
+    let off = fmin(s.trw*0.5,fmax(24.0,s.trw/3.0))
+    s.tx = s.trx+off
+    s.ty = s.try_+s.trh*0.5
+    let instant = f.of.agent.cfg.cursor_speed == ac.CursorSpeed.Instant || (f.w != null && f.w.theme.motion_ms == 0)
+    if !prev_spot || instant {
+        s.x = s.tx; s.y = s.ty
+        s.rx = s.trx; s.ry = s.try_; s.rw = s.trw; s.rh = s.trh
+        s.animating = false
+    } else {
+        s.animating = true
+        if f.w != null { let _ = kit.after(f.w,frame.Id.AgentCursor as i64,TICK_MS) }
+    }
+    if f.w != null { kit.refresh(f.w) }
+}
+
+fn tick(f: *browser.Frame) {
+    let s = &f.agent.cursor
+    if !s.active || !s.animating || !s.has_pointer { return }
+    var factor = 0.24
+    if f.of.agent.cfg.cursor_speed == ac.CursorSpeed.Fast { factor = 0.42 }
+    s.x += (s.tx-s.x)*factor
+    s.y += (s.ty-s.y)*factor
+    var dr = 0.0
+    if s.has_spot {
+        s.rx += (s.trx-s.rx)*factor
+        s.ry += (s.try_-s.ry)*factor
+        s.rw += (s.trw-s.rw)*factor
+        s.rh += (s.trh-s.rh)*factor
+        dr = abs_f64(s.trx-s.rx)+abs_f64(s.try_-s.ry)+abs_f64(s.trw-s.rw)+abs_f64(s.trh-s.rh)
+    }
+    s.pulse_phase = (s.pulse_phase+1)&63
+    let dx = abs_f64(s.tx-s.x)+abs_f64(s.ty-s.y)
+    if dx < 0.8 && dr < 0.8 {
+        s.x = s.tx; s.y = s.ty
+        if s.has_spot { s.rx = s.trx; s.ry = s.try_; s.rw = s.trw; s.rh = s.trh }
+        s.animating = false
+    } else if f.w != null {
+        let _ = kit.after(f.w,frame.Id.AgentCursor as i64,TICK_MS)
+    }
+    if f.w != null { kit.refresh(f.w) }
+}
+
+// Places the transparent click-through Sheet.Overlay above the active page surface.
+fn place(f: *browser.Frame) {
+    let s = &f.agent.cursor
+    let b = f.page_view
+    if f.w == null || (!s.active && !s.picking && !s.watching) || b.w < 80 || b.h < 80 { return }
+    let p = f.placed
+    if p == null || p.blank || p.about.crashed || p.about.covered || p.private { return }
+    if own_pages.shown(f) != own_pages.Kind.None { return }
+    // Clear stale spotlight automatically if the user switched to a different tab.
+    if !s.picking && f.agent.snap_tab != 0 && p.tab != f.agent.snap_tab {
+        clear(s,f)
+        return
+    }
+    // Hide pre-reflow element spotlight if the viewport resized (e.g. Split View or Side Rail toggled).
+    if s.has_spot && s.snap_view_w > 0 && (b.w != s.snap_view_w || b.h != s.snap_view_h) {
+        s.has_spot = false
+        s.has_pointer = false
+        s.animating = false
+    }
+    if !kit.overlay(f.w,frame.Id.AgentOverlay as i64,b) { return }
+    kit.drawing(f.w,b,draw,f as *void)
+    kit.end_overlay(f.w)
+}
+
+fn rgba(c: *const Canvas, rgb: u32, alpha: f64) {
+    cairo_set_source_rgba(c.cr,((rgb>>16)&255) as f64/255.0,((rgb>>8)&255) as f64/255.0,(rgb&255) as f64/255.0,alpha)
+}
+
+fn draw(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let f = v.data as *browser.Frame
+    let s = &f.agent.cursor
+    let t = v.theme
+    let b = v.box
+    var accent = t.key
+    var fill_col = t.action
+    var on_fill = t.on_action
+    if s.is_gate {
+        let ca = caution_of(t)
+        accent = ca.fill
+        fill_col = ca.fill
+        on_fill = ca.ink
+    }
+
+    // 1. Subtle 1.5px viewport frame while agent is watching or picking.
+    if s.watching || s.picking {
+        cairo_save(c.cr)
+        round_path(c,(b.x as f64)+1.0,(b.y as f64)+1.0,(b.w as f64)-2.0,(b.h as f64)-2.0,6.0)
+        rgba(c,accent,0.85)
+        cairo_set_line_width(c.cr,1.5)
+        cairo_stroke(c.cr)
+        cairo_restore(c.cr)
+    }
+
+    // 2. Point & Ask helper banner at top center.
+    if s.picking {
+        let prompt = "Point & Ask: click any post or element on the page (Esc to cancel)"
+        let st = text_style(t,TypeRole.Emphasis)
+        let mw = min_i64(b.w-24,drawn.measure_text(c,prompt,st,drawn.TextOptions { width:b.w-40 }).logical.w+24)
+        let pill = Box { x:b.x+(b.w-mw)/2,y:b.y+12,w:mw,h:28 }
+        edge_fill(c,pill,v.percent,6,1,accent,t.face)
+        drawn.paint_text_centered(c,pill,pill.x+12,prompt,st,drawn.TextOptions { width:mw-24 },readable_ink(t.face,t.ink))
+    }
+
+    if !s.active { return }
+
+    // 3. Non-element live status pill at top center (Scrolling, Searching web, Navigating, Confirm scroll).
+    if !s.has_spot {
+        if !s.picking && (s.tag[0] != 0 || s.badge[0] != 0) {
+            var line: room.Bytes
+            defer room.drop(&line)
+            if s.tag[0] != 0 { room.add(&line,s.tag[..str_len(&s.tag[0])]) }
+            let b_len = str_len(&s.badge[0])
+            if b_len > 0 && !room.same(room.all(&line),s.badge[..b_len]) {
+                if line.len > 0 { room.add(&line,": "[..]) }
+                room.add(&line,s.badge[..b_len])
+            }
+            if line.len > 0 {
+                room.add_byte(&line,0)
+                let label = line.data as *const u8
+                var pst = text_style(t,TypeRole.Auxiliary)
+                pst.weight = 600
+                let mw = min_i64(b.w-24,min_i64(360,drawn.measure_text(c,label,pst,drawn.TextOptions { width:320 }).logical.w+32))
+                let pill = Box { x:b.x+(b.w-mw)/2,y:b.y+12,w:mw,h:26 }
+                edge_fill(c,pill,v.percent,13,1,accent,t.base)
+                cairo_save(c.cr)
+                cairo_new_path(c.cr)
+                cairo_arc(c.cr,(pill.x+12) as f64,(pill.y+13) as f64,3.2,0.0,6.28318530718)
+                color(c,accent)
+                cairo_fill(c.cr)
+                cairo_restore(c.cr)
+                drawn.paint_text_centered(c,pill,pill.x+22,label,pst,drawn.TextOptions { width:mw-32 },readable_ink(t.base,t.ink))
+            }
+        }
+        return
+    }
+
+    // 4. Spotlight box + top-left tag chip around real target element (true viewport intersection clip).
+    let x0 = fmax(2.0,s.rx)
+    let y0 = fmax(2.0,s.ry)
+    let x1 = fmin((b.w-2) as f64,s.rx+s.rw)
+    let y1 = fmin((b.h-2) as f64,s.ry+s.rh)
+    if x1-x0 >= 4.0 && y1-y0 >= 4.0 {
+        let sx = x0+(b.x as f64)
+        let sy = y0+(b.y as f64)
+        let sw = x1-x0
+        let sh = y1-y0
+        let rad = max_i64(4,t.radius) as f64
+        cairo_save(c.cr)
+        round_path(c,sx-2.0,sy-2.0,sw+4.0,sh+4.0,rad)
+        rgba(c,accent,0.13)
+        cairo_fill(c.cr)
+        round_path(c,sx-2.0,sy-2.0,sw+4.0,sh+4.0,rad)
+        rgba(c,accent,0.92)
+        cairo_set_line_width(c.cr,1.5)
+        cairo_stroke(c.cr)
+        cairo_restore(c.cr)
+
+        if s.tag[0] != 0 {
+            let tag_str = &s.tag[0] as *const u8
+            var tst = text_style(t,TypeRole.Auxiliary)
+            tst.weight = 600
+            let tw = min_i64(180,drawn.measure_text(c,tag_str,tst,drawn.TextOptions { width:168 }).logical.w+16)
+            let ty = max_i64(b.y+4,(sy as i64)-22)
+            let tx = min_i64(b.x+b.w-tw-4,max_i64(b.x+4,(sx as i64)+4))
+            let tb = Box { x:tx,y:ty,w:tw,h:20 }
+            edge_fill(c,tb,v.percent,t.radius,0,fill_col,fill_col)
+            drawn.paint_text_centered(c,tb,tb.x+8,tag_str,tst,drawn.TextOptions { width:tw-16 },on_fill)
+        }
+    }
+
+    if !s.has_pointer { return }
+
+    // 5. Native Cairo vector Agent Cursor + floating status pill badge.
+    let cx = clamp_f64(s.x,6.0,(b.w-20) as f64)+(b.x as f64)
+    let cy = clamp_f64(s.y,6.0,(b.h-20) as f64)+(b.y as f64)
+    cairo_save(c.cr)
+    cairo_new_path(c.cr)
+    cairo_move_to(c.cr,cx,cy)
+    cairo_line_to(c.cr,cx+13.0,cy+8.0)
+    cairo_line_to(c.cr,cx+7.0,cy+9.5)
+    cairo_line_to(c.cr,cx+4.2,cy+15.2)
+    paths.cairo_close_path(c.cr)
+    color(c,fill_col)
+    cairo_fill(c.cr)
+
+    cairo_new_path(c.cr)
+    cairo_move_to(c.cr,cx,cy)
+    cairo_line_to(c.cr,cx+13.0,cy+8.0)
+    cairo_line_to(c.cr,cx+7.0,cy+9.5)
+    cairo_line_to(c.cr,cx+4.2,cy+15.2)
+    paths.cairo_close_path(c.cr)
+    color(c,t.deep)
+    cairo_set_line_width(c.cr,1.4)
+    paths.cairo_set_line_join(c.cr,1)
+    cairo_stroke(c.cr)
+    cairo_restore(c.cr)
+
+    if s.badge[0] != 0 {
+        let bstr = &s.badge[0] as *const u8
+        var bst = text_style(t,TypeRole.Auxiliary)
+        bst.weight = 600
+        let bw = min_i64(236,drawn.measure_text(c,bstr,bst,drawn.TextOptions { width:200 }).logical.w+28)
+        var bx = (cx as i64)+14
+        if bx+bw > b.x+b.w-8 { bx = max_i64(b.x+8,(cx as i64)-bw-6) }
+        var by = (cy as i64)+12
+        if by+24 > b.y+b.h-8 { by = max_i64(b.y+8,(cy as i64)-28) }
+        let pill = Box { x:bx,y:by,w:bw,h:24 }
+        edge_fill(c,pill,v.percent,12,1,accent,t.base)
+        // Small live dot inside badge.
+        cairo_save(c.cr)
+        cairo_new_path(c.cr)
+        cairo_arc(c.cr,(bx+11) as f64,(by+12) as f64,3.0,0.0,6.28318530718)
+        color(c,accent)
+        cairo_fill(c.cr)
+        cairo_restore(c.cr)
+        drawn.paint_text_centered(c,pill,bx+20,bstr,bst,drawn.TextOptions { width:bw-28 },readable_ink(t.base,t.ink))
+    }
+}

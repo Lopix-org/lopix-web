@@ -1,0 +1,507 @@
+// Native Lopix Cairo + Pango Markdown renderer for Celest Agent chat messages.
+// Renders headings, bold/italic/strikethrough, inline code pills, links, highlighted [1]
+// citations, bullet/numbered lists with hanging indents, blockquotes, fenced code cards,
+// Markdown tables, and horizontal rules using native Lopix Theme tokens.
+import std.math
+import std.mem
+import agent.markdown as md
+import data.room as room
+import lopix.app.kit as kit
+import lopix.draw.canvas
+import lopix.draw.text as drawn
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.theme.roles
+import lopix.ui.layout
+import lopix.ui.paint
+
+extern "libpango-1.0.so.0" fn pango_attr_style_new(style: i32) -> *drawn.PangoAttribute
+extern "libpango-1.0.so.0" fn pango_attr_strikethrough_new(strikethrough: i32) -> *drawn.PangoAttribute
+extern "libpango-1.0.so.0" fn pango_attr_underline_new(underline: i32) -> *drawn.PangoAttribute
+extern "libpango-1.0.so.0" fn pango_attr_family_new(family: *const u8) -> *drawn.PangoAttribute
+extern "libpango-1.0.so.0" fn pango_attr_foreground_new(r: u16, g: u16, b: u16) -> *drawn.PangoAttribute
+extern "libpango-1.0.so.0" fn pango_attr_background_new(r: u16, g: u16, b: u16) -> *drawn.PangoAttribute
+extern "libpango-1.0.so.0" fn pango_attr_scale_new(scale: f64) -> *drawn.PangoAttribute
+
+const PANGO_STYLE_ITALIC = 2i32
+const PANGO_UNDERLINE_SINGLE = 1i32
+const PANGO_WRAP_WORD_CHAR = 2i32
+const MAX_TABLE_ROWS = 16
+
+struct RichRun {
+    text: *const u8,
+    text_len: i64,
+    spans: []const md.Span,
+    size_delta: i64,
+    base_weight: i32,
+    spacing: i64,
+    kind: md.BlockKind,
+    indent: i64,
+    marker: *const u8,
+    first_mid: i64,
+}
+
+struct CodeCard {
+    lang: *const u8,
+    lang_len: i64,
+    code: *const u8,
+    code_len: i64,
+    head_h: i64,
+}
+
+struct TableCell {
+    text: *const u8,
+    text_len: i64,
+    spans: []const md.Span,
+}
+
+struct TableCard {
+    cols: i64,
+    rows: i64,
+    col_w: [md.MAX_COLS]i64,
+    row_h: [MAX_TABLE_ROWS]i64,
+    cells: []TableCell, // rows * cols
+}
+
+fn c16(rgb: u32, shift: u32) -> u16 {
+    return (((rgb>>shift)&255)*257) as u16
+}
+
+fn attach_attr(attrs: *void, a: *drawn.PangoAttribute, start: i64, end: i64) {
+    if a == null { return }
+    a.start = start as u32
+    a.end = end as u32
+    drawn.pango_attr_list_insert(attrs,a)
+}
+
+fn rich_layout(c: *const Canvas, t: *const Theme, text: *const u8, text_len: i64,
+        spans: []const md.Span, family: *const u8, size: i64, weight: i32,
+        width: i64, spacing: i64, bg: u32, base_ink: u32, rtl: bool,
+        draw_bounds: *const Box, draw_x: i64, draw_y: i64, first_mid_out: *i64) -> i64 {
+    if text == null || text_len <= 0 || width <= 0 {
+        if first_mid_out != null { *first_mid_out = size/2 }
+        return max_i64(size,16)
+    }
+    let layout = drawn.pango_cairo_create_layout(c.cr)
+    defer drawn.g_object_unref(layout)
+    let font = drawn.pango_font_description_new()
+    defer drawn.pango_font_description_free(font)
+    drawn.pango_font_description_set_family(font,family)
+    drawn.pango_font_description_set_absolute_size(font,size as f64*1024.0)
+    drawn.pango_font_description_set_weight(font,weight)
+    drawn.pango_layout_set_font_description(layout,font)
+    drawn.pango_layout_set_auto_dir(layout,0)
+    if rtl {
+        drawn.pango_context_set_base_dir(drawn.pango_layout_get_context(layout),1)
+        drawn.pango_layout_set_alignment(layout,2)
+    } else {
+        drawn.pango_context_set_base_dir(drawn.pango_layout_get_context(layout),0)
+        drawn.pango_layout_set_alignment(layout,0)
+    }
+    drawn.pango_layout_set_width(layout,(width*1024) as i32)
+    if spacing > 0 { drawn.pango_layout_set_spacing(layout,(spacing*1024) as i32) }
+    drawn.pango_layout_set_wrap(layout,PANGO_WRAP_WORD_CHAR)
+    drawn.pango_layout_set_text(layout,text,text_len as i32)
+
+    if spans.len > 0 {
+        let attrs = drawn.pango_attr_list_new()
+        defer drawn.pango_attr_list_unref(attrs)
+        let code_bg = wash(t,bg,Wash.Tint)
+        let code_ink = readable_ink(code_bg,t.ink)
+        let key_ink = readable_ink(bg,t.key)
+        let sub_ink = readable_ink(bg,t.sub)
+        for sp in spans {
+            if sp.start < 0 || sp.end <= sp.start || sp.end > text_len { continue }
+            if (sp.flags&md.SPAN_BOLD) != 0 {
+                attach_attr(attrs,drawn.pango_attr_weight_new(700i32),sp.start,sp.end)
+            }
+            if (sp.flags&md.SPAN_ITALIC) != 0 {
+                attach_attr(attrs,pango_attr_style_new(PANGO_STYLE_ITALIC),sp.start,sp.end)
+            }
+            if (sp.flags&md.SPAN_STRIKE) != 0 {
+                attach_attr(attrs,pango_attr_strikethrough_new(1i32),sp.start,sp.end)
+                attach_attr(attrs,pango_attr_foreground_new(c16(sub_ink,16),c16(sub_ink,8),c16(sub_ink,0)),sp.start,sp.end)
+            }
+            if (sp.flags&md.SPAN_CODE) != 0 {
+                attach_attr(attrs,pango_attr_family_new("monospace"),sp.start,sp.end)
+                attach_attr(attrs,pango_attr_scale_new(0.90),sp.start,sp.end)
+                attach_attr(attrs,pango_attr_background_new(c16(code_bg,16),c16(code_bg,8),c16(code_bg,0)),sp.start,sp.end)
+                attach_attr(attrs,pango_attr_foreground_new(c16(code_ink,16),c16(code_ink,8),c16(code_ink,0)),sp.start,sp.end)
+            }
+            if (sp.flags&md.SPAN_LINK) != 0 {
+                attach_attr(attrs,pango_attr_foreground_new(c16(key_ink,16),c16(key_ink,8),c16(key_ink,0)),sp.start,sp.end)
+                attach_attr(attrs,pango_attr_underline_new(PANGO_UNDERLINE_SINGLE),sp.start,sp.end)
+            }
+            if (sp.flags&md.SPAN_CITE) != 0 {
+                attach_attr(attrs,pango_attr_foreground_new(c16(key_ink,16),c16(key_ink,8),c16(key_ink,0)),sp.start,sp.end)
+                attach_attr(attrs,drawn.pango_attr_weight_new(600i32),sp.start,sp.end)
+                attach_attr(attrs,pango_attr_scale_new(0.90),sp.start,sp.end)
+            }
+        }
+        drawn.pango_layout_set_attributes(layout,attrs)
+    }
+
+    var ink: drawn.PangoRect
+    var logical: drawn.PangoRect
+    drawn.pango_layout_get_pixel_extents(layout,&ink,&logical)
+    if first_mid_out != null {
+        let base = (drawn.pango_layout_get_baseline(layout) as i64+512)/1024
+        *first_mid_out = max_i64(size/2,base-size/3)
+    }
+    if draw_bounds != null && draw_bounds.w > 0 && draw_bounds.h > 0 {
+        clip(c,*draw_bounds)
+        defer restore(c)
+        color(c,base_ink)
+        cairo_move_to(c.cr,draw_x as f64,draw_y as f64)
+        drawn.pango_cairo_show_layout(c.cr,layout)
+        cairo_new_path(c.cr)
+    }
+    return max_i64(size,logical.h as i64)
+}
+
+fn measure_natural_w(c: *const Canvas, t: *const Theme, text: *const u8, text_len: i64, size: i64, weight: i32) -> i64 {
+    if text == null || text_len <= 0 { return 24 }
+    let layout = drawn.pango_cairo_create_layout(c.cr)
+    defer drawn.g_object_unref(layout)
+    let font = drawn.pango_font_description_new()
+    defer drawn.pango_font_description_free(font)
+    drawn.pango_font_description_set_family(font,t.font)
+    drawn.pango_font_description_set_absolute_size(font,size as f64*1024.0)
+    drawn.pango_font_description_set_weight(font,weight)
+    drawn.pango_layout_set_font_description(layout,font)
+    drawn.pango_layout_set_text(layout,text,text_len as i32)
+    var w: i32
+    var h: i32
+    drawn.pango_layout_get_pixel_size(layout,&w,&h)
+    return w as i64
+}
+
+fn arena_spans(w: *kit.Window, src: []const md.Span) -> []const md.Span {
+    if src.len <= 0 { return (null as *const md.Span)[..0] }
+    let dst = kit.many[md.Span](w,src.len)
+    if dst.ptr == null { return (null as *const md.Span)[..0] }
+    mem_copy_bytes(dst.ptr as *u8,src.ptr as *const u8,src.len*sizeof(md.Span))
+    return dst
+}
+
+// ---- Paint Callbacks ----
+
+fn draw_rich_block(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let r = v.data as *const RichRun
+    let t = v.theme
+    let b = v.box
+    let body = text_style(t,TypeRole.Body)
+    let size = max_i64(11,body.size+r.size_delta)
+    var bg = t.base
+    var ink = readable_ink(bg,t.ink)
+    var tx = b.x
+    var ty = b.y
+    var tw = b.w
+
+    if r.kind == md.BlockKind.Quote {
+        bg = wash(t,t.base,Wash.Tint)
+        edge_fill(c,b,v.percent,t.radius,0,bg,bg)
+        let bar_col = indicator_ink(bg,t.key)
+        let bar = Box { x:b.x+2,y:b.y+4,w:3,h:max_i64(8,b.h-8) }
+        device_round(c,snapped(bar,v.percent),v.percent,2,bar_col)
+        ink = readable_ink(bg,t.ink)
+        tx = b.x+14
+        ty = b.y+8
+        tw = max_i64(24,b.w-24)
+    } else if r.kind == md.BlockKind.Bullet {
+        let lead = r.indent*16
+        let dot_x = b.x+lead+5
+        let dot_y = b.y+r.first_mid
+        cairo_save(c.cr)
+        cairo_new_path(c.cr)
+        cairo_arc(c.cr,dot_x as f64,dot_y as f64,2.4,0.0,6.28318530718)
+        if r.indent == 0 {
+            color(c,indicator_ink(t.base,t.key))
+            cairo_fill(c.cr)
+        } else {
+            color(c,readable_ink(t.base,t.sub))
+            cairo_set_line_width(c.cr,1.3)
+            cairo_stroke(c.cr)
+        }
+        cairo_restore(c.cr)
+        tx = b.x+lead+16
+        tw = max_i64(24,b.w-lead-16)
+    } else if r.kind == md.BlockKind.Numbered {
+        let lead = r.indent*16
+        let mbox = Box { x:b.x+lead,y:b.y,w:24,h:max_i64(18,size+4) }
+        var mst = text_style(t,TypeRole.Numeric)
+        mst.weight = 600
+        let mo = drawn.TextOptions { width:22,align:drawn.TextAlign.Trailing,rtl:w.view.rtl }
+        let _ = drawn.paint_text_centered(c,mbox,mbox.x,r.marker,mst,mo,readable_ink(t.base,t.sub))
+        tx = b.x+lead+28
+        tw = max_i64(24,b.w-lead-28)
+    }
+    let _ = rich_layout(c,t,r.text,r.text_len,r.spans,body.family,size,r.base_weight,tw,r.spacing,bg,ink,w.view.rtl,&b,tx,ty,null)
+}
+
+fn draw_code_card(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let k = v.data as *const CodeCard
+    let t = v.theme
+    let b = v.box
+    let line_col = wash(t,t.base,Wash.Line)
+    edge_fill(c,b,v.percent,t.radius,1,line_col,t.face)
+    var code_y = b.y+9
+    if k.head_h > 0 {
+        let hbox = Box { x:b.x+10,y:b.y+1,w:max_i64(20,b.w-20),h:k.head_h-1 }
+        let hst = text_style(t,TypeRole.Auxiliary)
+        let _ = drawn.paint_text_centered(c,hbox,hbox.x,k.lang,hst,drawn.TextOptions { width:hbox.w,rtl:w.view.rtl },readable_ink(t.face,t.sub))
+        device_fill(c,snapped(Box { x:b.x+1,y:b.y+k.head_h,w:b.w-2,h:1 },v.percent),v.percent,line_col)
+        code_y = b.y+k.head_h+9
+    }
+    let body = text_style(t,TypeRole.Body)
+    let csize = max_i64(11,body.size-1)
+    let cbounds = Box { x:b.x+10,y:code_y,w:max_i64(20,b.w-20),h:max_i64(12,b.y+b.h-code_y-8) }
+    let empty_spans = (null as *const md.Span)[..0]
+    let _ = rich_layout(c,t,k.code,k.code_len,empty_spans,"monospace",csize,400i32,cbounds.w,2,t.face,readable_ink(t.face,t.ink),w.view.rtl,&cbounds,cbounds.x,cbounds.y,null)
+}
+
+fn draw_rule_line(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let b = v.box
+    let y = b.y+b.h/2
+    device_fill(c,snapped(Box { x:b.x,y:y,w:b.w,h:1 },v.percent),v.percent,wash(v.theme,v.theme.base,Wash.Line))
+}
+
+fn draw_table_card(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let tb = v.data as *const TableCard
+    let t = v.theme
+    let b = v.box
+    let line_col = wash(t,t.base,Wash.Line)
+    let head_bg = wash(t,t.base,Wash.Tint)
+    edge_fill(c,b,v.percent,t.radius,1,line_col,t.base)
+    if tb.rows <= 0 || tb.cols <= 0 { return }
+
+    // Clip inner header shading & grid cleanly inside the rounded card border.
+    cairo_save(c.cr)
+    round_path(c,(b.x+1) as f64,(b.y+1) as f64,(b.w-2) as f64,(b.h-2) as f64,max_i64(1,t.radius-1) as f64)
+    cairo_clip(c.cr)
+
+    // Header row tint.
+    device_fill(c,snapped(Box { x:b.x+1,y:b.y+1,w:b.w-2,h:tb.row_h[0] },v.percent),v.percent,head_bg)
+
+    let body = text_style(t,TypeRole.Body)
+    let cell_size = max_i64(11,body.size-1)
+    var ry = b.y+1
+    for r in 0..tb.rows {
+        let rh = tb.row_h[r]
+        if r > 0 {
+            device_fill(c,snapped(Box { x:b.x+1,y:ry,w:b.w-2,h:1 },v.percent),v.percent,line_col)
+        }
+        var cx = b.x+1
+        var bg = t.base
+        var wt = 400i32
+        if r == 0 { bg = head_bg; wt = 600i32 }
+        let ink = readable_ink(bg,t.ink)
+        for col in 0..tb.cols {
+            let cw = tb.col_w[col]
+            if col > 0 {
+                device_fill(c,snapped(Box { x:cx,y:ry,w:1,h:rh },v.percent),v.percent,line_col)
+            }
+            let cell = &tb.cells[r*tb.cols+col]
+            if cell.text != null && cell.text_len > 0 {
+                let cb = Box { x:cx+8,y:ry+6,w:max_i64(16,cw-16),h:max_i64(12,rh-12) }
+                let _ = rich_layout(c,t,cell.text,cell.text_len,cell.spans,body.family,cell_size,wt,cb.w,2,bg,ink,w.view.rtl,&cb,cb.x,cb.y,null)
+            }
+            cx += cw
+        }
+        ry += rh
+    }
+    cairo_restore(c.cr)
+}
+
+// ---- Placement Entry Point ----
+
+fn place_table(w: *kit.Window, cr: *Box, src: []const u8, blocks: []const md.Block, start_idx: i64) -> i64 {
+    var end_idx = start_idx+1
+    while end_idx < blocks.len && blocks[end_idx].kind == md.BlockKind.TableRow && end_idx-start_idx < MAX_TABLE_ROWS {
+        end_idx += 1
+    }
+    let rows = end_idx-start_idx
+    var hdr_cells: [md.MAX_COLS][2]i64
+    let hdr_row = src[blocks[start_idx].start..blocks[start_idx].end]
+    let cols = max_i64(1,md.split_table_cells(hdr_row,hdr_cells[..]))
+
+    let tb = kit.take[TableCard](w)
+    if tb == null { return end_idx }
+    let cells = kit.many[TableCell](w,rows*cols)
+    if cells.ptr == null { return end_idx }
+    *tb = TableCard { cols:cols,rows:rows,cells:cells }
+
+    let t = &w.theme
+    let body = text_style(t,TypeRole.Body)
+    let cell_size = max_i64(11,body.size-1)
+    var max_nat: [md.MAX_COLS]i64
+    var plain: room.Bytes
+    defer room.drop(&plain)
+    var spans: [md.MAX_SPANS]md.Span
+    var rcells: [md.MAX_COLS][2]i64
+
+    for r in 0..rows {
+        let row_s = src[blocks[start_idx+r].start..blocks[start_idx+r].end]
+        let nc = md.split_table_cells(row_s,rcells[..])
+        for col in 0..cols {
+            let dst = &tb.cells[r*cols+col]
+            *dst = TableCell {}
+            if col < nc {
+                let raw = row_s[rcells[col][0]..rcells[col][1]]
+                let ns = md.parse_inline(raw,&plain,spans[..])
+                let p = room.all(&plain)
+                if p.len > 0 {
+                    dst.text = kit.text(w,p)
+                    dst.text_len = p.len
+                    dst.spans = arena_spans(w,spans[..ns])
+                    var wt = 400i32
+                    if r == 0 { wt = 600i32 }
+                    let nw = measure_natural_w(w.canvas,t,dst.text,dst.text_len,cell_size,wt)+18
+                    if nw > max_nat[col] { max_nat[col] = nw }
+                }
+            }
+        }
+    }
+
+    // Distribute available inner width proportionally across columns with a sensible minimum.
+    let inner_w = max_i64(cols*48,cr.w-2)
+    var sum_nat: i64
+    for col in 0..cols {
+        if max_nat[col] < 54 { max_nat[col] = 54 }
+        sum_nat += max_nat[col]
+    }
+    var used_w: i64
+    for col in 0..cols {
+        var cw = inner_w*max_nat[col]/max_i64(1,sum_nat)
+        if cw < 48 { cw = 48 }
+        if col == cols-1 { cw = max_i64(48,inner_w-used_w) }
+        tb.col_w[col] = cw
+        used_w += cw
+    }
+
+    var total_h: i64 = 2
+    for r in 0..rows {
+        var rh = cell_size+14
+        var wt = 400i32
+        var bg = t.base
+        if r == 0 { wt = 600i32; bg = wash(t,t.base,Wash.Tint) }
+        let ink = readable_ink(bg,t.ink)
+        for col in 0..cols {
+            let cell = &tb.cells[r*cols+col]
+            if cell.text != null && cell.text_len > 0 {
+                let ch = rich_layout(w.canvas,t,cell.text,cell.text_len,cell.spans,body.family,cell_size,wt,max_i64(16,tb.col_w[col]-16),2,bg,ink,w.view.rtl,null,0,0,null)+12
+                if ch > rh { rh = ch }
+            }
+        }
+        tb.row_h[r] = rh
+        total_h += rh
+    }
+    let box = kit.cut_top(w,cr,total_h)
+    kit.drawing(w,box,draw_table_card,tb as *void)
+    kit.cut_top(w,cr,10)
+    return end_idx
+}
+
+// Measures and places formatted Markdown blocks inside scrollable container `cr`.
+fn place(w: *kit.Window, cr: *Box, text: []const u8) {
+    if text.len == 0 || cr.w < 40 { return }
+    var blocks: [md.MAX_BLOCKS]md.Block
+    let nb = md.parse_blocks(text,blocks[..])
+    if nb == 0 { return }
+
+    let t = &w.theme
+    let body = text_style(t,TypeRole.Body)
+    var raw_buf: room.Bytes
+    var plain: room.Bytes
+    defer { room.drop(&raw_buf); room.drop(&plain) }
+    var spans: [md.MAX_SPANS]md.Span
+
+    var i: i64
+    while i < nb {
+        let b = &blocks[i]
+        if b.kind == md.BlockKind.TableHeader {
+            i = place_table(w,cr,text,blocks[..nb],i)
+            continue
+        }
+        if b.kind == md.BlockKind.Rule {
+            let rb = kit.cut_top(w,cr,14)
+            kit.drawing(w,rb,draw_rule_line,null)
+            kit.cut_top(w,cr,4)
+            i += 1
+            continue
+        }
+        if b.kind == md.BlockKind.Code {
+            md.extract_block_text(text,b,&raw_buf)
+            let code_s = room.all(&raw_buf)
+            let lang_s = text[b.meta_start..b.meta_end]
+            let card = kit.take[CodeCard](w)
+            if card == null { i += 1; continue }
+            var head_h: i64
+            var lang_c: *const u8
+            if lang_s.len > 0 { head_h = 24; lang_c = kit.text(w,lang_s) }
+            let code_c = kit.text(w,code_s)
+            *card = CodeCard { lang:lang_c,lang_len:lang_s.len,code:code_c,code_len:code_s.len,head_h:head_h }
+            let csize = max_i64(11,body.size-1)
+            let empty_spans = (null as *const md.Span)[..0]
+            let ch = rich_layout(w.canvas,t,code_c,code_s.len,empty_spans,"monospace",csize,400i32,max_i64(24,cr.w-20),2,t.face,readable_ink(t.face,t.ink),w.view.rtl,null,0,0,null)
+            let box = kit.cut_top(w,cr,head_h+ch+18)
+            kit.drawing(w,box,draw_code_card,card as *void)
+            kit.cut_top(w,cr,10)
+            i += 1
+            continue
+        }
+
+        // Paragraph, Heading, Bullet, Numbered, Quote.
+        md.extract_block_text(text,b,&raw_buf)
+        let ns = md.parse_inline(room.all(&raw_buf),&plain,spans[..])
+        let p = room.all(&plain)
+        if p.len == 0 { i += 1; continue }
+
+        var size_delta: i64
+        var base_weight = 400i32
+        var spacing: i64 = 3
+        var extra_top: i64
+        var extra_bottom: i64 = 8
+        var avail_w = cr.w
+        var pad_h: i64
+        var bg = t.base
+        var marker: *const u8
+
+        if b.kind == md.BlockKind.Heading {
+            spacing = 2
+            extra_bottom = 5
+            if b.level == 1 { size_delta = 4; base_weight = 700i32; if i > 0 { extra_top = 8 } }
+            else if b.level == 2 { size_delta = 2; base_weight = 650i32; if i > 0 { extra_top = 6 } }
+            else { size_delta = 1; base_weight = 600i32; if i > 0 { extra_top = 4 } }
+        } else if b.kind == md.BlockKind.Bullet {
+            avail_w = max_i64(24,cr.w-b.indent*16-16)
+            if i+1 < nb && (blocks[i+1].kind == md.BlockKind.Bullet || blocks[i+1].kind == md.BlockKind.Numbered) { extra_bottom = 5 }
+        } else if b.kind == md.BlockKind.Numbered {
+            marker = kit.text(w,text[b.meta_start..b.meta_end])
+            avail_w = max_i64(24,cr.w-b.indent*16-28)
+            if i+1 < nb && (blocks[i+1].kind == md.BlockKind.Bullet || blocks[i+1].kind == md.BlockKind.Numbered) { extra_bottom = 5 }
+        } else if b.kind == md.BlockKind.Quote {
+            bg = wash(t,t.base,Wash.Tint)
+            avail_w = max_i64(24,cr.w-24)
+            pad_h = 16
+            extra_bottom = 10
+        }
+
+        if extra_top > 0 { kit.cut_top(w,cr,extra_top) }
+        let run = kit.take[RichRun](w)
+        if run == null { i += 1; continue }
+        let cstr = kit.text(w,p)
+        let aspans = arena_spans(w,spans[..ns])
+        let size = max_i64(11,body.size+size_delta)
+        var first_mid: i64
+        let h = rich_layout(w.canvas,t,cstr,p.len,aspans,body.family,size,base_weight,avail_w,spacing,bg,readable_ink(bg,t.ink),w.view.rtl,null,0,0,&first_mid)
+        *run = RichRun {
+            text:cstr,text_len:p.len,spans:aspans,size_delta:size_delta,base_weight:base_weight,
+            spacing:spacing,kind:b.kind,indent:b.indent,marker:marker,first_mid:first_mid,
+        }
+        let box = kit.cut_top(w,cr,h+pad_h+2)
+        kit.drawing(w,box,draw_rich_block,run as *void)
+        if i+1 < nb && extra_bottom > 0 { kit.cut_top(w,cr,extra_bottom) }
+        i += 1
+    }
+}

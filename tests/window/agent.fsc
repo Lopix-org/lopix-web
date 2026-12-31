@@ -1,0 +1,607 @@
+// End-to-end window integration test & visual harness for Lopix Agent:
+// - Dedicated Settings -> Agent page (about:agent, local & cloud profiles, endpoint validation,
+//   0600 persistence, live connection test via real lopix-celest-agent, search & performance settings)
+// - Bottom-right native floating popout, minimized status pill, pinned side rail
+// - Native click-through Cairo Agent Cursor & Spotlight over a webpage (X.com post layout)
+// - Live SSE streaming + multi-step background search + clickable Split View sources
+// - 500ms-guarded Confirmation Gate + trusted mouse event dispatch + Human Takeover + Private window gate
+import std.env
+import std.fs
+import std.io
+import std.math
+import std.mem
+import std.net
+import std.os
+import std.sync
+import std.testing
+import agent.parse as parse
+import core.commands as commands
+import core.edit as edit
+import core.model as model
+import data.agent_config as ac
+import data.finds as finds
+import data.room as room
+import engine.engine as engine
+import lopix.app.input as pointer
+import lopix.app.kit as kit
+import lopix.app.panels as panels
+import lopix.app.trial as trial
+import lopix.ui.state as ui_state
+import protocol.to_hub as to_hub
+import protocol.types as t
+import sandbox
+import window.agent as agent
+import window.agent_ui as agent_ui
+import window.browser as browser
+import window.commands as own_commands
+import window.finding as finding
+import window.frame as frame
+import window.join as join
+import window.own_pages as own_pages
+import window.page_settings as page_settings
+import window.part_agent as part_agent
+import window.playing as playing
+import window.window as play
+import wire.wire as wire
+
+const WORKER = "/suite/agent/lopix-celest-agent"
+const PORT = 18096
+
+var listener: i64
+struct Guest { fd: i64 }
+var guests: [64]Guest
+var guest_count: i64
+var mouse_clicks: i64
+var last_click_x: i64
+var last_click_y: i64
+var shows: i64
+
+fn f() -> *browser.Frame { return play.front() }
+fn w() -> *kit.Window { return play.front().w }
+fn m() -> *model.Model { return &play.b.m }
+fn whole(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+fn settle() { browser.settle(play.b); play.pump() }
+
+// ---- Loopback Mock HTTP Server (OpenAI SSE + Ping + SearXNG JSON) ----
+
+fn out(fd: i64, s: []const u8) {
+    var at: i64
+    while at < s.len { let n = net_send(fd,s.ptr+at,s.len-at); if n <= 0 { return }; at += n }
+}
+fn serve(nothing: *Guest) {
+    loop {
+        let fd = net_tcp_accept(listener)
+        if fd < 0 { return }
+        if guest_count == 64 { net_close(fd); return }
+        guests[guest_count].fd = fd
+        var th = thread_spawn(talk,&guests[guest_count])
+        guest_count += 1
+        if thread_valid(th) { let _ = thread_detach(&th) }
+    }
+}
+fn content_length(head: []const u8) -> i64 {
+    var at = room.find(head,"Content-Length:"[..])
+    if at < 0 { at = room.find(head,"content-length:"[..]) }
+    if at < 0 { return 0 }
+    at += 15
+    while at < head.len && head[at] == ' ' { at += 1 }
+    var v: i64
+    while at < head.len && head[at] >= '0' && head[at] <= '9' { v = v*10+(head[at]-'0') as i64; at += 1 }
+    return v
+}
+fn talk(g: *Guest) {
+    let fd = g.fd
+    var req: [32768]u8
+    var n: i64
+    var sep = -1
+    while n < 32768 {
+        let got = net_recv(fd,&req[n],32768-n)
+        if got <= 0 { break }
+        n += got
+        sep = room.find(req[..n],"\r\n\r\n"[..])
+        if sep >= 0 {
+            let need = sep+4+content_length(req[..sep])
+            if n >= need || need > 32768 { break }
+        }
+    }
+    if sep < 0 { net_close(fd); return }
+    let head = req[..sep]
+    let body = req[sep+4..n]
+    let sp1 = room.find_byte(head,' ')
+    let sp2 = room.find(head," HTTP"[..])
+    if sp1 < 0 || sp2 <= sp1+1 { net_close(fd); return }
+    let path = head[sp1+1..sp2]
+
+    if room.same(path,"/v1/chat/completions"[..]) {
+        if room.find(body,"Reply with OK"[..]) >= 0 {
+            out(fd,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}"[..])
+        } else if room.find(body,"Show markdown demo"[..]) >= 0 {
+            out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"[..])
+            out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"## Fact-Check Summary\\n\\nThis post highlights **zero-copy DRI3** presentation with `PresentPixmap` [1] and *sub-millisecond* tab switching [2].\\n\\n- **Verified:** Native 144Hz frame pacing\\n  - Direct GPU buffer handoff without extra copies\\n- **Context:** See [Lopix Docs](https://docs.lopix.org/graphics)\\n\\n> \\\"Direct buffer sharing keeps frame times under 1ms.\\\"\\n\\n| Claim | Verdict |\\n| --- | --- |\\n| 144Hz DRI3 | **Confirmed** [1] |\\n| 0.9ms switch | **Confirmed** [2] |\\n\\n```fsc\\nkit.stage_present(&p.stage, id, w, h, dmg)\\n```\"}}]}\n\ndata: [DONE]\n\n"[..])
+        } else if room.find(body,"Fact-check dangling"[..]) >= 0 {
+            if room.find(body,"[NO_ACTION_EXECUTED —"[..]) >= 0 {
+                out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"[..])
+                out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"Verdict: Claim confirmed after auto-recovery [1].\"}}]}\n\ndata: [DONE]\n\n"[..])
+            } else {
+                out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"[..])
+                out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"The first source covers policy. Fetching a second report to corroborate before answering.\"}}]}\n\ndata: [DONE]\n\n"[..])
+            }
+        } else if room.find(body,"Fetch over limit"[..]) >= 0 {
+            if room.find(body,"[TOOL_LIMIT_REACHED —"[..]) >= 0 {
+                out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"[..])
+                out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"Final synthesis delivered cleanly after hitting background read limit.\"}}]}\n\ndata: [DONE]\n\n"[..])
+            } else {
+                out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"[..])
+                out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"Fetching another article to double-check.\\n[[FETCH: https://docs.lopix.org/graphics]]\"}}]}\n\ndata: [DONE]\n\n"[..])
+            }
+        } else if room.find(body,"Write a praise tweet"[..]) >= 0 {
+            if room.find(body,"Inserted 52 chars"[..]) >= 0 {
+                out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"[..])
+                out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"Your praise tweet draft is ready in the X post box for you to review and post!\"}}]}\n\ndata: [DONE]\n\n"[..])
+            } else {
+                out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"[..])
+                out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"[[TYPE: #e4 | Loving Celest browser on Lopix OS — blazing fast! 🚀]]\"}}]}\n\ndata: [DONE]\n\n"[..])
+            }
+        } else if room.find(body,"Just say hello"[..]) >= 0 {
+            out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"[..])
+            out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"Hello! How can I help on this page?\"}}]}\n\ndata: [DONE]\n\n"[..])
+        } else if room.find(body,"[ACTION_COMPLETED —"[..]) >= 0 {
+            out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"[..])
+            out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"Clicked Reply autonomously and verified the composer opened.\"}}]}\n\ndata: [DONE]\n\n"[..])
+        } else if room.find(body,"Click the Reply"[..]) >= 0 {
+            out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"[..])
+            out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"I found the Reply button on this post and need your confirmation to click it.\\n[[CLICK: #e3 | Reply button]]\"}}]}\n\ndata: [DONE]\n\n"[..])
+        } else if room.find(body,"[BACKGROUND_SEARCH_RESULTS —"[..]) >= 0 {
+            out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"[..])
+            out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"This post highlights Lopix Web's zero-copy DRI3 page compositor [1]. \"}}]}\n\n"[..])
+            out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"Independent benchmarks [2] confirm native 144Hz presentation with sub-millisecond tab switching.\\n[[LOOK: #e2 | Verifying quoted claim]]\"}}]}\n\ndata: [DONE]\n\n"[..])
+        } else {
+            out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"[..])
+            out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"Checking this X post and verifying the benchmark claims...\\n[[LOOK: #e1 | Reading main X post]]\\n[[SEARCH: lopix web dri3 benchmark]]\"}}]}\n\ndata: [DONE]\n\n"[..])
+        }
+    } else if room.starts(path,"/search"[..]) {
+        out(fd,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"[..])
+        out(fd,"{\"results\":[{\"title\":\"Lopix Graphics Architecture\",\"url\":\"https://docs.lopix.org/graphics\",\"content\":\"DRI3 zero-copy presentation straight from GPU memory.\"},{\"title\":\"DRI3 Zero-Copy Benchmarks\",\"url\":\"https://bench.lopix.org/dri3\",\"content\":\"Measured 144Hz frame pacing and 0.9ms tab switches.\"}]}"[..])
+    } else {
+        out(fd,"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\nno"[..])
+    }
+    net_close(fd)
+}
+
+// ---- Hub Hooks & Mock X.com Webpage Buffer ----
+
+fn answers(name: *const u8, rd: *wire.Reader) -> bool {
+    if str_equal(name,"view_session_history_snapshot") {
+        wire.begin(&play.fake.out,to_hub.SIDE,to_hub.VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER)
+        wire.put_bool(&play.fake.out,false)
+        let _ = wire.end(&play.fake.out)
+        return true
+    }
+    if str_equal(name,"view_enqueue_mouse_event") {
+        let _ = wire.get[u64](rd)
+        let _ = wire.get[u64](rd)
+        var ev: t.MouseEvent
+        t.read_MouseEvent(rd,&ev)
+        if ev.type_ == t.MouseEventType.MouseDown {
+            mouse_clicks += 1
+            last_click_x = ev.position.x as i64
+            last_click_y = ev.position.y as i64
+        }
+        return true
+    }
+    return false
+}
+
+fn view_of(tab: u64) -> u64 {
+    let p = join.find(play.b,model.tab(m(),tab).face.node.id)
+    if p == null { return 0 }
+    for v in p.seat.e.views { if v != null && v.number == p.view { return v.id } }
+    return 0
+}
+fn end() { let _ = wire.end(&play.fake.out) }
+
+fn fill_rect(dots: *u8, wide: i64, high: i64, x0: i64, y0: i64, rw: i64, rh: i64, col: u32) {
+    let xa = max_i64(0,x0); let xb = min_i64(wide,x0+rw)
+    let ya = max_i64(0,y0); let yb = min_i64(high,y0+rh)
+    for y in ya..yb {
+        for x in xa..xb { ((dots+(y*wide+x)*4) as *u32)[0] = col }
+    }
+}
+
+// Paints a clean mock X.com post card matching the element bounding boxes in feed_x_snapshot().
+fn paint_x_page(tab: u64) {
+    let id = view_of(tab)
+    let o = &play.fake.out
+    play.say("view_top_level_navigation_commit",id); wire.put_bool(o,true); end(); play.pump()
+    let wide = min_i64(4000,max_i64(400,f().page_view.w*play.scale/100))
+    let high = min_i64(2500,max_i64(300,f().page_view.h*play.scale/100))
+    let bytes = wide*high*4
+    if bytes < 4 || bytes > 40000000 { return }
+    let dots = heap_alloc(bytes)
+    if dots == null { return }
+    let s = play.scale/100
+    // Deep social dark feed background with centered column, avatar, post lines, quote box, reply button.
+    fill_rect(dots,wide,high,0,0,wide,high,0xff0f1419)
+    // Left nav rail + feed column border
+    fill_rect(dots,wide,high,180*s,0,1*s,high,0xff262e38)
+    fill_rect(dots,wide,high,820*s,0,1*s,high,0xff262e38)
+    // Header bar
+    fill_rect(dots,wide,high,181*s,0,639*s,54*s,0xff141a21)
+    fill_rect(dots,wide,high,210*s,20*s,120*s,14*s,0xffcfd9de)
+    // Main post card (#e1: x=204, y=72, w=592, h=172)
+    fill_rect(dots,wide,high,204*s,72*s,592*s,172*s,0xff161d26)
+    fill_rect(dots,wide,high,222*s,90*s,40*s,40*s,0xff3b82f6) // avatar
+    fill_rect(dots,wide,high,276*s,94*s,150*s,13*s,0xffe7e9ea) // display name
+    fill_rect(dots,wide,high,276*s,114*s,96*s,10*s,0xff71767b) // handle
+    fill_rect(dots,wide,high,222*s,146*s,520*s,12*s,0xffdbe2e8) // post text line 1
+    fill_rect(dots,wide,high,222*s,168*s,480*s,12*s,0xffdbe2e8) // post text line 2
+    fill_rect(dots,wide,high,222*s,190*s,340*s,12*s,0xff9aa5b1) // post text line 3
+    // Quoted benchmark card (#e2: x=224, y=260, w=552, h=116)
+    fill_rect(dots,wide,high,224*s,260*s,552*s,116*s,0xff1c2530)
+    fill_rect(dots,wide,high,242*s,278*s,180*s,12*s,0xff93c5fd) // quote author
+    fill_rect(dots,wide,high,242*s,304*s,490*s,11*s,0xffcfd9de) // quote line 1
+    fill_rect(dots,wide,high,242*s,326*s,420*s,11*s,0xff9aa5b1) // quote line 2
+    // Reply action button (#e3: x=224, y=396, w=112, h=36)
+    fill_rect(dots,wide,high,224*s,396*s,112*s,36*s,0xff243242)
+    fill_rect(dots,wide,high,254*s,409*s,52*s,10*s,0xffe7e9ea)
+    // Secondary reply below
+    fill_rect(dots,wide,high,204*s,456*s,592*s,120*s,0xff131920)
+    fill_rect(dots,wide,high,222*s,474*s,34*s,34*s,0xff10b981)
+    fill_rect(dots,wide,high,268*s,480*s,240*s,11*s,0xffcfd9de)
+    fill_rect(dots,wide,high,268*s,504*s,460*s,11*s,0xff8b98a5)
+
+    let memory = wire.sealed("page",(dots as *const u8)[0..bytes],wire.BUFFER_SEALS)
+    heap_free(dots)
+    shows += 2
+    play.say("view_install_backing_stores",id)
+    wire.put(o,shows as u64); wire.put(o,1u32); wire.put(o,shows as i32); wire.put(o,1u32)
+    let sh = t.SharedImage { bitmap:wire.some(t.Pixels { file:memory,size:t.IntSize { width:wide as i32,height:high as i32 },format:t.BitmapFormat.BGRx8888 }) }
+    t.write_SharedImage(o,&sh)
+    end()
+    play.say("view_present_backing_store",id)
+    wire.put(o,shows as u64); wire.put(o,shows as i32); wire.put(o,wide as i32); wire.put(o,high as i32); wire.put(o,1.0)
+    end()
+    play.say("view_accept_presented_backing_store",id)
+    wire.put(o,shows as i32); wire.put(o,0i32); wire.put(o,0i32); wire.put(o,wide as i32); wire.put(o,high as i32)
+    end()
+    play.pump()
+}
+
+fn feed_x_snapshot(tab: u64) {
+    let vid = view_of(tab)
+    let payload = "{\"u\":\"https://x.com/lopix/status/123456\",\"t\":\"Lopix OS on X\",\"x\":\"Lopix Web now runs Ladybird with zero-copy DRI3 at 144Hz and sub-millisecond tab switching.\",\"e\":[{\"i\":\"#e1\",\"r\":\"post\",\"l\":\"@lopix: Zero-copy DRI3 at 144Hz\",\"b\":[204,72,592,172]},{\"i\":\"#e2\",\"r\":\"post\",\"l\":\"Quoted: 144Hz frame pacing benchmark\",\"b\":[224,260,552,116]},{\"i\":\"#e3\",\"r\":\"button\",\"l\":\"Reply\",\"b\":[224,396,112,36]},{\"i\":\"#e4\",\"r\":\"input\",\"l\":\"Post text (\\\"What is happening?!\\\") [empty]\",\"b\":[224,456,552,84]}]}"[..]
+    var path: room.Bytes
+    defer room.drop(&path)
+    room.add_number(&path,vid as i64)
+    room.add(&path,"/1/0/1/"[..])
+    parse.url_encode(payload,&path)
+    agent.on_helper_chunk(&play.b.seats[0],room.all(&path))
+}
+
+fn wait_worker(until_idle: bool) {
+    for i in 0..400 {
+        agent.round(play.b)
+        play.pump()
+        if until_idle && !f().agent.busy && !play.b.agent.ping_busy { return }
+        os_sleep_ms(10)
+    }
+}
+
+fn go(addr: *const u8) {
+    trial.key(w(),'l',play.CTRL)
+    trial.type_text(w(),whole(addr))
+    let _ = trial.submit(w(),false)
+    play.pump()
+}
+
+fn configure_worker_path() {
+    var env_p: [browser.PATH]u8
+    let n = env_get("LOPIX_CELEST_AGENT",env_p[..])
+    if n > 0 && n < browser.PATH {
+        mem_copy_bytes(&play.b.agent.program[0],&env_p[0],n+1)
+    } else {
+        mem_copy_bytes(&play.b.agent.program[0],WORKER,str_len(WORKER)+1)
+    }
+}
+
+// ---- Test Suites ----
+
+fn settings_page() {
+    go("about:agent")
+    test_expect(own_pages.shown(f()) == own_pages.Kind.Settings && f().set.part == page_settings.Part.Agent,"about:agent opens Settings -> Agent directly")
+    play.picture("agent-settings-top")
+
+    // Add a cloud profile, switch preset to Anthropic, verify protocol & endpoint.
+    let before = play.b.agent.cfg.profile_count
+    let _ = trial.click(w(),part_agent.Id.AddProfile as i64,1)
+    play.pump()
+    test_expect(play.b.agent.cfg.profile_count == before+1,"Add profile creates a new saved profile")
+    play.act_with(kit.ActionKind.Change,part_agent.Id.Provider as i64,ac.Provider.Anthropic as i64)
+    play.pump()
+    let cp = ac.active_profile(&play.b.agent.cfg)
+    test_expect(cp.protocol == ac.Protocol.Anthropic && room.same(ac.profile_endpoint(cp),"https://api.anthropic.com/v1/messages"[..]),"Anthropic preset fills endpoint and protocol")
+
+    // Verify insecure remote HTTP endpoint is refused.
+    frame.put(&f().set.agent.endpoint,"http://evil.example/v1/chat/completions"[..])
+    play.act_with(kit.ActionKind.Change,part_agent.Id.Endpoint as i64,0)
+    play.pump()
+    test_expect(f().set.agent.bad_endpoint,"plain http:// remote endpoint is rejected")
+
+    // Switch back to Profile 0 (Local Ollama) and point it at our loopback mock server.
+    play.act_with(kit.ActionKind.Change,part_agent.Id.Profile as i64,0)
+    play.pump()
+    frame.put(&f().set.agent.endpoint,"http://127.0.0.1:18096/v1/chat/completions"[..])
+    play.act_with(kit.ActionKind.Change,part_agent.Id.Endpoint as i64,0)
+    play.pump()
+    test_expect(!f().set.agent.bad_endpoint,"loopback endpoint accepted")
+
+    // Configure SearXNG background search pointing at our loopback mock server.
+    play.act_with(kit.ActionKind.Change,part_agent.Id.SearchEngine as i64,ac.SearchEngine.SearXNG as i64)
+    play.pump()
+    test_expect(kit.has(w(),part_agent.Id.SearchUrl as i64),"SearXNG URL row appears dynamically")
+    frame.put(&f().set.agent.search_url,"http://127.0.0.1:18096/search"[..])
+    play.act_with(kit.ActionKind.Change,part_agent.Id.SearchUrl as i64,0)
+    play.pump()
+    test_expect(!f().set.agent.bad_search_url,"loopback SearXNG URL accepted")
+
+    // Live connection test via real lopix-celest-agent binary (scroll button into view first).
+    f().set.offset = 420
+    kit.refresh(w())
+    play.pump()
+    let _ = trial.click(w(),part_agent.Id.TestConn as i64,1)
+    play.pump()
+    wait_worker(true)
+    test_expect(!play.b.agent.ping_busy && play.b.agent.ping_ok,"live connection test succeeds through lopix-celest-agent")
+
+    // Scroll down to verify Performance & Browser Control section visually.
+    f().set.offset = 760
+    kit.refresh(w())
+    play.picture("agent-settings-bottom")
+
+    // Find a setting: typing "ollama" finds Provider preset in Part.Agent.
+    var hits: [8]finds.Hit
+    let n = finds.search("ollama"[..],hits[..])
+    test_expect(n > 0 && finds.part_of(hits[0]) == finds.Part.Agent,"Find a setting locates Agent settings")
+    f().set.offset = 0
+}
+
+fn popout_and_cursor() {
+    let tab = edit.open_tab(m(),edit.Open { window:f().window,address:"https://x.com/lopix/status/123456"[..] })
+    settle()
+    play.state(view_of(tab),"https://x.com/lopix/status/123456","Lopix OS on X",false,false)
+    paint_x_page(tab)
+    feed_x_snapshot(tab)
+
+    // Open native bottom-right floating popout via command (same as Ctrl+Shift+K / toolbar button).
+    own_commands.run(f(),commands.Do.Agent,0)
+    play.pump()
+    test_expect(f().agent.open && f().agent.mode == ac.PopoutMode.Floating,"Agent opens in bottom-right floating popout")
+    test_expect(panels.on(w(),panels.Sheet.Float),"floating popout uses Sheet.Float")
+    play.picture("agent-popout-empty")
+
+    // Generic prompt WITHOUT [[LOOK:]] MUST NOT draw a fake spotlight around elements[0]!
+    agent.send_prompt(f(),"Just say hello"[..])
+    agent.snap_timeout(f())
+    test_expect(!f().agent.cursor.has_spot,"generic prompt does NOT draw a fake elements[0] spotlight box")
+    wait_worker(true)
+    test_expect(!f().agent.cursor.active && !f().agent.cursor.has_spot,"no fake spotlight remains after generic reply")
+    agent.clear_chat(f())
+    play.pump()
+
+    // Ask about the X.com post -> triggers Step 1 [[LOOK: #e1]] + [[SEARCH:]] -> Step 2 [[LOOK: #e2]] + citations!
+    agent.send_prompt(f(),"Explain this post & verify the benchmark"[..])
+    // Snapshot is already loaded, skip wait timer cleanly by firing timeout immediately so test is fast.
+    agent.snap_timeout(f())
+    wait_worker(true)
+
+    test_expect(f().agent.source_count == 2,"background search populated 2 cited sources")
+    test_expect(f().agent.cursor.active && f().agent.cursor.has_spot,"Agent Cursor spotlight active on quoted claim")
+    test_expect(room.same(whole(&f().agent.cursor.tag[0]),"Reading"[..]),"explicit [[LOOK:]] sets truthful Reading tag")
+    test_expect(panels.on(w(),panels.Sheet.Overlay),"Agent Cursor renders on click-through Sheet.Overlay")
+    let last_turn = &f().agent.turns[f().agent.turn_count-1]
+    let reply = room.all(&last_turn.text)
+    test_expect(room.find(reply,"zero-copy DRI3"[..]) >= 0 && room.find(reply,"[[LOOK"[..]) < 0,"streamed answer shown with action tags stripped")
+    // Verify earlier assistant turn preserved its [[SEARCH:...]] tag in model_text while keeping UI text clean!
+    test_expect(f().agent.turn_count >= 4 && room.find(room.all(&f().agent.turns[1].model_text),"[[SEARCH:"[..]) >= 0 && room.find(room.all(&f().agent.turns[1].text),"[[SEARCH:"[..]) < 0,"multi-step history preserves [[SEARCH:]] tag in model_text while hiding it in UI")
+    play.picture("agent-popout-active")
+
+    // Dangling-promise recovery: if model says "Fetching a second report..." with NO tag, agent nudges and completes!
+    agent.clear_chat(f())
+    play.pump()
+    agent.send_prompt(f(),"Fact-check dangling claims"[..])
+    agent.snap_timeout(f())
+    wait_worker(true)
+    let rec_last = &f().agent.turns[f().agent.turn_count-1]
+    test_expect(room.find(room.all(&rec_last.text),"Verdict: Claim confirmed after auto-recovery"[..]) >= 0,"dangling promise without tag auto-recovers instead of ending early")
+
+    // Background page read limit wrap-up: hitting max_bg_pages triggers final synthesis instead of ending mid-fetch!
+    let saved_bg = play.b.agent.cfg.max_bg_pages
+    play.b.agent.cfg.max_bg_pages = 0
+    agent.clear_chat(f())
+    play.pump()
+    agent.send_prompt(f(),"Fetch over limit test"[..])
+    agent.snap_timeout(f())
+    wait_worker(true)
+    let lim_last = &f().agent.turns[f().agent.turn_count-1]
+    test_expect(room.find(room.all(&lim_last.text),"Final synthesis delivered cleanly"[..]) >= 0,"blocked FETCH at max_bg_pages runs final synthesis wrap-up")
+    play.b.agent.cfg.max_bg_pages = saved_bg
+    agent.clear_chat(f())
+    play.pump()
+    // Re-run search once to restore sources[0] for the Split View source-click test below.
+    agent.send_prompt(f(),"Explain this post & verify the benchmark"[..])
+    agent.snap_timeout(f())
+    wait_worker(true)
+
+    // Click source [1] -> opens in Split View beside X.com!
+    let _ = trial.click(w(),agent_ui.Id.Source0 as i64,1)
+    play.pump()
+    let cur = model.tab(m(),tab)
+    test_expect(cur != null && cur.partner != 0,"clicking a cited source opens it in Split View")
+    own_commands.run(f(),commands.Do.EndSplit,0)
+    let _ = edit.choose(m(),f().window,tab)
+    settle()
+
+    // Confirmation Gate (500ms guard) + Trusted Mouse Dispatch!
+    mouse_clicks = 0
+    agent.send_prompt(f(),"Click the Reply button"[..])
+    agent.snap_timeout(f())
+    wait_worker(true)
+    test_expect(f().agent.gate.active && f().agent.cursor.is_gate,"Confirmation Gate opens with amber cursor highlight")
+    test_expect(room.same(whole(&f().agent.cursor.tag[0]),"Confirm click"[..]),"Confirmation Gate shows truthful Confirm click tag")
+    test_expect(kit.focused(w()) == agent_ui.Id.GateCancel as i64,"Cancel button focused by default")
+    play.picture("agent-gate")
+
+    // Immediate click within 500ms MUST be ignored.
+    let _ = trial.click(w(),agent_ui.Id.GateAllow as i64,1)
+    play.pump()
+    test_expect(f().agent.gate.active && mouse_clicks == 0,"500ms guard blocks accidental immediate confirmation")
+
+    // After 500ms, Allow once dispatches REAL trusted mouse click to Ladybird view!
+    f().agent.gate.since_ms -= 600
+    let _ = trial.click(w(),agent_ui.Id.GateAllow as i64,1)
+    play.pump()
+    test_expect(!f().agent.gate.active && mouse_clicks == 1,"approved click dispatches trusted engine MouseDown")
+    let want_x = (224+112/2)*play.scale/100
+    let want_y = (396+36/2)*play.scale/100
+    test_expect(abs_i64(last_click_x-want_x) <= 2 && abs_i64(last_click_y-want_y) <= 2,"trusted click hits center of #e3 Reply button")
+
+    // Human Takeover: clicking the page while a gate is active yields immediately.
+    agent.send_prompt(f(),"Click the Reply button"[..])
+    agent.snap_timeout(f())
+    wait_worker(true)
+    test_expect(f().agent.gate.active,"second gate open for takeover test")
+    let _ = agent.on_page_click(f(),f().placed,100,100)
+    play.pump()
+    test_expect(!f().agent.gate.active && !f().agent.cursor.active,"human click on page immediately takes over and clears gate")
+
+    // Autonomous (YOLO) mode + Helper DOM verified TYPE (including UTF-8 emoji) into X.com post box!
+    let _ = trial.click(w(),agent_ui.Id.YoloToggle as i64,1)
+    play.pump()
+    test_expect(play.b.agent.cfg.action_policy == ac.ActionPolicy.Autonomous,"YOLO toggle switches to Autonomous mode")
+    // Verify truthful helper DOM agent_type flow when helper is connected.
+    play.b.seats[0].orders.connected = true
+    agent.send_prompt(f(),"Write a praise tweet in the post box"[..])
+    play.b.seats[0].orders.count = 0 // consume initial snap request
+    agent.snap_timeout(f())
+    for i in 0..200 {
+        agent.round(play.b)
+        play.pump()
+        if play.b.seats[0].orders.count > 0 && play.b.seats[0].orders.list[0].kind == playing.OrderKind.AgentType { break }
+        os_sleep_ms(10)
+    }
+    test_expect(play.b.seats[0].orders.count > 0 && play.b.seats[0].orders.list[0].kind == playing.OrderKind.AgentType,"YOLO TYPE dispatches verified helper agent_type order")
+    let tord = &play.b.seats[0].orders.list[0]
+    test_expect(room.same(tord.id[..tord.id_len],"#e4"[..]) && room.find(tord.text[..tord.text_len],"🚀"[..]) >= 0,"agent_type order preserves #e4 target and UTF-8 emoji text")
+    test_expect(room.same(whole(&f().agent.cursor.tag[0]),"Typing"[..]),"TYPE action displays truthful Typing cursor tag on composer")
+    // Consume queued order and feed verified helper act snapshot back.
+    play.b.seats[0].orders.count = 0
+    let vid = view_of(tab)
+    var act_path: room.Bytes
+    defer room.drop(&act_path)
+    let act_json = "{\"u\":\"https://x.com/lopix/status/123456\",\"t\":\"Lopix OS on X\",\"x\":\"Composer ready\",\"e\":[{\"i\":\"#e4\",\"r\":\"input\",\"l\":\"Post text [value: \\\"Loving Celest\\\"]\",\"b\":[224,456,552,84]}],\"act\":{\"ok\":true,\"op\":\"type\",\"id\":\"#e4\",\"msg\":\"Inserted 52 chars into #e4\",\"b\":[224,456,552,84]}}"[..]
+    room.add_number(&act_path,vid as i64)
+    room.add(&act_path,"/2/0/1/"[..])
+    parse.url_encode(act_json,&act_path)
+    agent.on_helper_chunk(&play.b.seats[0],room.all(&act_path))
+    wait_worker(true)
+    let type_last = &f().agent.turns[f().agent.turn_count-1]
+    test_expect(room.find(room.all(&type_last.text),"praise tweet draft is ready"[..]) >= 0,"verified helper act snapshot completes compose loop cleanly")
+    test_expect(!f().agent.cursor.active,"transient Typing cursor clears when turn ends")
+    play.b.seats[0].orders.connected = false
+    agent.clear_chat(f())
+    play.pump()
+    feed_x_snapshot(tab)
+
+    // Autonomous (YOLO) mode fallback click when helper disconnected: executes Click immediately without gate.
+    mouse_clicks = 0
+    agent.send_prompt(f(),"Click the Reply button"[..])
+    agent.snap_timeout(f())
+    for i in 0..200 {
+        agent.round(play.b)
+        play.pump()
+        if mouse_clicks == 1 { break }
+        os_sleep_ms(10)
+    }
+    test_expect(!f().agent.gate.active && mouse_clicks == 1,"YOLO mode clicks immediately without confirmation gate")
+    test_expect(room.same(whole(&f().agent.cursor.tag[0]),"Clicking"[..]),"CLICK action displays truthful Clicking cursor tag")
+    agent.snap_timeout(f())
+    agent.snap_timeout(f())
+    wait_worker(true)
+    let yolo_last = &f().agent.turns[f().agent.turn_count-1]
+    test_expect(room.find(room.all(&yolo_last.text),"Clicked Reply autonomously"[..]) >= 0,"YOLO mode continues multi-step loop after clicking")
+    test_expect(!f().agent.cursor.active,"transient Clicking cursor clears automatically when turn ends")
+    let _ = trial.click(w(),agent_ui.Id.YoloToggle as i64,1)
+    play.pump()
+    test_expect(play.b.agent.cfg.action_policy == ac.ActionPolicy.AutoReadAndScroll,"YOLO toggle returns to AutoReadAndScroll")
+
+    // Minimized Pill mode
+    let _ = trial.click(w(),agent_ui.Id.Minimize as i64,1)
+    play.pump()
+    test_expect(f().agent.mode == ac.PopoutMode.Pill,"minimized to bottom-right status pill")
+    play.picture("agent-pill")
+
+    // Expand -> Pin to Side Rail mode + rich Markdown visual showcase!
+    let _ = trial.click(w(),agent_ui.Id.Expand as i64,1)
+    play.pump()
+    let float_page_w = f().page_view.w
+    let _ = trial.click(w(),agent_ui.Id.Pin as i64,1)
+    play.pump()
+    test_expect(f().agent.mode == ac.PopoutMode.Rail && f().page_view.w < float_page_w-200,"pinned side rail resizes page cleanly beside agent")
+    agent.clear_chat(f())
+    play.pump()
+    agent.send_prompt(f(),"Show markdown demo"[..])
+    agent.snap_timeout(f())
+    wait_worker(true)
+    f().agent.scroll = 0
+    kit.refresh(w())
+    play.pump()
+    play.picture("agent-rail")
+
+    // Private window gate: cloud profile is always blocked in private windows.
+    play.b.agent.cfg.private_local_only = true
+    let _ = ac.select_profile(&play.b.agent.cfg,1) // Anthropic cloud profile
+    test_expect(!ac.allowed_in_window(&play.b.agent.cfg,true),"cloud API blocked in private windows")
+    let _ = ac.select_profile(&play.b.agent.cfg,0) // Localhost profile
+    test_expect(ac.allowed_in_window(&play.b.agent.cfg,true),"localhost model allowed in private windows when opted in")
+
+    // Site-specific starter cards vs generic site cards.
+    let _ = trial.click(w(),agent_ui.Id.Pin as i64,1) // back to Floating
+    agent.clear_chat(f())
+    play.pump()
+
+    let gh = edit.open_tab(m(),edit.Open { window:f().window,address:"https://github.com/lopix/lopix-celest/pull/42"[..] })
+    settle()
+    play.state(view_of(gh),"https://github.com/lopix/lopix-celest/pull/42","Add native Agent PR #42 · lopix/lopix-celest",false,false)
+    paint_x_page(gh)
+    play.pump()
+    test_expect(kit.has(w(),agent_ui.Id.Chip0 as i64),"GitHub PR shows starter cards")
+    play.picture("agent-cards-github")
+
+    let gen = edit.open_tab(m(),edit.Open { window:f().window,address:"https://example.org/notes"[..] })
+    settle()
+    play.state(view_of(gen),"https://example.org/notes","Example Notes",false,false)
+    paint_x_page(gen)
+    play.pump()
+    test_expect(kit.has(w(),agent_ui.Id.Chip0 as i64),"Generic site shows generic cards")
+    play.picture("agent-cards-generic")
+}
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    play.look_of(argc,argv)
+    listener = net_tcp_listen(net_ipv4(127,0,0,1),PORT as u16,16)
+    test_expect(listener >= 0,"mock loopback server listening")
+    var th = thread_spawn(serve,&guests[0])
+    if thread_valid(th) { let _ = thread_detach(&th) }
+
+    let _ = play.open()
+    configure_worker_path()
+    play.more = answers
+    play.pump()
+
+    settings_page()
+    popout_and_cursor()
+
+    net_close(listener)
+    play.close()
+    return test_finish()
+}

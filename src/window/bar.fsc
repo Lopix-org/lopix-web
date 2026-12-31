@@ -58,6 +58,7 @@ fn look(f: *browser.Frame, t: *const model.Tab, o: order.Own) -> Look {
         }
         order.Own.Extensions => { return Look { id:addons.Id.Puzzle as i64,name:"Extensions",icon:addons.PUZZLE } }
         order.Own.Downloads => { return Look { id:frame.Id.Downloads as i64,name:"Downloads",icon:icons.Icon.Download } }
+        order.Own.Agent => { return of_command(f,commands.Do.Agent,"Celest Agent",icons.Icon.Effects) }
         order.Own.Menu => { return Look { id:frame.Id.More as i64,name:"More",icon:icons.Icon.Dots } }
         order.Own.Home => { return Look { id:frame.Id.Home as i64,name:"Home page",icon:icons.Icon.Home } }
         order.Own.History => { return of_command(f,commands.Do.History,"History",icons.Icon.Clock) }
@@ -201,6 +202,7 @@ fn one(f: *browser.Frame, t: *const model.Tab, i: i64, b: Box) {
         var on = false
         if order.is(x,order.Own.Extensions) { on = kit.panel_open(w,addons.Id.ListPanel as i64) || own_pages.shown(f) == own_pages.Kind.Store }
         if order.is(x,order.Own.Downloads) { on = kit.panel_open(w,frame.Id.LoadsPanel as i64) }
+        if order.is(x,order.Own.Agent) { on = f.agent.open }
         if order.is(x,order.Own.Split) { on = t != null && t.partner != 0 }
         top.symbol(w,kit.key(l.id,1),Box { x:b.x,y:b.y-1,w:b.w,h:b.h },l.name,l.icon,l.reason,on)
         if order.is(x,order.Own.Extensions) { buttons.dot(f,b) }
@@ -214,7 +216,7 @@ fn into_menu(f: *browser.Frame, out: *menus.List) {
     let before = out.count
     for i, &x in l.items[..l.count] {
         if x.place == order.Place.Unused || f.custom.spots[i].w > 0 || x.own < 0 || x.own > order.Own.Home as i64 { continue }
-        if order.is(x,order.Own.Extensions) || order.is(x,order.Own.Downloads) { continue }
+        if order.is(x,order.Own.Extensions) || order.is(x,order.Own.Downloads) || order.is(x,order.Own.Agent) { continue }
         let k = look(f,browser.tab_of(f),x.own as order.Own)
         menus.add(out,items.MenuItem { target:kit.key(k.id,1),name:k.name,icon:k.icon as i64,reason:k.reason })
     }

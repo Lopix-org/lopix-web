@@ -27,6 +27,7 @@ import lopix.extras as extras
 import lopix.player as player
 import lopix.ui.fields
 import window.addons as addons
+import window.agent as agent
 import window.background as background
 import window.asks as asks
 import window.capture as capture
@@ -177,6 +178,7 @@ struct Frame {
     sizing: bool,
     // Whether a person can see this window, and its monitor.
     own_signs: signs.Own,
+    agent: agent.FrameState,
 }
 struct Browser {
     m: model.Model, app: *kit.App,
@@ -217,6 +219,7 @@ struct Browser {
     // There was a private page since the last time that all of them ended.
     private_used: bool,
     signs: *signs.Service, direct: direct.Direct,
+    agent: agent.Shared,
 }
 
 // Milliseconds since 1970, as core and data count.
@@ -291,6 +294,7 @@ fn new_frame(b: *Browser, window: u64) -> *Frame {
     return f
 }
 fn drop_frame(b: *Browser, f: *Frame) {
+    agent.leave_frame(f)
     page.leave(f)
     own_pages.leave(f)
     part_blocking.leave(f)
@@ -476,6 +480,7 @@ fn watch(b: *Browser) {
         if fd >= 0 { let _ = kit.watch(f.w,frame.Id.Engine as i64+i,fd) } else { kit.unwatch(f.w,frame.Id.Engine as i64+i) }
     }
     addons.watch(b)
+    agent.watch(b)
     signs.watch(b)
     keep.again(b)
     part_blocking.arm(b)
@@ -576,6 +581,7 @@ fn stop(b: *Browser) {
         // Nobody is there to hear of a fault. The next start tries it again and tells.
         let _ = clearing.at_end(b)
         addons.close(b)
+        agent.close(b)
         keep.unlock(b)
         page_new.close(b)
         page_import.close(b)

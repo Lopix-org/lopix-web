@@ -6,4 +6,7 @@ Celest is the new name for Lopix Web. It uses separate `lopix-celest` profile fo
 
 The X11 browser preview includes tab groups, split views, bookmarks, downloads and a pinned Ladybird engine.
 
+Celest Agent adds local and cloud model profiles, page questions, web search,
+source links and optional browser actions. Open it with **Ctrl+Shift+K**.
+
 Read the [preview limits](README.md) before trying this build.

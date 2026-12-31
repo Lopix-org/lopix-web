@@ -18,6 +18,7 @@ quick-run/window/addons: $(BUILD)/tests/store/played
 quick-run/store/fetch: $(BUILD)/fetch/lopix-celest-fetch $(BUILD)/tests/store/helper
 quick-run/store/certificate: $(BUILD)/fetch/lopix-celest-fetch $(BUILD)/certificate.pem
 quick-run/agent/worker: $(BUILD)/agent/lopix-celest-agent
+quick-run/window/agent: $(BUILD)/agent/lopix-celest-agent
 quick-run/store/certificate: ROOTS = $(OWN_ROOTS)
 # Celest may be installed on this computer, and this test begins without its desktop file.
 quick-run/window/imported: ROOTS = --setenv XDG_DATA_DIRS /tmp/none

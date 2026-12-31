@@ -21,6 +21,7 @@ import lopix.draw.canvas
 import lopix.theme.metrics
 import lopix.ui.layout
 import window.asks as asks
+import window.agent as agent
 import window.browser as browser
 import window.cards as cards
 import window.commands as commands
@@ -131,6 +132,7 @@ fn follow(f: *browser.Frame) {
     f.split.other = other
     f.hover.len = 0
     if !another { if held { frame.to_page(f) }; return }
+    agent.on_tab_changed(f)
     if now != null && now.blank { if !page_new.welcome(f) { frame.to_address(f) } } else if !f.editing { frame.to_page(f) }
 }
 
@@ -185,7 +187,8 @@ fn heard(p: *browser.Page, what: ev.Change) {
             kit.stage_caret(&p.stage,box)
         }
         ev.Change.Crashed => { if p.about.crashed && f.full_of == p.id { end_full(f) }; kit.refresh(f.w) }
-        ev.Change.Grants,ev.Change.Uses,ev.Change.Zoom => { kit.refresh(f.w) }
+        ev.Change.Grants,ev.Change.Uses => { kit.refresh(f.w) }
+        ev.Change.Zoom => { agent.on_page_scroll(f); kit.refresh(f.w) }
         ev.Change.FullScreen => {
             if !p.about.full { if f.full_of == p.id { end_full(f) } else { view.full(p.seat.e,p.view,false) }; return }
             let on = browser.page_of(f) == p && !p.about.covered && begin_full(f,p)
@@ -308,6 +311,7 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
             // Back and forward on the mouse.
             if e.button == 8 { join.act(p,view.Act.Back); return true }
             if e.button == 9 { join.act(p,view.Act.Forward); return true }
+            if e.button == 1 && agent.on_page_click(f,p,e.x,e.y) { return true }
             p.touched = true
             p.beside = false
             mouse(p,w,e,ev.Press.Down)
@@ -320,6 +324,7 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
                 if e.wheel_y > 0 { join.act(p,view.Act.ZoomOut) }
                 return true
             }
+            if p == f.placed { agent.on_page_scroll(f) }
             var m = ev.Wheel { x:e.x as i32,y:e.y as i32,screen_x:w.drag.rx as i32,screen_y:w.drag.ry as i32,right:e.scroll_x,down:e.scroll_y,state:e.state }
             // A touchpad gives parts of a step, and now and then a whole one between them.
             let time = kit.now()
@@ -369,6 +374,7 @@ fn first(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
     let f = p.frame
     if f == null { return false }
     if e.sym == ESCAPE && e.mods == 0 && f.full_of == p.id { end_full(f); browser.wake(f.of); return true }
+    if e.sym == ESCAPE && e.mods == 0 && (f.agent.cursor.picking || f.agent.gate.active) { agent.cancel_overlay(f); return true }
     return commands.reserved(f,e.sym,e.mods)
 }
 // The answer of a page comes later, and the person may be somewhere else by then.
