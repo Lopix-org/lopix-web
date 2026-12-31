@@ -195,7 +195,7 @@ fn build_chat_body(out: *room.Bytes, proto: ac.Protocol, model: []const u8, syst
 
 // ---- Structured Agent Action Parser ----
 
-enum ActionKind { None, Search, Fetch, Navigate, NewTab, Look, Scroll, Click, Type }
+enum ActionKind { None, Search, Fetch, Navigate, NewTab, Look, Scroll, Click, Type, EndTurn }
 struct AgentAction {
     kind: ActionKind,
     body: []const u8, // borrowed from the reply for model history
@@ -248,6 +248,7 @@ fn strip_url_wrap(raw: []const u8) -> []const u8 {
     return u
 }
 fn action_kind(verb: []const u8) -> ActionKind {
+    if address.like(verb,"end_turn"[..]) { return ActionKind.EndTurn }
     if address.one_of(verb,"search web_search websearch "[..]) { return ActionKind.Search }
     if address.one_of(verb,"navigate goto go_to go "[..]) { return ActionKind.Navigate }
     if address.one_of(verb,"new_tab newtab open_tab opentab open_new_tab open_in_new_tab "[..]) { return ActionKind.NewTab }
@@ -262,14 +263,17 @@ fn parse_action_body(body: []const u8, out: *AgentAction) -> bool {
     *out = AgentAction {}
     let s = address.trim(body)
     let colon = room.find_byte(s,':')
-    if colon < 0 && action_kind(s) == ActionKind.NewTab {
-        out.kind = ActionKind.NewTab
+    if colon < 0 {
+        let kind = action_kind(s)
+        if kind != ActionKind.NewTab && kind != ActionKind.EndTurn { return false }
+        out.kind = kind
         return true
     }
     if colon < 2 { return false }
     let verb = address.trim(s[..colon])
     let rest = address.trim(s[colon+1..])
     out.kind = action_kind(verb)
+    if out.kind == ActionKind.EndTurn { return rest.len == 0 }
     if out.kind == ActionKind.None || rest.len == 0 { return false }
     if out.kind == ActionKind.Search || out.kind == ActionKind.Scroll {
         copy_trunc(out.arg[..],&out.arg_len,rest)
@@ -367,7 +371,9 @@ fn bracket_tag(s: []const u8, streaming: bool) -> Tag {
         if !single && colon < 0 && rest.len <= 24 {
             var name = rest
             if name.len > 0 && name[name.len-1] == ']' { name = name[..name.len-1] }
-            if action_kind(address.trim(name)) == ActionKind.NewTab { return Tag { size:s.len } }
+            if ac.starts_ci(name,"end_"[..]) && ac.starts_ci("end_turn"[..],name) { return Tag { size:s.len } }
+            let kind = action_kind(address.trim(name))
+            if kind == ActionKind.NewTab || kind == ActionKind.EndTurn { return Tag { size:s.len } }
         }
         if colon >= 0 && action_kind(address.trim(rest[..colon])) != ActionKind.None {
             return Tag { size:s.len }
@@ -445,6 +451,11 @@ fn extract_actions(text: []const u8, actions: []AgentAction, visible: *room.Byte
                     actions[count] = act
                     count += 1
                 }
+                // Never display or dispatch anything following the terminal signal.
+                if valid && act.kind == ActionKind.EndTurn {
+                    while visible.len > 0 && visible.data[visible.len-1] <= 32 { visible.len -= 1 }
+                    return count
+                }
                 i = start+tag.size
                 if tick && i < text.len && text[i] == '`' { i += 1 }
                 gap = true
@@ -456,31 +467,6 @@ fn extract_actions(text: []const u8, actions: []AgentAction, visible: *room.Byte
         i += 1
     }
     return count
-}
-
-// Detects short stub replies where an LLM announced an action ("Fetching a second report...",
-// "Let me search...", "Going to open...") but forgot to emit any [[VERB: ...]] action tag.
-fn looks_like_dangling_promise(raw: []const u8) -> bool {
-    let s = address.trim(raw)
-    if s.len == 0 || s.len > 480 { return false }
-    // Real structured answers (headings, bullet lists, numbered verdicts) are never stub promises.
-    if room.find(s,"\n#"[..]) >= 0 || room.find(s,"\n- "[..]) >= 0 || room.find(s,"\n* "[..]) >= 0 || room.find(s,"\n1. "[..]) >= 0 {
-        return false
-    }
-    let cues = [
-        "fetching ", "searching for ", "searching the ", "let me fetch", "let me search",
-        "let me check", "let me open", "let me read", "let me look", "let me click",
-        "let me scroll", "let me type", "i'll fetch", "i will fetch", "i'll search",
-        "i will search", "i'll check", "i will check", "i'll open", "i will open",
-        "going to explore", "going to search", "going to fetch", "going to check",
-        "before answering", "opening the ", "clicking the ", "typing into ",
-        "scrolling down", "scrolling up"
-    ]
-    for cue in cues {
-        let c = cue[..str_len(cue)]
-        if find_ci(s,c) >= 0 { return true }
-    }
-    return false
 }
 
 // ---- HTML-to-Text Extraction ----

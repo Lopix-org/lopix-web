@@ -60,6 +60,13 @@ interacts with pages. By default it can scroll and asks before clicking,
 typing or opening a tab. **Read only** disables these actions. **Autonomous**
 skips confirmation. Select **Stop** to interrupt a task.
 
+The agent can scroll and read more replies over several steps. Celest
+asks the model to finish its answer with `[[END_TURN]]` and hides that
+signal from chat. If the model omits it, Celest asks for the next action
+or confirmation of the answer. It allows up to two consecutive retries
+within **Maximum steps per turn**. If the model still hasn't finished,
+Celest keeps the latest reply and shows a warning.
+
 ## Find your way back
 
 | What you need | Default shortcut |

@@ -76,13 +76,21 @@ fn main() -> i64 {
     test_expect(n4 == 1 && acts[0].kind == parse.ActionKind.Type && acts[0].arg_len > 900,"long >900-byte multiline TYPE parsed without truncation")
     test_expect(room.ends(acts[0].arg[..acts[0].arg_len],"END_MARKER"[..]),"long TYPE preserves full text to end")
 
-    // 4d. Stripping inline tags never glues adjacent sentences, and dangling-promise detector works accurately.
+    // 4e. Stripping inline tags never glues adjacent sentences.
     let glued = "Checked context.[[SEARCH: foo bar]]\nSearching details."[..]
     let ng = parse.extract_actions(glued,acts[..],&vis,false)
     test_expect(ng == 1 && room.find(room.all(&vis),"context.Searching"[..]) < 0 && room.find(room.all(&vis),"context.\nSearching"[..]) >= 0,"stripped inline tag preserves break between sentences")
-    test_expect(parse.looks_like_dangling_promise("The first source covers policy. Fetching a second report to corroborate before answering."[..]),"detects dangling fetch promise")
-    test_expect(!parse.looks_like_dangling_promise("Hello! How can I help on this page?"[..]),"does not flag normal greeting as dangling promise")
-    test_expect(!parse.looks_like_dangling_promise("Summary:\n- Claim A is verified [1].\n- Claim B is unverified [2]."[..]),"does not flag structured answer as dangling promise")
+    let done = "My answer [1].\n[[END_TURN]]\n[[SCROLL: down]]"[..]
+    test_expect(parse.extract_actions(done,acts[..],&vis,false) == 1 && acts[0].kind == parse.ActionKind.EndTurn &&
+        room.same(room.all(&vis),"My answer [1]."[..]),"end turn closes the reply before any trailing text or actions")
+    let wrapped_end = "<tool_call_final><function=END_TURN></function></tool_call_final>"[..]
+    test_expect(parse.extract_actions(wrapped_end,acts[..],&vis,false) == 1 && acts[0].kind == parse.ActionKind.EndTurn &&
+        vis.len == 0,"a wrapped end marker is a control, never chat text")
+    test_expect(parse.extract_actions("[[END_TURN]"[..],acts[..],&vis,false) == 0 && vis.len == 0,"a truncated end signal cannot end the task")
+    test_expect(parse.extract_actions("Answer[[END_TU"[..],acts[..],&vis,false) == 0 && room.same(room.all(&vis),"Answer"[..]),"an interrupted end marker stays hidden")
+    test_expect(parse.extract_actions("[[END_TURN: bad argument]]"[..],acts[..],&vis,false) == 0 && vis.len == 0,"end turn takes no arguments")
+    test_expect(parse.extract_actions("I’ll keep scrolling."[..],acts[..],&vis,false) == 0 &&
+        room.same(room.all(&vis),"I’ll keep scrolling."[..]),"prose has no tool semantics")
 
     // The model sometimes stops after a complete function header, without either closing tag.
     let nav = "I’ll inspect it.<tool_call_24b82c79>\n<function=NAVIGATE:https://github.com/Lopix-org>"[..]
@@ -95,7 +103,7 @@ fn main() -> i64 {
     let mixed = "Before<tool_call_A-9>[[SEARCH: native tools]]</tool_call_A-9>after [1]."[..]
     let nm = parse.extract_actions(mixed,acts[..],&vis,false)
     test_expect(nm == 1 && acts[0].kind == parse.ActionKind.Search && room.same(room.all(&vis),"Before after [1]."[..]),"successful bracket call loses its wrapper too")
-    let literal = "2 < 3 and <b>text</b> [] [1] [link](https://example.org) <tool_callback>.\n```xml\n<tool_call_demo><function=CLICK:#e1></tool_call_demo>\n```"[..]
+    let literal = "2 < 3 and <b>text</b> [] [1] [link](https://example.org) <tool_callback>.\n```xml\n<tool_call_demo><function=CLICK:#e1></tool_call_demo>\n[[END_TURN]]\n```"[..]
     test_expect(parse.extract_actions(literal,acts[..],&vis,false) == 0 && room.same(room.all(&vis),literal),"ordinary markup, citations, links and fenced code are literal")
     test_expect(parse.extract_actions("<tool_call_a><function=FETCH:https://example.org"[..],acts[..],&vis,false) == 0 && vis.len == 0,"unfinished function stays hidden and never runs")
     test_expect(parse.extract_actions("<tool_call_hbajhfawe>"[..],acts[..],&vis,false) == 0 && vis.len == 0,"a wrapper alone is never an action")
@@ -104,7 +112,7 @@ fn main() -> i64 {
     test_expect(parse.extract_actions("Done.<tool_ca"[..],acts[..],&vis,false) == 0 && room.same(room.all(&vis),"Done."[..]),"an interrupted wrapper prefix is hidden")
     test_expect(parse.extract_actions("Before [[FETCH: ]]after"[..],acts[..],&vis,false) == 0 && room.same(room.all(&vis),"Before after"[..]),"malformed directives do not run")
     // Every possible split, including the first '<', IDs, URLs and closing tags.
-    for tag in [wrapped.ptr,"<tool_call_other>[[FETCH: https://example.org]]</tool_call_other>","[[SEARCH: docs]]","[[NEW_TAB]]","[[NEW_TAB: [2]]]","[CLICK: #e1]","`[[SCROLL: down]]`"] {
+    for tag in [wrapped.ptr,wrapped_end.ptr,"[[END_TURN]]","[[END_TURN:]]","<tool_call_other>[[FETCH: https://example.org]]</tool_call_other>","[[SEARCH: docs]]","[[NEW_TAB]]","[[NEW_TAB: [2]]]","[CLICK: #e1]","`[[SCROLL: down]]`"] {
         let part = tag[..str_len(tag)]
         var hidden = true
         for i in 1..part.len+1 {
