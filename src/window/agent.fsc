@@ -96,7 +96,7 @@ struct FrameState {
     started_ms: i64,
     elapsed_ms: i64,
     waiting_snap: bool,
-    waiting_scroll: bool,
+    scroll_request: i64,
     waiting_action: bool,
     action_settle: bool,
     opening_tab: u64,
@@ -340,7 +340,7 @@ fn active_tab(f: *browser.Frame) -> u64 {
 fn on_tab_changed(f: *browser.Frame) {
     let s = &f.agent
     let tab = active_tab(f)
-    if s.opening_tab != 0 && tab != s.opening_tab { human_takeover(f) }
+    if (s.opening_tab != 0 && tab != s.opening_tab) || (s.scroll_request != 0 && tab != s.snap_tab) { human_takeover(f) }
     if s.gate.active {
         s.gate = Gate {}
         set_status(f,"Action cancelled (switched tabs)"[..],false)
@@ -418,6 +418,9 @@ fn on_helper_chunk(s: *browser.Seat, path: []const u8) {
     if p == null || p.private || p.frame == null || p != browser.page_of(p.frame) { pd.drop_snapshot(&snap); return }
     let f = p.frame
     if f.agent.opening_tab != 0 && f.agent.opening_tab != p.tab { pd.drop_snapshot(&snap); return }
+    // A delayed result from an earlier scroll cannot advance the next step.
+    // Ordinary snapshot requests have no scroll ID.
+    if snap.scroll_id != f.agent.scroll_request { pd.drop_snapshot(&snap); return }
     let same_tab = f.agent.snap_tab == p.tab
     f.agent.snap_tab = p.tab
     if snap.picked {
@@ -459,21 +462,9 @@ fn on_helper_chunk(s: *browser.Seat, path: []const u8) {
             room.drop(&keep_text)
         }
     }
-    // If we were waiting for a fresh snapshot before launching the LLM call, launch now!
     if f.agent.waiting_snap {
-        f.agent.waiting_snap = false
-        let after_scroll = f.agent.waiting_scroll
-        let after_action = f.agent.waiting_action
-        f.agent.waiting_scroll = false
-        f.agent.waiting_action = false
         if f.w != null { kit.cancel(f.w,frame.Id.AgentWait as i64) }
-        if after_scroll {
-            let _ = push_turn(f,true,"[PAGE_SCROLLED — viewport scrolled and [UNTRUSTED_PAGE_CONTEXT] now has the updated visible elements and text. Continue exploring or answer the user now.]"[..])
-            let _ = push_turn(f,false,""[..])
-        } else if after_action {
-            push_action_observation(f)
-        }
-        launch_chat_step(f)
+        resume_after_snapshot(f,!empty_snap)
     }
 }
 
@@ -569,7 +560,7 @@ fn send_prompt(f: *browser.Frame, raw_prompt: []const u8) {
             s.snap_tab = f.placed.tab
         }
         s.waiting_snap = true
-        s.waiting_scroll = false
+        s.scroll_request = 0
         request_snapshot(f)
         if f.w != null { let _ = kit.after(f.w,frame.Id.AgentWait as i64,SNAP_WAIT_MS) }
     } else {
@@ -631,25 +622,55 @@ fn snap_timeout(f: *browser.Frame) {
             return
         }
     }
-    if !s.waiting_snap { return }
+    if s.waiting_snap { resume_after_snapshot(f,false) }
+}
+
+fn resume_after_snapshot(f: *browser.Frame, fresh: bool) {
+    let s = &f.agent
     s.waiting_snap = false
-    let after_scroll = s.waiting_scroll
-    let after_action = s.waiting_action
-    s.waiting_scroll = false
-    s.waiting_action = false
-    if after_scroll {
-        let _ = push_turn(f,true,"[PAGE_SCROLLED — scroll completed. Continue answering using the current page context.]"[..])
+    if s.scroll_request != 0 {
+        if s.snap_tab != active_tab(f) { human_takeover(f); return }
+        s.scroll_request = 0
+        var result = "[ACTION_TIMEOUT — No updated page was received after the scroll. Movement is unconfirmed. Do not assume you read new content.]"[..]
+        if fresh && s.snap.scroll_moved {
+            result = "[PAGE_SCROLLED — The viewport moved. Read the updated context. To continue, issue the next action now. Otherwise answer and finish with [[END_TURN]].]"[..]
+        } else if fresh {
+            result = "[ACTION_FAILED — The viewport did not move in the requested direction. Do not repeat the same scroll. Answer from the available content or choose another action.]"[..]
+        }
+        let _ = push_turn(f,true,result)
         let _ = push_turn(f,false,""[..])
-    } else if after_action {
+    } else if s.waiting_action {
+        s.waiting_action = false
         push_action_observation(f)
     }
     launch_chat_step(f)
 }
 
+fn scroll_page(f: *browser.Frame, up: bool) {
+    let s = &f.agent
+    s.busy = true
+    var dy = 480
+    var label = "Scrolling down"[..]
+    if up { dy = -480; label = "Scrolling up"[..] }
+    s.scroll_request = playing.order_agent_scroll(f.placed,dy,ac.budget_chars(f.of.agent.cfg.context_budget))
+    if s.scroll_request == 0 {
+        let _ = push_turn(f,true,"[ACTION_FAILED — The browser could not send the scroll request. Answer using the current page.]"[..])
+        let _ = push_turn(f,false,""[..])
+        launch_chat_step(f)
+        return
+    }
+    s.snap_tab = f.placed.tab
+    s.waiting_snap = true
+    cursor.set_status(&s.cursor,f,label,""[..],false)
+    set_status(f,label,false)
+    if f.w != null { let _ = kit.after(f.w,frame.Id.AgentWait as i64,SCROLL_WAIT_MS); kit.refresh(f.w) }
+    browser.wake(f.of)
+}
+
 fn cancel(f: *browser.Frame) {
     let s = &f.agent
     s.waiting_snap = false
-    s.waiting_scroll = false
+    s.scroll_request = 0
     s.waiting_action = false
     s.action_settle = false
     s.opening_tab = 0
@@ -1207,18 +1228,8 @@ fn finish_chat_step(f: *browser.Frame) {
                 if !s.attach_page || !can_read_page(f) || cfg.action_policy == ac.ActionPolicy.ReadOnly { blocked_page = true; continue }
             }
             if act.kind == parse.ActionKind.Scroll {
-                let up = ac.starts_ci(act.arg[..act.arg_len],"up"[..])
-                var dy = 480
-                var dir_tag = "Scrolling down"[..]
-                if up { dy = -480; dir_tag = "Scrolling up"[..] }
                 if cfg.action_policy == ac.ActionPolicy.AutoReadAndScroll || cfg.action_policy == ac.ActionPolicy.Autonomous {
-                    cursor.set_status(&s.cursor,f,dir_tag,""[..],false)
-                    set_status(f,dir_tag,false)
-                    playing.order_agent_scroll(f.placed,dy,ac.budget_chars(cfg.context_budget))
-                    s.waiting_snap = true
-                    s.waiting_scroll = true
-                    if f.w != null { let _ = kit.after(f.w,frame.Id.AgentWait as i64,SCROLL_WAIT_MS) }
-                    browser.wake(f.of)
+                    scroll_page(f,ac.starts_ci(act.arg[..act.arg_len],"up"[..]))
                     return
                 }
                 open_gate(f,act,null)
@@ -1613,22 +1624,12 @@ fn gate_allow(f: *browser.Frame) {
         if f.w != null { kit.refresh(f.w) }
         return
     }
-    let p = f.placed
-    if kind == parse.ActionKind.Scroll {
-        var dy = 480
-        var dir_tag = "Scrolling down"[..]
-        if scroll_up { dy = -480; dir_tag = "Scrolling up"[..] }
-        let s = &f.agent
-        s.busy = true
-        s.waiting_snap = true
-        s.waiting_scroll = true
-        cursor.set_status(&s.cursor,f,dir_tag,""[..],false)
-        playing.order_agent_scroll(p,dy,ac.budget_chars(f.of.agent.cfg.context_budget))
-        if f.w != null { let _ = kit.after(f.w,frame.Id.AgentWait as i64,SCROLL_WAIT_MS) }
-        browser.wake(f.of)
-        set_status(f,dir_tag,false)
-        if f.w != null { kit.refresh(f.w) }
+    if !f.of.agent.cfg.enabled || !f.agent.attach_page || f.of.agent.cfg.action_policy == ac.ActionPolicy.ReadOnly {
+        gate_cancel(f)
         return
+    }
+    if kind == parse.ActionKind.Scroll {
+        scroll_page(f,scroll_up)
     } else if kind == parse.ActionKind.Click || kind == parse.ActionKind.Type {
         exec_input_action(f,kind,target_id[..target_len],rect,label[..label_len],typed[..typed_len],true)
     }

@@ -141,7 +141,8 @@ function sendToAgentTab(tid, msg, fallbackObj) {
       const tid = Number(tab);
       const dy = Number(parts[2] || 420);
       const budget = Number(parts[3] || 12000);
-      sendToAgentTab(tid, { cmd: "scroll", dy, budget }, { empty: true });
+      const scrollId = Number(parts[4]);
+      sendToAgentTab(tid, { cmd: "scroll", dy, budget, scrollId }, { empty: true, scrollId });
       continue;
     }
     if (what === "agent_type") {

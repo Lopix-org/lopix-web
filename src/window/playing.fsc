@@ -250,7 +250,16 @@ fn order(p: *browser.Page, pause: bool) {
 fn order_search(p: *browser.Page) { let _ = enqueue_args(p,OrderKind.Search,0,0) }
 fn order_agent_snap(p: *browser.Page, budget: i64) { let _ = enqueue_args(p,OrderKind.AgentSnap,budget,0) }
 fn order_agent_pick(p: *browser.Page, x: i64, y: i64) { let _ = enqueue_args(p,OrderKind.AgentPick,x,y) }
-fn order_agent_scroll(p: *browser.Page, dy: i64, budget: i64) { let _ = enqueue_args(p,OrderKind.AgentScroll,dy,budget) }
+fn order_agent_scroll(p: *browser.Page, dy: i64, budget: i64) -> i64 {
+    let b = p.seat.of
+    b.request += 1
+    let request = b.request as i64
+    var id: room.Bytes
+    defer room.drop(&id)
+    room.add_number(&id,request)
+    if id.bad || !enqueue_full(p,OrderKind.AgentScroll,dy,budget,room.all(&id),""[..]) { return 0 }
+    return request
+}
 fn order_agent_click(p: *browser.Page, id: []const u8, budget: i64) -> bool {
     return enqueue_full(p,OrderKind.AgentClick,budget,0,id,""[..])
 }
@@ -317,7 +326,12 @@ fn give(s: *browser.Seat) {
         OrderKind.Search => { room.add(&line,"search "[..]); room.add_number(&line,ord.view as i64) }
         OrderKind.AgentSnap => { room.add(&line,"agent_snap "[..]); room.add_number(&line,ord.view as i64); room.add_byte(&line,' '); room.add_number(&line,ord.a) }
         OrderKind.AgentPick => { room.add(&line,"agent_pick "[..]); room.add_number(&line,ord.view as i64); room.add_byte(&line,' '); room.add_number(&line,ord.a); room.add_byte(&line,' '); room.add_number(&line,ord.b) }
-        OrderKind.AgentScroll => { room.add(&line,"agent_scroll "[..]); room.add_number(&line,ord.view as i64); room.add_byte(&line,' '); room.add_number(&line,ord.a); room.add_byte(&line,' '); room.add_number(&line,ord.b) }
+        OrderKind.AgentScroll => {
+            room.add(&line,"agent_scroll "[..]); room.add_number(&line,ord.view as i64)
+            room.add_byte(&line,' '); room.add_number(&line,ord.a)
+            room.add_byte(&line,' '); room.add_number(&line,ord.b)
+            room.add_byte(&line,' '); room.add(&line,ord.id[..ord.id_len])
+        }
         OrderKind.AgentClick => {
             room.add(&line,"agent_click "[..]); room.add_number(&line,ord.view as i64); room.add_byte(&line,' ')
             pct_encode(&line,ord.id[..ord.id_len])

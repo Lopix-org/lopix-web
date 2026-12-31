@@ -27,6 +27,8 @@ struct Snapshot {
     url: [512]u8, url_len: i64,
     title: [200]u8, title_len: i64,
     scroll_y: i64,
+    scroll_id: i64,
+    scroll_moved: bool,
     scroll_h: i64,
     view_h: i64,
     selection: room.Bytes,
@@ -160,6 +162,8 @@ fn parse_snapshot(json_text: []const u8, s: *Snapshot) -> bool {
         room.add(&s.picked_text,json.text(root,"x"[..]))
         return true
     }
+    s.scroll_id = json.number(root,"scrollId"[..],0,1,1<<52)
+    s.scroll_moved = json.flag(root,"scrollMoved"[..],false)
     if json.flag(root,"empty"[..],false) { s.ready = true; parse_act(root,s); return true }
     s.ready = true
     parse_act(root,s)

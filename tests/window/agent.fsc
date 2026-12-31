@@ -687,16 +687,32 @@ fn feed_thread(payload: []const u8) {
     agent.on_helper_chunk(&play.b.seats[0],room.all(&path))
 }
 
+fn feed_scroll(id: i64, y: i64, moved: bool, text: []const u8) {
+    var payload: room.Bytes
+    defer room.drop(&payload)
+    room.add_byte(&payload,'{')
+    json.put_number(&payload,"scrollId"[..],id)
+    json.put_flag(&payload,"scrollMoved"[..],moved)
+    json.put_number(&payload,"sy"[..],y)
+    json.put_number(&payload,"sh"[..],3000)
+    json.put_number(&payload,"vh"[..],800)
+    json.put_text(&payload,"x"[..],text)
+    room.add_byte(&payload,'}')
+    feed_thread(room.all(&payload))
+}
+
 fn wait_for_scroll() -> bool {
     let s = &f().agent
     let orders = &play.b.seats[0].orders
     for i in 0..200 {
         agent.round(play.b)
         play.pump()
-        if s.waiting_scroll || !s.busy { break }
+        if s.scroll_request != 0 || !s.busy { break }
         os_sleep_ms(10)
     }
-    let ok = s.waiting_scroll && orders.count == 1 && orders.list[0].kind == playing.OrderKind.AgentScroll && orders.list[0].a == 480
+    let ord = &orders.list[0]
+    let ok = s.scroll_request != 0 && orders.count == 1 && ord.kind == playing.OrderKind.AgentScroll && ord.a == 480 &&
+        room.number(ord.id[..ord.id_len]) == s.scroll_request
     orders.count = 0
     return ok
 }
@@ -746,11 +762,16 @@ fn scroll_turns() {
     let first = wait_for_scroll()
     test_expect(first && s.step == 2 && s.turns[1].text.len == 0,"retry the first missing call, dispatch only the explicit scroll")
     if first {
-        feed_thread("{\"x\":\"Middle reply\",\"sy\":480,\"sh\":3000,\"vh\":800}"[..])
+        let initial_id = s.scroll_request
+        feed_thread("{\"x\":\"Unrelated snapshot\"}"[..])
+        test_expect(s.waiting_snap && s.step == 2,"an unrelated page snapshot cannot acknowledge the scroll")
+        feed_scroll(initial_id,480,true,"Middle reply"[..])
         let second = wait_for_scroll()
         test_expect(second && s.step == 4 && s.turns[3].text.len == 0,"a promise after a real scroll also gets a retry")
         if second {
-            feed_thread("{\"x\":\"Last reply\",\"sy\":960,\"sh\":3000,\"vh\":800}"[..])
+            feed_scroll(initial_id,480,true,"Old result"[..])
+            test_expect(s.waiting_snap && s.step == 4 && s.snap.scroll_y == 480,"a delayed result cannot complete the next scroll")
+            feed_scroll(s.scroll_request,960,true,"Last reply"[..])
             wait_worker(true)
             test_expect(!s.busy && s.step == 5 && s.turn_count == 6 &&
                 room.same(room.all(&s.turns[5].text),"The last reply agrees with the first."[..]),"two scrolls lead to a single final answer")
@@ -769,11 +790,26 @@ fn scroll_turns() {
     agent.snap_timeout(f())
     wait_worker(true)
     test_expect(!s.busy && s.step == 3 && s.status_bad && orders.count == 0,"a tool on the answer-only turn cannot execute or look like success")
+    dispatch_action("[[SCROLL: down]]"[..])
+    test_expect(wait_for_scroll(),"scroll was requested before timeout")
+    agent.snap_timeout(f())
+    wait_worker(true)
+    test_expect(s.step == 2 && room.starts(room.all(&s.turns[2].text),"[ACTION_TIMEOUT"[..]),"a timeout never tells the model the page scrolled")
+    cfg.action_policy = ac.ActionPolicy.AskBeforeActing
+    dispatch_action("[[SCROLL: down]]"[..])
+    test_expect(s.gate.active && orders.count == 0,"a scroll that requires approval waits for the user")
+    s.gate.since_ms -= 600
+    agent.gate_allow(f())
+    test_expect(wait_for_scroll(),"a confirmed scroll waits for the page")
+    feed_scroll(s.scroll_request,960,false,"Last reply"[..])
+    wait_worker(true)
+    test_expect(s.step == 2 && room.starts(room.all(&s.turns[2].text),"[ACTION_FAILED"[..]),"an unchanged viewport cannot claim progress")
+    cfg.action_policy = ac.ActionPolicy.AutoReadAndScroll
     cfg.max_steps = steps
     agent.clear_chat(f())
 }
 
-fn tab_action(tag: []const u8) {
+fn dispatch_action(tag: []const u8) {
     agent.clear_chat(f())
     let s = &f().agent
     agent.add_source(f(),"A citation"[..],"https://example.org/cited"[..])
@@ -794,27 +830,27 @@ fn new_tabs() {
     let original = browser.tab_of(f()).node.id
     let before = play.count()
     cfg.action_policy = ac.ActionPolicy.ReadOnly
-    tab_action("[[NEW_TAB: https://example.org/blocked]]"[..])
+    dispatch_action("[[NEW_TAB: https://example.org/blocked]]"[..])
     wait_worker(true)
     test_expect(!s.gate.active && play.count() == before && s.step == 2,"read-only agent reports that a tab cannot open")
     cfg.action_policy = ac.ActionPolicy.Autonomous
-    tab_action("[[NEW_TAB: file:///etc/hosts]]"[..])
+    dispatch_action("[[NEW_TAB: file:///etc/hosts]]"[..])
     wait_worker(true)
     test_expect(play.count() == before && s.step == 2 && s.turn_count >= 4 &&
         room.starts(room.all(&s.turns[2].text),"[ACTION_FAILED"[..]),"unsupported destination cannot open or fall back to a fetch")
     test_expect(!agent.valid_tab_destination("https://site.example@other.example"[..]) &&
         !agent.valid_tab_destination("https://example.org:bogus"[..]),"ambiguous addresses cannot open tabs")
-    tab_action("[[NEW_TAB]]"[..])
+    dispatch_action("[[NEW_TAB]]"[..])
     wait_worker(true)
     let blank = browser.tab_of(f())
     test_expect(play.count() == before+1 && blank.node.id != original && blank.face.address.len == 0 &&
         blank.opener == original && s.step == 2 && !s.gate.active,"autonomous blank tab keeps its opener and continues")
     cfg.action_policy = ac.ActionPolicy.AskBeforeActing
-    tab_action("[[NEW_TAB: https://example.org/cancel]]"[..])
+    dispatch_action("[[NEW_TAB: https://example.org/cancel]]"[..])
     test_expect(s.gate.active && kit.focused(w()) == agent_ui.Id.GateCancel as i64,"a blank page can show the tab confirmation")
     agent.gate_cancel(f())
     test_expect(!s.gate.active && play.count() == before+1,"cancelling opens nothing")
-    tab_action("[[NEW_TAB: [1]]]"[..])
+    dispatch_action("[[NEW_TAB: [1]]]"[..])
     test_expect(s.gate.active && room.same(s.gate.arg[..s.gate.arg_len],"https://example.org/cited"[..]),"approval shows the resolved source")
     cfg.action_policy = ac.ActionPolicy.ReadOnly
     s.gate.since_ms -= 600
@@ -854,7 +890,7 @@ fn new_tabs() {
     test_expect(!s.busy && s.step == 2 && s.turn_count >= 4 && room.same(room.all(&s.turns[3].text),"The new page is ready."[..]),"the next turn uses the new page")
 
     cfg.action_policy = ac.ActionPolicy.Autonomous
-    tab_action("[[NEW_TAB: [1]]] [[NEW_TAB]]"[..])
+    dispatch_action("[[NEW_TAB: [1]]] [[NEW_TAB]]"[..])
     let child = browser.tab_of(f())
     test_expect(s.waiting_action && play.count() == before+3 && child.opener == made.node.id &&
         room.same(words.read(&child.face.address),"https://example.org/cited"[..]),"autonomous mode opens one cited URL per step")
@@ -863,7 +899,7 @@ fn new_tabs() {
     agent.snap_timeout(f())
     test_expect(!s.busy && !s.waiting_action && s.step == 1,"switching away interrupts a pending tab read")
     s.attach_page = false
-    tab_action("[[NEW_TAB: https://example.org/detached]]"[..])
+    dispatch_action("[[NEW_TAB: https://example.org/detached]]"[..])
     wait_worker(true)
     test_expect(!s.busy && !s.waiting_snap && s.step == 2 && play.count() == before+4 &&
         s.snap.text.len == 0,"detached tab opens without asking the page for context")

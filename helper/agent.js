@@ -701,9 +701,17 @@
         const res = pickAt(msg.x, msg.y);
         if (res) { try { port?.postMessage({ kind: "snap", payload: res }); } catch {} }
       } else if (msg.cmd === "scroll") {
-        window.scrollBy({ top: msg.dy || 480, behavior: "smooth" });
+        const before = Math.round(window.scrollY || 0);
+        const dy = msg.dy || 480;
+        window.scrollBy({ top: dy, behavior: "smooth" });
         setTimeout(() => {
-          if (port) { try { port.postMessage({ kind: "snap", payload: snapshot(msg.budget) }); } catch {} }
+          if (!port) return;
+          try {
+            const payload = snapshot(msg.budget);
+            payload.scrollId = msg.scrollId;
+            payload.scrollMoved = (payload.sy - before) * dy > 0;
+            port.postMessage({ kind: "snap", payload });
+          } catch {}
         }, 340);
       } else if (msg.cmd === "type") {
         doType(msg.id, msg.text, msg.budget);
