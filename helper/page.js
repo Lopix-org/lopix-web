@@ -1,8 +1,8 @@
-// "Install in Lopix Web" in the place of "Download Firefox" on the page of an extension.
+// "Install in Celest" in the place of "Download Firefox" on the page of an extension.
 // The window decides: it reads the address of the tab, asks the person and installs.
 "use strict";
-const WORDS = { add: "Install in Lopix Web", busy: "Installing…", added: "Installed in Lopix Web" };
-const HIDDEN = "data-lopix-web-hidden";
+const WORDS = { add: "Install in Celest", busy: "Installing…", added: "Installed in Celest" };
+const HIDDEN = "data-lopix-celest-hidden";
 const button = document.createElement("button");
 button.type = "button";
 // What the window said last about the page with this path. Any other word: the page stays as it is.
@@ -40,7 +40,7 @@ function show() {
   for (const e of document.querySelectorAll(`[${HIDDEN}]`)) if (!hide.includes(e)) e.removeAttribute(HIDDEN);
   for (const e of hide) if (!e.hasAttribute(HIDDEN)) e.setAttribute(HIDDEN, "");
   if (!box) { button.remove(); return; }
-  const look = `${link.className} lopix-web-install`;
+  const look = `${link.className} lopix-celest-install`;
   if (button.className !== look) button.className = look;
   if (button.dataset.state !== state) {
     button.dataset.state = state;

@@ -1,4 +1,4 @@
-# Reporting a security issue in Lopix Web
+# Reporting a security issue in Celest
 
 If GitHub offers **Report a vulnerability** in the repository’s Security
 tab, use that private channel. Otherwise open a public issue asking for a

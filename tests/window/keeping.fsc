@@ -30,8 +30,8 @@ import window.part_search as part_search
 import window.part_network as network
 import window.worker as worker
 
-const DATA = "/tmp/home/.local/share/lopix-web"
-const CONFIG = "/tmp/home/lopix-web"
+const DATA = "/tmp/home/.local/share/lopix-celest"
+const CONFIG = "/tmp/home/lopix-celest"
 fn put(folder: []const u8, name: []const u8, data: []const u8) {
     var path: store.Path
     test_expect(store.folder(folder) && store.join(&path,folder,name) && store.put(&path,data),"test file")
@@ -190,7 +190,7 @@ fn too_much() {
     test_expect(!m.keep.dirty,"nothing to save")
     finish(m)
     var st: FsStat
-    test_expect(fs_stat("/tmp/home/.local/share/lopix-web/session.json",&st) == 0 && st.size == size,"the file is untouched")
+    test_expect(fs_stat("/tmp/home/.local/share/lopix-celest/session.json",&st) == 0 && st.size == size,"the file is untouched")
 }
 fn drain() {
     let b = heap_alloc_zeroed(sizeof(browser.Browser)) as *browser.Browser
@@ -376,12 +376,12 @@ fn tried_again() {
     b.app = &app
     test_expect(keep.open(b) && b.worker.runs,"writer thread")
     addons.open(b)
-    let blocked = ["/tmp/home/lopix-web/blocking.json.new","/tmp/home/lopix-web/search.json.new","/tmp/home/.local/share/lopix-web/extensions.json.new"]
+    let blocked = ["/tmp/home/lopix-celest/blocking.json.new","/tmp/home/lopix-celest/search.json.new","/tmp/home/.local/share/lopix-celest/extensions.json.new"]
     for p in blocked { test_expect(fs_mkdir_p(p,0x1C0) == 0,"no place for the new file") }
     part_blocking.save(b); part_search.save(b); addons.save(&b.addons)
     for i in 0..500 { if b.worker.count == 0 { break }; os_sleep_ms(1) }
     os_sleep_ms(100)
-    let files = ["/tmp/home/lopix-web/blocking.json","/tmp/home/lopix-web/search.json","/tmp/home/.local/share/lopix-web/extensions.json"]
+    let files = ["/tmp/home/lopix-celest/blocking.json","/tmp/home/lopix-celest/search.json","/tmp/home/.local/share/lopix-celest/extensions.json"]
     for p in files { test_expect(!fs_exists(p),"nothing is written") }
     for p in blocked { test_expect(@syscall(84,p) == 0,"now there is room") }
     keep.retry(b)

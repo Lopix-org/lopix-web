@@ -48,7 +48,7 @@ struct State {
 // What the last click did, in the window where it was: nothing here may stay without an answer.
 struct Told { text: *const u8, bad: bool }
 const OTHER = "Another window for files is open already. It may be behind this one."
-const BUSY = "Lopix Web cannot read files just now. Try again, or start it again."
+const BUSY = "Celest cannot read files just now. Try again, or start it again."
 
 // Entering Import refreshes even a cached empty result. Opening a profile
 // still checks the chosen folder on the worker.
@@ -255,14 +255,14 @@ fn wrong(e: foreign.Fault) -> *const u8 {
     match e {
         foreign.Fault.None => { return "" }
         foreign.Fault.Stopped => { return "Stopped." }
-        foreign.Fault.NoProfile => { return "There is no profile here that Lopix Web can find." }
+        foreign.Fault.NoProfile => { return "There is no profile here that Celest can find." }
         foreign.Fault.Closed => { return "The files cannot be read. They may belong to somebody else, or a link leads out of the profile." }
-        foreign.Fault.Large => { return "The files are larger than Lopix Web reads." }
-        foreign.Fault.Damaged => { return "The files are damaged, or of a kind that Lopix Web does not know." }
+        foreign.Fault.Large => { return "The files are larger than Celest reads." }
+        foreign.Fault.Damaged => { return "The files are damaged, or of a kind that Celest does not know." }
         foreign.Fault.Busy => { return "The other browser is writing just now. Close it and try again." }
         foreign.Fault.NoRoom => { return "There is no room on the disk for a copy." }
         foreign.Fault.Memory => { return "There is not enough memory." }
-        foreign.Fault.Ours => { return "Lopix Web could not write to its own folder." }
+        foreign.Fault.Ours => { return "Celest could not write to its own folder." }
     }
 }
 
@@ -439,9 +439,9 @@ fn default_row(f: *browser.Frame, r: *Box) {
     let s = &f.of.brought
     let n = &s.now
     let id = Id.Default as i64
-    if n.ours { page_settings.fact(f,r,id,"Lopix Web is your default browser","Other programs open links here."); return }
+    if n.ours { page_settings.fact(f,r,id,"Celest is your default browser","Other programs open links here."); return }
     if !n.installed {
-        page_settings.fact(f,r,id,"Lopix Web is not your default browser","It cannot be chosen yet: the desktop does not know the file org.lopix.Web.desktop. Installing Lopix Web puts it there.")
+        page_settings.fact(f,r,id,"Celest is not your default browser","It cannot be chosen yet: the desktop does not know the file org.lopix.Celest.desktop. Installing Celest puts it there.")
         return
     }
     var note = "Links in other programs open elsewhere."
@@ -453,12 +453,12 @@ fn default_row(f: *browser.Frame, r: *Box) {
     // After a click it can only be a list that counts more than the one that we may change.
     if n.file.len > 0 && counts_more(n) { note = layouts.join(w,"Another list of this desktop counts more: ",kit.text(w,(&n.file.text[0] as *const u8)[..n.file.len])) }
     let p = PushButton { name:"Make default" }
-    kit.button(w,id,page_settings.row(f,r,id,"Lopix Web is not your default browser",note,kit.button_width(w,p)),p,null)
+    kit.button(w,id,page_settings.row(f,r,id,"Celest is not your default browser",note,kit.button_width(w,p)),p,null)
 }
 fn counts_more(n: *const defaults.Now) -> bool { return room.ends((&n.file.text[0] as *const u8)[..n.file.len],"-mimeapps.list"[..]) }
 fn claim(f: *browser.Frame) {
     let s = &f.of.brought
     s.claimed = defaults.claim()
     defaults.look(&s.now)
-    if s.now.ours { let _ = kit.notice(f.w,Id.Said as i64,"Lopix Web is your default browser",null) }
+    if s.now.ours { let _ = kit.notice(f.w,Id.Said as i64,"Celest is your default browser",null) }
 }

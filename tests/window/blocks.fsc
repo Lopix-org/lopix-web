@@ -30,7 +30,7 @@ fn title(want: *const u8, what: *const u8) { check(desk.titled(id,want),what) }
 fn go(address: *const u8) { desk.with(desk.CTRL,'l'); os_sleep_ms(150); desk.line(address) }
 fn size(path: *const u8) -> i64 { var st: FsStat; if fs_lstat(path,&st) != 0 { return 0 }; return st.size }
 fn start(address: *const u8) -> *Process {
-    let args = ["/suite/lopix-web",address]
+    let args = ["/suite/lopix-celest",address]
     let p = proc_spawn(args[..],null)
     if p != null { id = desk.window(1) }
     check(p != null && id != 0 && desk.active(id),"a window with the keyboard")
@@ -41,13 +41,13 @@ fn start(address: *const u8) -> *Process {
 }
 fn lists_there(ms: i64) -> bool {
     for i in 0..ms/10 {
-        if size("/tmp/home/.local/share/lopix-web/engine/data/ContentBlocking/Lists/easyList.txt") > 0 && size("/tmp/home/.local/share/lopix-web/engine/data/ContentBlocking/Lists/easyPrivacy.txt") > 0 { return true }
+        if size("/tmp/home/.local/share/lopix-celest/engine/data/ContentBlocking/Lists/easyList.txt") > 0 && size("/tmp/home/.local/share/lopix-celest/engine/data/ContentBlocking/Lists/easyPrivacy.txt") > 0 { return true }
         os_sleep_ms(10)
     }
     return false
 }
 fn engines() -> i64 {
-    let count = ["/usr/bin/bash","-c","exit $(ls -d /tmp/home/.local/share/lopix-web/engine*/data/ContentBlocking/Lists/easyList.txt | wc -l)"]
+    let count = ["/usr/bin/bash","-c","exit $(ls -d /tmp/home/.local/share/lopix-celest/engine*/data/ContentBlocking/Lists/easyList.txt | wc -l)"]
     let p = proc_spawn(count[..],null)
     var s: ProcStatus
     if p == null { return 0 }
@@ -132,7 +132,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
 // Which files come, how long it takes, and what the processes need.
 fn real(off: bool) -> i64 {
     if !desk.open() { return 1 }
-    if off { let make = ["/usr/bin/bash","-c","mkdir -p /tmp/home/lopix-web; echo '{\"format\":1,\"blocking\":false}' > /tmp/home/lopix-web/settings.json"]; let m = proc_spawn(make[..],null); let _ = proc_wait(m,null) }
+    if off { let make = ["/usr/bin/bash","-c","mkdir -p /tmp/home/lopix-celest; echo '{\"format\":1,\"blocking\":false}' > /tmp/home/lopix-celest/settings.json"]; let m = proc_spawn(make[..],null); let _ = proc_wait(m,null) }
     // The first start fetches the lists, the second has them.
     for round in 0..2 {
         let from = os_clock_ns()
@@ -141,7 +141,7 @@ fn real(off: bool) -> i64 {
         io_print("until the page is there, ms: "); io_print_i64((os_clock_ns()-from)/1000000); io_println("")
         if round == 0 && !off { if lists_there(60000) { io_print("both lists are there, ms: ") } else { io_print("the lists did not come, ms: ") }; io_print_i64((os_clock_ns()-from)/1000000); io_println("") }
         os_sleep_ms(6000)
-        let look = ["/usr/bin/bash","-c","ls -l /tmp/home/.local/share/lopix-web/engine/data/ContentBlocking/Lists 2>&1; for p in /proc/[0-9]*; do n=$(tr '\\0' ' ' <$p/cmdline 2>/dev/null | cut -c1-60); m=$(awk '/^Pss:/{print $2}' $p/smaps_rollup 2>/dev/null); case \"$n\" in *lopix-web*|*ladybird*) echo \"$m KiB $n\";; esac; done"]
+        let look = ["/usr/bin/bash","-c","ls -l /tmp/home/.local/share/lopix-celest/engine/data/ContentBlocking/Lists 2>&1; for p in /proc/[0-9]*; do n=$(tr '\\0' ' ' <$p/cmdline 2>/dev/null | cut -c1-60); m=$(awk '/^Pss:/{print $2}' $p/smaps_rollup 2>/dev/null); case \"$n\" in *lopix-celest*|*ladybird*) echo \"$m KiB $n\";; esac; done"]
         let l = proc_spawn(look[..],null)
         let _ = proc_wait(l,null)
         if round == 0 {

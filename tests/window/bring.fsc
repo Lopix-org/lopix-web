@@ -21,7 +21,7 @@ import lopix.listen as listen
 import sandbox
 import window.desk as desk
 
-const OURS = "/tmp/home/.local/share/lopix-web"
+const OURS = "/tmp/home/.local/share/lopix-celest"
 // Where things are in a window of 1660 by 918, as the pictures show.
 const WELCOME_X = 830
 const WELCOME_Y = 560
@@ -67,7 +67,7 @@ fn hears(what: *const u8) -> bool {
 fn saved(text: *const u8, there: bool, what: *const u8) {
     for i in 0..500 {
         var r: room.Room
-        let ok = (fs_exists("/tmp/home/.local/share/lopix-web/bookmarks.json") && room.find(check.read(&r,"../.local/share/lopix-web/bookmarks.json"[..]),text[..str_len(text)]) >= 0) == there
+        let ok = (fs_exists("/tmp/home/.local/share/lopix-celest/bookmarks.json") && room.find(check.read(&r,"../.local/share/lopix-celest/bookmarks.json"[..]),text[..str_len(text)]) >= 0) == there
         room.empty(&r)
         if ok { test_expect(true,what); return }
         rest(10)
@@ -75,7 +75,7 @@ fn saved(text: *const u8, there: bool, what: *const u8) {
     fine(false,what)
 }
 fn start() -> *Process {
-    let args = ["/suite/lopix-web"]
+    let args = ["/suite/lopix-celest"]
     let p = proc_spawn(args[..],null)
     if p == null { os_exit(1) }
     id = desk.window(1)
@@ -153,7 +153,7 @@ fn main() -> i64 {
     sandbox.only()
     others.folder("/tmp/home/web")
     others.folder("/tmp/home/.local/share/applications")
-    others.put("/tmp/home/.local/share/applications","org.lopix.Web.desktop","[Desktop Entry]\n"[..])
+    others.put("/tmp/home/.local/share/applications","org.lopix.Celest.desktop","[Desktop Entry]\n"[..])
     others.put("/tmp/home","marks.html","<DL><DT><H3 PERSONAL_TOOLBAR_FOLDER=\"true\">Bookmarks Toolbar</H3><DL><DT><A HREF=\"https://huts.example/\">Huts</A><DT><H3>Trips</H3><DL><DT><A HREF=\"https://weather.example/\">Weather</A></DL></DL></DL>"[..])
     let _ = env_set("DBUS_SESSION_BUS_ADDRESS",listen.ADDRESS)
     let daemon = listen.start_bus()
@@ -172,7 +172,7 @@ fn main() -> i64 {
     test_expect(history.open(&h,OURS[..]) == history.Opened.Good && sqlite.value(&h.data,"SELECT count(*) FROM visits",0) == 6,"six visits are in our history")
     history.close(&h)
     saved("javascript",false,"no script among the bookmarks")
-    test_expect(!fs_exists("/tmp/home/.local/share/lopix-web/import") && sqlite.run(&theirs,"DELETE FROM moz_places"),"no copy is left, and the other browser is free")
+    test_expect(!fs_exists("/tmp/home/.local/share/lopix-celest/import") && sqlite.run(&theirs,"DELETE FROM moz_places"),"no copy is left, and the other browser is free")
     sqlite.close(&theirs)
     if check.end() != 0 { return 1 }
     return test_finish()

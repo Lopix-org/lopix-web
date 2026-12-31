@@ -1,6 +1,6 @@
-# Using Lopix Web
+# Using Celest
 
-Open **Lopix Web** from the applications menu. Press **Ctrl+L** and type
+Open **Celest** from the applications menu. Press **Ctrl+L** and type
 a web address or search terms, then press **Enter**. The sidebar holds
 your tabs. Press **Ctrl+B** if you can't see it.
 
@@ -67,11 +67,11 @@ open **Settings → Shortcuts**.
   requested permissions before installing. Some add-ons may only work
   partially with the preview engine.
 
-Lopix Web keeps browsing data in `~/.local/share/lopix-web/` and settings
-in `~/.config/lopix-web/`. If you use custom XDG locations, look for
-`lopix-web/` under `$XDG_DATA_HOME` and `$XDG_CONFIG_HOME` respectively.
+Celest keeps browsing data in `~/.local/share/lopix-celest/` and settings
+in `~/.config/lopix-celest/`. If you use custom XDG locations, look for
+`lopix-celest/` under `$XDG_DATA_HOME` and `$XDG_CONFIG_HOME` respectively.
 Close all browser windows before backing up both folders. Treat the
 copies as private, since they can contain login sessions and browsing data.
 
-For a problem report, get the version from **Menu → About Lopix Web** and
+For a problem report, get the version from **Menu → About Celest** and
 reproduce the issue with a sample page. Leave your profile out of the report.

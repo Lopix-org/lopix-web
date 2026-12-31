@@ -1,4 +1,4 @@
-# Contributing to Lopix Web
+# Contributing to Celest
 
 Keep browser behavior independent of the engine transport. Regenerate protocol bindings using `make protocol` when updating the engine. Keep recorded test pages and profiles free of personal data.
 
@@ -8,7 +8,7 @@ session bus, files and hardware separate from integration tests.
 
 ```sh
 make -j4 -f quick.mk quick
-make -j4 lopix-web
+make -j4 lopix-celest
 ```
 
 Keep each change focused. Explain the behavior that changed, how to
