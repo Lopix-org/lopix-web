@@ -104,7 +104,7 @@ fn main() -> i64 {
     test_expect(parse.extract_actions("Done.<tool_ca"[..],acts[..],&vis,false) == 0 && room.same(room.all(&vis),"Done."[..]),"an interrupted wrapper prefix is hidden")
     test_expect(parse.extract_actions("Before [[FETCH: ]]after"[..],acts[..],&vis,false) == 0 && room.same(room.all(&vis),"Before after"[..]),"malformed directives do not run")
     // Every possible split, including the first '<', IDs, URLs and closing tags.
-    for tag in [wrapped.ptr,"<tool_call_other>[[FETCH: https://example.org]]</tool_call_other>","[[SEARCH: docs]]","[CLICK: #e1]","`[[SCROLL: down]]`"] {
+    for tag in [wrapped.ptr,"<tool_call_other>[[FETCH: https://example.org]]</tool_call_other>","[[SEARCH: docs]]","[[NEW_TAB]]","[[NEW_TAB: [2]]]","[CLICK: #e1]","`[[SCROLL: down]]`"] {
         let part = tag[..str_len(tag)]
         var hidden = true
         for i in 1..part.len+1 {
@@ -115,6 +115,15 @@ fn main() -> i64 {
     }
     test_expect(parse.extract_actions("Use <"[..],acts[..],&vis,false) == 0 && room.same(room.all(&vis),"Use <"[..]),"final answer releases ambiguous punctuation")
     test_expect(parse.extract_actions("See [[FETCH: [2]]]here."[..],acts[..],&vis,false) == 1 && room.same(acts[0].arg[..acts[0].arg_len],"[2]"[..]) && room.same(room.all(&vis),"See here."[..]),"nested citation belongs to the action")
+
+    let tabs = "[[NEW_TAB: https://example.org/one]] [[OPEN_TAB: example.org/two]] <tool_call_q><function=NEWTAB:blank> [[NEW_TAB]] [[NEW_TAB: [2]]]"[..]
+    let nt = parse.extract_actions(tabs,acts[..],&vis,false)
+    test_expect(nt == 5 && vis.len == 0,"new tab actions work in both formats and leave no markup")
+    test_expect(room.same(acts[0].arg[..acts[0].arg_len],"https://example.org/one"[..]) && room.same(acts[1].arg[..acts[1].arg_len],"https://example.org/two"[..]),"new tab accepts URLs and bare domains")
+    test_expect(acts[2].arg_len == 0 && acts[3].arg_len == 0 && room.same(acts[4].arg[..acts[4].arg_len],"[2]"[..]),"explicit blank tabs and source references")
+    test_expect(parse.extract_actions("[NEW_TAB: example.org] [NEW_TAB](https://example.org)"[..],acts[..],&vis,false) == 1 &&
+        acts[0].kind == parse.ActionKind.NewTab && room.same(room.all(&vis),"[NEW_TAB](https://example.org)"[..]),"single bracket action keeps Markdown links intact")
+    test_expect(parse.extract_actions("[[NEW_TAB]"[..],acts[..],&vis,false) == 0 && vis.len == 0,"incomplete blank tab request stays hidden and inert")
 
     // 5. HTML to text (strips scripts/styles, decodes entities, captures title).
     var title: room.Bytes

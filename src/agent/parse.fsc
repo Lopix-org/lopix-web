@@ -1,6 +1,6 @@
 // Pure parsing and formatting logic for Lopix Agent:
 // - OpenAI & Anthropic streaming SSE delta parsing and JSON request builders
-// - Agent action tag parser ([[SEARCH:]], [[FETCH:]], [[LOOK:]], [[SCROLL:]], [[CLICK:]], [[TYPE:]])
+// - Agent action parsing for background reads, navigation, new tabs and page controls
 // - HTML-to-text extraction and DuckDuckGo / SearXNG / Brave search result parsing.
 // No window, no network, no libcurl: directly unit-testable.
 import std.math
@@ -195,7 +195,7 @@ fn build_chat_body(out: *room.Bytes, proto: ac.Protocol, model: []const u8, syst
 
 // ---- Structured Agent Action Parser ----
 
-enum ActionKind { None, Search, Fetch, Navigate, Look, Scroll, Click, Type }
+enum ActionKind { None, Search, Fetch, Navigate, NewTab, Look, Scroll, Click, Type }
 struct AgentAction {
     kind: ActionKind,
     body: []const u8, // borrowed from the reply for model history
@@ -250,6 +250,7 @@ fn strip_url_wrap(raw: []const u8) -> []const u8 {
 fn action_kind(verb: []const u8) -> ActionKind {
     if address.one_of(verb,"search web_search websearch "[..]) { return ActionKind.Search }
     if address.one_of(verb,"navigate goto go_to go "[..]) { return ActionKind.Navigate }
+    if address.one_of(verb,"new_tab newtab open_tab opentab open_new_tab open_in_new_tab "[..]) { return ActionKind.NewTab }
     if address.one_of(verb,"fetch open visit browse read "[..]) { return ActionKind.Fetch }
     if address.one_of(verb,"look highlight "[..]) { return ActionKind.Look }
     if address.like(verb,"scroll"[..]) { return ActionKind.Scroll }
@@ -261,6 +262,10 @@ fn parse_action_body(body: []const u8, out: *AgentAction) -> bool {
     *out = AgentAction {}
     let s = address.trim(body)
     let colon = room.find_byte(s,':')
+    if colon < 0 && action_kind(s) == ActionKind.NewTab {
+        out.kind = ActionKind.NewTab
+        return true
+    }
     if colon < 2 { return false }
     let verb = address.trim(s[..colon])
     let rest = address.trim(s[colon+1..])
@@ -270,12 +275,16 @@ fn parse_action_body(body: []const u8, out: *AgentAction) -> bool {
         copy_trunc(out.arg[..],&out.arg_len,rest)
         return out.arg_len > 0
     }
-    if out.kind == ActionKind.Navigate || out.kind == ActionKind.Fetch {
+    if out.kind == ActionKind.Navigate || out.kind == ActionKind.Fetch || out.kind == ActionKind.NewTab {
         let u = strip_url_wrap(rest)
         if u.len == 0 { return false }
+        if out.kind == ActionKind.NewTab && address.one_of(u,"blank about:blank "[..]) { return true }
         let scheme = room.find(u,"://"[..]) >= 0
         let domain = room.find_byte(u,'.') > 0 && !address.spaced(u)
-        if !address.like(verb,"fetch"[..]) && (address.spaced(u) || (!scheme && !domain)) { return false }
+        if out.kind == ActionKind.NewTab {
+            // Preserve source numbers and reject oversize destinations instead of opening a prefix.
+            if u.len > out.arg[..].len || (!scheme && domain && u.len+8 > out.arg[..].len) { return false }
+        } else if !address.like(verb,"fetch"[..]) && (address.spaced(u) || (!scheme && !domain)) { return false }
         if !scheme && domain {
             var full: room.Bytes
             defer room.drop(&full)
@@ -355,6 +364,11 @@ fn bracket_tag(s: []const u8, streaming: bool) -> Tag {
     if end < 0 {
         // Hold a possible verb until we can distinguish it from a citation or link.
         let colon = room.find_byte(rest[..min_i64(rest.len,24)],':')
+        if !single && colon < 0 && rest.len <= 24 {
+            var name = rest
+            if name.len > 0 && name[name.len-1] == ']' { name = name[..name.len-1] }
+            if action_kind(address.trim(name)) == ActionKind.NewTab { return Tag { size:s.len } }
+        }
         if colon >= 0 && action_kind(address.trim(rest[..colon])) != ActionKind.None {
             return Tag { size:s.len }
         }
@@ -423,6 +437,7 @@ fn extract_actions(text: []const u8, actions: []AgentAction, visible: *room.Byte
         if tag.size > 0 {
             var act: AgentAction
             let valid = tag.body.len > 0 && parse_action_body(tag.body,&act) &&
+                (!tag.single || act.kind != ActionKind.NewTab || room.find_byte(tag.body,':') >= 0) &&
                 (!tag.single || act.kind == ActionKind.Type || room.find_byte(tag.body,'\n') < 0)
             if valid || text[start] == '<' || tag.body.len == 0 || (!tag.single && act.kind != ActionKind.None) {
                 if valid && count < actions.len {

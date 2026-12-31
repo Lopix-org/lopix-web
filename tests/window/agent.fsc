@@ -18,6 +18,7 @@ import agent.parse as parse
 import core.commands as commands
 import core.edit as edit
 import core.model as model
+import core.text as words
 import data.agent_config as ac
 import data.finds as finds
 import data.room as room
@@ -115,6 +116,15 @@ fn talk(g: *Guest) {
     if room.same(path,"/v1/chat/completions"[..]) {
         if room.find(body,"Reply with OK"[..]) >= 0 {
             out(fd,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}"[..])
+        } else if room.find(body,"Open a separate page"[..]) >= 0 {
+            out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"[..])
+            if room.find(body,"[ACTION_COMPLETED — Opened and selected a new tab"[..]) >= 0 && room.find(body,"Fresh page text"[..]) >= 0 && room.find(body,"Old selection"[..]) < 0 {
+                out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"The new page is ready.\"}}]}\n\ndata: [DONE]\n\n"[..])
+            } else if room.find(body,"[[NEW_TAB:"[..]) >= 0 {
+                out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"<tool_call_abc><function=NEW_TAB:https://example.org/new></function></tool_call_abc>\"}}]}\n\ndata: [DONE]\n\n"[..])
+            } else {
+                out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"No tab action available.\"}}]}\n\ndata: [DONE]\n\n"[..])
+            }
         } else if room.find(body,"Read the wrapped source"[..]) >= 0 {
             out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"[..])
             if room.find(body,"Celest test article"[..]) >= 0 && room.find(body,"[[FETCH:http://127.0.0.1:18096/article]]"[..]) >= 0 && room.find(body,"tool_call_"[..]) < 0 {
@@ -617,6 +627,103 @@ fn popout_and_cursor() {
     play.picture("agent-cards-generic")
 }
 
+fn tab_action(tag: []const u8) {
+    agent.clear_chat(f())
+    let s = &f().agent
+    agent.add_source(f(),"A citation"[..],"https://example.org/cited"[..])
+    let _ = agent.push_turn(f(),true,"Just say hello"[..])
+    let _ = agent.push_turn(f(),false,""[..])
+    s.busy = true
+    s.step = 1
+    s.wrap_up_sent = false
+    s.raw_reply.len = 0
+    room.add(&s.raw_reply,tag)
+    agent.finish_chat_step(f())
+    settle()
+}
+
+fn new_tabs() {
+    let s = &f().agent
+    let cfg = &play.b.agent.cfg
+    let original = browser.tab_of(f()).node.id
+    let before = play.count()
+    cfg.action_policy = ac.ActionPolicy.ReadOnly
+    tab_action("[[NEW_TAB: https://example.org/blocked]]"[..])
+    wait_worker(true)
+    test_expect(!s.gate.active && play.count() == before && s.step == 2,"read-only agent reports that a tab cannot open")
+    cfg.action_policy = ac.ActionPolicy.Autonomous
+    tab_action("[[NEW_TAB: file:///etc/hosts]]"[..])
+    wait_worker(true)
+    test_expect(play.count() == before && s.step == 2 && s.turn_count >= 4 &&
+        room.starts(room.all(&s.turns[2].text),"[ACTION_FAILED"[..]),"unsupported destination cannot open or fall back to a fetch")
+    test_expect(!agent.valid_tab_destination("https://site.example@other.example"[..]) &&
+        !agent.valid_tab_destination("https://example.org:bogus"[..]),"ambiguous addresses cannot open tabs")
+    tab_action("[[NEW_TAB]]"[..])
+    wait_worker(true)
+    let blank = browser.tab_of(f())
+    test_expect(play.count() == before+1 && blank.node.id != original && blank.face.address.len == 0 &&
+        blank.opener == original && s.step == 2 && !s.gate.active,"autonomous blank tab keeps its opener and continues")
+    cfg.action_policy = ac.ActionPolicy.AskBeforeActing
+    tab_action("[[NEW_TAB: https://example.org/cancel]]"[..])
+    test_expect(s.gate.active && kit.focused(w()) == agent_ui.Id.GateCancel as i64,"a blank page can show the tab confirmation")
+    agent.gate_cancel(f())
+    test_expect(!s.gate.active && play.count() == before+1,"cancelling opens nothing")
+    tab_action("[[NEW_TAB: [1]]]"[..])
+    test_expect(s.gate.active && room.same(s.gate.arg[..s.gate.arg_len],"https://example.org/cited"[..]),"approval shows the resolved source")
+    cfg.action_policy = ac.ActionPolicy.ReadOnly
+    s.gate.since_ms -= 600
+    agent.gate_allow(f())
+    test_expect(!s.gate.active && play.count() == before+1,"revoking permission cancels a pending tab")
+    cfg.action_policy = ac.ActionPolicy.AutoReadAndScroll
+    agent.clear_chat(f())
+    agent.send_prompt(f(),"Open a separate page"[..])
+    wait_worker(true)
+    test_expect(s.gate.active && room.same(s.gate.arg[..s.gate.arg_len],"https://example.org/new"[..]) &&
+        play.count() == before+1,"new tab is offered on a blank page and waits for approval")
+    if !s.gate.active { return }
+    agent.gate_allow(f())
+    test_expect(s.gate.active && play.count() == before+1,"new tab honours the accidental-click guard")
+    play.picture("agent-new-tab")
+    room.add(&s.selected,"Old selection"[..])
+    s.gate.since_ms -= 600
+    let _ = trial.click(w(),agent_ui.Id.GateAllow as i64,1)
+    settle()
+    let made = browser.tab_of(f())
+    test_expect(play.count() == before+2 && made.opener == blank.node.id && made.node.id != blank.node.id &&
+        model.tab(m(),original) != null && blank.face.address.len == 0,"allow once selects a separate tab and preserves both earlier pages")
+    if made.node.id == blank.node.id { return }
+    test_expect(s.busy && s.waiting_action && s.selected.len == 0 && s.snap.text.len == 0,"a new tab starts without stale page data")
+    play.state(view_of(made.node.id),"https://example.org/new","New page",false,false)
+    paint_x_page(made.node.id)
+    if s.action_settle { agent.snap_timeout(f()) }
+    feed_x_snapshot(original)
+    test_expect(s.waiting_snap && s.snap.text.len == 0,"a late snapshot from another tab cannot complete the action")
+    var path: room.Bytes
+    defer room.drop(&path)
+    room.add_number(&path,view_of(made.node.id) as i64)
+    room.add(&path,"/3/0/1/"[..])
+    parse.url_encode("{\"u\":\"https://example.org/new\",\"x\":\"Fresh page text\"}"[..],&path)
+    agent.on_helper_chunk(&play.b.seats[0],room.all(&path))
+    wait_worker(true)
+    test_expect(!s.busy && s.step == 2 && s.turn_count >= 4 && room.same(room.all(&s.turns[3].text),"The new page is ready."[..]),"the next turn uses the new page")
+
+    cfg.action_policy = ac.ActionPolicy.Autonomous
+    tab_action("[[NEW_TAB: [1]]] [[NEW_TAB]]"[..])
+    let child = browser.tab_of(f())
+    test_expect(s.waiting_action && play.count() == before+3 && child.opener == made.node.id &&
+        room.same(words.read(&child.face.address),"https://example.org/cited"[..]),"autonomous mode opens one cited URL per step")
+    let _ = edit.choose(m(),f().window,blank.node.id)
+    settle()
+    agent.snap_timeout(f())
+    test_expect(!s.busy && !s.waiting_action && s.step == 1,"switching away interrupts a pending tab read")
+    s.attach_page = false
+    tab_action("[[NEW_TAB: https://example.org/detached]]"[..])
+    wait_worker(true)
+    test_expect(!s.busy && !s.waiting_snap && s.step == 2 && play.count() == before+4 &&
+        s.snap.text.len == 0,"detached tab opens without asking the page for context")
+    agent.clear_chat(f())
+}
+
 fn main(argc: i64, argv: **u8) -> i64 {
     play.look_of(argc,argv)
     listener = net_tcp_listen(net_ipv4(127,0,0,1),PORT as u16,16)
@@ -631,6 +738,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
 
     settings_page()
     popout_and_cursor()
+    new_tabs()
 
     net_close(listener)
     play.close()

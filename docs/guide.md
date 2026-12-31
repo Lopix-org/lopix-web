@@ -50,10 +50,15 @@ content to your model. Select the site name to detach the page before
 asking. Clear the conversation to start over without earlier messages.
 **Web** controls background search. A local model can still use web services.
 
+Ask the agent to open a link in a new tab to keep the original page open.
+Celest shows the destination before you approve it. The new tab becomes
+active. If the page is attached, the agent can read it on the next step.
+You can also ask for a blank tab.
+
 Use **Settings → Agent → Page action permission** to choose how the agent
-interacts with pages. By default it can scroll and asks before clicking
-or typing. **Read only** disables page actions. **Autonomous** skips
-confirmation. Select **Stop** to interrupt a task.
+interacts with pages. By default it can scroll and asks before clicking,
+typing or opening a tab. **Read only** disables these actions. **Autonomous**
+skips confirmation. Select **Stop** to interrupt a task.
 
 ## Find your way back
 

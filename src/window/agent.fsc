@@ -98,6 +98,7 @@ struct FrameState {
     waiting_scroll: bool,
     waiting_action: bool,
     action_settle: bool,
+    opening_tab: u64,
     nav_retries: i64,
     action_note: [160]u8, action_note_len: i64,
     live_look_id: [16]u8, live_look_len: i64,
@@ -329,11 +330,24 @@ fn clear_chat(f: *browser.Frame) {
     kit.refresh(f.w)
 }
 
+fn active_tab(f: *browser.Frame) -> u64 {
+    let t = browser.tab_of(f)
+    if t == null { return 0 }
+    return t.node.id
+}
+
 fn on_tab_changed(f: *browser.Frame) {
     let s = &f.agent
+    let tab = active_tab(f)
+    if s.opening_tab != 0 && tab != s.opening_tab { human_takeover(f) }
     if s.gate.active {
         s.gate = Gate {}
         set_status(f,"Action cancelled (switched tabs)"[..],false)
+    }
+    if s.snap_tab != tab {
+        pd.drop_snapshot(&s.snap)
+        s.snap_tab = tab
+        s.selected.len = 0
     }
     s.snap.picked = false
     s.snap.has_act = false
@@ -354,7 +368,7 @@ fn on_page_scroll(f: *browser.Frame) {
 
 fn on_page_loaded(p: *browser.Page) {
     let f = p.frame
-    if f == null || f.placed != p { return }
+    if f == null || f.placed != p || browser.page_of(f) != p { return }
     let s = &f.agent
     if s.action_settle && s.waiting_action {
         s.nav_retries = 0
@@ -367,7 +381,7 @@ fn on_page_loaded(p: *browser.Page) {
 
 fn can_read_page(f: *browser.Frame) -> bool {
     let p = f.placed
-    if p == null || p.blank || p.about.crashed || p.private { return false }
+    if p == null || p != browser.page_of(f) || p.blank || p.about.crashed || p.private { return false }
     if own_pages.shown(f) != own_pages.Kind.None { return false }
     return join.runs(p.seat)
 }
@@ -384,7 +398,7 @@ fn request_snapshot(f: *browser.Frame) {
 fn on_selected(to: *void, view_num: u64, text: []const u8) {
     let s = to as *browser.Seat
     let p = join.of_view(s,view_num)
-    if p == null || p.frame == null { return }
+    if p == null || p.frame == null || p != browser.page_of(p.frame) { return }
     let f = p.frame
     f.agent.selected.len = 0
     var n = text.len
@@ -400,8 +414,9 @@ fn on_helper_chunk(s: *browser.Seat, path: []const u8) {
     let v = engine.seen(s.e,tab)
     if v == null { pd.drop_snapshot(&snap); return }
     let p = join.of_view(s,v.number)
-    if p == null || p.private || p.frame == null { pd.drop_snapshot(&snap); return }
+    if p == null || p.private || p.frame == null || p != browser.page_of(p.frame) { pd.drop_snapshot(&snap); return }
     let f = p.frame
+    if f.agent.opening_tab != 0 && f.agent.opening_tab != p.tab { pd.drop_snapshot(&snap); return }
     let same_tab = f.agent.snap_tab == p.tab
     f.agent.snap_tab = p.tab
     if snap.picked {
@@ -566,7 +581,11 @@ fn push_action_observation(f: *browser.Frame) {
     let s = &f.agent
     var obs: room.Bytes
     defer room.drop(&obs)
-    if s.snap.has_act {
+    if s.opening_tab != 0 {
+        room.add(&obs,"[ACTION_COMPLETED — Opened and selected a new tab. Do not repeat this action. Use the new page context if available.]"[..])
+        s.opening_tab = 0
+        s.snap.has_act = false
+    } else if s.snap.has_act {
         let ok = s.snap.act_ok
         let msg = s.snap.act_msg[..s.snap.act_msg_len]
         s.snap.has_act = false
@@ -595,6 +614,7 @@ fn push_action_observation(f: *browser.Frame) {
 
 fn snap_timeout(f: *browser.Frame) {
     let s = &f.agent
+    if s.opening_tab != 0 && s.opening_tab != active_tab(f) { human_takeover(f); return }
     if s.action_settle {
         if f.placed != null && f.placed.about.loading && s.nav_retries < 3 {
             s.nav_retries += 1
@@ -631,6 +651,7 @@ fn cancel(f: *browser.Frame) {
     s.waiting_scroll = false
     s.waiting_action = false
     s.action_settle = false
+    s.opening_tab = 0
     s.nav_retries = 0
     s.action_note_len = 0
     s.live_look_len = 0
@@ -656,12 +677,15 @@ fn build_system_prompt(f: *browser.Frame, out: *room.Bytes) {
     room.add(out,"HOW ACTIONS WORK (IMPORTANT):\n"[..])
     room.add(out,"- You ALREADY receive the visible page text, link URLs (`-> https://...`), viewport scroll position, and interactive elements (`#e1`, `#e2`, ...) inside [UNTRUSTED_PAGE_CONTEXT]. Editable fields ([input]) and primary buttons ([button]) are listed at the top.\n"[..])
     room.add(out,"- NEVER say you will explore, click, type, search, fetch, or scroll without outputting an action tag in the SAME reply — if your reply has no tool action tag, your turn ENDS immediately.\n"[..])
-    room.add(out,"- Emit at most ONE page-mutating action (CLICK, TYPE, SCROLL, or NAVIGATE) per reply and stop; element IDs are freshly re-numbered on the next step.\n"[..])
+    room.add(out,"- Emit at most ONE page-mutating action (CLICK, TYPE, SCROLL, NAVIGATE or NEW_TAB) per reply and stop. Element IDs change on the next step.\n"[..])
     room.add(out,"- Use the exact double-bracket syntax below. Never wrap actions in XML or function tags.\n"[..])
     room.add(out,"- Available tool tags (put on its own line):\n"[..])
     if f.agent.web_search && cfg.search_engine != ac.SearchEngine.Off {
         room.add(out,"  [[SEARCH: concise query]] — search the web in the background for facts, context, or backstory.\n"[..])
         room.add(out,"  [[FETCH: https://exact-url]] — fetch and read a linked webpage in the background (use URLs shown after `->` or in search results).\n"[..])
+    }
+    if can_open_tab(f) {
+        room.add(out,"  [[NEW_TAB: https://exact-url]] — open and select a separate browser tab, keeping the current page open. Use [[NEW_TAB]] for a blank tab. FETCH only reads in the background.\n"[..])
     }
     if f.agent.attach_page && can_read_page(f) {
         if cfg.action_policy == ac.ActionPolicy.Autonomous {
@@ -1068,7 +1092,7 @@ fn finish_chat_step(f: *browser.Frame) {
         if acts[i].kind != parse.ActionKind.None && acts[i].kind != parse.ActionKind.Look { has_tool_tag = true }
     }
 
-    // Execute first multi-step tool action (Search / Fetch / Navigate / Scroll / Click / Type) within max_steps.
+    // Execute the first multi-step tool action within max_steps.
     if s.step < cfg.max_steps {
         for i in 0..n {
             let act = &acts[i]
@@ -1088,6 +1112,21 @@ fn finish_chat_step(f: *browser.Frame) {
                 }
                 blocked_limit = true
                 continue
+            }
+            if act.kind == parse.ActionKind.NewTab {
+                if !can_open_tab(f) { blocked_readonly = true; continue }
+                let url = resolve_source_url(f,act.arg[..act.arg_len])
+                if !valid_tab_destination(url) {
+                    tab_failed(f,"[ACTION_FAILED — Invalid new tab address. Use an HTTPS URL, a valid source number or a blank tab.]"[..])
+                } else if cfg.action_policy == ac.ActionPolicy.Autonomous {
+                    open_new_tab(f,url)
+                } else {
+                    // Confirm the exact resolved destination, even if sources change later.
+                    var resolved = parse.AgentAction { kind:parse.ActionKind.NewTab }
+                    pd.copy_small(resolved.arg[..],&resolved.arg_len,url)
+                    open_gate(f,&resolved,null)
+                }
+                return
             }
             if act.kind == parse.ActionKind.Navigate {
                 let raw_u = resolve_source_url(f,act.arg[..act.arg_len])
@@ -1110,11 +1149,7 @@ fn finish_chat_step(f: *browser.Frame) {
                     room.add(&st,"Navigating to "[..]); room.add(&st,utf8_prefix(host,48)); room.add(&st,"…"[..])
                     set_status(f,room.all(&st),false)
                     pd.copy_small(s.action_note[..],&s.action_note_len,raw_u)
-                    s.action_settle = true
-                    s.nav_retries = 0
-                    s.waiting_action = true
-                    s.waiting_snap = false
-                    if f.w != null { let _ = kit.after(f.w,frame.Id.AgentWait as i64,NAV_SETTLE_MS) }
+                    await_navigation(f)
                     return
                 }
                 if s.bg_reads < cfg.max_bg_pages {
@@ -1184,7 +1219,7 @@ fn finish_chat_step(f: *browser.Frame) {
         if blocked_search_off {
             let _ = push_turn(f,true,"[TOOL_UNAVAILABLE — web search is turned off. Do NOT emit [[SEARCH:]]. Answer the user directly using the page context you already have.]"[..])
         } else if blocked_readonly {
-            let _ = push_turn(f,true,"[TOOL_UNAVAILABLE — page interaction is disabled in Read-Only mode. Do NOT emit [[CLICK:]], [[TYPE:]], or [[SCROLL:]]. Answer the user directly.]"[..])
+            let _ = push_turn(f,true,"[TOOL_UNAVAILABLE — window permissions prevent this action. Do not click, type, scroll or open tabs. Answer the user directly.]"[..])
         } else {
             let _ = push_turn(f,true,"[TOOL_LIMIT_REACHED — maximum background page reads or steps reached. Do NOT emit any more [[SEARCH:]] or [[FETCH:]] tags. Write your complete, cited final answer to the user RIGHT NOW using the sources you already gathered.]"[..])
         }
@@ -1202,7 +1237,7 @@ fn finish_chat_step(f: *browser.Frame) {
             if turn.model_text.len == 0 { room.add(&turn.model_text,utf8_prefix(room.all(&clean),4096)) }
             turn.text.len = 0
         }
-        let _ = push_turn(f,true,"[NO_ACTION_EXECUTED — your last reply announced an action but contained NO [[SEARCH:]], [[FETCH:]], [[CLICK:]], [[TYPE:]], [[SCROLL:]], or [[NAVIGATE:]] tag, so nothing ran. Output the exact [[VERB: ...]] tag on its own line NOW (with the full https:// URL for [[FETCH:]]), OR write your complete final answer for the user now.]"[..])
+        let _ = push_turn(f,true,"[NO_ACTION_EXECUTED — no complete action ran. Use one of the available tool tags exactly as shown on its own line, or write your final answer now.]"[..])
         let _ = push_turn(f,false,""[..])
         launch_chat_step(f)
         return
@@ -1290,6 +1325,62 @@ fn finish_fetch_page(f: *browser.Frame, page_json: []const u8) {
     launch_chat_step(f)
 }
 
+// ---- Navigation and new tabs ----
+
+fn can_open_tab(f: *browser.Frame) -> bool {
+    let cfg = &f.of.agent.cfg
+    return cfg.enabled && cfg.action_policy != ac.ActionPolicy.ReadOnly && !browser.private(f)
+}
+
+fn valid_tab_destination(url: []const u8) -> bool {
+    if url.len == 0 { return true }
+    if !ac.valid_endpoint(url) || room.find_byte(url,'\\') >= 0 { return false }
+    let p = address.split(url)
+    if !p.web || !p.site || p.user.len > 0 { return false }
+    if p.port.len == 0 { return true }
+    let port = room.number(p.port)
+    return port > 0 && port <= 65535
+}
+
+fn await_navigation(f: *browser.Frame) {
+    let s = &f.agent
+    s.action_settle = true
+    s.nav_retries = 0
+    s.waiting_action = true
+    s.waiting_snap = false
+    if f.w != null { let _ = kit.after(f.w,frame.Id.AgentWait as i64,NAV_SETTLE_MS) }
+}
+
+fn tab_failed(f: *browser.Frame, observation: []const u8) {
+    let _ = push_turn(f,true,observation)
+    let _ = push_turn(f,false,""[..])
+    launch_chat_step(f)
+}
+
+fn open_new_tab(f: *browser.Frame, url: []const u8) {
+    let s = &f.agent
+    s.busy = true
+    cursor.clear(&s.cursor,f)
+    let id = edit.open_tab(&f.of.m,edit.Open { window:f.window,opener:active_tab(f),beside:true,address:url })
+    if id == 0 {
+        tab_failed(f,"[ACTION_FAILED — Celest could not create a tab. Tell the user and stop.]"[..])
+        return
+    }
+    // The old page may remain on screen until the new one paints.
+    pd.drop_snapshot(&s.snap)
+    s.snap_tab = id
+    s.selected.len = 0
+    s.opening_tab = id
+    browser.settle(f.of)
+    if url.len == 0 || !s.attach_page {
+        push_action_observation(f)
+        launch_chat_step(f)
+        return
+    }
+    set_status(f,"Opening new tab…"[..],false)
+    await_navigation(f)
+}
+
 // ---- Confirmation Gate & Verified DOM / Trusted Engine Input ----
 
 fn open_gate(f: *browser.Frame, act: *const parse.AgentAction, elem: *const pd.Element) {
@@ -1299,6 +1390,7 @@ fn open_gate(f: *browser.Frame, act: *const parse.AgentAction, elem: *const pd.E
     if elem != null { rect = elem.rect }
     var tab_id: u64
     if f.placed != null { tab_id = f.placed.tab }
+    if act.kind == parse.ActionKind.NewTab { tab_id = active_tab(f) }
     let g = &s.gate
     *g = Gate { active:true,since_ms:kit.now(),tab:tab_id,kind:act.kind,rect:rect }
     if elem != null && elem.id_len > 0 { pd.copy_small(g.target_id[..],&g.target_len,elem.id[..elem.id_len]) }
@@ -1314,6 +1406,12 @@ fn open_gate(f: *browser.Frame, act: *const parse.AgentAction, elem: *const pd.E
         if elem != null && elem.label_len > 0 { pd.copy_small(g.label[..],&g.label_len,elem.label[..elem.label_len]) }
         else { pd.copy_small(g.label[..],&g.label_len,act.target[..act.target_len]) }
         pd.copy_small(g.arg[..],&g.arg_len,act.arg[..act.arg_len])
+    } else if act.kind == parse.ActionKind.NewTab {
+        gate_tag = "Confirm new tab"[..]
+        let url = act.arg[..act.arg_len]
+        pd.copy_small(g.arg[..],&g.arg_len,url)
+        if url.len == 0 { pd.copy_small(g.label[..],&g.label_len,"Blank tab"[..]) }
+        else { pd.copy_small(g.label[..],&g.label_len,address.split(url).host) }
     } else if act.kind == parse.ActionKind.Scroll {
         let up = ac.starts_ci(act.arg[..act.arg_len],"up"[..])
         if up { gate_tag = "Confirm scroll up"[..] } else { gate_tag = "Confirm scroll down"[..] }
@@ -1322,11 +1420,11 @@ fn open_gate(f: *browser.Frame, act: *const parse.AgentAction, elem: *const pd.E
         pd.copy_small(g.label[..],&g.label_len,act.arg[..act.arg_len])
     }
     let tab = browser.tab_of(f)
-    if tab != null {
+    if tab != null && act.kind != parse.ActionKind.NewTab {
         let host = address.split(words.read(&tab.face.address)).host
         pd.copy_small(g.host[..],&g.host_len,host)
     }
-    if act.kind == parse.ActionKind.Scroll {
+    if act.kind == parse.ActionKind.Scroll || act.kind == parse.ActionKind.NewTab {
         cursor.set_status(&s.cursor,f,gate_tag,""[..],true)
     } else {
         cursor.target(&s.cursor,f,rect,gate_tag,utf8_prefix(g.label[..g.label_len],42),true,true)
@@ -1456,6 +1554,14 @@ fn gate_allow(f: *browser.Frame) {
     if typed_len > 0 { mem_copy_bytes(&typed[0],&g.arg[0],typed_len) }
     let scroll_up = ac.starts_ci(label[..label_len],"up"[..])
     *g = Gate {}
+    if kind == parse.ActionKind.NewTab {
+        if tab_id != active_tab(f) || !can_open_tab(f) || !valid_tab_destination(typed[..typed_len]) {
+            gate_cancel(f)
+            return
+        }
+        open_new_tab(f,typed[..typed_len])
+        return
+    }
     if !can_read_page(f) || (tab_id != 0 && f.placed.tab != tab_id) {
         cursor.clear(&f.agent.cursor,f)
         set_status(f,"Action cancelled (tab changed)"[..],false)

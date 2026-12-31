@@ -252,7 +252,7 @@ fn place_body(f: *browser.Frame, box: Box, docked: bool) {
     // 3. Optional 500ms-guarded Safety Confirmation Gate above composer (16px horizontal margin, 34px Lopix buttons).
     if s.gate.active {
         var gh = 126
-        if s.gate.kind == parse.ActionKind.Type && s.gate.arg_len > 0 { gh = 148 }
+        if s.gate.arg_len > 0 { gh = 148 }
         let gbox = kit.cut_bottom(w,&r,gh)
         place_gate(f,Box { x:gbox.x+EDGE,y:gbox.y+8,w:gbox.w-2*EDGE,h:gbox.h-16 })
     }
@@ -414,6 +414,7 @@ fn place_gate(f: *browser.Frame, box: Box) {
     if g.kind == parse.ActionKind.Click { verb = "click" }
     else if g.kind == parse.ActionKind.Type { verb = "type" }
     else if g.kind == parse.ActionKind.Scroll { verb = "scroll" }
+    else if g.kind == parse.ActionKind.NewTab { verb = "open a new tab" }
     var head = layouts.join(w,"Agent wants to ",verb)
     if g.host_len > 0 { head = layouts.join(w,head,layouts.join(w," on ",kit.text(w,g.host[..g.host_len]))) }
     var hrow = kit.cut_top(w,&ir,20)
@@ -424,9 +425,10 @@ fn place_gate(f: *browser.Frame, box: Box) {
     kit.cut_top(w,&ir,4)
     let detail = layouts.join(w,"Target: ",kit.text(w,g.label[..g.label_len]))
     layouts.mark(w,kit.cut_top(w,&ir,18),layouts.Mark { name:detail,style:TypeRole.Auxiliary,ink:layouts.Ink.Sub,tone:layouts.Tone.Base })
-    if g.kind == parse.ActionKind.Type && g.arg_len > 0 {
+    if g.arg_len > 0 {
         kit.cut_top(w,&ir,4)
-        let preview = layouts.join(w,"Text: ",kit.text(w,agent.utf8_prefix(g.arg[..g.arg_len],72)))
+        var preview = kit.text(w,g.arg[..g.arg_len])
+        if g.kind == parse.ActionKind.Type { preview = layouts.join(w,"Text: ",kit.text(w,agent.utf8_prefix(g.arg[..g.arg_len],72))) }
         layouts.mark(w,kit.cut_top(w,&ir,18),layouts.Mark { name:preview,style:TypeRole.Auxiliary,ink:layouts.Ink.Main,tone:layouts.Tone.Base })
     }
     kit.cut_top(w,&ir,10)
