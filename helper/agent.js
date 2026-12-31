@@ -246,7 +246,8 @@
     elems.clear();
     if (prevPicked && prevPicked.isConnected) elems.set("#picked", prevPicked);
 
-    const limit = Math.max(1500, Math.min(48000, Number(budget) || 12000));
+    // Full snapshot can use the remaining bridge capacity after the elements.
+    const limit = Math.max(1500, Math.min(131072, Number(budget) || 12000));
     const list = [];
     const seen = new Set();
     let idx = 0;

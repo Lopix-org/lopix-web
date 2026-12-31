@@ -315,7 +315,7 @@ fn draw_table_card(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.
 
 // ---- Placement Entry Point ----
 
-fn place_table(w: *kit.Window, cr: *Box, src: []const u8, blocks: []const md.Block, start_idx: i64) -> i64 {
+fn place_table(w: *kit.Window, cr: *Box, clip: Box, src: []const u8, blocks: []const md.Block, start_idx: i64) -> i64 {
     var end_idx = start_idx+1
     while end_idx < blocks.len && blocks[end_idx].kind == md.BlockKind.TableRow && end_idx-start_idx < MAX_TABLE_ROWS {
         end_idx += 1
@@ -397,13 +397,14 @@ fn place_table(w: *kit.Window, cr: *Box, src: []const u8, blocks: []const md.Blo
         total_h += rh
     }
     let box = kit.cut_top(w,cr,total_h)
-    kit.drawing(w,box,draw_table_card,tb as *void)
+    if intersect_device(box,clip).h > 0 { kit.drawing(w,box,draw_table_card,tb as *void) }
     kit.cut_top(w,cr,10)
     return end_idx
 }
 
-// Measures and places formatted Markdown blocks inside scrollable container `cr`.
-fn place(w: *kit.Window, cr: *Box, text: []const u8) {
+// Measure the entire reply for scrolling, but only allocate drawing slots
+// for visible blocks so long conversations don't exhaust the window's limit.
+fn place(w: *kit.Window, cr: *Box, clip: Box, text: []const u8) {
     if text.len == 0 || cr.w < 40 { return }
     var blocks: [md.MAX_BLOCKS]md.Block
     let nb = md.parse_blocks(text,blocks[..])
@@ -420,12 +421,12 @@ fn place(w: *kit.Window, cr: *Box, text: []const u8) {
     while i < nb {
         let b = &blocks[i]
         if b.kind == md.BlockKind.TableHeader {
-            i = place_table(w,cr,text,blocks[..nb],i)
+            i = place_table(w,cr,clip,text,blocks[..nb],i)
             continue
         }
         if b.kind == md.BlockKind.Rule {
             let rb = kit.cut_top(w,cr,14)
-            kit.drawing(w,rb,draw_rule_line,null)
+            if intersect_device(rb,clip).h > 0 { kit.drawing(w,rb,draw_rule_line,null) }
             kit.cut_top(w,cr,4)
             i += 1
             continue
@@ -445,7 +446,7 @@ fn place(w: *kit.Window, cr: *Box, text: []const u8) {
             let empty_spans = (null as *const md.Span)[..0]
             let ch = rich_layout(w.canvas,t,code_c,code_s.len,empty_spans,"monospace",csize,400i32,max_i64(24,cr.w-20),2,t.face,readable_ink(t.face,t.ink),w.view.rtl,null,0,0,null)
             let box = kit.cut_top(w,cr,head_h+ch+18)
-            kit.drawing(w,box,draw_code_card,card as *void)
+            if intersect_device(box,clip).h > 0 { kit.drawing(w,box,draw_code_card,card as *void) }
             kit.cut_top(w,cr,10)
             i += 1
             continue
@@ -500,7 +501,7 @@ fn place(w: *kit.Window, cr: *Box, text: []const u8) {
             spacing:spacing,kind:b.kind,indent:b.indent,marker:marker,first_mid:first_mid,
         }
         let box = kit.cut_top(w,cr,h+pad_h+2)
-        kit.drawing(w,box,draw_rich_block,run as *void)
+        if intersect_device(box,clip).h > 0 { kit.drawing(w,box,draw_rich_block,run as *void) }
         if i+1 < nb && extra_bottom > 0 { kit.cut_top(w,cr,extra_bottom) }
         i += 1
     }

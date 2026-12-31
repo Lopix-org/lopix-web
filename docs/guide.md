@@ -48,7 +48,13 @@ Select **Point** and click an item to ask about it. With the page attached,
 Celest can send the page address, visible text, selected text and form
 content to your model. Select the site name to detach the page before
 asking. Clear the conversation to start over without earlier messages.
-**Web** controls background search. A local model can still use web services.
+**Web** controls background searches and page reads. A local model can
+still use web services.
+
+Each question has its own actions, answer and numbered sources. Select
+the action count to expand or collapse the steps. Lists longer than three
+actions start collapsed. Select a source below an answer to open it beside
+the current page. Celest keeps the latest 16 questions in the panel.
 
 Ask the agent to open a link in a new tab to keep the original page open.
 Celest shows the destination before you approve it. The new tab becomes
@@ -59,6 +65,16 @@ Use **Settings → Agent → Page action permission** to choose how the agent
 interacts with pages. By default it can scroll and asks before clicking,
 typing or opening a tab. **Read only** disables these actions. **Autonomous**
 skips confirmation. Select **Stop** to interrupt a task.
+
+Under **Settings → Agent → Task limits**, Celest defaults to six model
+requests and three background page reads per question. Set **Maximum steps
+per turn** and **Background pages per task** to **Unlimited** to remove
+both limits. Longer runs can increase costs. Page permissions still apply.
+
+For **Maximum response length**, **Unlimited (provider default)** lets
+the provider choose the reply limit. When you switch to Anthropic, Celest
+uses 8,192 tokens for this setting. **Full snapshot** sends as much page
+text as fits within the browser's limits. Model context limits still apply.
 
 The agent can scroll and read more replies over several steps. Celest
 asks the model to finish its answer with `[[END_TURN]]` and hides that

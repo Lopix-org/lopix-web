@@ -1,0 +1,137 @@
+// What a person sees. The provider's rolling message history also includes
+// tool results and retries, neither of which is a new question.
+import agent.parse as parse
+import data.room as room
+
+const KEEP = 16
+enum Expansion { Auto, Open, Closed }
+enum Outcome { Pending, Done, Failed, Unconfirmed, Cancelled, Blocked }
+struct Action {
+    next: *Action,
+    id: i64,
+    kind: parse.ActionKind,
+    detail: []const u8,
+    note: []const u8,
+    outcome: Outcome,
+}
+struct Source {
+    next: *Source,
+    id: i64,       // Stable button key across all questions.
+    number: i64,   // Citation number within this question.
+    title: []const u8,
+    url: []const u8,
+}
+struct Turn {
+    id: i64,
+    storage: room.Room,
+    prompt: []const u8,
+    answer: []const u8,
+    ended: bool,
+    notice: []const u8,
+    bad: bool,
+    elapsed_ms: i64,
+    first: *Action,
+    last: *Action,
+    actions: i64,
+    expansion: Expansion,
+    sources: *Source,
+    source_count: i64,
+    show_all: bool,
+}
+struct History {
+    turns: [KEEP]Turn,
+    count: i64,
+    next_id: i64,
+}
+
+fn clear(h: *History) {
+    for i in 0..h.count { room.empty(&h.turns[i].storage) }
+    h.count = 0
+}
+
+fn begin(h: *History, prompt: []const u8) {
+    if h.count == KEEP {
+        room.empty(&h.turns[0].storage)
+        for i in 1..KEEP { h.turns[i-1] = h.turns[i] }
+        h.count -= 1
+    }
+    let t = &h.turns[h.count]
+    h.next_id += 1
+    *t = Turn { id:h.next_id }
+    t.prompt = room.copy(&t.storage,prompt)
+    h.count += 1
+}
+
+fn current(h: *History) -> *Turn {
+    if h.count == 0 { return null }
+    return &h.turns[h.count-1]
+}
+
+fn record(h: *History, kind: parse.ActionKind, detail: []const u8, note: []const u8) {
+    let t = current(h)
+    if t == null || t.ended { return }
+    let a = room.take(&t.storage,sizeof(Action)) as *Action
+    if a == null { return }
+    h.next_id += 1
+    *a = Action { id:h.next_id,kind:kind,detail:room.copy(&t.storage,detail),note:room.copy(&t.storage,note) }
+    if t.last == null { t.first = a } else { t.last.next = a }
+    t.last = a
+    t.actions += 1
+}
+
+fn resolve(h: *History, outcome: Outcome) {
+    let t = current(h)
+    if t != null && t.last != null && t.last.outcome == Outcome.Pending { t.last.outcome = outcome }
+}
+
+fn finish(h: *History, answer: []const u8, notice: []const u8, bad: bool, elapsed_ms: i64) {
+    let t = current(h)
+    if t == null || t.ended { return }
+    t.ended = true
+    t.answer = room.copy(&t.storage,answer)
+    t.notice = room.copy(&t.storage,notice)
+    t.bad = bad
+    t.elapsed_ms = elapsed_ms
+}
+
+// A search returns a bounded batch, but later searches and page reads can
+// introduce more sources. A repeated URL keeps its first citation number.
+fn cite(h: *History, title: []const u8, url: []const u8) -> i64 {
+    let t = current(h)
+    if t == null || url.len == 0 { return 0 }
+    var at = &t.sources
+    while *at != null {
+        let src = *at
+        if room.same(src.url,url) { return src.number }
+        at = &src.next
+    }
+    let src = room.take(&t.storage,sizeof(Source)) as *Source
+    if src == null { return 0 }
+    h.next_id += 1
+    t.source_count += 1
+    *src = Source { id:h.next_id,number:t.source_count,title:room.copy(&t.storage,title),url:room.copy(&t.storage,url) }
+    *at = src
+    return src.number
+}
+
+fn cited_url(h: *const History, number: i64) -> []const u8 {
+    if h.count > 0 {
+        var src = h.turns[h.count-1].sources
+        while src != null {
+            if src.number == number { return src.url }
+            src = src.next
+        }
+    }
+    return ""[..]
+}
+
+fn source_url(h: *const History, id: i64) -> []const u8 {
+    for i in 0..h.count {
+        var src = h.turns[i].sources
+        while src != null {
+            if src.id == id { return src.url }
+            src = src.next
+        }
+    }
+    return ""[..]
+}

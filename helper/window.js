@@ -20,17 +20,26 @@ const tabs = new Map(), told = new Map(), searchTabs = new Map(), agentTabs = ne
 let agentSeq = 0;
 async function sendAgentChunks(tab, obj) {
   let raw = encodeURIComponent(JSON.stringify(obj));
-  // Never exceed the native reassembler cap; trim body text cleanly if URL-encoding expanded it.
-  if (raw.length > 118000 && obj && typeof obj.x === "string" && obj.x.length > 1000) {
-    const ratio = 110000 / raw.length;
-    const trimmed = Object.assign({}, obj, { x: obj.x.slice(0, Math.max(1000, Math.floor(obj.x.length * ratio))) });
+  // Reserve the controls and action result first. Fit text by its actual wire
+  // size so a full snapshot of a long page doesn't fall back to just 2K.
+  const limit = 118000;
+  if (raw.length > limit && typeof obj.x === "string") {
+    const trimmed = { ...obj, x: "" };
     raw = encodeURIComponent(JSON.stringify(trimmed));
-  }
-  if (raw.length > 118000 && obj && Array.isArray(obj.e) && obj.e.length > 40) {
-    const trimmed = Object.assign({}, obj, {
-      x: typeof obj.x === "string" ? obj.x.slice(0, 2000) : "",
-      e: obj.e.slice(0, 40)
-    });
+    while (raw.length > limit && trimmed.e?.length) {
+      trimmed.e = trimmed.e.slice(0, -1);
+      raw = encodeURIComponent(JSON.stringify(trimmed));
+    }
+    const remaining = limit - raw.length;
+    let end = 0, high = Math.min(obj.x.length, remaining);
+    while (end < high) {
+      const mid = Math.ceil((end + high) / 2);
+      const text = JSON.stringify(obj.x.slice(0, mid)).slice(1, -1);
+      if (encodeURIComponent(text).length <= remaining) end = mid;
+      else high = mid - 1;
+    }
+    if (end && /[\uD800-\uDBFF]/.test(obj.x[end - 1])) end--;
+    trimmed.x = obj.x.slice(0, end);
     raw = encodeURIComponent(JSON.stringify(trimmed));
   }
   const CHUNK = 16000;

@@ -90,6 +90,23 @@ fn main() -> i64 {
     test_expect(room.same(ac.profile_model(&loaded.profiles[1]),"gpt-4.1"[..]),"model restored")
     test_expect(room.same(ac.search_url_of(&loaded),"https://searx.example/search"[..]),"search url restored")
     test_expect(ac.remove_active(&loaded) && loaded.profile_count == 3,"remove profile works")
+    loaded.max_steps = ac.UNLIMITED
+    loaded.max_bg_pages = ac.UNLIMITED
+    loaded.max_tokens = ac.UNLIMITED
+    loaded.context_budget = ac.ContextBudget.Full
+    test_expect(ac.save(&loaded),"save unlimited settings")
+    ac.close(&loaded)
+    test_expect(ac.open(&loaded,dir) == store.State.Good && loaded.max_bg_pages == ac.UNLIMITED &&
+        loaded.max_steps == ac.UNLIMITED && loaded.max_tokens == ac.UNLIMITED &&
+        loaded.context_budget == ac.ContextBudget.Full,"unlimited settings survive reload")
+    test_expect(ac.has_room(500,loaded.max_steps) && !ac.has_room(6,6) && ac.has_room(5,6),"unlimited and finite budgets")
+    loaded.max_bg_pages = 0
+    loaded.max_steps = -2
+    loaded.max_tokens = 25
+    test_expect(ac.save(&loaded),"save malformed limits")
+    ac.close(&loaded)
+    test_expect(ac.open(&loaded,dir) == store.State.Good && loaded.max_bg_pages == 3 &&
+        loaded.max_steps == 6 && loaded.max_tokens == 1024,"invalid limits restore finite defaults")
     ac.close(&loaded)
     return test_finish()
 }

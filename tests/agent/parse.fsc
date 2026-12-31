@@ -165,5 +165,10 @@ fn main() -> i64 {
     test_expect(room.find(room.all(&body),"\"stream\":true"[..]) >= 0 && room.find(room.all(&body),"\"temperature\":0.3"[..]) >= 0,"OpenAI request JSON")
     parse.build_chat_body(&body,ac.Protocol.Anthropic,"claude-sonnet-4-5"[..],"Be concise"[..],turns[..],1024,1,true,""[..])
     test_expect(room.find(room.all(&body),"\"system\":\"Be concise\""[..]) >= 0 && room.find(room.all(&body),"\"temperature\":0.1"[..]) >= 0,"Anthropic request JSON")
+    test_expect(room.find(room.all(&body),"\"max_tokens\":1024"[..]) >= 0,"finite token limit sent to the model")
+    parse.build_chat_body(&body,ac.Protocol.OpenAI,"local"[..],""[..],turns[..],ac.UNLIMITED,3,true,""[..])
+    test_expect(room.find(room.all(&body),"max_tokens"[..]) < 0,"unlimited uses the provider default")
+    parse.build_chat_body(&body,ac.Protocol.Anthropic,"claude"[..],""[..],turns[..],ac.UNLIMITED,3,true,""[..])
+    test_expect(room.find(room.all(&body),"\"max_tokens\":8192"[..]) >= 0,"Messages always gets a positive output limit")
     return test_finish()
 }

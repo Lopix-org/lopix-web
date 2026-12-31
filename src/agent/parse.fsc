@@ -137,7 +137,9 @@ fn build_chat_body(out: *room.Bytes, proto: ac.Protocol, model: []const u8, syst
     out.len = 0
     room.add_byte(out,'{')
     json.put_text(out,"model"[..],model)
-    json.put_number(out,"max_tokens"[..],max_tokens)
+    // Chat Completions can use the provider default. Messages requires a number.
+    if max_tokens != ac.UNLIMITED { json.put_number(out,"max_tokens"[..],max_tokens) }
+    else if proto == ac.Protocol.Anthropic { json.put_number(out,"max_tokens"[..],ac.TOKEN_LIMIT) }
     add_temp(out,temp_tenths)
     json.put_flag(out,"stream"[..],stream)
     if proto == ac.Protocol.Anthropic && system.len > 0 { json.put_text(out,"system"[..],system) }

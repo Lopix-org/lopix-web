@@ -14,6 +14,8 @@ import std.net
 import std.os
 import std.sync
 import std.testing
+import agent.conversation as chat
+import agent.parcel as parcel
 import agent.parse as parse
 import core.commands as commands
 import core.edit as edit
@@ -51,7 +53,7 @@ const PORT = 18096
 
 var listener: i64
 struct Guest { fd: i64 }
-var guests: [64]Guest
+var guests: [128]Guest
 var guest_count: i64
 var mouse_clicks: i64
 var last_click_x: i64
@@ -82,7 +84,7 @@ fn serve(nothing: *Guest) {
     loop {
         let fd = net_tcp_accept(listener)
         if fd < 0 { return }
-        if guest_count == 64 { net_close(fd); return }
+        if guest_count == guests[..].len { net_close(fd); return }
         guests[guest_count].fd = fd
         var th = thread_spawn(talk,&guests[guest_count])
         guest_count += 1
@@ -99,6 +101,37 @@ fn content_length(head: []const u8) -> i64 {
     while at < head.len && head[at] >= '0' && head[at] <= '9' { v = v*10+(head[at]-'0') as i64; at += 1 }
     return v
 }
+// Each page asks for the next one. Only the prompt and latest observation
+// are needed, even after the first calls roll out of the model's context.
+fn series(fd: i64, body: []const u8) {
+    if room.find(body,"FINAL STEP:"[..]) >= 0 || room.find(body,"\"max_tokens\""[..]) >= 0 ||
+        room.find(body,"Maximum background page reads reached"[..]) >= 0 || room.find(body," of -1"[..]) >= 0 {
+        reply_delta(fd,"Unexpected limit.\n[[END_TURN]]"[..])
+        return
+    }
+    var page = 1
+    let marker = "(Page read "[..]
+    var rest = body
+    loop {
+        let at = room.find(rest,marker)
+        if at < 0 { break }
+        rest = rest[at+marker.len..]
+        let end = room.find_byte(rest,'.')
+        if end < 1 { break }
+        page = room.number(rest[..end])+1
+    }
+    if page > 18 {
+        reply_delta(fd,"All 18 pages read [18].\n[[END_TURN]]"[..])
+        return
+    }
+    var call: room.Bytes
+    defer room.drop(&call)
+    room.add(&call,"[[FETCH: http://127.0.0.1:18096/article?part="[..])
+    room.add_number(&call,page)
+    room.add(&call,"]]"[..])
+    reply_delta(fd,room.all(&call))
+}
+
 fn talk(g: *Guest) {
     let fd = g.fd
     var req: [32768]u8
@@ -125,6 +158,8 @@ fn talk(g: *Guest) {
     if room.same(path,"/v1/chat/completions"[..]) {
         if room.find(body,"Reply with OK"[..]) >= 0 {
             out(fd,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}"[..])
+        } else if room.find(body,"Read the entire series"[..]) >= 0 {
+            series(fd,body)
         } else if room.find(body,"Check completed history"[..]) >= 0 {
             if room.find(body,"[NO_ACTION_EXECUTED"[..]) < 0 && room.find(body,"Se ven cuatro respuestas."[..]) >= 0 {
                 reply_delta(fd,"Clean history.\n[[END_TURN]]"[..])
@@ -235,7 +270,7 @@ fn talk(g: *Guest) {
             out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"[..])
             out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"Checking this X post and verifying the benchmark claims...\\n[[LOOK: #e1 | Reading main X post]]\\n[[SEARCH: lopix web dri3 benchmark]]\"}}]}\n\ndata: [DONE]\n\n"[..])
         }
-    } else if room.same(path,"/article"[..]) {
+    } else if room.starts(path,"/article"[..]) {
         out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<title>Celest test article</title><p>Source content.</p>"[..])
     } else if room.starts(path,"/search"[..]) {
         out(fd,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"[..])
@@ -431,15 +466,29 @@ fn settings_page() {
     wait_worker(true)
     test_expect(!play.b.agent.ping_busy && play.b.agent.ping_ok,"live connection test succeeds through lopix-celest-agent")
 
-    // Scroll down to verify Performance & Browser Control section visually.
-    f().set.offset = 760
+    // Limits are independent of page action permissions and can be restored.
+    let cfg = &play.b.agent.cfg
+    play.act_with(kit.ActionKind.Change,part_agent.Id.MaxSteps as i64,3)
+    play.act_with(kit.ActionKind.Change,part_agent.Id.MaxBgPages as i64,4)
+    play.act_with(kit.ActionKind.Change,part_agent.Id.MaxTokens as i64,5)
+    play.act_with(kit.ActionKind.Change,part_agent.Id.ContextBudget as i64,3)
+    test_expect(cfg.max_steps == ac.UNLIMITED && cfg.max_bg_pages == ac.UNLIMITED && cfg.max_tokens == ac.UNLIMITED &&
+        cfg.context_budget == ac.ContextBudget.Full && cfg.action_policy == ac.ActionPolicy.AutoReadAndScroll,"settings remove limits without granting permissions")
+    f().set.offset = 1200
     kit.refresh(w())
     play.picture("agent-settings-bottom")
+    play.act_with(kit.ActionKind.Change,part_agent.Id.MaxSteps as i64,1)
+    play.act_with(kit.ActionKind.Change,part_agent.Id.MaxBgPages as i64,1)
+    play.act_with(kit.ActionKind.Change,part_agent.Id.MaxTokens as i64,1)
+    play.act_with(kit.ActionKind.Change,part_agent.Id.ContextBudget as i64,1)
+    test_expect(cfg.max_steps == 6 && cfg.max_bg_pages == 3 && cfg.max_tokens == 1024 &&
+        cfg.context_budget == ac.ContextBudget.Balanced,"finite settings restored")
 
     // Find a setting: typing "ollama" finds Provider preset in Part.Agent.
     var hits: [8]finds.Hit
     let n = finds.search("ollama"[..],hits[..])
     test_expect(n > 0 && finds.part_of(hits[0]) == finds.Part.Agent,"Find a setting locates Agent settings")
+    test_expect(finds.search("unlimited"[..],hits[..]) >= 3,"finds per-task limits by option name")
     f().set.offset = 0
 }
 
@@ -472,7 +521,7 @@ fn popout_and_cursor() {
     agent.snap_timeout(f())
     wait_worker(true)
 
-    test_expect(f().agent.source_count == 2,"background search populated 2 cited sources")
+    test_expect(chat.current(&f().agent.history).source_count == 2,"background search populated 2 cited sources")
     test_expect(f().agent.cursor.active && f().agent.cursor.has_spot,"Agent Cursor spotlight active on quoted claim")
     test_expect(room.same(whole(&f().agent.cursor.tag[0]),"Reading"[..]),"explicit [[LOOK:]] sets truthful Reading tag")
     test_expect(panels.on(w(),panels.Sheet.Overlay),"Agent Cursor renders on click-through Sheet.Overlay")
@@ -482,12 +531,17 @@ fn popout_and_cursor() {
     // Verify earlier assistant turn preserved its [[SEARCH:...]] tag in model_text while keeping UI text clean!
     test_expect(f().agent.turn_count >= 4 && room.find(room.all(&f().agent.turns[1].model_text),"[[SEARCH:"[..]) >= 0 && room.find(room.all(&f().agent.turns[1].text),"[[SEARCH:"[..]) < 0,"multi-step history preserves [[SEARCH:]] tag in model_text while hiding it in UI")
     play.picture("agent-popout-active")
+    let history = &f().agent.history
+    let first = chat.current(history)
+    test_expect(history.count == 1 && first.actions == 3 && first.first.kind == parse.ActionKind.Look &&
+        first.first.next.kind == parse.ActionKind.Search && first.last.kind == parse.ActionKind.Look &&
+        first.first.next.outcome == chat.Outcome.Done && room.same(first.answer,reply),"one question owns its ordered highlights, search and answer")
 
     agent.clear_chat(f())
     agent.send_prompt(f(),"Read the wrapped source"[..])
     agent.snap_timeout(f())
     wait_worker(true)
-    test_expect(f().agent.bg_reads == 1 && f().agent.source_count == 1 && f().agent.step == 2,"wrapped function fetches once and resumes")
+    test_expect(f().agent.bg_reads == 1 && chat.current(&f().agent.history).source_count == 1 && f().agent.step == 2,"wrapped function fetches once and resumes")
     test_expect(room.same(room.all(&f().agent.turns[1].text),"Checking."[..]) &&
         room.same(room.all(&f().agent.turns[3].text),"Read the source [1]."[..]),"display and model history are free of tool wrappers")
     agent.clear_chat(f())
@@ -519,19 +573,38 @@ fn popout_and_cursor() {
     play.b.agent.cfg.max_bg_pages = saved_bg
     agent.clear_chat(f())
     play.pump()
-    // Re-run search once to restore sources[0] for the Split View source-click test below.
+    // Both answers have a [1]. Collapsing one must not affect the other.
     agent.send_prompt(f(),"Explain this post & verify the benchmark"[..])
     agent.snap_timeout(f())
     wait_worker(true)
+    let original = chat.current(history)
+    let old_id = original.sources.id
+    agent.send_prompt(f(),"Read the wrapped source"[..])
+    agent.snap_timeout(f())
+    wait_worker(true)
+    let latest = chat.current(history)
+    test_expect(history.count == 2 && original.source_count == 2 && latest.source_count == 1 &&
+        latest.actions == 1 && latest.last.kind == parse.ActionKind.Fetch &&
+        room.same(agent.resolve_source_url(f(),"[1]"[..]),"http://127.0.0.1:18096/article"[..]),"model citations are local to the new turn")
+    let _ = trial.click(w(),agent_ui.Id.Pin as i64,1)
+    play.pump()
+    play.picture("agent-turns")
+    let _ = trial.click(w(),agent_ui.Id.Actions as i64,original.id)
+    play.pump()
+    test_expect(!agent_ui.actions_open(original) && agent_ui.actions_open(latest),"earlier activity collapses independently")
 
-    // Click source [1] -> opens in Split View beside X.com!
-    let _ = trial.click(w(),agent_ui.Id.Source0 as i64,1)
+    let _ = trial.click(w(),agent_ui.Id.Source as i64,old_id)
     play.pump()
     let cur = model.tab(m(),tab)
-    test_expect(cur != null && cur.partner != 0,"clicking a cited source opens it in Split View")
+    test_expect(cur != null && cur.partner != 0 && room.same(words.read(&model.tab(m(),cur.partner).face.address),
+        "https://docs.lopix.org/graphics"[..]),"earlier source opens the original URL in Split View")
     own_commands.run(f(),commands.Do.EndSplit,0)
     let _ = edit.choose(m(),f().window,tab)
     settle()
+    let _ = trial.click(w(),agent_ui.Id.Pin as i64,1)
+    agent.clear_chat(f())
+    test_expect(history.count == 0 && chat.source_url(history,old_id).len == 0,"clearing removes earlier action and link targets")
+    play.pump()
 
     // Confirmation Gate (500ms guard) + Trusted Mouse Dispatch!
     mouse_clicks = 0
@@ -565,6 +638,7 @@ fn popout_and_cursor() {
     let _ = agent.on_page_click(f(),f().placed,100,100)
     play.pump()
     test_expect(!f().agent.gate.active && !f().agent.cursor.active,"human click on page immediately takes over and clears gate")
+    test_expect(chat.current(history).last.outcome == chat.Outcome.Cancelled,"takeover marks only the pending action cancelled")
 
     // Autonomous (YOLO) mode + Helper DOM verified TYPE (including UTF-8 emoji) into X.com post box!
     let _ = trial.click(w(),agent_ui.Id.YoloToggle as i64,1)
@@ -598,6 +672,8 @@ fn popout_and_cursor() {
     wait_worker(true)
     let type_last = &f().agent.turns[f().agent.turn_count-1]
     test_expect(room.find(room.all(&type_last.text),"praise tweet draft is ready"[..]) >= 0,"verified helper act snapshot completes compose loop cleanly")
+    test_expect(chat.current(history).last.outcome == chat.Outcome.Done &&
+        room.find(chat.current(history).last.detail,"Loving Celest"[..]) < 0,"type action has a result without retaining the input as a label")
     test_expect(!f().agent.cursor.active,"transient Typing cursor clears when turn ends")
     play.b.seats[0].orders.connected = false
     agent.clear_chat(f())
@@ -795,6 +871,7 @@ fn scroll_turns() {
     agent.snap_timeout(f())
     wait_worker(true)
     test_expect(s.step == 2 && room.starts(room.all(&s.turns[2].text),"[ACTION_TIMEOUT"[..]),"a timeout never tells the model the page scrolled")
+    test_expect(chat.current(&s.history).last.outcome == chat.Outcome.Unconfirmed,"timed out scroll stays unconfirmed in chat")
     cfg.action_policy = ac.ActionPolicy.AskBeforeActing
     dispatch_action("[[SCROLL: down]]"[..])
     test_expect(s.gate.active && orders.count == 0,"a scroll that requires approval waits for the user")
@@ -804,6 +881,8 @@ fn scroll_turns() {
     feed_scroll(s.scroll_request,960,false,"Last reply"[..])
     wait_worker(true)
     test_expect(s.step == 2 && room.starts(room.all(&s.turns[2].text),"[ACTION_FAILED"[..]),"an unchanged viewport cannot claim progress")
+    test_expect(chat.current(&s.history).actions == 1 && chat.current(&s.history).last.outcome == chat.Outcome.Failed,
+        "approval and dispatch share a single action with its actual outcome")
     cfg.action_policy = ac.ActionPolicy.AutoReadAndScroll
     cfg.max_steps = steps
     agent.clear_chat(f())
@@ -812,7 +891,8 @@ fn scroll_turns() {
 fn dispatch_action(tag: []const u8) {
     agent.clear_chat(f())
     let s = &f().agent
-    agent.add_source(f(),"A citation"[..],"https://example.org/cited"[..])
+    chat.begin(&s.history,"Just say hello"[..])
+    let _ = chat.cite(&s.history,"A citation"[..],"https://example.org/cited"[..])
     let _ = agent.push_turn(f(),true,"Just say hello"[..])
     let _ = agent.push_turn(f(),false,""[..])
     s.busy = true
@@ -906,6 +986,115 @@ fn new_tabs() {
     agent.clear_chat(f())
 }
 
+fn retained_turns() {
+    let s = &f().agent
+    let history = &s.history
+    agent.clear_chat(f())
+    chat.begin(history,"An older question"[..])
+    let url = "https://example.org/article"[..]
+    let number = chat.cite(history,"Article"[..],url)
+    let old = chat.current(history).sources.id
+    test_expect(number == 1 && chat.cite(history,"Same article"[..],url) == 1 &&
+        chat.current(history).source_count == 1,"a second lookup reuses the source number")
+    chat.finish(history,"An older answer"[..],""[..],false,1)
+    var reply: room.Bytes
+    defer room.drop(&reply)
+    for j in 0..40 { room.add(&reply,"- An item in a long reply\n"[..]) }
+    for i in 0..chat.KEEP {
+        chat.begin(history,"A new question"[..])
+        let _ = chat.cite(history,"Article"[..],url)
+        chat.finish(history,room.all(&reply),""[..],false,1)
+    }
+    s.scroll = 1<<20
+    play.pump()
+    test_expect(s.visible_offset > 10000 && !kit.picture(w()).full,"offscreen Markdown leaves room for the latest answer")
+    test_expect(history.count == chat.KEEP && chat.source_url(history,old).len == 0 &&
+        room.same(chat.source_url(history,history.turns[0].sources.id),url),"rollover discards whole questions and expires their links")
+    agent.clear_chat(f())
+
+    // The model request can fill up before the rolling message count does.
+    let _ = agent.push_turn(f(),true,"Old question"[..])
+    let old_reply = agent.push_turn(f(),false,""[..])
+    var chunk: [1024]u8
+    mem_set_bytes(&chunk[0],'a',chunk[..].len)
+    for i in 0..parcel.REQUEST_LIMIT/1024 { room.add(&old_reply.text,chunk[..]) }
+    agent.send_prompt(f(),"Just say hello"[..])
+    agent.snap_timeout(f())
+    wait_worker(true)
+    test_expect(s.turn_count == 2 && !s.status_bad && room.starts(chat.current(history).answer,"Hello!"[..]),
+        "discard an oversized older exchange and continue the latest question")
+    agent.clear_chat(f())
+}
+
+fn unlimited() {
+    let s = &f().agent
+    let cfg = &play.b.agent.cfg
+    let steps = cfg.max_steps
+    let pages = cfg.max_bg_pages
+    let tokens = cfg.max_tokens
+    let policy = cfg.action_policy
+    cfg.max_steps = ac.UNLIMITED
+    cfg.max_bg_pages = ac.UNLIMITED
+    cfg.max_tokens = ac.UNLIMITED
+    cfg.action_policy = ac.ActionPolicy.AskBeforeActing
+    agent.clear_chat(f())
+    agent.send_prompt(f(),"Read the entire series"[..])
+    agent.snap_timeout(f())
+    wait_worker(true)
+    let t = chat.current(&s.history)
+    test_expect(!s.busy && s.step == 19 && s.bg_reads == 18 && !s.wrap_up_sent && !s.status_bad &&
+        room.same(t.answer,"All 18 pages read [18]."[..]),"unlimited continues past both finite caps until END_TURN")
+    test_expect(t.actions == 18 && t.source_count == 18 && s.turn_count == agent.MAX_TURNS &&
+        room.same(room.all(&s.turns[0].text),t.prompt) && room.same(agent.resolve_source_url(f(),"[18]"[..]),
+        "http://127.0.0.1:18096/article?part=18"[..]),"long tasks retain the prompt, action rows and distinct source numbers")
+    test_expect(!agent_ui.actions_open(t),"long activity starts collapsed")
+    play.picture("agent-long-turn")
+    let _ = trial.click(w(),agent_ui.Id.Actions as i64,t.id)
+    play.pump()
+    test_expect(agent_ui.actions_open(t),"long activity expands on demand")
+    let _ = trial.click(w(),agent_ui.Id.Actions as i64,t.id)
+    play.pump()
+    let _ = trial.click(w(),agent_ui.Id.Sources as i64,t.id)
+    play.pump()
+    test_expect(t.show_all && !agent_ui.actions_open(t),"sources expand separately from actions")
+
+    agent.clear_chat(f())
+    agent.send_prompt(f(),"Never signals"[..])
+    agent.snap_timeout(f())
+    wait_worker(true)
+    test_expect(!s.busy && s.step == 3 && chat.current(&s.history).bad,"unlimited still bounds missing completion signals")
+    dispatch_action("[[NEW_TAB]]"[..])
+    test_expect(s.gate.active && chat.current(&s.history).last.outcome == chat.Outcome.Pending,"unlimited still requires approval")
+    agent.gate_cancel(f())
+    test_expect(chat.current(&s.history).last.outcome == chat.Outcome.Cancelled,"declined action recorded as cancelled")
+    agent.clear_chat(f())
+    agent.send_prompt(f(),"Read the entire series"[..])
+    play.pump()
+    let _ = trial.click(w(),agent_ui.Id.Stop as i64,1)
+    play.pump()
+    test_expect(!s.busy && s.job_id == 0 && !s.waiting_snap && room.same(chat.current(&s.history).notice,"Stopped"[..]),
+        "Stop interrupts unlimited tasks and leaves a stable status")
+    s.web_search = false
+    dispatch_action("[[FETCH: https://example.org/blocked]]"[..])
+    wait_worker(true)
+    test_expect(s.bg_reads == 0 && chat.current(&s.history).last.outcome == chat.Outcome.Blocked,
+        "unlimited page reads respect the Web switch")
+    s.web_search = true
+    agent.send_prompt(f(),"Read the entire series"[..])
+    var toggle = kit.Action { kind:kit.ActionKind.Toggle,id:part_agent.Id.Enabled as i64,value:0 }
+    let _ = part_agent.act(f(),&toggle)
+    test_expect(!s.open && !s.busy && !s.waiting_snap && s.job_id == 0 && chat.current(&s.history).ended,
+        "disabling Agent stops an unlimited task")
+    toggle.value = 1
+    let _ = part_agent.act(f(),&toggle)
+    s.open = true
+    cfg.max_steps = steps
+    cfg.max_bg_pages = pages
+    cfg.max_tokens = tokens
+    cfg.action_policy = policy
+    agent.clear_chat(f())
+}
+
 fn main(argc: i64, argv: **u8) -> i64 {
     play.look_of(argc,argv)
     listener = net_tcp_listen(net_ipv4(127,0,0,1),PORT as u16,16)
@@ -921,6 +1110,8 @@ fn main(argc: i64, argv: **u8) -> i64 {
     settings_page()
     popout_and_cursor()
     scroll_turns()
+    retained_turns()
+    unlimited()
     new_tabs()
 
     net_close(listener)

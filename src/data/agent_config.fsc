@@ -16,13 +16,24 @@ const URL_LIMIT = 512
 const MODEL_LIMIT = 128
 const KEY_LIMIT = 512
 const PROMPT_LIMIT = 1024
+// Only an explicit -1 opts out. Zero and malformed settings keep their defaults.
+const UNLIMITED = -1
+const TOKEN_LIMIT = 8192
+
+fn has_room(used: i64, limit: i64) -> bool { return limit == UNLIMITED || used < limit }
+
+fn read_limit(r: *const json.Node, key: []const u8, fallback: i64, least: i64, most: i64) -> i64 {
+    let value = json.number(r,key,fallback,UNLIMITED,most)
+    if value != UNLIMITED && value < least { return fallback }
+    return value
+}
 
 enum Provider { Ollama, LlamaCpp, OpenAI, Anthropic, Gemini, OpenRouter, Custom }
 const PROVIDERS = 7
 enum Protocol { OpenAI, Anthropic }
 enum PopoutMode { Floating, Rail, Pill }
 enum ActionPolicy { ReadOnly, AskBeforeActing, AutoReadAndScroll, Autonomous }
-enum ContextBudget { Compact, Balanced, Deep }
+enum ContextBudget { Compact, Balanced, Deep, Full }
 enum VisionMode { Never, OnRequest, Always }
 enum SearchEngine { DuckDuckGo, SearXNG, Brave, Off }
 enum CursorSpeed { Smooth, Fast, Instant }
@@ -328,6 +339,7 @@ fn budget_chars(b: ContextBudget) -> i64 {
         ContextBudget.Compact => { return 4000 }
         ContextBudget.Balanced => { return 16000 }
         ContextBudget.Deep => { return 48000 }
+        ContextBudget.Full => { return 131072 } // Entire available helper snapshot.
     }
 }
 fn idle_ms(s: IdleSleep) -> i64 {
@@ -488,16 +500,16 @@ fn open(c: *Config, folder: []const u8) -> store.State {
     c.cursor_speed = json.number(r,"cursor_speed"[..],0,0,2) as CursorSpeed
     c.private_local_only = json.flag(r,"private_local_only"[..],false)
     c.action_policy = json.number(r,"action_policy"[..],2,0,3) as ActionPolicy
-    c.context_budget = json.number(r,"context_budget"[..],1,0,2) as ContextBudget
+    c.context_budget = json.number(r,"context_budget"[..],1,0,3) as ContextBudget
     c.vision_mode = json.number(r,"vision_mode"[..],1,0,2) as VisionMode
     c.search_engine = json.number(r,"search_engine"[..],0,0,3) as SearchEngine
     let su = json.text(r,"search_url"[..])
     if su.len == 0 || valid_endpoint(su) { let _ = copy_into(c.search_url[..],&c.search_url_len,su) }
     let sk = json.text(r,"search_key"[..])
     if valid_key(sk) { let _ = copy_into(c.search_key[..],&c.search_key_len,sk) }
-    c.max_bg_pages = json.number(r,"max_bg_pages"[..],3,1,8)
-    c.max_steps = json.number(r,"max_steps"[..],6,1,16)
-    c.max_tokens = json.number(r,"max_tokens"[..],1024,256,8192)
+    c.max_bg_pages = read_limit(r,"max_bg_pages"[..],3,1,8)
+    c.max_steps = read_limit(r,"max_steps"[..],6,1,16)
+    c.max_tokens = read_limit(r,"max_tokens"[..],1024,256,TOKEN_LIMIT)
     c.temp_preset = json.number(r,"temp_preset"[..],1,0,2)
     c.idle_sleep = json.number(r,"idle_sleep"[..],1,0,2) as IdleSleep
     c.pause_when_hidden = json.flag(r,"pause_when_hidden"[..],true)
