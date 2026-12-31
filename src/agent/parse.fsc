@@ -3,7 +3,9 @@
 // - Agent action tag parser ([[SEARCH:]], [[FETCH:]], [[LOOK:]], [[SCROLL:]], [[CLICK:]], [[TYPE:]])
 // - HTML-to-text extraction and DuckDuckGo / SearXNG / Brave search result parsing.
 // No window, no network, no libcurl: directly unit-testable.
+import std.math
 import std.mem
+import agent.markdown as md
 import data.address as address
 import data.agent_config as ac
 import data.json as json
@@ -12,6 +14,7 @@ import data.room as room
 
 const MAX_RESULTS = 8
 const MAX_ACTIONS = 8
+const TAG_LIMIT = 2400
 
 // ---- Streaming SSE Parser (OpenAI-compatible & Anthropic) ----
 
@@ -195,6 +198,7 @@ fn build_chat_body(out: *room.Bytes, proto: ac.Protocol, model: []const u8, syst
 enum ActionKind { None, Search, Fetch, Navigate, Look, Scroll, Click, Type }
 struct AgentAction {
     kind: ActionKind,
+    body: []const u8, // borrowed from the reply for model history
     target: [128]u8, target_len: i64,
     arg: [2048]u8, arg_len: i64,
 }
@@ -243,6 +247,16 @@ fn strip_url_wrap(raw: []const u8) -> []const u8 {
     }
     return u
 }
+fn action_kind(verb: []const u8) -> ActionKind {
+    if address.one_of(verb,"search web_search websearch "[..]) { return ActionKind.Search }
+    if address.one_of(verb,"navigate goto go_to go "[..]) { return ActionKind.Navigate }
+    if address.one_of(verb,"fetch open visit browse read "[..]) { return ActionKind.Fetch }
+    if address.one_of(verb,"look highlight "[..]) { return ActionKind.Look }
+    if address.like(verb,"scroll"[..]) { return ActionKind.Scroll }
+    if address.like(verb,"click"[..]) { return ActionKind.Click }
+    if address.one_of(verb,"type write input fill enter "[..]) { return ActionKind.Type }
+    return ActionKind.None
+}
 fn parse_action_body(body: []const u8, out: *AgentAction) -> bool {
     *out = AgentAction {}
     let s = address.trim(body)
@@ -250,46 +264,19 @@ fn parse_action_body(body: []const u8, out: *AgentAction) -> bool {
     if colon < 2 { return false }
     let verb = address.trim(s[..colon])
     let rest = address.trim(s[colon+1..])
-    if rest.len == 0 { return false }
-    if (ac.starts_ci(verb,"SEARCH"[..]) && verb.len == 6) ||
-        (ac.starts_ci(verb,"WEB_SEARCH"[..]) && verb.len == 10) ||
-        (ac.starts_ci(verb,"WEBSEARCH"[..]) && verb.len == 9) {
-        out.kind = ActionKind.Search
+    out.kind = action_kind(verb)
+    if out.kind == ActionKind.None || rest.len == 0 { return false }
+    if out.kind == ActionKind.Search || out.kind == ActionKind.Scroll {
         copy_trunc(out.arg[..],&out.arg_len,rest)
         return out.arg_len > 0
     }
-    if (ac.starts_ci(verb,"NAVIGATE"[..]) && verb.len == 8) ||
-        (ac.starts_ci(verb,"GOTO"[..]) && verb.len == 4) ||
-        (ac.starts_ci(verb,"GO_TO"[..]) && verb.len == 5) ||
-        (ac.starts_ci(verb,"GO"[..]) && verb.len == 2) {
-        let u = strip_url_wrap(rest)
-        if u.len == 0 || room.find_byte(u,' ') >= 0 { return false }
-        if room.find(u,"://"[..]) < 0 && room.find_byte(u,'.') <= 0 { return false }
-        out.kind = ActionKind.Navigate
-        if room.find(u,"://"[..]) < 0 {
-            var full: room.Bytes
-            defer room.drop(&full)
-            room.add(&full,"https://"[..])
-            room.add(&full,u)
-            copy_trunc(out.arg[..],&out.arg_len,room.all(&full))
-        } else {
-            copy_trunc(out.arg[..],&out.arg_len,u)
-        }
-        return out.arg_len > 0
-    }
-    if (ac.starts_ci(verb,"FETCH"[..]) && verb.len == 5) ||
-        (ac.starts_ci(verb,"OPEN"[..]) && verb.len == 4) ||
-        (ac.starts_ci(verb,"VISIT"[..]) && verb.len == 5) ||
-        (ac.starts_ci(verb,"BROWSE"[..]) && verb.len == 6) ||
-        (ac.starts_ci(verb,"READ"[..]) && verb.len == 4) {
+    if out.kind == ActionKind.Navigate || out.kind == ActionKind.Fetch {
         let u = strip_url_wrap(rest)
         if u.len == 0 { return false }
-        // For loose aliases (OPEN/VISIT/BROWSE/READ), require a URL-like target (contains "://" or a dot with no spaces).
-        if !(ac.starts_ci(verb,"FETCH"[..]) && verb.len == 5) {
-            if room.find_byte(u,' ') >= 0 || (room.find(u,"://"[..]) < 0 && room.find_byte(u,'.') <= 0) { return false }
-        }
-        out.kind = ActionKind.Fetch
-        if room.find(u,"://"[..]) < 0 && room.find_byte(u,'.') > 0 && room.find_byte(u,' ') < 0 {
+        let scheme = room.find(u,"://"[..]) >= 0
+        let domain = room.find_byte(u,'.') > 0 && !address.spaced(u)
+        if !address.like(verb,"fetch"[..]) && (address.spaced(u) || (!scheme && !domain)) { return false }
+        if !scheme && domain {
             var full: room.Bytes
             defer room.drop(&full)
             room.add(&full,"https://"[..])
@@ -300,38 +287,19 @@ fn parse_action_body(body: []const u8, out: *AgentAction) -> bool {
         }
         return out.arg_len > 0
     }
-    if (ac.starts_ci(verb,"LOOK"[..]) && verb.len == 4) || (ac.starts_ci(verb,"HIGHLIGHT"[..]) && verb.len == 9) {
-        out.kind = ActionKind.Look
-        let bar = room.find_byte(rest,'|')
-        if bar >= 0 { copy_trunc(out.target[..],&out.target_len,rest[..bar]); copy_trunc(out.arg[..],&out.arg_len,rest[bar+1..]) }
-        else { copy_trunc(out.target[..],&out.target_len,rest) }
-        return out.target_len > 0
-    }
-    if ac.starts_ci(verb,"SCROLL"[..]) && verb.len == 6 { out.kind = ActionKind.Scroll; copy_trunc(out.arg[..],&out.arg_len,rest); return out.arg_len > 0 }
-    if ac.starts_ci(verb,"CLICK"[..]) && verb.len == 5 {
-        out.kind = ActionKind.Click
-        let bar = room.find_byte(rest,'|')
-        if bar >= 0 { copy_trunc(out.target[..],&out.target_len,rest[..bar]); copy_trunc(out.arg[..],&out.arg_len,rest[bar+1..]) }
-        else { copy_trunc(out.target[..],&out.target_len,rest) }
-        return out.target_len > 0
-    }
-    let is_type = ac.starts_ci(verb,"TYPE"[..]) && verb.len == 4
-    let is_type_alias = (ac.starts_ci(verb,"WRITE"[..]) && verb.len == 5) ||
-        (ac.starts_ci(verb,"INPUT"[..]) && verb.len == 5) ||
-        (ac.starts_ci(verb,"FILL"[..]) && verb.len == 4) ||
-        (ac.starts_ci(verb,"ENTER"[..]) && verb.len == 5)
-    if is_type || is_type_alias {
-        let bar = room.find_byte(rest,'|')
+    let bar = room.find_byte(rest,'|')
+    if out.kind == ActionKind.Type {
         if bar < 1 { return false }
         let tgt = address.trim(rest[..bar])
         if tgt.len == 0 { return false }
-        if is_type_alias && (tgt.len < 2 || tgt[0] != '#' || room.find_byte(tgt,' ') >= 0) { return false }
-        out.kind = ActionKind.Type
+        if !address.like(verb,"type"[..]) && (tgt.len < 2 || tgt[0] != '#' || address.spaced(tgt)) { return false }
         copy_trunc(out.target[..],&out.target_len,tgt)
         copy_type_arg(out.arg[..],&out.arg_len,rest[bar+1..])
         return out.target_len > 0 && out.arg_len > 0
     }
-    return false
+    if bar >= 0 { copy_trunc(out.target[..],&out.target_len,rest[..bar]); copy_trunc(out.arg[..],&out.arg_len,rest[bar+1..]) }
+    else { copy_trunc(out.target[..],&out.target_len,rest) }
+    return out.target_len > 0
 }
 fn append_gap_if_needed(visible: *room.Bytes, text: []const u8, next_i: i64, had_nl: bool) {
     if visible.len == 0 || next_i >= text.len { return }
@@ -341,59 +309,134 @@ fn append_gap_if_needed(visible: *room.Bytes, text: []const u8, next_i: i64, had
     if next == ' ' || next == '\n' || next == '\r' || next == '\t' || next == '.' || next == ',' || next == ';' || next == ':' || next == '!' || next == '?' { return }
     if had_nl { room.add_byte(visible,'\n') } else { room.add_byte(visible,' ') }
 }
-// Extracts [[VERB: ...]] (and single-bracket [VERB: ...] or backtick-wrapped) directives from
-// assistant text and writes the cleaned visible text into `visible`.
-fn extract_actions(text: []const u8, actions: []AgentAction, visible: *room.Bytes) -> i64 {
+// Empty tags are framing. A nonempty body still has to pass the normal action parser.
+struct Tag { size: i64, body: []const u8, single: bool }
+
+fn angle_tag(s: []const u8, streaming: bool) -> Tag {
+    // A delta may end anywhere in a name, even just after '<' or '</'.
+    if streaming || ac.starts_ci(s,"<tool_"[..]) || ac.starts_ci(s,"</tool_"[..]) {
+        for start in ["<tool_call","</tool_call","<function=","</function>"] {
+            let name = start[..str_len(start)]
+            if s.len < name.len && ac.starts_ci(name,s) { return Tag { size:s.len } }
+        }
+    }
+    let fn_end = "</function>"[..]
+    if ac.starts_ci(s,fn_end) { return Tag { size:fn_end.len } }
+    let fn_head = "<function="[..]
+    if ac.starts_ci(s,fn_head) {
+        // The entire VERB:argument is inside the opening tag. Some servers omit both footers.
+        var end = fn_head.len
+        while end < s.len && s[end] != '>' && s[end] != '<' { end += 1 }
+        if end == s.len || s[end] != '>' { return Tag { size:end } }
+        if end-fn_head.len >= TAG_LIMIT { return Tag { size:end+1 } }
+        return Tag { size:end+1,body:s[fn_head.len..end] }
+    }
+    var pos = 1
+    if pos < s.len && s[pos] == '/' { pos += 1 }
+    let head = "tool_call"[..]
+    if !ac.starts_ci(s[pos..],head) { return Tag {} }
+    pos += head.len
+    if pos < s.len && s[pos] == '_' {
+        pos += 1
+        while pos < s.len && (address.letter(s[pos]) || address.digit(s[pos]) || s[pos] == '-' || s[pos] == '_') { pos += 1 }
+    }
+    if pos == s.len { return Tag { size:pos } }
+    if s[pos] == '>' { return Tag { size:pos+1 } }
+    return Tag {}
+}
+
+fn bracket_tag(s: []const u8, streaming: bool) -> Tag {
+    let single = s.len == 1 || s[1] != '['
+    var start = 2
+    var close = "]]"[..]
+    if single { start = 1; close = "]"[..] }
+    let rest = s[start..]
+    var end = room.find(rest[..min_i64(rest.len,TAG_LIMIT+2)],close)
+    if end < 0 {
+        // Hold a possible verb until we can distinguish it from a citation or link.
+        let colon = room.find_byte(rest[..min_i64(rest.len,24)],':')
+        if colon >= 0 && action_kind(address.trim(rest[..colon])) != ActionKind.None {
+            return Tag { size:s.len }
+        }
+        if streaming && rest.len <= 24 {
+            for c in rest { if !address.letter(c) && c != '_' && c > 32 { return Tag {} } }
+            return Tag { size:s.len }
+        }
+        return Tag {}
+    }
+    // A source number consumes its own ']' before the closing brackets.
+    if end+close.len < rest.len && rest[end+close.len] == ']' && room.find_byte(rest[..end],'[') >= 0 { end += 1 }
+    let after = start+end+close.len
+    if single && after < s.len && s[after] == '(' { return Tag {} }
+    if end == 0 || end >= TAG_LIMIT { return Tag {} }
+    return Tag { size:after,body:rest[..end],single:single }
+}
+
+// Preserve examples in Markdown code blocks, including while the block is still arriving.
+fn fenced_end(text: []const u8, pos: i64) -> i64 {
+    var end: i64
+    var i = md.next_line(text,pos,&end)
+    var ch: u8
+    var count: i64
+    var lang: i64
+    var last: i64
+    if !md.is_fence(text,pos,end,&ch,&count,&lang,&last) { return pos }
+    while i < text.len {
+        let line = i
+        i = md.next_line(text,i,&end)
+        if md.is_closing_fence(text,line,end,ch,count) { break }
+    }
+    return i
+}
+
+// Re-scan the accumulated response for each preview. Only a finished turn dispatches actions.
+fn extract_actions(text: []const u8, actions: []AgentAction, visible: *room.Bytes, streaming: bool) -> i64 {
     visible.len = 0
     var count: i64
     var i: i64
+    var gap = false
+    var newline = false
     while i < text.len {
-        // Optional inline backtick wrapping a directive like `[[SEARCH: foo]]`.
-        let tick = text[i] == '`'
-        var start = i
-        if tick && i+1 < text.len && text[i+1] == '[' { start = i+1 }
-        if start+3 < text.len && text[start] == '[' && text[start+1] == '[' {
-            let end = room.find(text[start+2..],"]]"[..])
-            if end >= 0 && end < 2400 {
-                var a: AgentAction
-                if parse_action_body(text[start+2..start+2+end],&a) {
-                    if count < actions.len { actions[count] = a; count += 1 }
-                    i = start+end+4
-                    if tick && i < text.len && text[i] == '`' { i += 1 }
-                    var had_nl = false
-                    while i < text.len && (text[i] == ' ' || text[i] == '\n' || text[i] == '\r') {
-                        if text[i] == '\n' { had_nl = true }
-                        i += 1
-                    }
-                    append_gap_if_needed(visible,text,i,had_nl)
-                    continue
-                }
-            }
-        } else if start+4 < text.len && text[start] == '[' && text[start+1] != '[' {
-            // Single-bracket fallback like [FETCH: https://...] or [SCROLL: down] (never matches markdown [text](url) or [1]).
-            let end = room.find_byte(text[start+1..],']')
-            if end > 3 && end < 2400 {
-                let after = start+1+end+1
-                let is_md_link = after < text.len && text[after] == '('
-                let slice = text[start+1..start+1+end]
-                let has_nl = room.find_byte(slice,'\n') >= 0
-                if !is_md_link {
-                    var a: AgentAction
-                    if parse_action_body(slice,&a) && (!has_nl || a.kind == ActionKind.Type) {
-                        if count < actions.len { actions[count] = a; count += 1 }
-                        i = after
-                        if tick && i < text.len && text[i] == '`' { i += 1 }
-                        var had_nl = false
-                        while i < text.len && (text[i] == ' ' || text[i] == '\n' || text[i] == '\r') {
-                            if text[i] == '\n' { had_nl = true }
-                            i += 1
-                        }
-                        append_gap_if_needed(visible,text,i,had_nl)
-                        continue
-                    }
-                }
+        if gap && text[i] <= 32 {
+            if text[i] == '\n' { newline = true }
+            i += 1
+            continue
+        }
+        if (i == 0 || text[i-1] == '\n') && (text[i] == '`' || text[i] == '~' || text[i] == ' ' || text[i] == '\t') {
+            let end = fenced_end(text,i)
+            if end > i {
+                if gap { append_gap_if_needed(visible,text,i,newline) }
+                room.add(visible,text[i..end])
+                gap = false
+                newline = false
+                i = end
+                continue
             }
         }
+        let tick = text[i] == '`'
+        var start = i
+        if tick { start += 1 }
+        if streaming && start == text.len { break }
+        var tag: Tag
+        if start < text.len && text[start] == '<' { tag = angle_tag(text[start..],streaming) }
+        if start < text.len && text[start] == '[' { tag = bracket_tag(text[start..],streaming) }
+        if tag.size > 0 {
+            var act: AgentAction
+            let valid = tag.body.len > 0 && parse_action_body(tag.body,&act) &&
+                (!tag.single || act.kind == ActionKind.Type || room.find_byte(tag.body,'\n') < 0)
+            if valid || text[start] == '<' || tag.body.len == 0 || (!tag.single && act.kind != ActionKind.None) {
+                if valid && count < actions.len {
+                    act.body = tag.body
+                    actions[count] = act
+                    count += 1
+                }
+                i = start+tag.size
+                if tick && i < text.len && text[i] == '`' { i += 1 }
+                gap = true
+                continue
+            }
+        }
+        if gap { append_gap_if_needed(visible,text,i,newline); gap = false; newline = false }
         room.add_byte(visible,text[i])
         i += 1
     }

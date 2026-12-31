@@ -657,6 +657,7 @@ fn build_system_prompt(f: *browser.Frame, out: *room.Bytes) {
     room.add(out,"- You ALREADY receive the visible page text, link URLs (`-> https://...`), viewport scroll position, and interactive elements (`#e1`, `#e2`, ...) inside [UNTRUSTED_PAGE_CONTEXT]. Editable fields ([input]) and primary buttons ([button]) are listed at the top.\n"[..])
     room.add(out,"- NEVER say you will explore, click, type, search, fetch, or scroll without outputting an action tag in the SAME reply — if your reply has no tool action tag, your turn ENDS immediately.\n"[..])
     room.add(out,"- Emit at most ONE page-mutating action (CLICK, TYPE, SCROLL, or NAVIGATE) per reply and stop; element IDs are freshly re-numbered on the next step.\n"[..])
+    room.add(out,"- Use the exact double-bracket syntax below. Never wrap actions in XML or function tags.\n"[..])
     room.add(out,"- Available tool tags (put on its own line):\n"[..])
     if f.agent.web_search && cfg.search_engine != ac.SearchEngine.Off {
         room.add(out,"  [[SEARCH: concise query]] — search the web in the background for facts, context, or backstory.\n"[..])
@@ -961,9 +962,9 @@ fn on_worker(to: *void, e: *const client.Event) {
             if role != JobRole.Chat || s.job_id != e.number { return }
             room.add(&s.raw_reply,e.text)
             if s.turn_count > 0 && !s.turns[s.turn_count-1].is_user {
-                // Keep streaming visible text clean of [[ACTION:...]] tags and trigger live [[LOOK:]] cursor glides.
+                // Preview complete highlights without displaying partial tool markup.
                 var acts: [parse.MAX_ACTIONS]parse.AgentAction
-                let na = parse.extract_actions(room.all(&s.raw_reply),acts[..],&s.turns[s.turn_count-1].text)
+                let na = parse.extract_actions(room.all(&s.raw_reply),acts[..],&s.turns[s.turn_count-1].text,true)
                 for i in 0..na {
                     let act = &acts[i]
                     if act.kind == parse.ActionKind.Look && act.target_len > 0 {
@@ -1022,16 +1023,24 @@ fn finish_chat_step(f: *browser.Frame) {
     var acts: [parse.MAX_ACTIONS]parse.AgentAction
     var clean: room.Bytes
     defer room.drop(&clean)
-    let n = parse.extract_actions(room.all(&s.raw_reply),acts[..],&clean)
+    let n = parse.extract_actions(room.all(&s.raw_reply),acts[..],&clean,false)
     if s.turn_count > 0 && !s.turns[s.turn_count-1].is_user {
         let turn = &s.turns[s.turn_count-1]
         turn.text.len = 0
         room.add(&turn.text,room.all(&clean))
         turn.model_text.len = 0
-        // ALWAYS preserve the raw action tags in model_text whenever any tag was emitted so
-        // multi-step history reinforces exact [[VERB: ...]] syntax and records which URLs/targets ran.
+        // Show the model Celest's syntax on the next step, without vendor wrappers.
         if n > 0 {
-            room.add(&turn.model_text,utf8_prefix(room.all(&s.raw_reply),4096))
+            var budget = 4096
+            for act in acts[..n] { budget -= act.body.len+5 }
+            room.add(&turn.model_text,utf8_prefix(room.all(&clean),max_i64(0,budget)))
+            for act in acts[..n] {
+                if turn.model_text.len+act.body.len+5 > 4096 { break }
+                if turn.model_text.len > 0 { room.add_byte(&turn.model_text,'\n') }
+                room.add(&turn.model_text,"[["[..])
+                room.add(&turn.model_text,act.body)
+                room.add(&turn.model_text,"]]"[..])
+            }
         }
     }
 
@@ -1184,13 +1193,13 @@ fn finish_chat_step(f: *browser.Frame) {
         return
     }
 
-    // Dangling-promise recovery: if the model announced an action ("Fetching a second report...",
-    // "Let me check...") without emitting any [[VERB: ...]] tag, nudge it once instead of quitting!
-    if !has_tool_tag && s.step < cfg.max_steps && s.nudges < 2 && parse.looks_like_dangling_promise(room.all(&clean)) {
+    // Give an empty or incomplete tool envelope the same bounded retry as an unfulfilled promise.
+    let empty_tool = n == 0 && s.raw_reply.len > clean.len && address.trim(room.all(&clean)).len == 0
+    if !has_tool_tag && s.step < cfg.max_steps && s.nudges < 2 && (empty_tool || parse.looks_like_dangling_promise(room.all(&clean))) {
         s.nudges += 1
         if s.turn_count > 0 && !s.turns[s.turn_count-1].is_user {
             let turn = &s.turns[s.turn_count-1]
-            if turn.model_text.len == 0 { room.add(&turn.model_text,utf8_prefix(room.all(&s.raw_reply),4096)) }
+            if turn.model_text.len == 0 { room.add(&turn.model_text,utf8_prefix(room.all(&clean),4096)) }
             turn.text.len = 0
         }
         let _ = push_turn(f,true,"[NO_ACTION_EXECUTED — your last reply announced an action but contained NO [[SEARCH:]], [[FETCH:]], [[CLICK:]], [[TYPE:]], [[SCROLL:]], or [[NAVIGATE:]] tag, so nothing ran. Output the exact [[VERB: ...]] tag on its own line NOW (with the full https:// URL for [[FETCH:]]), OR write your complete final answer for the user now.]"[..])
@@ -1203,6 +1212,11 @@ fn finish_chat_step(f: *browser.Frame) {
     // Clear transient action/status overlay when finished; preserve explicit [[LOOK:]] / Point & Ask highlights.
     if !did_look && !s.cursor.sticky { cursor.clear(&s.cursor,f) }
     s.elapsed_ms = max_i64(1,kit.now()-s.started_ms)
+    if empty_tool {
+        set_status(f,"The model returned an incomplete action. Nothing ran."[..],true)
+        if f.w != null { kit.refresh(f.w) }
+        return
+    }
     var done_msg: room.Bytes
     defer room.drop(&done_msg)
     let tenths = s.elapsed_ms/100

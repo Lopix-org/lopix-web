@@ -115,6 +115,21 @@ fn talk(g: *Guest) {
     if room.same(path,"/v1/chat/completions"[..]) {
         if room.find(body,"Reply with OK"[..]) >= 0 {
             out(fd,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}"[..])
+        } else if room.find(body,"Read the wrapped source"[..]) >= 0 {
+            out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"[..])
+            if room.find(body,"Celest test article"[..]) >= 0 && room.find(body,"[[FETCH:http://127.0.0.1:18096/article]]"[..]) >= 0 && room.find(body,"tool_call_"[..]) < 0 {
+                out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"Read the source [1].\"}}]}\n\ndata: [DONE]\n\n"[..])
+            } else {
+                out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"Checking.<tool_ca\"}}]}\n\n"[..])
+                out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"ll_24b82c79>\\n<function=FETCH:http://127.0.0.1:18096/article>\"}}]}\n\ndata: [DONE]\n\n"[..])
+            }
+        } else if room.find(body,"Recover incomplete call"[..]) >= 0 {
+            out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"[..])
+            if room.find(body,"[NO_ACTION_EXECUTED"[..]) >= 0 && room.find(body,"tool_call_"[..]) < 0 {
+                out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"Recovered without running a tool.\"}}]}\n\ndata: [DONE]\n\n"[..])
+            } else {
+                out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"<tool_call_a><function=FETCH:http://127.0.0.1:18096/arti\"}}]}\n\ndata: [DONE]\n\n"[..])
+            }
         } else if room.find(body,"Show markdown demo"[..]) >= 0 {
             out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"[..])
             out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"## Fact-Check Summary\\n\\nThis post highlights **zero-copy DRI3** presentation with `PresentPixmap` [1] and *sub-millisecond* tab switching [2].\\n\\n- **Verified:** Native 144Hz frame pacing\\n  - Direct GPU buffer handoff without extra copies\\n- **Context:** See [Lopix Docs](https://docs.lopix.org/graphics)\\n\\n> \\\"Direct buffer sharing keeps frame times under 1ms.\\\"\\n\\n| Claim | Verdict |\\n| --- | --- |\\n| 144Hz DRI3 | **Confirmed** [1] |\\n| 0.9ms switch | **Confirmed** [2] |\\n\\n```fsc\\nkit.stage_present(&p.stage, id, w, h, dmg)\\n```\"}}]}\n\ndata: [DONE]\n\n"[..])
@@ -159,6 +174,8 @@ fn talk(g: *Guest) {
             out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"[..])
             out(fd,"data: {\"choices\":[{\"delta\":{\"content\":\"Checking this X post and verifying the benchmark claims...\\n[[LOOK: #e1 | Reading main X post]]\\n[[SEARCH: lopix web dri3 benchmark]]\"}}]}\n\ndata: [DONE]\n\n"[..])
         }
+    } else if room.same(path,"/article"[..]) {
+        out(fd,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<title>Celest test article</title><p>Source content.</p>"[..])
     } else if room.starts(path,"/search"[..]) {
         out(fd,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"[..])
         out(fd,"{\"results\":[{\"title\":\"Lopix Graphics Architecture\",\"url\":\"https://docs.lopix.org/graphics\",\"content\":\"DRI3 zero-copy presentation straight from GPU memory.\"},{\"title\":\"DRI3 Zero-Copy Benchmarks\",\"url\":\"https://bench.lopix.org/dri3\",\"content\":\"Measured 144Hz frame pacing and 0.9ms tab switches.\"}]}"[..])
@@ -404,6 +421,20 @@ fn popout_and_cursor() {
     // Verify earlier assistant turn preserved its [[SEARCH:...]] tag in model_text while keeping UI text clean!
     test_expect(f().agent.turn_count >= 4 && room.find(room.all(&f().agent.turns[1].model_text),"[[SEARCH:"[..]) >= 0 && room.find(room.all(&f().agent.turns[1].text),"[[SEARCH:"[..]) < 0,"multi-step history preserves [[SEARCH:]] tag in model_text while hiding it in UI")
     play.picture("agent-popout-active")
+
+    agent.clear_chat(f())
+    agent.send_prompt(f(),"Read the wrapped source"[..])
+    agent.snap_timeout(f())
+    wait_worker(true)
+    test_expect(f().agent.bg_reads == 1 && f().agent.source_count == 1 && f().agent.step == 2,"wrapped function fetches once and resumes")
+    test_expect(room.same(room.all(&f().agent.turns[1].text),"Checking."[..]) &&
+        room.same(room.all(&f().agent.turns[3].text),"Read the source [1]."[..]),"display and model history are free of tool wrappers")
+    agent.clear_chat(f())
+    agent.send_prompt(f(),"Recover incomplete call"[..])
+    agent.snap_timeout(f())
+    wait_worker(true)
+    test_expect(f().agent.bg_reads == 0 && f().agent.nudges == 1 &&
+        room.same(room.all(&f().agent.turns[3].text),"Recovered without running a tool."[..]),"incomplete headers recover without dispatching")
 
     // Dangling-promise recovery: if model says "Fetching a second report..." with NO tag, agent nudges and completes!
     agent.clear_chat(f())

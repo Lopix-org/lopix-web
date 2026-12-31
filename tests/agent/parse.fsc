@@ -1,4 +1,5 @@
 // Unit tests for Agent SSE streaming, request building, action extraction, HTML-to-text, and search parsers.
+import std.mem
 import std.testing
 import agent.parse as parse
 import data.agent_config as ac
@@ -32,7 +33,7 @@ fn main() -> i64 {
     var vis: room.Bytes
     defer room.drop(&vis)
     let raw = "Let me check that.\n[[LOOK: #e2 | Reading @sys_notes]]\n[[SEARCH: X11 DRI3 PresentIdleNotify]]\n[[CLICK: #e5 | Show 24 replies]]\nDone!"[..]
-    let n = parse.extract_actions(raw,acts[..],&vis)
+    let n = parse.extract_actions(raw,acts[..],&vis,false)
     test_expect(n == 3,"extracted 3 actions")
     test_expect(acts[0].kind == parse.ActionKind.Look && room.same(acts[0].target[..acts[0].target_len],"#e2"[..]),"LOOK target")
     test_expect(acts[1].kind == parse.ActionKind.Search && room.same(acts[1].arg[..acts[1].arg_len],"X11 DRI3 PresentIdleNotify"[..]),"SEARCH query")
@@ -41,7 +42,7 @@ fn main() -> i64 {
 
     // 4b. Action aliases, bare domains, single brackets, backticks, while preserving citations & markdown links.
     let raw2 = "Checking [1] and [link](https://example.org).\n`[[OPEN: bench.lopix.org/report]]`\n[SCROLL: down]\n[[WEB_SEARCH: ladybird ipc]]"[..]
-    let n2 = parse.extract_actions(raw2,acts[..],&vis)
+    let n2 = parse.extract_actions(raw2,acts[..],&vis,false)
     test_expect(n2 == 3,"extracted 3 alias/single-bracket/backtick actions")
     test_expect(acts[0].kind == parse.ActionKind.Fetch && room.same(acts[0].arg[..acts[0].arg_len],"https://bench.lopix.org/report"[..]),"OPEN bare domain normalized to Fetch https://")
     test_expect(acts[1].kind == parse.ActionKind.Scroll && room.same(acts[1].arg[..acts[1].arg_len],"down"[..]),"single-bracket [SCROLL: down] parsed")
@@ -50,7 +51,7 @@ fn main() -> i64 {
 
     // 4c. Multiline UTF-8 emoji [[TYPE:]], escaped \n, long (>512 byte) arg, and typing/nav aliases.
     let raw3 = "Drafting your tweet!\n[[TYPE: #e1 | Loving Celest Browser! \xf0\x9f\x9a\x80\xe2\x9c\xa8\nZero-copy DRI3 at 144Hz.\nBuilt natively in FicshScript!]]\n[[WRITE: #e2 | Line one\\nLine two\\tindented\\\\slash]]\n[[INPUT: #e3 | Praise 3]]\n[[FILL: #composer | Praise 4]]\n[[ENTER: #picked | Praise 5]]\n[[NAVIGATE: https://x.com/home | Open X]]\n[[GO: x.com]]\nKeep [WRITE: chapter 1 | prose] untouched."[..]
-    let n3 = parse.extract_actions(raw3,acts[..],&vis)
+    let n3 = parse.extract_actions(raw3,acts[..],&vis,false)
     test_expect(n3 == 7,"extracted 7 type/alias/navigate actions")
     test_expect(acts[0].kind == parse.ActionKind.Type && room.same(acts[0].target[..acts[0].target_len],"#e1"[..]),"multiline TYPE target #e1")
     test_expect(room.same(acts[0].arg[..acts[0].arg_len],"Loving Celest Browser! \xf0\x9f\x9a\x80\xe2\x9c\xa8\nZero-copy DRI3 at 144Hz.\nBuilt natively in FicshScript!"[..]),"multiline UTF-8 emoji TYPE preserved")
@@ -71,17 +72,49 @@ fn main() -> i64 {
         room.add(&long_raw,"Celest runs Ladybird with native FicshScript UI and zero-copy DRI3! \xf0\x9f\x9a\x80\n"[..])
     }
     room.add(&long_raw,"END_MARKER]]"[..])
-    let n4 = parse.extract_actions(room.all(&long_raw),acts[..],&vis)
+    let n4 = parse.extract_actions(room.all(&long_raw),acts[..],&vis,false)
     test_expect(n4 == 1 && acts[0].kind == parse.ActionKind.Type && acts[0].arg_len > 900,"long >900-byte multiline TYPE parsed without truncation")
     test_expect(room.ends(acts[0].arg[..acts[0].arg_len],"END_MARKER"[..]),"long TYPE preserves full text to end")
 
     // 4d. Stripping inline tags never glues adjacent sentences, and dangling-promise detector works accurately.
     let glued = "Checked context.[[SEARCH: foo bar]]\nSearching details."[..]
-    let ng = parse.extract_actions(glued,acts[..],&vis)
+    let ng = parse.extract_actions(glued,acts[..],&vis,false)
     test_expect(ng == 1 && room.find(room.all(&vis),"context.Searching"[..]) < 0 && room.find(room.all(&vis),"context.\nSearching"[..]) >= 0,"stripped inline tag preserves break between sentences")
     test_expect(parse.looks_like_dangling_promise("The first source covers policy. Fetching a second report to corroborate before answering."[..]),"detects dangling fetch promise")
     test_expect(!parse.looks_like_dangling_promise("Hello! How can I help on this page?"[..]),"does not flag normal greeting as dangling promise")
     test_expect(!parse.looks_like_dangling_promise("Summary:\n- Claim A is verified [1].\n- Claim B is unverified [2]."[..]),"does not flag structured answer as dangling promise")
+
+    // The model sometimes stops after a complete function header, without either closing tag.
+    let nav = "I’ll inspect it.<tool_call_24b82c79>\n<function=NAVIGATE:https://github.com/Lopix-org>"[..]
+    let nn = parse.extract_actions(nav,acts[..],&vis,false)
+    test_expect(nn == 1 && acts[0].kind == parse.ActionKind.Navigate && room.same(acts[0].arg[..acts[0].arg_len],"https://github.com/Lopix-org"[..]),"navigate from the function header alone")
+    test_expect(room.same(room.all(&vis),"I’ll inspect it."[..]),"inline tool wrapper stays out of the answer")
+    let wrapped = "<tool_call_hbajhfawe>\n<function=FETCH:https://github.com/Lopix-org>\n</function>\n</tool_call_hbajhfawe>"[..]
+    let nw = parse.extract_actions(wrapped,acts[..],&vis,false)
+    test_expect(nw == 1 && acts[0].kind == parse.ActionKind.Fetch && room.same(acts[0].arg[..acts[0].arg_len],"https://github.com/Lopix-org"[..]) && vis.len == 0,"complete wrapped fetch runs once")
+    let mixed = "Before<tool_call_A-9>[[SEARCH: native tools]]</tool_call_A-9>after [1]."[..]
+    let nm = parse.extract_actions(mixed,acts[..],&vis,false)
+    test_expect(nm == 1 && acts[0].kind == parse.ActionKind.Search && room.same(room.all(&vis),"Before after [1]."[..]),"successful bracket call loses its wrapper too")
+    let literal = "2 < 3 and <b>text</b> [] [1] [link](https://example.org) <tool_callback>.\n```xml\n<tool_call_demo><function=CLICK:#e1></tool_call_demo>\n```"[..]
+    test_expect(parse.extract_actions(literal,acts[..],&vis,false) == 0 && room.same(room.all(&vis),literal),"ordinary markup, citations, links and fenced code are literal")
+    test_expect(parse.extract_actions("<tool_call_a><function=FETCH:https://example.org"[..],acts[..],&vis,false) == 0 && vis.len == 0,"unfinished function stays hidden and never runs")
+    test_expect(parse.extract_actions("<tool_call_hbajhfawe>"[..],acts[..],&vis,false) == 0 && vis.len == 0,"a wrapper alone is never an action")
+    test_expect(parse.extract_actions("<tool_call><function=NOT_A_TOOL:hello></function></tool_call>"[..],acts[..],&vis,false) == 0 && vis.len == 0,"unknown function is inert")
+
+    test_expect(parse.extract_actions("Done.<tool_ca"[..],acts[..],&vis,false) == 0 && room.same(room.all(&vis),"Done."[..]),"an interrupted wrapper prefix is hidden")
+    test_expect(parse.extract_actions("Before [[FETCH: ]]after"[..],acts[..],&vis,false) == 0 && room.same(room.all(&vis),"Before after"[..]),"malformed directives do not run")
+    // Every possible split, including the first '<', IDs, URLs and closing tags.
+    for tag in [wrapped.ptr,"<tool_call_other>[[FETCH: https://example.org]]</tool_call_other>","[[SEARCH: docs]]","[CLICK: #e1]","`[[SCROLL: down]]`"] {
+        let part = tag[..str_len(tag)]
+        var hidden = true
+        for i in 1..part.len+1 {
+            let _ = parse.extract_actions(part[..i],acts[..],&vis,true)
+            if vis.len != 0 { hidden = false }
+        }
+        test_expect(hidden,"no markup appears at any streaming split")
+    }
+    test_expect(parse.extract_actions("Use <"[..],acts[..],&vis,false) == 0 && room.same(room.all(&vis),"Use <"[..]),"final answer releases ambiguous punctuation")
+    test_expect(parse.extract_actions("See [[FETCH: [2]]]here."[..],acts[..],&vis,false) == 1 && room.same(acts[0].arg[..acts[0].arg_len],"[2]"[..]) && room.same(room.all(&vis),"See here."[..]),"nested citation belongs to the action")
 
     // 5. HTML to text (strips scripts/styles, decodes entities, captures title).
     var title: room.Bytes
