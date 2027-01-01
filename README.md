@@ -16,7 +16,7 @@ during the preview.
 
 ## Build the browser
 
-You need x86-64 Linux, GNU Make, Git, tar and FicshScript 26.3.4.1 with its
+You need x86-64 Linux, GNU Make, Git, tar and FicshScript 26.3.4.2 with its
 matching standard library. Install XCB, SQLite, libcurl, zlib, libsystemd
 and the desktop dependencies listed in the Lopix Libraries manifest.
 The quick tests also use Bubblewrap and GNU `timeout`.
