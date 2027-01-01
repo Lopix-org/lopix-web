@@ -1,6 +1,6 @@
 # Celest changes
 
-## Unreleased
+## 1.0.0-alpha.4
 
 There are now packages for Debian 13, Ubuntu 24.04 and 26.04, Fedora 44 and 45, and OpenMandriva Rock and ROME, next to Arch Linux and CachyOS.
 
