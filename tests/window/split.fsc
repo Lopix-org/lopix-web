@@ -32,6 +32,7 @@ import window.join as join
 import window.menus as menus
 import window.page as page
 import window.split as split
+import window.steady as steady
 import window.suggestions as suggestions
 import window.window as play
 import wire.wire as wire
@@ -47,13 +48,16 @@ fn f() -> *browser.Frame { return play.front() }
 fn w() -> *kit.Window { return play.front().w }
 fn m() -> *model.Model { return &play.b.m }
 fn whole(s: *const u8) -> []const u8 { return s[..str_len(s)] }
-// No picture ever comes from the played Hub, and the window would wait a moment for the first one.
+// Most tests do not send pictures. Skip the wait, lay out the window and
+// give the Hub the visibility changes queued by that layout.
 fn settle() {
     browser.settle(play.b)
     var p = play.b.pages
     while p != null { p.painted = true; p = p.next }
     page.follow(f())
     play.pump()
+    steady.tick()
+    steady.hub()
 }
 fn shown() -> u64 { return browser.tab_of(f()).node.id }
 fn run(act: commands.Do) { own_commands.run(f(),act,0); play.pump() }
@@ -63,12 +67,13 @@ fn run(act: commands.Do) { own_commands.run(f(),act,0); play.pump() }
 // How often each view was told a size, and whether it is visible.
 var sizes: [32]i64
 var seen: [32]bool
+var visibility: [32]i64
 fn answers(name: *const u8, rd: *wire.Reader) -> bool {
     let size = str_equal(name,"view_set_viewport")
     if !size && !str_equal(name,"view_set_system_visibility_state") { return false }
     let v = wire.get[u64](rd) as i64
     if v < 0 || v >= 32 { return true }
-    if size { sizes[v] += 1 } else { seen[v] = wire.get[u8](rd) == t.VisibilityState.Visible as u8 }
+    if size { sizes[v] += 1 } else { seen[v] = wire.get[u8](rd) == t.VisibilityState.Visible as u8; visibility[v] += 1 }
     return true
 }
 fn forget() { play.pump(); for &n in sizes { *n = 0 } }
@@ -428,18 +433,66 @@ fn links() {
     settle()
     two(ridge,weather,ridge,"the next link opens as always")
 }
+// As in sight.fsc, the played Hub sends a picture on each visible refresh.
+fn pictures(id: i64) -> i64 {
+    var n = 0
+    for i in 0..12 {
+        if seen[id] { steady.shot(id as u64); n += 1 }
+        steady.turn()
+    }
+    return n
+}
 fn narrow() {
     let _ = edit.pair(m(),ridge,huts,ridge)
-    settle()
+    two(ridge,huts,ridge,"a pair before narrowing")
+    let left = view_of(ridge)
+    let right = view_of(huts)
+    let p = page_of(huts)
+    steady.buffers(right as u64,right as u64)
+    steady.turn()
+    let before = visibility[right]
     let k = w().view.percent
     trial.resize(w(),880*k/100,918*k/100)
+    steady.tick(); steady.hub()
+    test_expect(seen[left] && !seen[right] && f().split.other == p,"the unplaced partner stays paired but is hidden")
     one(ridge,"no room for both")
+    test_expect(pictures(right) == 0 && visibility[right] == before+1,"one hide and no pictures from the narrow side")
+
+    p.painted = false
+    play.pump()
+    test_eq_i64(pictures(right),1,"one first picture of the unplaced page")
+    test_expect(p.painted && !seen[right],"the first picture arrived and the hidden page rests")
+    p.about.camera = true
+    play.pump()
+    test_expect(seen[right],"the camera keeps the hidden page visible to the engine")
+    p.about.camera = false
+    play.b.capture.view = page_of(ridge).view
+    play.b.capture.seat = p.seat.number
+    play.b.capture.until = kit.now()+60000
+    play.pump()
+    test_expect(!seen[right],"a capture of the active page leaves the partner hidden")
+    play.b.capture.view = p.view
+    play.pump()
+    test_expect(seen[right],"a capture of that page keeps it visible")
+    play.b.capture.until = 0
+    play.pump()
+    test_expect(!seen[right],"the partner rests again when capture ends")
+
+    let _ = edit.choose(m(),f().window,huts)
+    settle()
+    test_expect(!f().split.on && kit.has(w(),RIGHT_ID) && !seen[left] && seen[right],"the right page can stand alone too")
+    let _ = edit.choose(m(),f().window,ridge)
+    one(ridge,"back to the left page")
+    test_expect(seen[left] && !seen[right],"the partner rests after changing sides")
     carry(boots,900)
     test_expect(mark().w == 0,"so the page takes no tab")
     trial.key(w(),ESCAPE,0)
     let_go(900)
     play.picture("split-narrow")
+    let hidden = visibility[right]
     trial.resize(w(),1660*k/100,918*k/100)
+    steady.tick(); steady.hub()
+    test_expect(pictures(right) == 12 && visibility[right] == hidden+1,"one restore and pictures at every refresh")
     two(ridge,huts,ridge,"they come back with the room")
 }
 // Icons only, tabs at the right, no round corners.

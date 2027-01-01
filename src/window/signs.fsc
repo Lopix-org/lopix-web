@@ -431,8 +431,12 @@ fn pace(p: *browser.Page) -> bool {
     view.rate(p.seat.e,p.view,rate)
     return true
 }
-// Whether the engine has to draw this page, which stands in front in its window.
-fn in_sight(p: *const browser.Page) -> bool { return p.frame == null || !p.frame.own_signs.out || needed(p) }
+// Core keeps a pair together even when only one page fits. Either side can
+// be the active one, so use the surfaces placed by the last layout.
+fn in_sight(p: *const browser.Page) -> bool {
+    let f = p.frame
+    return f == null || (!f.own_signs.out && (f.surfaces[0] == p.id || f.surfaces[1] == p.id)) || needed(p)
+}
 // Hidden, it would never get its first picture, camera and place would end with the permission for once, and a
 // picture of the whole page would not come.
 fn needed(p: *const browser.Page) -> bool {
@@ -440,19 +444,30 @@ fn needed(p: *const browser.Page) -> bool {
     let c = &p.seat.of.capture
     return !p.painted || a.camera || a.microphone || a.place || (c.view == p.view && c.seat == p.seat.number && c.until > kit.now())
 }
+// A resize can change the surfaces without a change in core or another
+// engine event. Flush the visibility change even if the size stayed the same.
+fn placed(f: *browser.Frame, previous: [2]u64) {
+    if f.of.ending || (previous[0] == f.surfaces[0] && previous[1] == f.surfaces[1]) { return }
+    if tell_frame(f) { browser.arm(f.of) }
+}
+fn tell_frame(f: *browser.Frame) -> bool {
+    var some = false
+    for i in 0..2 {
+        let p = browser.pane_page(f,i)
+        if p == null || p.frame != f || !join.runs(p.seat) { continue }
+        let on = in_sight(p)
+        // A page out of sight hears it when it comes back.
+        if on && pace(p) { some = true }
+        if on != p.drawn { p.drawn = on; view.visible(p.seat.e,p.view,on); some = true }
+    }
+    return some
+}
 // True when there was something to tell.
 fn tell(b: *browser.Browser) -> bool {
     if b.ending { return false }
     var some = false
     for f in b.frames[..b.frame_count] {
-        for i in 0..2 {
-            let p = browser.pane_page(f,i)
-            if p == null || p.frame != f || !join.runs(p.seat) { continue }
-            let on = in_sight(p)
-            // A page out of sight hears it when it comes back.
-            if on && pace(p) { some = true }
-            if on != p.drawn { p.drawn = on; view.visible(p.seat.e,p.view,on); some = true }
-        }
+        if tell_frame(f) { some = true }
         direct.watch(f)
     }
     return some
