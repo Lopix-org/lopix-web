@@ -1,5 +1,9 @@
 # Celest changes
 
+## Unreleased
+
+There are now packages for Debian 13, Ubuntu 24.04 and 26.04, Fedora 44 and 45, and OpenMandriva Rock and ROME, next to Arch Linux and CachyOS.
+
 ## 1.0.0-alpha.3
 
 Celest is the new name for Lopix Web. It uses separate `lopix-celest` profile folders and leaves existing `lopix-web` profiles in place.
