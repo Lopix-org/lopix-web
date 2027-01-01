@@ -15,6 +15,7 @@ struct Job {
 }
 struct Queue {
     lock: Mutex, wake: CondVar, app: *kit.App, ending: bool,
+    worker: Thread, running: bool,
     first: *Job, last: *Job, done: *Job, tail: *Job, limit: i64, count: i64,
 }
 fn job[T](run: fn(*Job), came: fn(*browser.Browser,*Job)) -> *Job {
@@ -37,9 +38,8 @@ fn begin(app: *kit.App, limit: i64) -> *Queue {
     if q == null { return null }
     q.app = app
     q.limit = limit
-    var t = thread_spawn(work,q)
-    if !thread_valid(t) { heap_free(q as *u8); return null }
-    let _ = thread_detach(&t)
+    q.worker = thread_spawn(work,q)
+    if !thread_valid(q.worker) { heap_free(q as *u8); return null }
     return q
 }
 fn discard(first: *Job) {
@@ -47,10 +47,22 @@ fn discard(first: *Job) {
     while j != null { let next = j.next; free(j); j = next }
 }
 fn end(q: *Queue) {
-    if q == null { return }
+    var outstanding = stop(q)
+    if thread_valid(outstanding) { let _ = thread_detach(&outstanding) }
+}
+// Transfer a worker still inside a job to the caller. It now owns only
+// the active job and its queue, and cannot post to a closing browser.
+fn stop(q: *Queue) -> Thread {
+    if q == null { return Thread {} }
     mutex_lock(&q.lock)
     q.ending = true
     q.app = null
+    // No new job can begin after ending. An idle worker can be joined
+    // before the runtime checks for outstanding locks and allocations.
+    // A file read already in progress must never block the UI on exit.
+    // Copy the handle while the worker cannot free its queue.
+    var worker = q.worker
+    let running = q.running
     let waiting = q.first
     let done = q.done
     q.first = null
@@ -59,6 +71,9 @@ fn end(q: *Queue) {
     mutex_unlock(&q.lock)
     discard(waiting)
     discard(done)
+    if running { return worker }
+    let _ = thread_join(&worker)
+    return Thread {}
 }
 // Count includes running jobs and replies. Saturation leaves the fallback
 // in place. An unrelated save or history lookup never waits on this queue.
@@ -81,6 +96,7 @@ fn next(q: *Queue) -> *Job {
     while q.first == null && !q.ending { cond_wait(&q.wake,&q.lock) }
     let j = q.first
     if j != null {
+        q.running = true
         q.first = j.next
         j.next = null
         if q.first == null { q.last = null }
@@ -94,6 +110,7 @@ fn work(q: *Queue) {
         if j == null { break }
         j.run(j)
         mutex_lock(&q.lock)
+        q.running = false
         if q.ending { mutex_unlock(&q.lock); free(j); break }
         if q.tail == null { q.done = j } else { q.tail.next = j }
         q.tail = j

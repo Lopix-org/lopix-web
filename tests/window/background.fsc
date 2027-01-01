@@ -1,0 +1,49 @@
+// End an idle queue immediately. Stop one in the middle of a file read
+// without waiting for that read or running the next queued job.
+import std.testing
+import std.sync
+import window.background as background
+import window.browser as browser
+
+var lock: Mutex
+var changed: CondVar
+var started: i64
+var resume: bool
+
+fn blocked(j: *background.Job) {
+    mutex_lock(&lock)
+    started += 1
+    cond_notify_one(&changed)
+    while !resume { cond_wait(&changed,&lock) }
+    mutex_unlock(&lock)
+}
+fn unexpected(b: *browser.Browser, j: *background.Job) {
+    test_expect(false,"the browser was called after shutdown")
+}
+fn enqueue(q: *background.Queue) -> bool {
+    let job = background.job[i64](blocked,unexpected)
+    if job == null { return false }
+    return background.give(q,job)
+}
+fn main() -> i64 {
+    for i in 0..32 {
+        let idle = background.begin(null,1)
+        test_expect(idle!=null,"idle worker started")
+        test_expect(!thread_valid(background.stop(idle)),"idle worker joined before exit")
+    }
+    let q = background.begin(null,2)
+    if q==null || !enqueue(q) { background.end(q); return 1 }
+    mutex_lock(&lock)
+    while started==0 { cond_wait(&changed,&lock) }
+    mutex_unlock(&lock)
+    test_expect(enqueue(q),"another job queued")
+    var outstanding = background.stop(q)
+    test_expect(thread_valid(outstanding),"in-flight job can finish after the window closes")
+    mutex_lock(&lock)
+    resume = true
+    cond_notify_one(&changed)
+    mutex_unlock(&lock)
+    test_expect(thread_join(&outstanding),"worker finished after the read returned")
+    test_expect(started==1,"the waiting job was discarded")
+    return test_finish()
+}
