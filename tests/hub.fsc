@@ -39,7 +39,6 @@ fn expect(h: *hub.Hub, script: *const u8, want: hub.End) -> bool {
 }
 fn main() -> i64 {
     var one: hub.Hub
-    var other: hub.Hub
     @syscall(83,"libexec",448) // mkdir
     let free = next_file()
     let nothing = hub.Setup { engine:"/nowhere",profile:"/p/a" }
@@ -76,6 +75,19 @@ fn main() -> i64 {
     let alone = hub.Setup { engine:".",profile:"/p/a",video_on_card:true }
     if !hub.start(&one,&alone) || !ended(&one) || why(&one) != hub.End.Stuck { return 20 }
     hub.stop(&one)
+    let pair = independent()
+    if pair != 0 { return pair }
+    let pending = saving()
+    if pending != 0 { return pending }
+    let slow = overdue()
+    if slow != 0 { return slow }
+    if next_file() != free { io_println("a file was left open"); return 10 }
+    return 0
+}
+
+fn independent() -> i64 {
+    var one: hub.Hub
+    var other: hub.Hub
     // Two at once: the end of one does not touch the other.
     if !write("libexec/ladybird-hub","#!/bin/sh\nread nothing\n",493) { return 7 }
     let a = hub.Setup { engine:".",profile:"/p/a" }
@@ -86,6 +98,14 @@ fn main() -> i64 {
     os_sleep_ms(50)
     if proc_try_wait(other.process,&s) != 0 { return 9 }
     hub.stop(&other)
+    return 0
+}
+
+fn saving() -> i64 {
+    var one: hub.Hub
+    var other: hub.Hub
+    let a = hub.Setup { engine:".",profile:"/p/a" }
+    let b = hub.Setup { engine:".",profile:"/p/b" }
     // One that still saves holds up nobody, and says when it is gone. One that breaks off in the middle of its start neither.
     if !write("libexec/ladybird-hub","#!/bin/sh\nread nothing\nwhile [ ! -e go ]; do sleep 0.01; done\nexit 86\n",493) || !hub.start(&one,&a) || !hub.start(&other,&b) { return 21 }
     var end: hub.End
@@ -96,6 +116,12 @@ fn main() -> i64 {
     if !write("go","",384) || why(&one) != hub.End.Stuck { return 24 }
     hub.wait(&first)
     hub.stop(&one)
+    return 0
+}
+
+fn overdue() -> i64 {
+    var one: hub.Hub
+    let a = hub.Setup { engine:".",profile:"/p/a" }
     // One that does not end when its socket closes is killed when its time is over.
     if !write("libexec/ladybird-hub","#!/bin/sh\nexec sleep 100\n",493) || !hub.start(&one,&a) { return 25 }
     var last = hub.leave(&one)
@@ -103,6 +129,5 @@ fn main() -> i64 {
     last.until = 1
     hub.wait(&last)
     if !last.killed { return 27 }
-    if next_file() != free { io_println("a file was left open"); return 10 }
     return 0
 }
