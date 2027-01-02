@@ -26,6 +26,7 @@ const ROOM = 8192
 struct Log { data: [ROOM]u8, len: i64 }
 var sent: Log // What the layer sent
 var told: Log // What the window heard
+var paced: Log // Which rates the layer sent
 var e: engine.Engine
 var fake: link.Link
 var names: [8]u64
@@ -115,7 +116,10 @@ fn on_call(to: *void, side: u32, number: i32, rd: *wire.Reader) {
     word(&sent,mock.name(side,number))
     if side == from_hub.SIDE { num(&sent,rd.request_id as i64); done(&sent); return }
     if number == to_hub.INITIALIZE_ANSWER-1 || number == to_hub.CREATE_VIEW_ANSWER-1 { done(&sent); return }
-    num(&sent,wire.get[u64](rd) as i64)
+    let to_pace = str_equal(mock.name(side,number),"view_set_display_metadata")
+    let id = wire.get[u64](rd) as i64
+    num(&sent,id)
+    if to_pace && wire.get_bool(rd) { word(&paced,mock.name(side,number)); num(&paced,id); num(&paced,wire.get[u64](rd) as i64); done(&paced); done(&sent); return }
     if rd.data.len >= wire.HEADER+12 { num(&sent,wire.get[i32](rd) as i64) }
     done(&sent)
 }
@@ -673,6 +677,65 @@ fn inputs() {
     test_expect(input.place(10) == t.KeyCode.Key_1 && input.place(24) == t.KeyCode.Key_Q && input.place(38) == t.KeyCode.Key_A && input.place(49) == t.KeyCode.Key_Backtick && input.place(51) == t.KeyCode.Key_Backslash && input.place(61) == t.KeyCode.Key_Slash && input.place(36) == t.KeyCode.Key_Invalid && input.place(-5) == t.KeyCode.Key_Invalid,"key places")
     stop()
 }
+// The rate that the engine hears while text is selected on a fast monitor, and that it never stays.
+fn pointed(shape: i64) {
+    let c = t.Cursor { which:0,standard:shape as i32 as t.StandardCursor }
+    t.write_Cursor(say("view_cursor_change",7),&c)
+    end()
+}
+fn paces() {
+    let v = one()
+    let slow = "view_set_display_metadata 7 60000; "
+    let fast = "view_set_display_metadata 7 165000; "
+    view.rate(&e,v,165000)
+    view.rate(&e,v,165000)
+    pump()
+    is(&paced,fast,"the monitor, once")
+    let press = ev.Mouse { press:ev.Press.Down,button:1,x:50,y:40 }
+    let pull = ev.Mouse { x:50,y:90,state:0x100 }
+    let up = ev.Mouse { press:ev.Press.Up,button:1,x:50,y:90,state:0x100 }
+    pointed(4)
+    pump()
+    move(v,press)
+    pump()
+    is(&paced,slow,"text is pressed")
+    view.rate(&e,v,144000)
+    view.rate(&e,v,165000)
+    move(v,pull)
+    pump()
+    is(&paced,"","another monitor meanwhile is for later")
+    move(v,up)
+    pump()
+    is(&paced,fast,"back with the release")
+    // The shape of the pointer may come after the press. It counts when the page has dealt with that.
+    pointed(2)
+    pump()
+    move(v,press)
+    pointed(24)
+    pump()
+    is(&paced,"","not yet")
+    unused(false,e.inputs)
+    pump()
+    is(&paced,slow,"vertical text")
+    move(v,up)
+    pump()
+    is(&paced,fast,"and up")
+    // The release is lost in different ways.
+    for way in 0..6 {
+        move(v,press)
+        pump()
+        is(&paced,slow,"pressed again")
+        if way == 0 { view.focus(&e,v,false) }
+        if way == 1 { view.visible(&e,v,false) }
+        if way == 2 { move(v,ev.Mouse { press:ev.Press.Leave }) }
+        if way == 3 { move(v,ev.Mouse { press:ev.Press.Cancel }) }
+        if way == 4 { move(v,ev.Mouse { x:50,y:40 }) }
+        if way == 5 { wire.put_bool(say("view_page_cover_change",7),true); end() }
+        pump(); pump()
+        is(&paced,fast,"back without a release")
+    }
+    stop()
+}
 fn visited(to: *void, tab: u64, url: []const u8, title: []const u8, how: ev.Visit) {
     word(&told,"visit"); num(&told,how as i64); done(&told)
 }
@@ -917,6 +980,7 @@ fn main() -> i64 {
     asking()
     choices()
     inputs()
+    paces()
     histories()
     giving_up()
     inside()

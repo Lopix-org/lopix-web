@@ -1,0 +1,43 @@
+// How often a page may draw. While selected text is dragged beyond an edge, the engine scrolls the way of 1/60 s for each
+// picture, however many there are. So a fast monitor is told as one of 60 Hz for that time, and only then: sliders, maps and
+// scroll bars stay as smooth as the monitor is. No messages here, view.keep_pace sends them.
+const USUAL = 60000u32
+// In pixels of the page: so far inside the page its edge already scrolls, and so wide is a scroll bar below the pointer.
+const EDGE = 32.0
+const BAR = 16.0
+
+// `real`: what the monitor does, and `said`: what the engine was told, both in thousandths of a hertz, 0 when unknown.
+// `down`: the left button is, since the input `press`, which began on text or where a scroll bar may be. `near`: the pointer is
+// at the edge or outside.
+struct Pace {
+    real: u32, said: u32, down: bool, text: bool, bar: bool, near: bool, press: u64,
+    width: i32, height: i32, scale: f64,
+}
+
+fn rate(p: *const Pace) -> u32 {
+    if p.real > USUAL && p.down && (p.text || (p.near && !p.bar)) { return USUAL }
+    return p.real
+}
+fn size(p: *Pace, width: i32, height: i32, scale: f64) { p.width = width; p.height = height; p.scale = scale }
+// The engine says what the zoom is, so it may be anything.
+fn unit(p: *const Pace, zoom: f64) -> f64 {
+    if zoom >= 0.1 && zoom <= 10.0 { return p.scale*zoom }
+    return p.scale
+}
+fn press(p: *Pace, input: u64, x: i32, y: i32, zoom: f64, text: bool) {
+    let bar = BAR*unit(p,zoom)
+    p.down = true
+    p.press = input
+    p.text = text
+    p.bar = x as f64 >= p.width as f64-bar || y as f64 >= p.height as f64-bar
+    move(p,x,y,zoom,true)
+}
+// `held`: the left button still is. When it is not, its release went to somebody else.
+fn move(p: *Pace, x: i32, y: i32, zoom: f64, held: bool) {
+    if !held { p.down = false }
+    let edge = EDGE*unit(p,zoom)
+    p.near = x as f64 <= edge || y as f64 <= edge || x as f64 >= p.width as f64-edge || y as f64 >= p.height as f64-edge
+}
+// The page has dealt with this press, so the shape of the pointer is now that of the place below it.
+fn judge(p: *Pace, input: u64, text: bool) { if p.down && p.press == input { p.text = text } }
+fn rest(p: *Pace) { p.down = false }

@@ -3,6 +3,8 @@ import std.mem
 import engine.engine as engine
 import engine.events as ev
 import engine.files as files
+import engine.pace as pace
+import engine.view as view
 import protocol.from_hub as from_hub
 import protocol.to_hub as to_hub
 import protocol.types as t
@@ -60,7 +62,14 @@ fn send_mouse(e: *engine.Engine, v: *engine.View, m: *const ev.Mouse) {
     if pressed && button == 0 { return }
     if pressed { w.button = button as u8 as t.MouseButton }
     w.buttons = held as u8 as t.MouseButton
-    to_hub.view_enqueue_mouse_event(engine.out(e,v),v.id,next(e,v.number,What.Nothing).id,&w)
+    let id = next(e,v.number,What.Nothing).id
+    match m.press {
+    ev.Press.Down => { if button == 1 { pace.press(&v.pace,id,m.x,m.y,v.page.zoom,v.page.pointer == ev.Pointer.Text) } }
+    ev.Press.Leave,ev.Press.Cancel => { pace.rest(&v.pace) }
+    _ => { pace.move(&v.pace,m.x,m.y,v.page.zoom,(held&1) != 0) }
+    }
+    view.keep_pace(e,v)
+    to_hub.view_enqueue_mouse_event(engine.out(e,v),v.id,id,&w)
 }
 fn wheel(e: *engine.Engine, number: u64, m: *const ev.Wheel) {
     let v = hears(e,number)
@@ -244,6 +253,7 @@ fn take(e: *engine.Engine, id: u64, number: u64) -> *Sent {
     let s = &e.sent[number as i64&(SENT-1)]
     if v == null || s.id != number || s.view != v.number || e.ending { return null }
     s.id = 0
+    if s.what == What.Nothing { pace.judge(&v.pace,number,v.page.pointer == ev.Pointer.Text); view.keep_pace(e,v) }
     return s
 }
 fn on_key(to: *void, rd: *wire.Reader, m: *const from_hub.ViewFinishHandlingKeyEvent) {

@@ -8,6 +8,7 @@ import engine.engine as engine
 import engine.events as ev
 import engine.hub as hub
 import engine.menu as menu
+import engine.pace as pace
 import engine.pictures as pictures
 import engine.questions as questions
 import engine.sites as sites
@@ -42,9 +43,11 @@ fn open(e: *engine.Engine, o: *const Open) -> u64 {
     if v.early != null { v.early.early = true }
     var scale = o.scale
     if !(scale >= 0.25 && scale <= 16.0) { scale = 1.0 }
-    var pace = o.rate
-    if pace == 0 { pace = 60000 }
-    var q = t.NewViewRequest { device_pixel_ratio:scale,maximum_frames_per_second:pace as f64/1000.0,display_id:wire.some(pace as u64),websites_prefer_dark:e.dark,is_tab:true }
+    var hertz = o.rate
+    if hertz == 0 { hertz = pace.USUAL }
+    v.pace.real = hertz
+    v.pace.said = hertz
+    var q = t.NewViewRequest { device_pixel_ratio:scale,maximum_frames_per_second:hertz as f64/1000.0,display_id:wire.some(hertz as u64),websites_prefer_dark:e.dark,is_tab:true }
     q.system_theme = hub.theme_of(&e.h)
     if o.private { q.is_private = t.IsPrivate.Yes; v.page.private = true }
     if v.early == null || !to_hub.create_view(&e.h.link.out,&q) { engine.drop_view(e,v); return 0 }
@@ -180,6 +183,7 @@ fn find(e: *engine.Engine, view: u64, what: []const u8, exact_case: bool) {
 fn resize(e: *engine.Engine, view: u64, width: i32, height: i32, scale: f64) {
     let v = engine.find(e,view)
     if v == null || width < 1 || height < 1 || width > pictures.SIDE || height > pictures.SIDE || !(scale >= 0.25 && scale <= 16.0) { return }
+    pace.size(&v.pace,width,height,scale)
     let size = t.DevicePixelSize { width:width,height:height }
     to_hub.view_set_viewport(engine.out(e,v),v.id,&size,scale)
 }
@@ -191,6 +195,7 @@ fn show(e: *engine.Engine, view: u64, on: bool) {
 fn visible(e: *engine.Engine, view: u64, on: bool) {
     let v = engine.find(e,view)
     if v == null { return }
+    if !on { rest(e,v) }
     var state = t.VisibilityState.Hidden
     if on { state = t.VisibilityState.Visible }
     to_hub.view_set_system_visibility_state(engine.out(e,v),v.id,state)
@@ -200,8 +205,18 @@ fn visible(e: *engine.Engine, view: u64, on: bool) {
 fn rate(e: *engine.Engine, view: u64, millihertz: u32) {
     let v = engine.find(e,view)
     if v == null || millihertz == 0 { return }
-    to_hub.view_set_display_metadata(engine.out(e,v),v.id,wire.some(millihertz as u64),millihertz as f64/1000.0,wire.Optional[f32] {})
+    v.pace.real = millihertz
+    keep_pace(e,v)
 }
+// Tells the engine the rate that counts now, when it is another one.
+fn keep_pace(e: *engine.Engine, v: *engine.View) {
+    let now = pace.rate(&v.pace)
+    if now == v.pace.said { return }
+    v.pace.said = now
+    to_hub.view_set_display_metadata(engine.out(e,v),v.id,wire.some(now as u64),now as f64/1000.0,wire.Optional[f32] {})
+}
+// Nobody drags in this page any more, also when it never hears of the release.
+fn rest(e: *engine.Engine, v: *engine.View) { pace.rest(&v.pace); keep_pace(e,v) }
 // Its tab is the chosen one of a window. The engine never proposes such a page for unloading, seen or not.
 fn front(e: *engine.Engine, view: u64, on: bool) {
     let v = engine.find(e,view)
@@ -211,6 +226,7 @@ fn focus(e: *engine.Engine, view: u64, on: bool) {
     let v = engine.find(e,view)
     if v == null { return }
     v.focused = on
+    if !on { rest(e,v) }
     to_hub.view_set_has_system_focus(engine.out(e,v),v.id,on)
     if on && v.id != 0 { to_hub.active_view_changed(&e.h.link.out,wire.some(v.id)) }
 }
@@ -479,7 +495,7 @@ fn on_cover(to: *void, rd: *wire.Reader, m: *const from_hub.ViewPageCoverChange)
     let v = engine.seen(e,m.view_id)
     if v == null || v.page.covered == m.is_covered { return }
     v.page.covered = m.is_covered
-    if v.page.covered { v.moved = false; questions.cover(e,v); if e.menu.view == v.number { menu.forget(e) } }
+    if v.page.covered { v.moved = false; rest(e,v); questions.cover(e,v); if e.menu.view == v.number { menu.forget(e) } }
     engine.tell(e,v,ev.Change.Covered,""[..])
     release(e,v)
 }
@@ -571,11 +587,12 @@ fn on_hint(to: *void, rd: *wire.Reader, m: *const from_hub.ViewShowValidationMes
     let v = engine.seen(to as *engine.Engine,m.view_id)
     if v != null { v.page.spot = rect(m.position.x,m.position.y,0,0); say(to,rd,m.view_id,ev.Change.Hint,m.message) }
 }
-// In the order of the engine: None, Hidden, Arrow, Crosshair and so on.
-const POINTERS: [24]ev.Pointer = [
+// In the order of the engine: None, Hidden, Arrow, Crosshair and so on. The last one is that of vertical text.
+const POINTERS: [25]ev.Pointer = [
     ev.Pointer.Hidden,ev.Pointer.Hidden,ev.Pointer.Arrow,ev.Pointer.Cross,ev.Pointer.Text,ev.Pointer.Horizontal,ev.Pointer.Vertical,ev.Pointer.Falling,
     ev.Pointer.Rising,ev.Pointer.Column,ev.Pointer.Row,ev.Pointer.Hand,ev.Pointer.Help,ev.Pointer.OpenHand,ev.Pointer.Drag,ev.Pointer.Copy,
     ev.Pointer.Alias,ev.Pointer.Move,ev.Pointer.Wait,ev.Pointer.Progress,ev.Pointer.Forbidden,ev.Pointer.Cross,ev.Pointer.ZoomIn,ev.Pointer.ZoomOut,
+    ev.Pointer.Text,
 ]
 // A pointer that the page drew itself becomes the arrow.
 fn on_pointer(to: *void, rd: *wire.Reader, m: *const from_hub.ViewCursorChange) {
@@ -584,7 +601,7 @@ fn on_pointer(to: *void, rd: *wire.Reader, m: *const from_hub.ViewCursorChange) 
     if v == null { return }
     var p = ev.Pointer.Arrow
     let k = m.cursor.standard as i64
-    if m.cursor.which == 0 && k >= 0 && k < 24 { p = POINTERS[k] }
+    if m.cursor.which == 0 && k >= 0 && k < 25 { p = POINTERS[k] }
     if p == v.page.pointer { return }
     v.page.pointer = p
     engine.tell(e,v,ev.Change.Pointer,""[..])

@@ -1,0 +1,52 @@
+// When a page on a fast monitor is told a slow one: only while selected text may scroll at an edge.
+import std.testing
+import engine.pace as pace
+
+const FAST = 165000u32
+
+// A page of 1000 by 800 with the button down at this place.
+fn pressed(x: i32, y: i32, text: bool) -> pace.Pace {
+    var p = pace.Pace { real:FAST }
+    pace.size(&p,1000,800,1.0)
+    pace.press(&p,5,x,y,1.0,text)
+    return p
+}
+fn slow(p: *const pace.Pace) -> bool { return pace.rate(p) == pace.USUAL }
+fn go(p: *pace.Pace, x: i32, y: i32) { pace.move(p,x,y,1.0,true) }
+
+fn main() -> i64 {
+    var p = pressed(500,400,true)
+    test_expect(slow(&p),"on text at once, because parts inside of a page scroll as well")
+    go(&p,500,900); test_expect(slow(&p),"outside")
+    go(&p,500,400); test_expect(slow(&p),"and inside again")
+    pace.move(&p,500,400,1.0,false); test_expect(!slow(&p),"until the button is up")
+    go(&p,500,900); test_expect(!slow(&p),"a move with the button of another press")
+
+    p = pressed(500,400,false)
+    test_expect(!slow(&p),"a slider or a map is as smooth as ever")
+    go(&p,900,700); test_expect(!slow(&p),"all over the page")
+    for at in [[500,769],[500,31],[31,400],[969,400],[500,-40],[500,2000]] { go(&p,at[0] as i32,at[1] as i32); test_expect(slow(&p),"at each edge and outside") }
+    go(&p,500,400); test_expect(!slow(&p),"and smooth again inside")
+
+    for at in [[990,400],[500,790]] {
+        p = pressed(at[0] as i32,at[1] as i32,false)
+        go(&p,at[0] as i32,900); test_expect(!slow(&p),"a scroll bar never, wherever the pointer goes")
+    }
+    // The edge is measured in pixels of the page: twice as many on a fine monitor with the same zoom.
+    p = pressed(500,400,false)
+    pace.size(&p,1000,800,2.0)
+    go(&p,500,740); test_expect(slow(&p),"a fine monitor")
+    pace.move(&p,500,740,0.5,true); test_expect(!slow(&p),"a small page on it")
+    for zoom in [0.0,-3.0,1.0e300,0.0/0.0] { pace.move(&p,500,400,zoom,true); test_expect(!slow(&p),"a zoom that cannot be") }
+
+    p = pressed(500,400,false)
+    pace.judge(&p,4,true); test_expect(!slow(&p),"the answer to another input")
+    pace.judge(&p,5,true); test_expect(slow(&p),"it was text after all")
+    pace.judge(&p,5,false); test_expect(!slow(&p),"or not")
+    pace.judge(&p,5,true); pace.rest(&p); pace.judge(&p,5,true)
+    test_expect(!slow(&p),"an answer after the end changes nothing")
+
+    p = pressed(500,400,true)
+    for real in [0u32,50000,60000] { p.real = real; test_expect(pace.rate(&p) == real,"a monitor that is not fast stays as it is") }
+    return test_finish()
+}
