@@ -324,7 +324,7 @@ fn place(f: *browser.Frame) {
             of[n-1] = d
             list[n] = rows.PanelRow { name:kit.text(w,d.name),note:words(w,d),look:&d.look,side:PICTURE,tall:true,tail:BUTTON,bad:d.state == ev.Load.Failed }
             if d.state == ev.Load.Running || d.state == ev.Load.Paused { list[n].meter = loads.percent(d) }
-            if d.state == ev.Load.Paused { list[n].tail = 2*BUTTON }
+            if d.state == ev.Load.Paused || may_pause(d) { list[n].tail = 2*BUTTON }
             if d.state == ev.Load.Done && !d.look.missing { list[n].id = frame.Id.Load as i64; list[n].row = d.id }
             n += 1
         }
@@ -345,7 +345,10 @@ fn place(f: *browser.Frame) {
         var end = rows.tail(w,inside,list[..n],i+1)
         let q = of[i]
         match q.state {
-            ev.Load.Running => { small(w,frame.Id.LoadStop,q.id,end,"Stop",icons.Icon.Close) }
+            ev.Load.Running => {
+                small(w,frame.Id.LoadStop,q.id,kit.cut_end(w,&end,BUTTON),"Stop",icons.Icon.Close)
+                if may_pause(q) { small(w,frame.Id.LoadPause,q.id,end,"Pause",icons.Icon.Pause) }
+            }
             ev.Load.Paused => {
                 small(w,frame.Id.LoadStop,q.id,kit.cut_end(w,&end,BUTTON),"Stop",icons.Icon.Close)
                 small(w,frame.Id.LoadGo,q.id,end,"Go on",icons.Icon.Play)
@@ -362,6 +365,8 @@ fn place(f: *browser.Frame) {
     }
     kit.end_panel(w)
 }
+// The engine does nothing with a pause that the server could not go on from.
+fn may_pause(d: *const loads.Load) -> bool { return d.state == ev.Load.Running && d.can_resume }
 fn small(w: *kit.Window, id: frame.Id, row: i64, b: Box, name: *const u8, icon: icons.Icon) {
     kit.place_button(w,kit.key(id as i64,row),Box { x:b.x,y:b.y+(b.h-BUTTON)/2,w:BUTTON,h:BUTTON },PushButton { name:name,icon:icon as i64,plain:true,symbol:true },null)
 }
@@ -376,7 +381,7 @@ fn press(f: *browser.Frame, a: *const kit.Action) -> bool {
         frame.Id.CardDo => { load_card.press(f,a.row as load_card.Do); return true }
         _ => {}
     }
-    if a.id < frame.Id.Load || a.id > frame.Id.LoadForget { return false }
+    if a.id != frame.Id.LoadPause && (a.id < frame.Id.Load || a.id > frame.Id.LoadForget) { return false }
     let d = loads.by_id(&f.of.loads,a.row)
     if d == null || !mine(f,d) { return true }
     match a.id {
@@ -384,6 +389,7 @@ fn press(f: *browser.Frame, a: *const kit.Action) -> bool {
         frame.Id.LoadShow => { show(f,d); kit.close_panel(f.w) }
         frame.Id.LoadStop => { tell(f,d,calls.Act.Cancel) }
         frame.Id.LoadGo => { again(f,d) }
+        frame.Id.LoadPause => { tell(f,d,calls.Act.Pause) }
         frame.Id.LoadForget => { tell(f,d,calls.Act.Forget) }
         _ => {}
     }

@@ -60,7 +60,7 @@ const SPACE = 0x20u32
 fn answers(name: *const u8, rd: *wire.Reader) -> bool {
     if str_equal(name,"view_enqueue_key_event") || str_equal(name,"update_settings") { return false }
     for want in ["view_request_alert, answer","view_request_confirm, answer","view_request_prompt, answer","view_request_before_unload, answer","view_request_external_url_confirmation, answer","view_request_permission, answer","view_request_authentication, answer",
-        "view_request_select_dropdown, answer","view_color_picker_update","view_request_file_picker, answer","app_ask_user_for_download_path, answer","view_click_extension_menu_item","view_do_context_menu_navigation_action","view_find_in_page","view_find_in_page_next_match","view_find_in_page_previous_match","view_find_in_page_end","view_set_site_permission","cancel_download","retry_download","remove_inactive_download","view_request_close_preflight","destroy_view","view_zoom_in","view_zoom_out","view_reset_zoom"] {
+        "view_request_select_dropdown, answer","view_color_picker_update","view_request_file_picker, answer","app_ask_user_for_download_path, answer","view_click_extension_menu_item","view_do_context_menu_navigation_action","view_find_in_page","view_find_in_page_next_match","view_find_in_page_previous_match","view_find_in_page_end","view_set_site_permission","cancel_download","pause_download","retry_download","remove_inactive_download","view_request_close_preflight","destroy_view","view_zoom_in","view_zoom_out","view_reset_zoom"] {
         if !str_equal(want,name) { continue }
         played.word(name)
         played.word(" ")
@@ -574,6 +574,11 @@ fn downloading() {
     played.picture("web-downloads")
     let first = b.loads.first.next
     test_expect(first.number == 7 && !has_row(frame.Id.LoadStop,b.loads.first.id),"a private download is not in a window that is not")
+    test_expect(!has_row(frame.Id.LoadPause,first.id),"no pause where the engine cannot go on")
+    d.can_resume = true
+    download(&d,"download_updated")
+    let _ = trial.click(w(),frame.Id.LoadPause as i64,first.id)
+    played.told("pause_download 7; ","it can be paused")
     let _ = trial.click(w(),frame.Id.LoadStop as i64,first.id)
     played.told("cancel_download 7; ","it can be stopped")
     let _ = trial.click(w(),frame.Id.LoadGo as i64,first.next.next.id)
