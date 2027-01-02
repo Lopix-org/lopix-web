@@ -1,0 +1,99 @@
+// Which dictionaries this computer has, and which of them somebody wants who chose none.
+import std.fs
+import std.mem
+import data.room as room
+import data.store as store
+import data.websites as websites
+import spelling.dictionary as dictionary
+
+const MOST = 200
+const CODE = 12
+const NAME = 64
+// `code` as in the settings, "en-US". `name` is that of the files, "en_US" or "de_DE_frami".
+struct One { code: [CODE]u8, code_len: i64, name: [NAME]u8, name_len: i64 }
+struct List { all: [MOST]One, count: i64 }
+const FOLDERS = 3
+fn folder(i: i64) -> []const u8 {
+    if i == 0 { return "/usr/share/hunspell"[..] }
+    if i == 1 { return "/usr/share/myspell/dicts"[..] }
+    return "/usr/share/myspell"[..]
+}
+fn code(o: *const One) -> []const u8 { return o.code[..o.code_len] }
+fn name(o: *const One) -> []const u8 { return o.name[..o.name_len] }
+
+fn find(l: *const List, wanted: []const u8) -> i64 {
+    for i in 0..l.count { if room.same(code(&l.all[i]),wanted) { return i } }
+    return -1
+}
+// A plain name goes before one with something behind it, such as "en_US-large".
+fn add(l: *List, file: []const u8) {
+    if file.len < 2 || file.len > NAME { return }
+    var b: [CODE]u8
+    var end = file.len
+    var c = websites.code(file,b[..])
+    while c.len == 0 {
+        end -= 1
+        while end > 0 && file[end] != '_' && file[end] != '-' && file[end] != '.' && file[end] != '@' { end -= 1 }
+        if end <= 0 { return }
+        c = websites.code(file[..end],b[..])
+    }
+    var at = find(l,c)
+    if at >= 0 {
+        if l.all[at].name_len <= file.len { return }
+    } else {
+        if l.count == MOST { return }
+        at = l.count
+        // Sorted, so that the menu always has the same order.
+        while at > 0 && after(code(&l.all[at-1]),c) { l.all[at] = l.all[at-1]; at -= 1 }
+        l.count += 1
+    }
+    let o = &l.all[at]
+    mem_copy_bytes(&o.code[0],c.ptr,c.len)
+    o.code_len = c.len
+    mem_copy_bytes(&o.name[0],file.ptr,file.len)
+    o.name_len = file.len
+}
+fn after(a: []const u8, b: []const u8) -> bool {
+    for i in 0..a.len { if i >= b.len { return true }; if a[i] != b[i] { return a[i] > b[i] } }
+    return false
+}
+fn scan(l: *List, folders: []const []const u8) {
+    l.count = 0
+    for f in folders {
+        var p: store.Path
+        if !store.join(&p,f,""[..]) { continue }
+        let d = fs_dir_open(&p.text[0])
+        if d == null { continue }
+        defer fs_dir_close(d)
+        var e: FsDirEntry
+        while fs_dir_next(d,&e) {
+            let n = (&e.name[0] as *const u8)[..e.name_len as i64]
+            if !room.ends(n,".dic"[..]) || room.starts(n,"hyph_"[..]) { continue }
+            var rules: store.Path
+            if dictionary.path(&rules,f,n[..n.len-4],".aff"[..]) && fs_exists(&rules.text[0]) { add(l,n[..n.len-4]) }
+        }
+    }
+}
+fn language(c: []const u8) -> []const u8 { let at = room.find_byte(c,'-'); if at < 0 { return c }; return c[..at] }
+// The dictionary for a language, or of another country that speaks it. -1: none.
+fn pick(l: *const List, wanted: []const u8) -> i64 {
+    let at = find(l,wanted)
+    if at >= 0 || wanted.len == 0 { return at }
+    // "de" and "de-LI" are best served by the country that gave the language its name.
+    let mine = language(wanted)
+    var b: [CODE]u8
+    if mine.len == 2 {
+        b[0] = mine[0]; b[1] = mine[1]; b[2] = '-'; b[3] = websites.large(mine[0]); b[4] = websites.large(mine[1])
+        let home = find(l,b[..5])
+        if home >= 0 { return home }
+        if room.same(mine,"en"[..]) { let us = find(l,"en-US"[..]); if us >= 0 { return us } }
+    }
+    for i in 0..l.count { if room.same(language(code(&l.all[i])),mine) { return i } }
+    return -1
+}
+// "en_US.UTF-8" is "en-US". Nothing for "C".
+fn system(lang: []const u8, out: []u8) -> []const u8 {
+    var end: i64
+    while end < lang.len && lang[end] != '.' && lang[end] != '@' { end += 1 }
+    return websites.code(lang[..end],out)
+}

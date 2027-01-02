@@ -1,0 +1,150 @@
+// The thread that knows the words: what is installed, what is chosen, the order of the answers, and the person's own words.
+import std.fs
+import std.mem
+import std.os
+import std.sync
+import data.check as check
+import data.room as room
+import sandbox
+import spelling.desk as desk
+import spelling.installed as installed
+
+const RULES = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwz\n"
+const A = "/tmp/home/a"
+const B = "/tmp/home/b"
+
+struct Bell { lock: Mutex, rings: CondVar, count: i64 }
+fn ring(p: *void) {
+    let b = p as *Bell
+    mutex_lock(&b.lock)
+    b.count += 1
+    cond_notify_one(&b.rings)
+    mutex_unlock(&b.lock)
+}
+// The next answer. The thread rings once for each.
+fn answer(d: *desk.Desk, b: *Bell) -> *desk.Job {
+    mutex_lock(&b.lock)
+    while b.count == 0 { cond_wait(&b.rings,&b.lock) }
+    b.count -= 1
+    mutex_unlock(&b.lock)
+    return desk.take(d)
+}
+fn ask(d: *desk.Desk, b: *Bell, what: desk.What, page: i64, text: []const u8) -> *desk.Job {
+    check.ok(desk.put(d,what,d as *void,page,7,text),"a question")
+    return answer(d,b)
+}
+fn wrong(d: *desk.Desk, b: *Bell, page: i64, text: []const u8, count: i64, what: *const u8) {
+    let j = ask(d,b,desk.What.Check,page,text)
+    if j == null { check.ok(false,what); return }
+    defer desk.free(j)
+    check.ok(j.what == desk.What.Check && j.page == page && j.number == 7 && desk.spans(j).len == count,what)
+}
+// A job whose answer is a list of lines.
+fn says(d: *desk.Desk, b: *Bell, what: desk.What, page: i64, text: []const u8, want: *const u8) {
+    let j = ask(d,b,what,page,text)
+    if j == null { check.ok(false,want); return }
+    defer desk.free(j)
+    check.same(room.all(&j.answer),want,"a list")
+}
+fn put(folder: []const u8, name: *const u8, data: []const u8) {
+    var p: [256]u8
+    for i in 0..folder.len { p[i] = folder[i] }
+    p[folder.len] = '/'
+    var n: i64
+    while name[n] != 0 { p[folder.len+1+n] = name[n]; n += 1 }
+    let fd = os_open(&p[0],0x241,384)
+    check.ok(fd >= 0 && os_write(fd,data.ptr,data.len) == data.len,"a file")
+    if fd >= 0 { let _ = os_close(fd) }
+}
+fn list(folders: []const []const u8) {
+    let l = heap_alloc_zeroed(sizeof(installed.List)) as *installed.List
+    if l == null { check.ok(false,"memory"); return }
+    defer heap_free(l as *u8)
+    installed.scan(l,folders)
+    check.ok(l.count == 3,"three languages")
+    let gb = installed.find(l,"en-GB"[..])
+    check.ok(gb >= 0 && room.same(installed.name(&l.all[gb]),"en_GB"[..]),"the plain name")
+    let us = installed.pick(l,"en-CA"[..])
+    check.ok(us >= 0 && room.same(installed.code(&l.all[us]),"en-US"[..]),"another country")
+    let de = installed.pick(l,"de"[..])
+    check.ok(de >= 0 && room.same(installed.code(&l.all[de]),"de-DE"[..]) && installed.pick(l,"fr-FR"[..]) < 0 && installed.pick(l,""[..]) < 0,"no other language")
+    var b: [installed.CODE]u8
+    check.same(installed.system("de_DE.UTF-8"[..],b[..]),"de-DE","the language of the system")
+    check.same(installed.system("sr_RS@latin"[..],b[..]),"sr-RS","one with a script")
+    check.ok(installed.system("C.UTF-8"[..],b[..]).len == 0 && installed.system(""[..],b[..]).len == 0 && installed.system("../../x"[..],b[..]).len == 0,"no language")
+}
+fn main() -> i64 {
+    sandbox.only()
+    let d = heap_alloc_zeroed(sizeof(desk.Desk)) as *desk.Desk
+    if d == null { return 1 }
+    defer heap_free(d as *u8)
+    var bell: Bell
+    let b = &bell
+    for folder in [A,B,check.HOME] { let _ = fs_mkdir(folder,448) }
+    put(A[..],"en_US.aff",RULES[..])
+    put(A[..],"en_US.dic","4\nthe\nhouse\ncolor\nword\n"[..])
+    put(A[..],"en_GB.aff",RULES[..])
+    put(A[..],"en_GB.dic","2\nthe\ncolour\n"[..])
+    put(A[..],"en_GB-large.aff",RULES[..])
+    put(A[..],"en_GB-large.dic","1\nlarge\n"[..])
+    put(A[..],"fr_FR.dic","1\nmot\n"[..])
+    put(A[..],"hyph_it_IT.dic","1\nx\n"[..])
+    put(B[..],"de_DE.aff","SET ISO8859-1\n"[..])
+    put(B[..],"de_DE.dic","1\nsch\xF6n\n"[..])
+    desk.start(d,check.HOME[..],ring,b)
+    d.folders[0] = A[..]
+    d.folders[1] = B[..]
+    d.folders[2] = "/tmp/home/none"[..]
+    list(d.folders[..])
+    check.ok(!d.runs,"nothing runs before the first question")
+
+    wrong(d,b,1,"teh hosue"[..],0,"no language, no mistake")
+    says(d,b,desk.What.Choose,0,"en-US\nfr-FR\n"[..],"")
+    wrong(d,b,1,"the teh color colour schön"[..],3,"one language")
+    says(d,b,desk.What.Guesses,1,"teh"[..],"the\n")
+    says(d,b,desk.What.Choose,0,"en-US\nen-GB\nde-DE\n"[..],"")
+    wrong(d,b,1,"the teh color colour schön"[..],1,"three languages")
+    says(d,b,desk.What.Look,0,""[..],"de-DE\nen-GB\nen-US\n")
+
+    // Ignored on one page only, until it is gone.
+    says(d,b,desk.What.Ignore,1,"teh"[..],"")
+    wrong(d,b,1,"teh"[..],0,"ignored")
+    wrong(d,b,2,"teh"[..],1,"not on another page")
+    says(d,b,desk.What.Close,1,""[..],"")
+    wrong(d,b,1,"teh"[..],1,"a new page")
+
+    // Learned for all pages, and written.
+    says(d,b,desk.What.Learn,1,"lopix"[..],"lopix\n")
+    says(d,b,desk.What.Learn,1,"Celest"[..],"lopix\nCelest\n")
+    wrong(d,b,2,"Lopix Celest celest"[..],1,"learned")
+    var r: room.Room
+    defer room.empty(&r)
+    check.same(check.read(&r,"dictionary.txt"[..]),"lopix\nCelest\n","the file")
+    says(d,b,desk.What.Forget,0,"lopix"[..],"Celest\n")
+
+    // A dictionary that came while the browser runs.
+    put(A[..],"fr_FR.aff",RULES[..])
+    says(d,b,desk.What.Choose,0,"fr-FR\n"[..],"")
+    wrong(d,b,1,"mot teh"[..],0,"not seen yet")
+    says(d,b,desk.What.Look,0,""[..],"de-DE\nen-GB\nen-US\nfr-FR\n")
+    wrong(d,b,1,"mot teh"[..],1,"seen now")
+
+    // Many at once: each has its answer, and the thread ends with work left.
+    for i in 0..100 { check.ok(desk.put(d,desk.What.Check,d as *void,i%3+1,i as u64,"mot teh"[..]),"a question of many") }
+    var seen: [100]bool
+    for i in 0..100 { let j = answer(d,b); if j != null { if j.number < 100 && desk.spans(j).len == 1 { seen[j.number as i64] = true }; desk.free(j) } }
+    for s in seen { check.ok(s,"each has its answer") }
+    for i in 0..50 { let _ = desk.put(d,desk.What.Check,d as *void,1,i as u64,"mot teh"[..]) }
+    check.ok(desk.put(d,desk.What.Learn,d as *void,1,0,"last"[..]),"a last word")
+    desk.stop(d)
+    check.same(check.read(&r,"dictionary.txt"[..]),"Celest\nlast\n","written before the end")
+
+    // A file that is no text is kept aside, and a new one begins.
+    check.write("dictionary.txt"[..],"good\n\xFF\xFE\x00"[..])
+    bell.count = 0
+    says(d,b,desk.What.Words,0,""[..],"")
+    says(d,b,desk.What.Learn,0,"new"[..],"new\n")
+    desk.stop(d)
+    check.same(check.read(&r,"dictionary.txt"[..]),"new\n","a new file")
+    return check.end()
+}

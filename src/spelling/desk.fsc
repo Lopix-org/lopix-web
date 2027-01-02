@@ -1,0 +1,279 @@
+// The thread that knows the words: one for all windows, asleep without work, started and the dictionaries opened with the
+// first question. The window puts jobs in and takes them out again with their answers. Nothing of a text is kept or written.
+import std.mem
+import std.os
+import std.sync
+import data.room as room
+import data.store as store
+import spelling.dictionary as dictionary
+import spelling.guesses as guesses
+import spelling.installed as installed
+import spelling.own as own
+import spelling.words as words
+
+const WAITING = 256
+const SPANS = 10000
+const PAGES = 64
+// Of the 60 ms that a menu waits.
+const PATIENCE = 50000000
+
+// Check and Guesses are questions. Choose says which languages, Ignore is for one page, which Close ends.
+// Learn, Forget and Words answer with the own words, Look with the dictionaries that are installed.
+enum What { Check, Guesses, Choose, Ignore, Close, Learn, Forget, Words, Look }
+// The window's own marks come back untouched. Lists are lines: codes of languages, guesses, own words.
+struct Job {
+    next: *Job, what: What, seat: *void, page: i64, number: u64, text: room.Bytes,
+    answer: room.Bytes, count: i64, good: bool,
+}
+struct Page { seat: *void, page: i64, words: own.Own }
+// What only the thread uses.
+struct Tools {
+    speller: words.Speller, guesser: guesses.Guesser, own: own.Own, own_read: bool,
+    pages: [PAGES]*Page, oldest: i64,
+    list: installed.List, looked: bool, wanted: room.Bytes, fresh: bool,
+    books: [words.LANGUAGES]dictionary.Dictionary, names: [words.LANGUAGES]installed.One,
+}
+struct Desk {
+    profile: store.Path, folders: [installed.FOLDERS][]const u8, wake: fn(*void), to: *void,
+    lock: Mutex, work: CondVar, first: *Job, last: *Job, done: *Job, done_last: *Job, count: i64, ending: bool,
+    thread: Thread, runs: bool, ready: bool, tools: *Tools,
+}
+
+// ---- The window's side ----
+
+// `wake` is called by the thread when an answer is there.
+fn start(d: *Desk, profile: []const u8, wake: fn(*void), to: *void) {
+    for i in 0..installed.FOLDERS { d.folders[i] = installed.folder(i) }
+    d.ready = store.join(&d.profile,profile,""[..])
+    d.wake = wake
+    d.to = to
+}
+// False: nobody will answer.
+fn put(d: *Desk, what: What, seat: *void, page: i64, number: u64, text: []const u8) -> bool {
+    if !d.ready || (!d.runs && !begin(d)) { return false }
+    let j = heap_alloc_zeroed(sizeof(Job)) as *Job
+    if j == null { return false }
+    *j = Job { what:what,seat:seat,page:page,number:number }
+    room.add(&j.text,text)
+    if j.text.bad { free(j); return false }
+    return push(d,j)
+}
+fn push(d: *Desk, @consume j: *Job) -> bool {
+    mutex_lock(&d.lock)
+    let full = d.count >= WAITING && (j.what == What.Check || j.what == What.Guesses)
+    if !full {
+        if d.last != null { d.last.next = j } else { d.first = j }
+        d.last = j
+        d.count += 1
+        cond_notify_one(&d.work)
+    }
+    mutex_unlock(&d.lock)
+    if full { free(j) }
+    return !full
+}
+fn begin(d: *Desk) -> bool {
+    d.tools = heap_alloc_zeroed(sizeof(Tools)) as *Tools
+    if d.tools == null { return false }
+    d.ending = false
+    d.thread = thread_spawn(run,d)
+    d.runs = thread_valid(d.thread)
+    if !d.runs { heap_free(d.tools as *u8); d.tools = null }
+    return d.runs
+}
+// The next finished job, or null. Give it back with `free`.
+fn take(d: *Desk) -> *Job {
+    if !d.runs { return null }
+    mutex_lock(&d.lock)
+    let j = d.done
+    if j != null { d.done = j.next; if d.done == null { d.done_last = null }; j.next = null }
+    mutex_unlock(&d.lock)
+    return j
+}
+fn free(@consume j: *Job) { room.drop(&j.text); room.drop(&j.answer); heap_free(j as *u8) }
+fn spans(j: *const Job) -> []const words.Span {
+    if j.what != What.Check || j.count < 1 || j.answer.len < j.count*sizeof(words.Span) { return (null as *const words.Span)[..0] }
+    return (j.answer.data as *const words.Span)[..j.count]
+}
+// Learned words are written before this returns.
+fn stop(d: *Desk) {
+    if !d.runs { return }
+    mutex_lock(&d.lock)
+    d.ending = true
+    cond_notify_all(&d.work)
+    mutex_unlock(&d.lock)
+    let _ = thread_join(&d.thread)
+    loop { let j = take(d); if j == null { break }; free(j) }
+    d.runs = false
+}
+
+// ---- The thread ----
+
+fn run(d: *Desk) {
+    let t = d.tools
+    loop {
+        mutex_lock(&d.lock)
+        while d.first == null && !d.ending { cond_wait(&d.work,&d.lock) }
+        let ending = d.ending
+        let j = next(d)
+        mutex_unlock(&d.lock)
+        if j == null { break }
+        // At the end only what would be lost.
+        if !ending || j.what == What.Learn || j.what == What.Forget { work(d,t,j) }
+        mutex_lock(&d.lock)
+        if d.done_last != null { d.done_last.next = j } else { d.done = j }
+        d.done_last = j
+        mutex_unlock(&d.lock)
+        if !ending { let wake = d.wake; wake(d.to) }
+    }
+    end(t)
+    d.tools = null
+    heap_free(t as *u8)
+}
+// A menu that waits goes first. Of several texts of one page the newest goes first, it is where somebody types. The
+// others still get their answer: "no mistakes" would take away marks that are right.
+fn next(d: *Desk) -> *Job {
+    var before: *Job
+    var found: *Job
+    var found_before: *Job
+    var j = d.first
+    while j != null {
+        if j.what != What.Check { found = j; found_before = before; break }
+        if found == null || (j.seat == d.first.seat && j.page == d.first.page) { found = j; found_before = before }
+        before = j
+        j = j.next
+    }
+    if found == null { return null }
+    if found_before != null { found_before.next = found.next } else { d.first = found.next }
+    if d.last == found { d.last = found_before }
+    found.next = null
+    d.count -= 1
+    return found
+}
+fn work(d: *Desk, t: *Tools, j: *Job) {
+    match j.what {
+        What.Check => { prepare(d,t,j); check(t,j) }
+        What.Guesses => { prepare(d,t,j); guess(t,j) }
+        What.Choose => {
+            t.wanted.len = 0
+            room.add(&t.wanted,room.all(&j.text))
+            t.fresh = false
+        }
+        What.Ignore => { let p = page(t,j,true); if p != null { j.good = own.add(&p.words,room.all(&j.text)) == own.Added.Yes } }
+        What.Close => { leave(t,j) }
+        What.Look => {
+            installed.scan(&t.list,d.folders[..])
+            t.looked = true
+            // Something new may be one of those that were wanted.
+            t.fresh = false
+            for i in 0..t.list.count { room.add(&j.answer,installed.code(&t.list.all[i])); room.add_byte(&j.answer,'\n') }
+            j.count = t.list.count
+            j.good = !j.answer.bad
+        }
+        _ => { own_words(d,t,j) }
+    }
+}
+fn read_own(d: *Desk, t: *Tools) {
+    if t.own_read { return }
+    t.own_read = true
+    own.open(&t.own,d.profile.text[..d.profile.len])
+}
+fn own_words(d: *Desk, t: *Tools, j: *Job) {
+    read_own(d,t)
+    let word = room.all(&j.text)
+    j.good = true
+    if j.what == What.Learn {
+        let a = own.add(&t.own,word)
+        if a == own.Added.Yes { j.good = own.save(&t.own) } else { j.good = a == own.Added.There }
+    } else if j.what == What.Forget { j.good = own.remove(&t.own,word) && own.save(&t.own) }
+    for i in 0..t.own.count { room.add(&j.answer,room.all(&t.own.words[i])); room.add_byte(&j.answer,'\n') }
+    j.count = t.own.count
+}
+fn same(a: *const Page, j: *const Job) -> bool { return a != null && a.seat == j.seat && a.page == j.page }
+fn page(t: *Tools, j: *const Job, make: bool) -> *Page {
+    for p in t.pages { if same(p,j) { return p } }
+    if !make { return null }
+    let p = heap_alloc_zeroed(sizeof(Page)) as *Page
+    if p == null { return null }
+    p.seat = j.seat
+    p.page = j.page
+    var at = t.oldest
+    for i in 0..PAGES { if t.pages[i] == null { at = i; break } }
+    if t.pages[at] != null { drop_page(t.pages[at]); t.oldest = (at+1)%PAGES }
+    t.pages[at] = p
+    return p
+}
+fn drop_page(@consume p: *Page) { own.clear(&p.words); heap_free(p as *u8) }
+// Page 0: all of this engine.
+fn leave(t: *Tools, j: *const Job) {
+    for i in 0..PAGES {
+        let p = t.pages[i]
+        if p != null && p.seat == j.seat && (j.page == 0 || p.page == j.page) { t.pages[i] = null; drop_page(p) }
+    }
+}
+// Opens what was chosen and closes what was not.
+fn prepare(d: *Desk, t: *Tools, j: *const Job) {
+    read_own(d,t)
+    let s = &t.speller
+    s.own = &t.own
+    s.ignored = null
+    let p = page(t,j,false)
+    if p != null { s.ignored = &p.words }
+    if t.fresh { return }
+    t.fresh = true
+    if !t.looked { installed.scan(&t.list,d.folders[..]); t.looked = true }
+    var keep: [words.LANGUAGES]bool
+    s.count = 0
+    let all = room.all(&t.wanted)
+    var at: i64
+    while at < all.len && s.count < words.LANGUAGES {
+        let k = installed.find(&t.list,dictionary.line(all,&at))
+        if k < 0 { continue }
+        let slot = book(d,t,&t.list.all[k],keep[..])
+        if slot < 0 { continue }
+        keep[slot] = true
+        let b = &t.books[slot]
+        s.all[s.count] = b
+        s.count += 1
+    }
+    for i in 0..words.LANGUAGES { if !keep[i] { dictionary.close(&t.books[i]) } }
+}
+fn book(d: *Desk, t: *Tools, o: *const installed.One, keep: []const bool) -> i64 {
+    for i in 0..words.LANGUAGES { if t.books[i].good && room.same(installed.name(&t.names[i]),installed.name(o)) { if keep[i] { return -1 }; return i } }
+    for i in 0..words.LANGUAGES {
+        if keep[i] { continue }
+        // An open one that is not wanted may still be wanted later in the list, so empty places go first.
+        if t.books[i].good && any_empty(t,keep) { continue }
+        dictionary.close(&t.books[i])
+        if !dictionary.open(&t.books[i],d.folders[..],installed.name(o)) { return -1 }
+        t.names[i] = *o
+        return i
+    }
+    return -1
+}
+fn any_empty(t: *const Tools, keep: []const bool) -> bool {
+    for i in 0..words.LANGUAGES { if !keep[i] && !t.books[i].good { return true } }
+    return false
+}
+fn check(t: *Tools, j: *Job) {
+    let text = room.all(&j.text)
+    // No more words than every second byte.
+    var most = text.len/2+1
+    if most > SPANS { most = SPANS }
+    if !room.grow(&j.answer,most*sizeof(words.Span)) { return }
+    let out = (j.answer.data as *words.Span)[..most]
+    j.count = words.check(&t.speller,text,out)
+    j.answer.len = j.count*sizeof(words.Span)
+    j.good = t.speller.count > 0
+}
+fn guess(t: *Tools, j: *Job) {
+    var out: [guesses.MOST][]const u8
+    j.count = guesses.guess(&t.guesser,&t.speller,room.all(&j.text),os_clock_ns()+PATIENCE,out[..])
+    for w in out[..j.count] { room.add(&j.answer,w); room.add_byte(&j.answer,'\n') }
+    j.good = j.count > 0
+}
+fn end(t: *Tools) {
+    for i in 0..PAGES { let p = t.pages[i]; if p != null { t.pages[i] = null; drop_page(p) } }
+    for i in 0..words.LANGUAGES { dictionary.close(&t.books[i]) }
+    own.clear(&t.own)
+    room.drop(&t.wanted)
+}
