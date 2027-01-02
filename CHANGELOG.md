@@ -1,6 +1,6 @@
 # Celest changes
 
-## Unreleased
+## 1.0.0-alpha.5
 
 **Downloads show what happens.** The file flies into the button in the toolbar when a download begins. A ring shows how far it is, then comes a check mark or a warning. A card below the button opens the file or its folder, or says why the download failed and tries again. The list can pause a download.
 
