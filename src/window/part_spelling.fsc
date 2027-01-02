@@ -1,0 +1,135 @@
+// A piece of the settings, in the part Websites: whether spelling is checked, in which languages, and the words that the
+// person taught the browser. What it does: window/spelling.
+import std.math
+import std.mem
+import data.room as room
+import data.settings as settings
+import lopix.access.bridge as at
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.theme.metrics
+import lopix.ui.layout
+import lopix.ui.push_button
+import spelling.dictionary as dictionary
+import spelling.installed as installed
+import spelling.words as checker
+import data.websites as websites
+import window.browser as browser
+import window.frame as frame
+import window.own_pages as own_pages
+import window.page_settings as page_settings
+import window.spelling as spelling
+
+enum Id { On = 5650, Language, System, Remove, Missing, Mine }
+const ROW = 40
+// Lines of the lists, by their first number.
+const LANGUAGE = 440
+const WORDS = 10000
+
+// The page Settings was opened: something may have been installed meanwhile.
+fn enter(f: *browser.Frame) { spelling.look(f.of); spelling.want_words(f.of) }
+fn show(f: *browser.Frame) {
+    f.set.part = page_settings.Part.Websites
+    own_pages.show(f,own_pages.Kind.Settings)
+}
+fn place(f: *browser.Frame, r: *Box) {
+    let w = f.w
+    let b = f.of
+    let d = &b.spelling
+    page_settings.title(w,r,"Spelling",96)
+    page_settings.toggle(f,r,Id.On as i64,"Check spelling","Marks wrong words in the fields of websites. Nothing of it leaves this computer. Text that is there already is looked at again when you click into its field.",spelling.on(b))
+    var l: [checker.LANGUAGES][]const u8
+    let n = spelling.languages(b,l[..])
+    if n == 0 { missing(f,r) }
+    for i in 0..d.list.count {
+        let code = installed.code(&d.list.all[i])
+        let there = websites.at(l[..n],code) >= 0
+        var why: *const u8
+        if there && n == 1 { why = "One language has to stay" }
+        if !there && n >= checker.LANGUAGES { why = "There is no room for more languages" }
+        let p = PushButton { name:"Remove" }
+        var button = PushButton { name:"Add" }
+        if there { button = p }
+        let wide = kit.button_width(w,p)
+        var note: *const u8
+        if there && spelling.by_system(b) { note = "The language of the system" }
+        else if there { note = "Is checked" }
+        kit.place_button(w,kit.key(Id.Language as i64,i+1),page_settings.row(f,r,LANGUAGE+i,spelling.name(w,code),note,wide),button,why)
+    }
+    if !spelling.by_system(b) {
+        let p = PushButton { name:"Use that of the system" }
+        kit.button(w,Id.System as i64,page_settings.row(f,r,Id.System as i64,"These languages are your own choice","A word is wrong when it is wrong in all of them.",kit.button_width(w,p)),p,null)
+    }
+    mine(f,r)
+}
+// What has to be installed for the language that is wanted.
+fn missing(f: *browser.Frame, r: *Box) {
+    let w = f.w
+    var spoken: [128]u8
+    let code = spelling.of_system(spoken[..])
+    let what = spelling.name(w,code)
+    let package = installed.package(installed.system_maker(),code)
+    var how = layouts.join(w,"Install a Hunspell dictionary for ",what)
+    if package != null { how = layouts.join(w,"Install the package ",package) }
+    page_settings.fact(f,r,Id.Missing as i64,layouts.join(w,"There is no dictionary for ",what),layouts.join(w,how,". It counts as soon as you open the settings again."))
+}
+// The newest first. There may be thousands, so only what is near the window is placed.
+fn mine(f: *browser.Frame, r: *Box) {
+    let w = f.w
+    let d = &f.of.spelling
+    var note = "Words that are right for you. You add them with a right-click on a marked word."
+    if d.known && d.count > 0 { note = layouts.join(w,words_of(w,d.count),". You add more with a right-click on a marked word.") }
+    page_settings.fact(f,r,Id.Mine as i64,"My dictionary",note)
+    if !d.known || d.count < 1 { return }
+    let all = room.all(&d.own)
+    let box = kit.cut_top(w,r,d.count*ROW)
+    let whole = w.native.client.h
+    var end = all.len-1
+    for i in 0..d.count {
+        var from = end
+        while from > 0 && all[from-1] != '\n' { from -= 1 }
+        let y = box.y+i*ROW
+        if y > whole+ROW { break }
+        if y > -2*ROW && end > from { word(f,Box { x:box.x,y:y,w:box.w,h:ROW },d.count-i,all[from..end]) }
+        end = from-1
+        if end <= 0 { break }
+    }
+}
+fn words_of(w: *kit.Window, n: i64) -> *const u8 { if n == 1 { return "One word" }; return frame.number(w,n," words") }
+fn word(f: *browser.Frame, b: Box, number: i64, text: []const u8) {
+    let w = f.w
+    let spot = leading_part(w.view,b,0,b.y+10,b.w-44,20).logical
+    let says = spelling.short(w,text,"","")
+    layouts.mark(w,spot,layouts.Mark { name:says,style:TypeRole.Body,tone:layouts.Tone.Deep })
+    layouts.speak(w,Id.Mine as i64,WORDS+number,at.NativeRole.Label,says,spot)
+    kit.place_button(w,kit.key(Id.Remove as i64,number),leading_part(w.view,b,b.w-32,b.y+4,32,32).logical,PushButton { name:spelling.short(w,text,"Remove “","”"),icon:icons.Icon.Close as i64,symbol:true,quiet:true },null)
+    kit.drawing(w,Box { x:b.x,y:b.y+ROW-1,w:b.w,h:1 },page_settings.draw_line,null)
+}
+
+// ---- What a person does ----
+
+// True when it was about this part.
+fn act(f: *browser.Frame, a: *const kit.Action) -> bool {
+    if a.id < Id.On || a.id > Id.Mine { return false }
+    let b = f.of
+    if a.id == Id.On && (a.kind == kit.ActionKind.Change || a.kind == kit.ActionKind.Toggle) { spelling.put_on(b,a.value == 1) }
+    if a.kind == kit.ActionKind.Press {
+        match a.id {
+            Id.Language => { spelling.turn(b,a.row-1) }
+            Id.System => { var none: []const []const u8; spelling.set(b,none) }
+            Id.Remove => { remove(f,a.row) }
+            _ => {}
+        }
+    }
+    kit.refresh(f.w)
+    return true
+}
+// `number` counts from one in the order of the file.
+fn remove(f: *browser.Frame, number: i64) {
+    let all = room.all(&f.of.spelling.own)
+    var at: i64
+    for i in 1..number { let _ = dictionary.line(all,&at) }
+    if at < all.len { spelling.forget(f.of,dictionary.line(all,&at)) }
+}

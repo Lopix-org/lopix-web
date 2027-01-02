@@ -1,37 +1,392 @@
 // Which words are wrong, and what was meant. The engine sends the text of form fields, and the menu of a page offers
-// better words. The settings are Key.Spelling and Key.SpellingLanguages.
+// better words. Who knows the words is a thread: spelling/desk. The settings are Key.Spelling and Key.SpellingLanguages,
+// and their place on the page Settings is part_spelling.
+import std.math
+import std.mem
+import data.letters as letters
+import data.room as room
+import data.settings as settings
+import data.websites as websites
 import engine.events as ev
 import engine.spelling as calls
 import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.draw.icons as icons
+import lopix.ui.cue
+import lopix.ui.menu as items
+import lopix.ui.state
+import spelling.desk as desk
+import spelling.dictionary as dictionary
+import spelling.installed as installed
+import spelling.own as own
+import spelling.words as checker
 import window.browser as browser
+import window.flight as flight
+import window.frame as frame
+import window.join as join
+import window.keep as keep
+import window.menus as menus
+import window.own_pages as own_pages
+import window.page_settings as page_settings
+import window.part_spelling as part_spelling
 
-// Controls and timers of this file count from here, away from frame.Id.
+// Controls and timers of this file count from here, away from frame.Id, and those of part_spelling from 5650.
 const IDS = 5600
-struct Shared { asked: i64 }
+enum Id { Came = 5600, Guess, Learn, Ignore, Menu, Language, On, More, Undo }
+// So many dictionaries fit into the menu. The settings show all.
+const IN_MENU = 30
+// A longer word is shortened in the menu: its beginning and its end.
+const WORD = 30
+struct Shared {
+    desk: desk.Desk, started: bool,
+    // Only a test sets it: where the dictionaries are.
+    folder: []const u8,
+    // What is installed, as of the last look, and the files that the thread was told to use.
+    list: installed.List, looked: bool, told: room.Bytes, chosen: bool,
+    // An engine that ends and the next one in its place number their questions alike: answers of an old turn are dropped.
+    turns: [browser.SEATS]u64,
+    // The words of the person, as the thread knows them, and the last one that was taken away.
+    own: room.Bytes, count: i64, known: bool, gone: room.Bytes,
+    // What the open menu is about.
+    frame: *browser.Frame, seat: *browser.Seat, view: u64, wrong: room.Bytes, better: room.Bytes,
+}
+fn ready() -> bool { return true }
+fn on(b: *const browser.Browser) -> bool { return settings.flag(&b.settings,settings.Key.Spelling) }
 
-// Until this is finished the engine hears that nobody checks, and asks nothing: join.setup.
-fn ready() -> bool { return false }
+// ---- The languages ----
+
+fn look(b: *browser.Browser) {
+    var folders: [installed.FOLDERS][]const u8
+    for i in 0..installed.FOLDERS { folders[i] = installed.folder(i) }
+    if b.spelling.folder.len > 0 { folders[0] = b.spelling.folder }
+    installed.scan(&b.spelling.list,folders[..])
+    b.spelling.looked = true
+}
+// The one that somebody has who chose none: that of the system. Valid as long as `spoken`.
+fn of_system(spoken: []u8) -> []const u8 {
+    var l: [websites.LANGUAGES][]const u8
+    if frame.languages(spoken,l[..]) < 1 { return ""[..] }
+    return l[0]
+}
+fn by_system(b: *const browser.Browser) -> bool { return settings.text(&b.settings,settings.Key.SpellingLanguages).len == 0 }
+// The codes that count and are installed, in the order of the person. Valid as long as the list and the settings.
+fn languages(b: *const browser.Browser, out: [][]const u8) -> i64 {
+    let l = &b.spelling.list
+    if by_system(b) {
+        var spoken: [128]u8
+        let i = installed.pick(l,of_system(spoken[..]))
+        if i < 0 { return 0 }
+        out[0] = installed.code(&l.all[i])
+        return 1
+    }
+    var all: [websites.LANGUAGES][]const u8
+    let n = websites.split(settings.text(&b.settings,settings.Key.SpellingLanguages),all[..])
+    var count: i64
+    if n > 0 { for code in all[..n] { if count < checker.LANGUAGES && count < out.len && installed.find(l,code) >= 0 { out[count] = code; count += 1 } } }
+    return count
+}
+// The thread hears which dictionaries it needs, if they are others now. False: there are none.
+fn choose(b: *browser.Browser) -> bool {
+    let s = &b.spelling
+    if !s.looked { look(b) }
+    var l: [checker.LANGUAGES][]const u8
+    let n = languages(b,l[..])
+    var names: room.Bytes
+    defer room.drop(&names)
+    for code in l[..n] { room.add(&names,installed.name(&s.list.all[installed.find(&s.list,code)])); room.add_byte(&names,'\n') }
+    if names.bad || n == 0 { return false }
+    if s.chosen && room.same(room.all(&s.told),room.all(&names)) { return true }
+    s.chosen = tell(b,desk.What.Choose,null,0,0,room.all(&names))
+    s.told.len = 0
+    room.add(&s.told,room.all(&names))
+    return s.chosen && !s.told.bad
+}
+// One language more or less. What is chosen but not installed now stays in the list.
+fn turn(b: *browser.Browser, i: i64) {
+    let l = &b.spelling.list
+    if i < 0 || i >= l.count { return }
+    let code = installed.code(&l.all[i])
+    var all: [websites.LANGUAGES][]const u8
+    var n: i64
+    if by_system(b) { n = languages(b,all[..]) } else { n = websites.split(settings.text(&b.settings,settings.Key.SpellingLanguages),all[..]) }
+    n = max_i64(n,0)
+    let at = websites.at(all[..n],code)
+    if at >= 0 {
+        var there: [checker.LANGUAGES][]const u8
+        if languages(b,there[..]) < 2 { return }
+        for k in at+1..n { all[k-1] = all[k] }
+        n -= 1
+    } else {
+        // One that is gone makes room first.
+        if n >= checker.LANGUAGES { for k in 0..n { if installed.find(l,all[k]) < 0 { for j in k+1..n { all[j-1] = all[j] }; n -= 1; break } } }
+        if n >= checker.LANGUAGES { return }
+        all[n] = code
+        n += 1
+    }
+    set(b,all[..n])
+}
+// None is the system.
+fn set(b: *browser.Browser, l: []const []const u8) {
+    var text: room.Bytes
+    defer room.drop(&text)
+    websites.joined(l,&text)
+    if text.bad || !settings.set_text(&b.settings,settings.Key.SpellingLanguages,room.all(&text)) { return }
+    keep.changed(b)
+    browser.refresh(b)
+}
+// "Deutsch" for de-DE, and "English (AU)" for a country that has no name of its own in the list.
+fn name(w: *kit.Window, code: []const u8) -> *const u8 {
+    let known = websites.name_of(code)
+    if known != null { return known }
+    let short = installed.language(code)
+    let plain = websites.name_of(short)
+    if plain == null || short.len == code.len { return kit.text(w,code) }
+    let country = code[short.len+1..]
+    if country.len == 2 && short.len == 2 && country[0] == websites.large(short[0]) && country[1] == websites.large(short[1]) { return plain }
+    return layouts.join(w,plain,layouts.join(w," (",layouts.join(w,kit.text(w,country),")")))
+}
+
+// ---- The thread ----
+
+// Called by the thread. Any window may take the answers.
+fn ring(to: *void) { let m = kit.Message { id:Id.Came as i64 }; let _ = kit.post((to as *browser.Browser).app,&m) }
+fn tell(b: *browser.Browser, what: desk.What, s: *browser.Seat, page: i64, number: u64, text: []const u8) -> bool {
+    let d = &b.spelling
+    if b.ending || b.app == null { return false }
+    if !d.started { d.started = true; desk.start(&d.desk,browser.folder_of(b),ring,b as *void); if d.folder.len > 0 { d.desk.folders[0] = d.folder } }
+    return desk.put(&d.desk,what,s as *void,page,number,text)
+}
+fn turn_of(s: *const browser.Seat) -> *u64 { return &s.of.spelling.turns[s-(&s.of.seats[0])] }
+fn mark(s: *const browser.Seat, number: u64) -> u64 { return *turn_of(s)<<40|number }
+// The words of the person are asked for when something shows them.
+fn want_words(b: *browser.Browser) { if !b.spelling.known { let _ = tell(b,desk.What.Words,null,0,0,""[..]) } }
+
+fn collect(b: *browser.Browser) {
+    loop {
+        let j = desk.take(&b.spelling.desk)
+        if j == null { break }
+        came(b,j)
+        desk.free(j)
+    }
+}
+fn came(b: *browser.Browser, j: *const desk.Job) {
+    let s = j.seat as *browser.Seat
+    let number = j.number&((1u64<<40)-1)
+    let asked = s != null && join.runs(s) && *turn_of(s) == j.number>>40
+    match j.what {
+        desk.What.Check => { if asked { errors(s,number,desk.spans(j)) } }
+        desk.What.Guesses => {
+            var l: [5][]const u8
+            let n = lines(room.all(&j.answer),l[..])
+            if asked { let _ = calls.guesses(s.e,number,l[..n]) }
+        }
+        desk.What.Learn,desk.What.Forget,desk.What.Words => {
+            let d = &b.spelling
+            d.own.len = 0
+            room.add(&d.own,room.all(&j.answer))
+            d.count = j.count
+            d.known = !d.own.bad
+            if !j.good { say(b,"Your dictionary could not be changed",null) }
+            browser.refresh(b)
+        }
+        _ => {}
+    }
+}
+fn errors(s: *browser.Seat, number: u64, list: []const checker.Span) {
+    var r: room.Room
+    defer room.empty(&r)
+    let out = room.many[ev.Range](&r,list.len)
+    for i, &o in out { *o = ev.Range { at:list[i].from,len:list[i].len } }
+    let _ = calls.errors(s.e,number,out)
+}
+fn lines(all: []const u8, out: [][]const u8) -> i64 {
+    var n: i64
+    var at: i64
+    while at < all.len && n < out.len { let l = dictionary.line(all,&at); if l.len > 0 { out[n] = l; n += 1 } }
+    return n
+}
+fn say(b: *browser.Browser, words: *const u8, button: *const u8) {
+    let f = browser.front(b)
+    if f != null { let _ = kit.notice(f.w,Id.Undo as i64,words,button) }
+}
+
+// ---- The words of the person ----
+
+fn learn(b: *browser.Browser, word: []const u8) {
+    if !tell(b,desk.What.Learn,null,0,0,word) { say(b,"Your dictionary could not be changed",null); return }
+    for &s in b.seats { if join.runs(s) { calls.learned(s.e,word) } }
+}
+// What was marked as right in an open tab stays so there: the engine forgets it with the tab.
+fn forget(b: *browser.Browser, word: []const u8) {
+    let d = &b.spelling
+    d.gone.len = 0
+    room.add(&d.gone,word)
+    let f = browser.front(b)
+    if f == null || d.gone.bad || !tell(b,desk.What.Forget,null,0,0,word) { return }
+    say(b,layouts.join(f.w,short(f.w,word,"“","” is no longer in your dictionary"),""),"Undo")
+}
 
 // ---- What the engine tells. The seat is `to` ----
 
 // Check and Guesses want one answer each, now or later, but from the thread of the window.
 fn on_spelling(to: *void, m: *const ev.Spelling) {
     let s = to as *browser.Seat
-    if ready() { return }
-    var right: []const ev.Range
-    var none: []const []const u8
-    if m.step == ev.SpellingStep.Check { let _ = calls.errors(s.e,m.number,right) }
-    if m.step == ev.SpellingStep.Guesses { let _ = calls.guesses(s.e,m.number,none) }
+    let b = s.of
+    match m.step {
+        ev.SpellingStep.Check => {
+            if on(b) && choose(b) && tell(b,desk.What.Check,s,m.document,mark(s,m.number),m.text) { return }
+            var right: []const ev.Range
+            let _ = calls.errors(s.e,m.number,right)
+        }
+        ev.SpellingStep.Guesses => {
+            if on(b) && choose(b) && tell(b,desk.What.Guesses,s,m.document,mark(s,m.number),m.text) { return }
+            var none: []const []const u8
+            let _ = calls.guesses(s.e,m.number,none)
+        }
+        ev.SpellingStep.Ignore => { let _ = tell(b,desk.What.Ignore,s,m.document,0,m.text) }
+        ev.SpellingStep.Close => { if b.spelling.desk.runs { let _ = tell(b,desk.What.Close,s,m.document,0,""[..]) } }
+        // Only an echo: `learn` has done it already.
+        ev.SpellingStep.Learn => {}
+    }
 }
 // Nobody waits for its answers any more.
-fn engine_ended(s: *browser.Seat) {}
+fn engine_ended(s: *browser.Seat) {
+    *turn_of(s) += 1
+    let d = &s.of.spelling
+    if d.seat == s { d.seat = null }
+    if d.desk.runs { let _ = tell(s.of,desk.What.Close,s,0,0,""[..]) }
+}
+
+// ---- The menu of a page ----
+
+// "“averyverylong…word”" with something before and behind it.
+fn short(w: *kit.Window, word: []const u8, before: *const u8, after: *const u8) -> *const u8 {
+    var b: room.Bytes
+    defer room.drop(&b)
+    room.add(&b,before[..str_len(before)])
+    var count: i64
+    var at: i64
+    while at < word.len { let _ = letters.next(word,&at); count += 1 }
+    at = 0
+    for i in 0..count {
+        let from = at
+        let _ = letters.next(word,&at)
+        if count <= WORD || i < WORD*3/5 || i >= count-WORD*2/5 { room.add(&b,word[from..at]) }
+        else if i == WORD*3/5 { room.add(&b,"…"[..]) }
+    }
+    room.add(&b,after[..str_len(after)])
+    return kit.text(w,room.all(&b))
+}
+fn line(what: Id, row: i64, says: *const u8, icon: i64) -> items.MenuItem { return items.MenuItem { target:kit.key(what as i64,row),name:says,icon:icon } }
+// At the beginning: better words for the one below the pointer.
+fn into_menu(f: *browser.Frame, l: *menus.List, m: *const ev.Menu) {
+    let d = &f.of.spelling
+    d.frame = f
+    d.seat = null
+    d.wrong.len = 0
+    d.better.len = 0
+    if !m.editable || m.wrong.len == 0 || f.placed == null { return }
+    d.seat = f.placed.seat
+    d.view = m.view
+    room.add(&d.wrong,m.wrong)
+    for i, g in m.guesses {
+        if i == 5 { break }
+        room.add(&d.better,g)
+        room.add_byte(&d.better,'\n')
+        menus.add(l,line(Id.Guess,i+1,short(f.w,g,"",""),0))
+    }
+    if d.better.len == 0 { var none = line(Id.Guess,0,"No suggestions",0); none.reason = "No dictionary has a word like it"; menus.add(l,none) }
+    menus.line(l)
+    menus.add(l,line(Id.Learn,1,short(f.w,m.wrong,"Add “","” to my dictionary"),icons.Icon.Plus as i64))
+    menus.add(l,line(Id.Ignore,1,"Ignore here",icons.Icon.Eye as i64))
+}
+// At its end: the languages. Something may have been installed meanwhile.
+fn end_menu(f: *browser.Frame, l: *menus.List, m: *const ev.Menu) {
+    if !m.editable { return }
+    look(f.of)
+    menus.line(l)
+    var i = line(Id.Menu,1,summary(f),icons.Icon.TypeSize as i64)
+    i.role = items.MenuRole.Submenu
+    menus.add(l,i)
+}
+fn summary(f: *browser.Frame) -> *const u8 {
+    let w = f.w
+    if !on(f.of) { return "Spelling: Off" }
+    var l: [checker.LANGUAGES][]const u8
+    let n = languages(f.of,l[..])
+    if n == 0 { return "Spelling: No dictionary" }
+    if n > 2 { return layouts.join(w,"Spelling: ",frame.number(w,n," languages")) }
+    var all = name(w,l[0])
+    if n == 2 { all = layouts.join(w,all,layouts.join(w,", ",name(w,l[1]))) }
+    return layouts.join(w,"Spelling: ",all)
+}
+// Right after `kit.menu`, which takes the lines below others then.
+fn submenu(f: *browser.Frame, m: *const ev.Menu) {
+    if !m.editable { return }
+    let b = f.of
+    let all = &b.spelling.list
+    var out: menus.List
+    var l: [checker.LANGUAGES][]const u8
+    let n = languages(b,l[..])
+    for i in 0..min_i64(all.count,IN_MENU) {
+        let code = installed.code(&all.all[i])
+        var x = line(Id.Language,i+1,name(f.w,code),0)
+        x.role = items.MenuRole.Check
+        x.checked = websites.at(l[..n],code) >= 0
+        if x.checked && n == 1 { x.reason = "One language has to stay" }
+        if !x.checked && n >= checker.LANGUAGES { x.reason = "There is no room for more languages" }
+        menus.add(&out,x)
+    }
+    if all.count == 0 { menus.add(&out,line(Id.More,1,"Install a dictionary…",icons.Icon.Download as i64)) }
+    if all.count > IN_MENU { menus.add(&out,line(Id.More,1,"All languages…",icons.Icon.Settings as i64)) }
+    menus.line(&out)
+    var check = line(Id.On,1,"Check spelling",0)
+    check.role = items.MenuRole.Check
+    check.checked = on(b)
+    menus.add(&out,check)
+    kit.submenu(f.w,Id.Menu as i64,1,out.items[..out.count])
+}
+fn put_on(b: *browser.Browser, value: bool) { page_settings.put(b,settings.Key.Spelling,value as i64) }
+fn press(f: *browser.Frame, a: *const kit.Action) {
+    let b = f.of
+    let d = &b.spelling
+    let s = d.seat
+    flight.press_again(f,!focus_shown())
+    match a.id {
+        Id.Guess,Id.Ignore,Id.Learn => {
+            if d.frame != f || s == null || !join.runs(s) || d.wrong.bad || d.better.bad { return }
+            var l: [5][]const u8
+            let n = lines(room.all(&d.better),l[..])
+            if a.id == Id.Guess && a.row >= 1 && a.row <= n { calls.replace(s.e,d.view,l[a.row-1]) }
+            if a.id == Id.Ignore { calls.ignore(s.e,d.view,room.all(&d.wrong)) }
+            if a.id == Id.Learn { learn(b,room.all(&d.wrong)) }
+        }
+        Id.Language => { turn(b,a.row-1) }
+        Id.On => { put_on(b,!on(b)) }
+        Id.More => { part_spelling.show(f) }
+        _ => {}
+    }
+    browser.wake(b)
+}
 
 // ---- The window ----
 
 fn place(f: *browser.Frame) {}
 // True: it was one of ours.
-fn act(f: *browser.Frame, a: *const kit.Action) -> bool { return false }
+fn act(f: *browser.Frame, a: *const kit.Action) -> bool {
+    if part_spelling.act(f,a) { return true }
+    if a.id < Id.Came || a.id > Id.Undo { return false }
+    // Marks are in the page, and the window around it stays as it is.
+    if a.kind == kit.ActionKind.Message { kit.still(f.w); collect(f.of) }
+    if a.kind == kit.ActionKind.Press { press(f,a) }
+    if a.kind == kit.ActionKind.Undo && f.of.spelling.gone.len > 0 { learn(f.of,room.all(&f.of.spelling.gone)) }
+    return true
+}
 fn timer(f: *browser.Frame, id: i64) -> bool { return false }
-fn leave(f: *browser.Frame) {}
-// The program ends.
-fn close(b: *browser.Browser) {}
+fn leave(f: *browser.Frame) { if f.of.spelling.frame == f { f.of.spelling.frame = null } }
+// The program ends. What was learned is written before this returns.
+fn close(b: *browser.Browser) {
+    let d = &b.spelling
+    desk.stop(&d.desk)
+    for x in [&d.told,&d.own,&d.gone,&d.wrong,&d.better] { room.drop(x) }
+}

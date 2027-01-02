@@ -78,6 +78,11 @@ fn replace(e: *engine.Engine, view: u64, word: []const u8) { let id = menu_of(e,
 // Both come back as an event, for whoever keeps the words.
 fn ignore(e: *engine.Engine, view: u64, word: []const u8) { let id = menu_of(e,view,word); if id != 0 { to_hub.view_ignore_misspelling(&e.h.link.out,id,word) } }
 fn learn(e: *engine.Engine, view: u64, word: []const u8) { let id = menu_of(e,view,word); if id != 0 { to_hub.view_learn_misspelling(&e.h.link.out,id,word) } }
+// A word that was learned elsewhere: no page of this engine marks it any more. It comes back as an event, too.
+fn learned(e: *engine.Engine, word: []const u8) {
+    if word.len < 1 || word.len > text.SHORT || !text.is_utf8(word) { return }
+    for v in e.views[..e.used] { if v != null && v.id != 0 && !v.gone { to_hub.view_learn_misspelling(&e.h.link.out,v.id,word); return } }
+}
 fn menu_of(e: *engine.Engine, view: u64, word: []const u8) -> u64 {
     let v = engine.find(e,view)
     if v == null || e.menu.view != view || word.len < 1 || word.len > text.SHORT || !text.is_utf8(word) { return 0 }

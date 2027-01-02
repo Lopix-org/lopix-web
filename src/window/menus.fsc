@@ -36,6 +36,7 @@ import window.part_search as part_search
 import window.save_page as save_page
 import window.sharing as sharing
 import window.size as size
+import window.spelling as spelling
 import window.split as split
 import window.top as top
 
@@ -309,7 +310,9 @@ fn on_menu(to: *void, m: *const ev.Menu) {
     room.add(&f.link,m.link)
     remember(&f.extras,m)
     var l: List
+    spelling.into_menu(f,&l,m)
     if m.link.len > 0 {
+        if l.count > 0 { line(&l) }
         of_page(&l,Do.OpenLink,"Open link in new tab",icons.Icon.Plus)
         of_page(&l,Do.OpenBeside,"Open link beside this page",icons.Icon.SplitView)
         of_page(&l,Do.OpenWindow,"Open link in new window",icons.Icon.Windows)
@@ -376,9 +379,11 @@ fn on_menu(to: *void, m: *const ev.Menu) {
         if f.extras.words.len > 0 { ask_label = "Ask Agent about selection" }
         of_page(&l,Do.AskAgent,ask_label,icons.Icon.Effects)
     }
+    spelling.end_menu(f,&l,m)
     f.of.turn += 1
     kit.menu(f.w,0,l.items[..l.count])
     buttons.submenus(f)
+    spelling.submenu(f,m)
     kit.refresh(f.w)
 }
 fn remember(x: *Extras, m: *const ev.Menu) {

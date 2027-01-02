@@ -1,0 +1,134 @@
+// The spelling between the engine, the thread that knows the words and the menu. Against the played Hub of
+// tests/window/window.fsc, with small dictionaries.
+import std.fs
+import std.io
+import std.mem
+import std.os
+import std.testing
+import data.check as check
+import data.room as room
+import data.settings as settings
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import protocol.types as t
+import sandbox
+import window.frame as frame
+import window.part_spelling as part_spelling
+import window.spelling as spelling
+import window.window as play
+import wire.wire as wire
+
+var log: [4096]u8
+var len: i64
+
+fn put(s: []const u8) { if s.len > 0 && s.len < 4096-len { mem_copy_bytes(&log[len],s.ptr,s.len); len += s.len } }
+// What belongs to the spelling, whole.
+fn heard(name: *const u8, rd: *wire.Reader) -> bool {
+    if room.find(name[..str_len(name)],"spell"[..]) < 0 { return false }
+    put(name[..str_len(name)])
+    put(" "[..])
+    for c in rd.data[wire.HEADER..] { let two = ["0123456789abcdef"[c as i64>>4],"0123456789abcdef"[c as i64&15]]; put(two[..]) }
+    put("; "[..])
+    return true
+}
+// The trial hears no messages of threads, so they are told here until the answer is there.
+fn work() {
+    let a = kit.Action { kind:kit.ActionKind.Message,id:spelling.Id.Came as i64 }
+    frame.act(play.front() as *void,play.front().w,&a)
+    play.pump()
+}
+fn is(want: *const u8, what: *const u8) {
+    for i in 0..2000 { work(); if len > 0 { break }; os_sleep_ms(1) }
+    let ok = len == str_len(want) && mem_cmp_bytes(&log[0],want,len) == 0
+    if !ok { io_print("  got: "); let _ = io_write_all(1,&log[0],len); io_println(""); io_print("  not: "); io_println(want) }
+    test_expect(ok,what)
+    len = 0
+}
+fn ask(what: *const u8, document: u64, s: []const u8) { wire.put_wide(play.say(what,document),s); test_expect(wire.end(&play.fake.out),"a message of the Hub") }
+fn errors(s: []const u8, want: *const u8, what: *const u8) { ask("spell_checker_check",5,s); is(want,what) }
+fn menu(word: []const u8) {
+    var better = ["wrong"[..],"strong"[..]]
+    var r = t.ContextMenuRequest { id:3,is_editable:true }
+    if word.len > 0 { r.misspelled_word = wire.some(word); r.spelling_guesses = better[..] }
+    t.write_ContextMenuRequest(play.say("view_request_context_menu",1),&r)
+    test_expect(wire.end(&play.fake.out),"a menu of the Hub")
+    play.pump()
+}
+fn press(id: spelling.Id, row: i64) -> bool { return trial.choose(play.front().w,id as i64,row) }
+fn says(s: *const u8, want: *const u8) { test_expect(str_equal(s,want),want); if !str_equal(s,want) { io_print("  got: "); io_println(s) } }
+fn main() -> i64 {
+    sandbox.only()
+    let rules = "SET UTF-8\nTRY abcdefghijklmnopqrstuvwxyz\n"[..]
+    for folder in [check.HOME,"/tmp/home/web/words"] { let _ = fs_mkdir(folder,448) }
+    check.write("words/en_US.aff"[..],rules)
+    check.write("words/en_US.dic"[..],"3\nwrong\nhouse\nthe\n"[..])
+    check.write("words/de_DE.aff"[..],rules)
+    check.write("words/de_DE.dic"[..],"1\nhaus\n"[..])
+    play.scale = 100
+    play.open()
+    play.pump()
+    play.more = heard
+    let b = play.b
+    let w = play.front().w
+    let d = &b.spelling
+
+    errors("wrnog haus"[..],"spell_checker_check, answer 00000000; ","without a dictionary nothing is wrong")
+    test_expect(!d.desk.runs,"and no thread runs")
+    d.folder = "/tmp/home/web/words"[..]
+    d.looked = false
+    errors("wrnog haus house"[..],"spell_checker_check, answer 0200000000000000050000000600000004000000; ","the language of the system")
+    ask("spell_checker_guesses",5,"wrnog"[..])
+    is("spell_checker_guesses, answer 01000000010500000077726f6e67; ","what was meant")
+
+    // The rows of the menu.
+    menu("wrnog"[..])
+    test_expect(press(spelling.Id.Guess,2),"a better word")
+    is("view_replace_context_menu_misspelling 010000000000000001060000007374726f6e67; ","takes the place of the wrong one")
+    menu("wrnog"[..])
+    test_expect(press(spelling.Id.Ignore,1),"not here")
+    is("view_ignore_misspelling 0100000000000000010500000077726e6f67; ","the engine hears it")
+    ask("spell_checker_ignore",5,"wrnog"[..])
+    errors("wrnog"[..],"spell_checker_check, answer 00000000; ","ignored in this document")
+    ask("spell_checker_check",6,"wrnog"[..])
+    is("spell_checker_check, answer 010000000000000005000000; ","and not in another one")
+    menu("wrnog"[..])
+    test_expect(press(spelling.Id.Learn,1),"into the dictionary of the person")
+    is("view_learn_misspelling 0100000000000000010500000077726e6f67; ","every page hears it")
+    ask("spell_checker_check",6,"wrnog"[..])
+    is("spell_checker_check, answer 00000000; ","learned for all")
+    for i in 0..2000 { if d.known { break }; work(); os_sleep_ms(1) }
+    test_expect(d.count == 1 && room.same(room.all(&d.own),"wrnog\n"[..]),"the window knows the word")
+    part_spelling.remove(play.front(),1)
+    for i in 0..2000 { if d.count == 0 { break }; work(); os_sleep_ms(1) }
+    test_expect(d.count == 0 && trial.undo(w),"taken away, and back")
+    is("view_learn_misspelling 0100000000000000010500000077726e6f67; ","which every page hears")
+    for i in 0..2000 { if d.count == 1 { break }; work(); os_sleep_ms(1) }
+    test_expect(d.count == 1,"it is there again")
+
+    // One more language, and none.
+    menu(""[..])
+    test_expect(press(spelling.Id.Menu,1),"the languages open")
+    test_expect(!press(spelling.Id.Language,2),"the only language stays")
+    test_expect(press(spelling.Id.Language,1),"one more")
+    test_expect(room.same(settings.text(&b.settings,settings.Key.SpellingLanguages),"en-US,de-DE"[..]),"is the choice of the person now")
+    errors("hause haus house"[..],"spell_checker_check, answer 010000000000000005000000; ","right in one of them is right")
+    menu(""[..])
+    test_expect(press(spelling.Id.Menu,1) && press(spelling.Id.On,1),"switched off")
+    errors("hause"[..],"spell_checker_check, answer 00000000; ","nothing is wrong")
+    // An engine that ended gets no answer that was meant for it.
+    spelling.put_on(b,true)
+    ask("spell_checker_check",5,"hause"[..])
+    play.pump()
+    spelling.engine_ended(&b.seats[0])
+    for i in 0..20 { work(); os_sleep_ms(1) }
+    test_expect(len == 0,"an old answer is dropped")
+
+    says(spelling.name(w,"de-DE"[..]),"Deutsch")
+    says(spelling.name(w,"en-AU"[..]),"English (AU)")
+    says(spelling.name(w,"xx-YY"[..]),"xx-YY")
+    says(spelling.short(w,"häuser"[..],"“","”"),"“häuser”")
+    says(spelling.short(w,"Ääääääääääääääääääbbbbbbbbbbbbbbbbcccccccccccc"[..],"",""),"Ääääääääääääääääää…cccccccccccc")
+    play.more = null
+    play.close()
+    return test_finish()
+}
