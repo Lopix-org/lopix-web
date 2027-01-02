@@ -1,7 +1,6 @@
 // The small page that an extension opens below its button. It is a view of the engine, painted
 // into a panel of the kit that hangs from the button and closes at a press beside it.
 import std.math
-import std.mem
 import core.model as model
 import data.layout as order
 import data.room as room
@@ -29,6 +28,7 @@ import window.browser as browser
 import window.buttons as buttons
 import window.frame as frame
 import window.join as join
+import window.mapped as mapped
 import window.page as page
 import window.signs as signs
 import window.waiting as waiting
@@ -39,19 +39,15 @@ const HIGH = 600
 const LEAST = 25
 // The kit places no narrower dropdown.
 const FIELD = 120
-const BUFFERS = 8
-const MOST_BYTES = 134217728
 
-struct Buffer { number: u64, dots: *u32, bytes: i64, width: i64, height: i64, stride: i64 }
 struct Popup {
     view: u64, seat: *browser.Seat, tab: u64, frame: *browser.Frame, extension: room.Bytes,
     // What it asks for, in units of the window, and what it was given in pixels.
     wide: i64, high: i64, sent: Box, percent: i64, shown: bool, opened: bool, held: u32, x: i32, y: i32,
     // The list of a field in it is on the screen.
     listed: bool,
-    buffers: [BUFFERS]Buffer,
-    // Our own copy of its last picture, so that a buffer goes back at once.
-    dots: *u32, dots_wide: i64, dots_high: i64,
+    // With our own copy of its last picture, so that a buffer goes back at once.
+    pictures: mapped.Pictures,
 }
 
 fn is(s: *const browser.Seat, number: u64) -> bool { let p = &s.of.popup; return p.view == number && number != 0 && p.seat == s }
@@ -128,52 +124,26 @@ fn fit(p: *Popup) {
 fn on_buffer(to: *void, number: u64, x: *const ev.Buffer) {
     let s = to as *browser.Seat
     if !is(s,number) { page.on_buffer(to,number,x); return }
-    if x.card || x.width < 1 || x.height < 1 || x.stride < x.width*4 { return }
-    for &o in s.of.popup.buffers {
-        if o.dots != null { continue }
-        let bytes = x.stride as i64*x.height as i64
-        let from = @syscall(9,0,bytes,1,1,x.file,0) // mmap: only to read, shared
-        if from < 0 && from > -4096 { return }
-        *o = Buffer { number:x.number,dots:from as *u32,bytes:bytes,width:x.width as i64,height:x.height as i64,stride:x.stride as i64 }
-        return
-    }
+    mapped.add(&s.of.popup.pictures,x)
 }
 fn on_buffer_gone(to: *void, number: u64, buffer: u64) {
     let s = to as *browser.Seat
     if !is(s,number) { page.on_buffer_gone(to,number,buffer); return }
-    for &o in s.of.popup.buffers { if o.dots != null && o.number == buffer { unmap(o) } }
+    mapped.gone(&s.of.popup.pictures,buffer)
 }
-fn unmap(o: *Buffer) { if o.dots != null { @syscall(11,o.dots,o.bytes) }; *o = Buffer { number:0 } }
 fn on_picture(to: *void, number: u64, i: *const ev.Picture) {
     let s = to as *browser.Seat
     if !is(s,number) { page.on_picture(to,number,i); return }
     let p = &s.of.popup
-    for &o in p.buffers { if o.dots != null && o.number == i.number { take(p,o,i) } }
+    take(p,i)
     pictures.free(s.e,number,i.number)
     browser.wake(s.of)
 }
-fn take(p: *Popup, o: *const Buffer, i: *const ev.Picture) {
-    let wide = i.width as i64
-    let high = i.height as i64
-    if wide < 1 || high < 1 || wide > o.width || high > o.height { return }
-    var box = Box { w:wide,h:high }
-    if p.dots == null || p.dots_wide != wide || p.dots_high != high {
-        let bytes = wide*high*4
-        if wide > pictures.SIDE || high > pictures.SIDE || bytes < 4 || bytes > MOST_BYTES { return }
-        let fresh = heap_alloc(bytes) as *u32
-        if fresh == null { return }
-        if p.dots != null { heap_free(p.dots as *u8) }
-        p.dots = fresh
-        p.dots_wide = wide
-        p.dots_high = high
-    } else if i.damage.width > 0 && i.damage.height > 0 {
-        let r = i.damage
-        box = intersect_device(box,Box { x:r.x as i64,y:r.y as i64,w:r.width as i64,h:r.height as i64 })
-        if box.w == 0 { return }
-    }
-    for y in box.y..box.y+box.h {
-        mem_copy_bytes((p.dots+y*wide+box.x) as *u8,(o.dots as *const u8)+y*o.stride+box.x*4,box.w*4)
-    }
+fn take(p: *Popup, i: *const ev.Picture) {
+    let box = mapped.take(&p.pictures,i,false)
+    let wide = p.pictures.wide
+    let high = p.pictures.high
+    if box.w == 0 { return }
     if p.opened {
         // paint_dots scales the last picture to the room, including while resizing.
         let b = size(p)
@@ -193,8 +163,7 @@ fn end(b: *browser.Browser) {
     if p.view != 0 && join.runs(p.seat) { view.close(p.seat.e,p.view); browser.wake(b) }
     let f = p.frame
     let opened = p.opened
-    for &o in p.buffers { unmap(o) }
-    if p.dots != null { heap_free(p.dots as *u8) }
+    mapped.end(&p.pictures)
     room.drop(&p.extension)
     *p = Popup { view:0 }
     if opened && f != null && f.w != null && kit.panel_open(f.w,addons.Id.PopupPanel as i64) { kit.close_panel(f.w) }
@@ -316,7 +285,8 @@ fn draw(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
     cairo_clip(c.cr)
     defer canvas.restore(c)
     canvas.fill(c,v.box,0,v.theme.face)
-    if p.dots != null { paint_dots(c,Dots { dots:p.dots,wide:p.dots_wide,high:p.dots_high },v.box,1.0) }
+    let all = &p.pictures
+    if all.dots != null { paint_dots(c,Dots { dots:all.dots,wide:all.wide,high:all.high },v.box,1.0) }
 }
 fn hear(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
     let p = e.data as *Popup
