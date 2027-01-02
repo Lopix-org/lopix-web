@@ -1,0 +1,283 @@
+// The gamepads of the kernel, /dev/input/event*. Keyboards and mice are there too: what a device is comes from /sys, and only
+// what rules.fits lets through is opened. Nothing here is ever logged. No thread: everything waits behind one descriptor.
+import std.mem
+import std.os
+import std.fs
+import pads.rules as rules
+
+const FOLDER = "/dev/input"
+const LONGEST_MS = 6000
+const ROUNDS = 16
+// An effect of the kernel, 48 bytes. Other kinds use the end.
+struct Effect {
+    kind: u16, id: i16, direction: u16, button: u16, interval: u16, length: u16, delay: u16, empty: u16,
+    strong: u16, weak: u16, rest: [28]u8,
+}
+struct Limits { value: i32, least: i32, most: i32, fuzz: i32, flat: i32, resolution: i32 }
+@packed struct Ready { events: u32, data: u64 }
+// The same places as in set.pads, whose handle says whether one is used.
+struct File { fd: i64, event: i64, writes: bool, effect: i16 }
+struct Kernel {
+    open: bool, resting: bool, left_out: bool, // `left_out`: one more was there than we take
+    all: i64, folder: i64, watched: bool,
+    files: [rules.LIMIT]File, set: rules.Set,
+}
+
+// ---- What is there, without opening it ----
+struct Path { text: [96]u8, len: i64 }
+fn add(p: *Path, text: *const u8) {
+    let n = str_len(text)
+    if p.len+n >= 96 { return }
+    mem_copy_bytes(&p.text[p.len],text,n)
+    p.len += n
+}
+fn add_event(p: *Path, event: i64) {
+    var digits: [8]u8
+    var at = 7
+    var left = event
+    loop {
+        at -= 1
+        digits[at] = ('0' as i64+left%10) as u8
+        left /= 10
+        if left == 0 || at == 0 { break }
+    }
+    add(p,&digits[at])
+}
+// The number in "event12", or -1.
+fn event_of(name: *const u8) -> i64 {
+    let n = str_len(name)
+    if n < 6 || n > 11 || mem_cmp_bytes(name,"event",5) != 0 { return -1 }
+    var event: i64
+    for c in name[5..n] { if c < '0' || c > '9' { return -1 }; event = event*10+(c-'0') as i64 }
+    return event
+}
+fn about(event: i64, what: *const u8) -> Path {
+    var p: Path
+    add(&p,"/sys/class/input/event"); add_event(&p,event); add(&p,"/device/"); add(&p,what)
+    return p
+}
+fn read_about(event: i64, what: *const u8, out: []u8) -> []const u8 {
+    let p = about(event,what)
+    let fd = os_open(&p.text[0],0x80000,0)
+    if fd < 0 { return out[..0] }
+    let n = os_read(fd,out.ptr,out.len)
+    os_close(fd)
+    if n < 1 { return out[..0] }
+    return out[..n]
+}
+fn bits_about(event: i64, what: *const u8, out: []u64) -> bool {
+    var text: [512]u8
+    return rules.bits(read_about(event,what,text[..]),out)
+}
+fn learn(event: i64, a: *rules.Able) -> bool {
+    var tilts = [0u64]
+    var force = [0u64,0]
+    var axes = [0u64]
+    var vendor = [0u64]
+    var product = [0u64]
+    if !bits_about(event,"capabilities/key",a.keys[..]) || !bits_about(event,"capabilities/abs",axes[..]) ||
+        !bits_about(event,"properties",tilts[..]) || !bits_about(event,"capabilities/ff",force[..]) ||
+        !bits_about(event,"id/vendor",vendor[..]) || !bits_about(event,"id/product",product[..]) { return false }
+    a.axes = axes[0]
+    a.vendor = vendor[0]
+    a.product = product[0]
+    tell(a,tilts[0],force[1])
+    a.name_len = read_about(event,"name",a.name[..]).len
+    // The name of the driver is where its link ends. What a program made has none.
+    var to: [256]u8
+    let p = about(event,"device/driver")
+    let n = @syscall(89,&p.text[0],&to[0],255) // readlink
+    var from = n
+    while from > 0 && to[from-1] != '/' { from -= 1 }
+    if n > 0 && n-from < 32 { mem_copy_bytes(&a.driver[0],&to[from],n-from) }
+    return true
+}
+fn tell(a: *rules.Able, properties: u64, force: u64) {
+    a.tilts = (properties>>6&1) != 0      // INPUT_PROP_ACCELEROMETER
+    a.rumbles = (force>>(0x50-64)&1) != 0 // FF_RUMBLE
+}
+
+// ---- Coming and going ----
+fn ask(fd: i64, request: i64, out: *void) -> bool { return @syscall(16,fd,request,out) >= 0 }
+// The keys that are down and where the axes are. False when the device is gone.
+fn state(fd: i64, axes: u64, keys: []u64, at: []i32, ranges: []rules.Range) -> bool {
+    if !ask(fd,0x80604518,&keys[0]) { return false } // EVIOCGKEY
+    for code in 0..rules.AXES {
+        if !rules.has(&axes,code) { continue }
+        var l: Limits
+        if !ask(fd,0x80184540+code,&l) { return false } // EVIOCGABS
+        at[code] = l.value
+        if ranges.len > code { ranges[code] = rules.Range { least:l.least,most:l.most } }
+    }
+    return true
+}
+fn again(k: *Kernel, i: i64) {
+    let p = &k.set.pads[i]
+    var keys: [12]u64
+    var at: [64]i32
+    var none: []rules.Range
+    if state(k.files[i].fd,p.able.axes,keys[..],at[..],none) { rules.settle(p,keys[..],at[..]) } else { leave(k,i) }
+}
+fn leave(k: *Kernel, i: i64) {
+    os_close(k.files[i].fd)
+    rules.go(&k.set,i)
+}
+fn watch(k: *Kernel, fd: i64, data: i64) -> bool {
+    var e = Ready { events:1,data:data as u64 }
+    return @syscall(233,k.all,1,fd,&e) == 0
+}
+fn take(k: *Kernel, event: i64) {
+    for i in 0..rules.LIMIT { if k.set.pads[i].handle != 0 && k.files[i].event == event {
+        again(k,i)
+        // The number may already belong to the next device.
+        if k.set.pads[i].handle != 0 { return }
+    } }
+    var a: rules.Able
+    if !learn(event,&a) || !rules.fits(&a) { return }
+    if rules.room_for(&k.set) < 0 { k.left_out = true; return }
+    var path: Path
+    add(&path,"/dev/input/event"); add_event(&path,event)
+    // Without rights to write there is no rumble, and without any the next IN_ATTRIB comes back here.
+    var file = File { fd:os_open(&path.text[0],0xa0802,0),event:event,writes:true,effect:-1 } // read, write, NONBLOCK, NOFOLLOW, CLOEXEC
+    if file.fd < 0 { file.fd = os_open(&path.text[0],0xa0800,0); file.writes = false }
+    if file.fd < 0 { return }
+    // What was opened must be what was looked at, should another device have taken its number in between.
+    var open = a
+    var properties: u64
+    var force: [2]u64
+    var keys: [12]u64
+    var at: [64]i32
+    var ranges: [64]rules.Range
+    if !ask(file.fd,0x80604521,&open.keys[0]) || !ask(file.fd,0x80084523,&open.axes) ||
+        !ask(file.fd,0x80084509,&properties) || !ask(file.fd,0x80104535,&force[0]) { os_close(file.fd); return }
+    tell(&open,properties,force[1])
+    open.rumbles = open.rumbles && file.writes
+    if !rules.fits(&open) || !state(file.fd,open.axes,keys[..],at[..],ranges[..]) { os_close(file.fd); return }
+    let i = rules.come(&k.set,&open,ranges[..],keys[..],at[..])
+    if i < 0 { os_close(file.fd); return }
+    k.files[i] = file
+    if !watch(k,file.fd,i) { leave(k,i) }
+}
+fn scan(k: *Kernel) {
+    k.left_out = false
+    let d = fs_dir_open(FOLDER)
+    if d == null { return }
+    defer fs_dir_close(d)
+    var e: fs.FsDirEntry
+    while fs_dir_next(d,&e) {
+        let event = event_of(&e.name[0])
+        if event >= 0 { take(k,event) }
+    }
+}
+fn heard(k: *Kernel) {
+    var buffer: [512]u64
+    let b = &buffer[0] as *u8
+    for round in 0..ROUNDS {
+        let n = os_read(k.folder,b,4096)
+        if n < 16 { return }
+        var at: i64
+        while at+16 <= n {
+            let head = (b+at) as *const u32
+            let size = head[3] as i64
+            if size > n-at-16 { return }
+            if (head[1]&0x4000) != 0 { scan(k) }     // IN_Q_OVERFLOW
+            if (head[1]&0x8000) != 0 { k.watched = false } // IN_IGNORED: the folder itself went
+            // The kernel ends each name with a zero.
+            if size > 0 && (head[1]&0x104) != 0 { let event = event_of(b+at+16); if event >= 0 { take(k,event) } }
+            at += 16+size
+        }
+    }
+}
+
+// ---- For the window ----
+// The first time a page asks. Then watch `k.all`: it has input when `turn` has work.
+fn start(k: *Kernel) -> bool {
+    if k.open { return true }
+    k.all = @syscall(291,0x80000)     // epoll_create1(CLOEXEC)
+    k.folder = @syscall(294,0x80800)  // inotify_init1(CLOEXEC, NONBLOCK)
+    k.open = k.all >= 0 && k.folder >= 0 && watch(k,k.folder,rules.LIMIT)
+    if !k.open {
+        if k.all >= 0 { os_close(k.all) }
+        if k.folder >= 0 { os_close(k.folder) }
+        return false
+    }
+    find(k)
+    return true
+}
+// Watched first and read then, so nobody comes in unseen between the two.
+fn find(k: *Kernel) {
+    if !k.watched { k.watched = @syscall(254,k.folder,FOLDER,0x1000304) >= 0 } // ONLYDIR, CREATE, DELETE, ATTRIB
+    scan(k)
+}
+fn turn(k: *Kernel) {
+    if !k.open || k.resting { return }
+    var ready: [rules.LIMIT+1]Ready
+    let n = @syscall(232,k.all,&ready[0],rules.LIMIT+1,0)
+    for i in 0..n {
+        let at = ready[i].data as i64
+        if at >= 0 && at < rules.LIMIT { if k.set.pads[at].handle != 0 { move(k,at) } }
+    }
+    // After the others: a place that became free above may be taken at once.
+    for i in 0..n { if ready[i].data == rules.LIMIT as u64 { heard(k) } }
+    if k.left_out && rules.room_for(&k.set) >= 0 { scan(k) }
+}
+fn move(k: *Kernel, i: i64) {
+    var events: [64]rules.Event
+    for round in 0..ROUNDS {
+        let n = os_read(k.files[i].fd,&events[0] as *u8,64*24)
+        if n == -11 || n == -4 { return } // EAGAIN, EINTR
+        if n < 24 { leave(k,i); return }
+        if rules.feed(&k.set.pads[i],events[..n/24]) { again(k,i); if k.set.pads[i].handle == 0 { return } }
+    }
+}
+// Nobody asks any more: unwatch `k.all` as well. What happens meanwhile waits in the kernel.
+fn rest(k: *Kernel) {
+    if !k.open || k.resting { return }
+    k.resting = true
+    for i in 0..rules.LIMIT { if k.set.pads[i].handle != 0 { still(k,i) } }
+}
+fn wake(k: *Kernel) {
+    if !k.open || !k.resting { return }
+    k.resting = false
+    var old: [64]rules.Event
+    for i in 0..rules.LIMIT {
+        if k.set.pads[i].handle == 0 { continue }
+        for round in 0..ROUNDS { if os_read(k.files[i].fd,&old[0] as *u8,64*24) < 64*24 { break } }
+        again(k,i)
+    }
+    heard(k)
+    find(k)
+}
+fn stop(k: *Kernel) {
+    if !k.open { return }
+    rest(k)
+    for i in 0..rules.LIMIT { if k.set.pads[i].handle != 0 { leave(k,i) } }
+    os_close(k.folder)
+    os_close(k.all)
+    k.open = false
+    k.resting = false
+    k.watched = false
+}
+
+// ---- Rumble ----
+fn play(k: *Kernel, i: i64, on: i32) {
+    let e = rules.Event { kind:0x15,code:k.files[i].effect as u16,value:on } // EV_FF
+    let _ = os_write(k.files[i].fd,&e as *const u8,24)
+}
+fn still(k: *Kernel, i: i64) { if k.files[i].effect >= 0 { play(k,i,0) } }
+// `low` is the heavy motor. Each call ends the one before it, and the kernel ends it in time without us.
+fn rumble(k: *Kernel, handle: u32, low: u16, high: u16, ms: u32) {
+    if !k.open || k.resting || handle == 0 { return }
+    for i in 0..rules.LIMIT {
+        let p = &k.set.pads[i]
+        if p.handle != handle || !p.able.rumbles { continue }
+        if (low == 0 && high == 0) || ms == 0 { still(k,i); return }
+        var length = LONGEST_MS as u16
+        if ms < LONGEST_MS as u32 { length = ms as u16 }
+        var e = Effect { kind:0x50,id:k.files[i].effect,length:length,strong:low,weak:high }
+        if !ask(k.files[i].fd,0x40304580,&e) { return } // EVIOCSFF
+        k.files[i].effect = e.id
+        play(k,i,1)
+        return
+    }
+}

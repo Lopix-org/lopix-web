@@ -1,0 +1,308 @@
+// Gamepads without any file: what is one, which button is which, and what its values are. The order, the ranges and the moments
+// are those that the engine knows from its own program (SDLGamepadSource.cpp). kernel.fsc feeds this with what devices say.
+import std.math
+import std.mem
+import data.letters as letters
+import data.room as room
+
+const LIMIT = 16
+const AXES = 32
+const BUTTONS = 64
+const NAME = 128
+const EVERY_MS = 8
+const STICK = 32767
+// Names of the kernel (input-event-codes.h). Only what this file asks for.
+const SYN = 0u16
+const KEY = 1u16
+const ABS = 3u16
+const SYN_DROPPED = 3u16
+const SOUTH = 0x130
+const TL2 = 0x138
+const TR2 = 0x139
+const THUMBL = 0x13d
+const THUMBR = 0x13e
+const GAS = 9
+const BRAKE = 10
+const HAT_X = 16
+const HAT_Y = 17
+
+// As the kernel writes it, 24 bytes.
+struct Event { seconds: i64, micros: i64, kind: u16, code: u16, value: i32 }
+struct Range { least: i32, most: i32 }
+// What a device can do, before anybody opens it.
+struct Able {
+    vendor: u64, product: u64, driver: [32]u8, name: [NAME]u8, name_len: i64,
+    keys: [12]u64, axes: u64, tilts: bool, rumbles: bool,
+}
+// How a value is made of what the device says. Less and More are the two ends of a cross.
+enum From: u8 { Key, Full, Trigger, Stick, Less, More }
+// `number` is the place in the standard of websites, or -1.
+struct Input { from: From, code: u16, number: i32, least: i16, most: i16 }
+struct Values { axes: [AXES]i16, buttons: [BUTTONS]i16 }
+struct Pad {
+    handle: u32, // 0: this place is free
+    able: Able, standard: bool,
+    axes: [AXES]Input, axis_count: i64, buttons: [BUTTONS]Input, button_count: i64,
+    ranges: [64]Range,
+    keys: [12]u64, at: [64]i32, // up to the last event, also of half a report
+    dropped: bool,
+    values: Values, // up to the last whole report
+}
+struct Set { pads: [LIMIT]Pad, last: u32 }
+// Somebody who wants to hear of gamepads, and what he was told. Each engine has one.
+struct Ear { known: [LIMIT]u32, told: [LIMIT]Values, last: i64 }
+
+// ---- What is a gamepad ----
+fn has(bits: *const u64, code: i64) -> bool { return (bits[code>>6]>>(code&63)&1) != 0 }
+fn any(bits: *const u64, from: i64, to: i64) -> bool {
+    for i in from..to+1 { if has(bits,i) { return true } }
+    return false
+}
+// Everybody who may read gamepads may read keyboards as well. So whatever could be used to write, point or draw stays closed,
+// also when it calls itself a gamepad.
+fn fits(a: *const Able) -> bool {
+    let k = &a.keys[0]
+    return (has(k,SOUTH) || has(k,0x120)) && (a.axes&3) == 3 && !a.tilts &&
+        !any(k,16,50) &&        // KEY_Q to KEY_M
+        !any(k,0x110,0x117) &&  // buttons of a mouse
+        !any(k,0x140,0x14f)     // BTN_TOOL_*, BTN_TOUCH and the buttons of a pen
+}
+// The kernel's list of bits in hexadecimal words, the last word first. False when it is something else.
+fn bits(text: []const u8, out: []u64) -> bool {
+    for &o in out { *o = 0 }
+    var word: i64
+    var shift: i64
+    var digits: i64
+    for c in text rev {
+        var digit: u8
+        if c >= '0' && c <= '9' { digit = c-'0' }
+        else if c >= 'a' && c <= 'f' { digit = c-'a'+10 }
+        else if c == ' ' || c == '\n' {
+            if shift > 0 { word += 1; shift = 0 }
+            continue
+        } else { return false }
+        if shift == 64 { return false }
+        if word < out.len { out[word] |= digit as u64 << shift }
+        shift += 4
+        digits += 1
+    }
+    return digits > 0
+}
+
+// ---- Which button is which ----
+enum Places { Unknown, TopFirst, LeftFirst }
+fn driver(a: *const Able, name: *const u8) -> bool { return str_equal(&a.driver[0],name) }
+fn places(p: *const Pad) -> Places {
+    let a = &p.able
+    for name in ["playstation","sony","nintendo","nintendo-switch2"] { if driver(a,name) { return Places.TopFirst } }
+    if driver(a,"xpad") || driver(a,"hid-steam") || (a.vendor == 0x28de && a.product == 0x11ff) { return Places.LeftFirst }
+    let k = &a.keys[0]
+    // The first Xbox pads with Bluetooth count their buttons without gaps, and then none of them is where its name says.
+    if a.vendor == 0x045e && has(k,THUMBL) && has(k,THUMBR) { return Places.LeftFirst }
+    // Made by a program, so no driver speaks for it.
+    if a.driver[0] == 0 && (a.vendor == 0x054c || a.vendor == 0x057e) { return Places.TopFirst }
+    for code in [SOUTH,0x131,0x133,0x134,0x136,0x137,THUMBL,THUMBR] { if !has(k,code) { return Places.Unknown } }
+    for code in [GAS,BRAKE,2,5] { if !turns(p,code) { return Places.Unknown } }
+    if cross(p,HAT_X) && cross(p,HAT_Y) { return Places.LeftFirst }
+    return Places.Unknown
+}
+fn turns(p: *const Pad, code: i64) -> bool { return has(&p.able.axes,code) }
+// On the Steam Deck the same axis is a touchpad.
+fn cross(p: *const Pad, code: i64) -> bool { return turns(p,code) && p.ranges[code].least == -1 && p.ranges[code].most == 1 }
+fn button(p: *Pad, number: i64, from: From, code: i64) {
+    if p.button_count == BUTTONS { return }
+    var most = 1i16
+    if from == From.Full || from == From.Trigger { most = STICK as i16 }
+    p.buttons[p.button_count] = Input { from:from,code:code as u16,number:number as i32,most:most }
+    p.button_count += 1
+}
+fn key(p: *Pad, number: i64, from: From, code: i64) -> bool {
+    if !has(&p.able.keys[0],code) { return false }
+    button(p,number,from,code)
+    return true
+}
+fn stick(p: *Pad, number: i64, code: i64) {
+    if p.axis_count == AXES || !turns(p,code) { return }
+    p.axes[p.axis_count] = Input { from:From.Stick,code:code as u16,number:number as i32,least:-32768,most:STICK as i16 }
+    p.axis_count += 1
+}
+fn lay(p: *Pad) {
+    let places = places(p)
+    if places == Places.Unknown {
+        for code in 0x100..0x300 { let _ = key(p,-1,From.Key,code) }
+        for code in 0..AXES { stick(p,-1,code) }
+        return
+    }
+    var right = [2,5]
+    var pulls = [-1,-1]
+    if turns(p,3) && turns(p,4) {
+        right = [3,4]
+        pulls = [2,5]
+        if driver(&p.able,"hid-steam") { pulls = [21,20] }
+    } else if turns(p,GAS) && turns(p,BRAKE) { pulls = [BRAKE,GAS] }
+    stick(p,0,0); stick(p,1,1); stick(p,2,right[0]); stick(p,3,right[1])
+
+    var left = 0x133
+    var top = 0x134
+    if places == Places.TopFirst { left = 0x134; top = 0x133 }
+    for i, code in [SOUTH,0x131,left,top,0x136,0x137] { let _ = key(p,i,From.Key,code) }
+    for i, code in pulls {
+        if code >= 0 && turns(p,code) { button(p,6+i,From.Trigger,code) }
+        else { let _ = key(p,6+i,From.Full,TL2+i) }
+    }
+    for i, code in [0x13a,0x13b,THUMBL,THUMBR] { let _ = key(p,8+i,From.Key,code) }
+    for i in 0..4 {
+        if key(p,12+i,From.Key,0x220+i) { continue }
+        let code = HAT_Y-i/2
+        if cross(p,code) { if i%2 == 0 { button(p,12+i,From.Less,code) } else { button(p,12+i,From.More,code) } }
+    }
+    let _ = key(p,16,From.Key,0x13c)
+    p.standard = p.axis_count == 4 && p.button_count == 17
+    // The rest has no place in the standard: right before left and upper before lower, as the engine has it.
+    let _ = key(p,-1,From.Key,167)
+    let grips = [0x225,0x224,0x227,0x226]
+    let paddles = [0x2c4,0x2c6,0x2c5,0x2c7]
+    for i in 0..4 { if !key(p,-1,From.Key,grips[i]) { let _ = key(p,-1,From.Key,paddles[i]) } }
+    // Bluetooth names a whole row of buttons, also those that the pad doesn't have. Then there is a BTN_C as well.
+    if !has(&p.able.keys[0],0x132) { let _ = key(p,-1,From.Key,0x135) }
+}
+
+// ---- Values ----
+// Rounded, and the middle of a stick is 0 exactly. A device may say anything, and no number of 32 bits is too large here.
+fn part(value: i64, whole: i64) -> i64 {
+    if value < 0 { return -((-value*2+whole)/(whole*2)) }
+    return (value*2+whole)/(whole*2)
+}
+fn value(p: *const Pad, n: *const Input) -> i16 {
+    if n.from == From.Key || n.from == From.Full {
+        if has(&p.keys[0],n.code as i64) { return n.most }
+        return 0
+    }
+    let r = p.ranges[n.code]
+    let least = r.least as i64
+    let most = r.most as i64
+    let at = max_i64(least,min_i64(most,p.at[n.code] as i64))
+    match n.from {
+        From.Less => { if at < 0 { return 1 } }
+        From.More => { if at > 0 { return 1 } }
+        From.Trigger => { return part((at-least)*STICK,most-least) as i16 }
+        _ => {
+            let off = at*2-least-most
+            if off < 0 { return part(off*32768,most-least) as i16 }
+            return part(off*STICK,most-least) as i16
+        }
+    }
+    return 0
+}
+fn look(p: *Pad) {
+    for i in 0..p.axis_count { p.values.axes[i] = value(p,&p.axes[i]) }
+    for i in 0..p.button_count { p.values.buttons[i] = value(p,&p.buttons[i]) }
+}
+
+// ---- Coming, moving and going ----
+fn room_for(s: *const Set) -> i64 {
+    for i in 0..LIMIT { if s.pads[i].handle == 0 { return i } }
+    return -1
+}
+// `ranges` and `at` have 64 places. Its number is never used again.
+fn come(s: *Set, a: *const Able, ranges: []const Range, keys: []const u64, at: []const i32) -> i64 {
+    let i = room_for(s)
+    if i < 0 || s.last == 0xffffffff || ranges.len != 64 { return -1 }
+    let p = &s.pads[i]
+    *p = Pad { able:*a }
+    s.last += 1
+    p.handle = s.last
+    for code in 0..64 {
+        p.ranges[code] = ranges[code]
+        // Fingers on a touchpad and axes without a range say nothing.
+        if code >= AXES || ranges[code].least >= ranges[code].most { p.able.axes &= ~(1u64 << code) }
+    }
+    var name: room.Bytes
+    defer room.drop(&name)
+    letters.clean(&name,a.name[..max_i64(0,min_i64(a.name_len,NAME))],NAME)
+    let clean = room.all(&name)
+    p.able.name_len = 0
+    if !name.bad && clean.len <= NAME {
+        for j, c in clean { p.able.name[j] = c }
+        p.able.name_len = clean.len
+    }
+    lay(p)
+    settle(p,keys,at)
+    return i
+}
+fn go(s: *Set, i: i64) { s.pads[i].handle = 0 }
+// Everything as the device says it now: at the beginning, after a rest and after lost events.
+fn settle(p: *Pad, keys: []const u64, at: []const i32) {
+    for i in 0..min_i64(12,keys.len) { p.keys[i] = keys[i] }
+    for i in 0..min_i64(64,at.len) { p.at[i] = at[i] }
+    p.dropped = false
+    look(p)
+}
+// True: events were lost, so read the state again and call settle. The rest of these events is older than that.
+fn feed(p: *Pad, events: []const Event) -> bool {
+    for e in events {
+        if e.kind == SYN {
+            if e.code == SYN_DROPPED { p.dropped = true }
+            else if e.code == 0 {
+                if p.dropped { return true }
+                look(p)
+            }
+            continue
+        }
+        if p.dropped { continue }
+        if e.kind == KEY && e.code < 768 {
+            let bit = 1u64 << (e.code&63)
+            if e.value != 0 { p.keys[e.code>>6] |= bit } else { p.keys[e.code>>6] &= ~bit }
+        } else if e.kind == ABS && e.code < 64 { p.at[e.code] = e.value }
+    }
+    return false
+}
+
+// ---- Telling ----
+// In this order: who went, who came, then what changed. 0 and null: nobody else.
+fn went(s: *const Set, e: *Ear) -> u32 {
+    for i in 0..LIMIT {
+        let known = e.known[i]
+        if known != 0 && known != s.pads[i].handle { e.known[i] = 0; return known }
+    }
+    return 0
+}
+fn came(s: *const Set, e: *Ear) -> *const Pad {
+    for i in 0..LIMIT {
+        let p = &s.pads[i]
+        if p.handle == 0 || e.known[i] != 0 { continue }
+        e.known[i] = p.handle
+        e.told[i] = p.values
+        return p
+    }
+    return null
+}
+fn differs(p: *const Pad, told: *const Values) -> bool {
+    for i in 0..p.axis_count { if p.values.axes[i] != told.axes[i] { return true } }
+    for i in 0..p.button_count { if p.values.buttons[i] != told.buttons[i] { return true } }
+    return false
+}
+fn news(s: *const Set, e: *const Ear, i: i64) -> bool {
+    let p = &s.pads[i]
+    return p.handle != 0 && e.known[i] == p.handle && differs(p,&e.told[i])
+}
+// Milliseconds until `changed` has something: 0 is now, -1 is never unless a device moves.
+fn due(s: *const Set, e: *const Ear, now: i64) -> i64 {
+    for i in 0..LIMIT { if news(s,e,i) {
+        if e.last == 0 { return 0 }
+        return max_i64(0,min_i64(EVERY_MS,e.last+EVERY_MS-now))
+    } }
+    return -1
+}
+// Fills `out`, with LIMIT places, with the pads that have new values, at most every 8 ms.
+fn changed(s: *const Set, e: *Ear, now: i64, out: []*const Pad) -> i64 {
+    if out.len < LIMIT || due(s,e,now) != 0 { return 0 }
+    var n: i64
+    for i in 0..LIMIT { if news(s,e,i) {
+        e.told[i] = s.pads[i].values
+        out[n] = &s.pads[i]
+        n += 1
+    } }
+    e.last = now
+    return n
+}
