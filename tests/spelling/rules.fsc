@@ -1,0 +1,119 @@
+// The rules of a dictionary one by one, each with a small dictionary of its own, and files that are damaged.
+import std.io
+import std.mem
+import data.check as check
+import data.room as room
+import spelling.dictionary as dictionary
+import spelling.rules as rules
+
+struct Lab { d: dictionary.Dictionary, s: rules.Search }
+fn text(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+fn open(l: *Lab, aff: *const u8, dic: *const u8) -> bool { dictionary.close(&l.d); return dictionary.read(&l.d,text(aff),text(dic)) }
+fn right(l: *Lab, word: []const u8) -> bool { rules.reset(&l.s,&l.d); return rules.right(&l.s,word) }
+// Words with blanks between them: those before the stroke are right, those behind it wrong.
+fn book(l: *Lab, what: *const u8, aff: *const u8, dic: *const u8, list: *const u8) {
+    check.ok(open(l,aff,dic),what)
+    if !l.d.good { return }
+    let all = text(list)
+    var good = true
+    var at: i64
+    while at < all.len {
+        let w = dictionary.field(all,&at)
+        if w.len == 0 { break }
+        if room.same(w,"|"[..]) { good = false; continue }
+        if right(l,w) == good { continue }
+        check.ok(false,what)
+        io_print("  ")
+        let _ = io_write_all(1,w.ptr,w.len)
+        io_println("")
+    }
+}
+fn affixes(l: *Lab) {
+    book(l,"endings with conditions","SET UTF-8\nSFX A Y 3\nSFX A y ies [^aeiou]y\nSFX A 0 s [aeiou]y\nSFX A 0 s [^y]\n","3\ntry/A\nplay/A\ncat/A\n","try tries play plays cats | trys plaies cates s")
+    book(l,"both sides only where allowed","PFX U Y 1\nPFX U 0 un .\nSFX D Y 1\nSFX D 0 ed .\nSFX N N 1\nSFX N 0 er .\n","1\nlock/UDN\n","unlock locked unlocked locker | unlocker un ununlock")
+    book(l,"a second ending","SFX A Y 1\nSFX A 0 er/B .\nSFX B Y 1\nSFX B 0 s .\n","1\nwork/A\n","work worker workers | works")
+    book(l,"flags of two letters","FLAG long\nSFX Aa Y 1\nSFX Aa 0 s .\nSFX Ab Y 1\nSFX Ab 0 x .\n","2\none/Aa\ntwo/Ab\n","ones twox | onex twos")
+    book(l,"flags as numbers","FLAG num\nSFX 101 Y 1\nSFX 101 0 s .\nSFX 1 Y 1\nSFX 1 0 x .\n","2\none/101\ntwo/1,101\n","ones twos twox | onex")
+    book(l,"flags as letters of Unicode","SET UTF-8\nFLAG UTF-8\nSFX Ж Y 1\nSFX Ж 0 s .\n","2\none/Ж\ntwo\n","ones | twos")
+    book(l,"flags by a list","AF 2\nAF A\nAF AB\nAM 1\nAM po:noun\nSFX A Y 1\nSFX A 0 s .\nSFX B Y 1\nSFX B 0 x .\n","2\none/1\ntwo/2 1\n","ones twos twox | onex")
+    book(l,"needs an ending","NEEDAFFIX h\nSFX A Y 1\nSFX A 0 s .\n","1\nscissor/Ah\n","scissors | scissor")
+    book(l,"both ends or none","CIRCUMFIX X\nPFX A Y 1\nPFX A 0 ge/X .\nSFX B Y 2\nSFX B 0 t/X .\nSFX B 0 e .\n","1\nspiel/AB\n","spiel spiele gespielt | gespiel spielt gespiele")
+    book(l,"nothing left of the entry","FULLSTRIP\nSFX A Y 1\nSFX A go went go\n","1\ngo/A\n","go went | wentgo")
+    book(l,"without FULLSTRIP","SFX A Y 1\nSFX A 0 s .\n","1\na/A\n","a as | s")
+}
+fn whole(l: *Lab) {
+    book(l,"capitals","","4\nhouse\nParis\nNATO\nOpenOffice\n","house House HOUSE Paris PARIS NATO OpenOffice OPENOFFICE | paris Nato openoffice hOuse HoUse Openoffice")
+    book(l,"forbidden and kept","FORBIDDENWORD !\nKEEPCASE k\nSFX A Y 1\nSFX A 0 s .\n","4\nfoot/A\nfoots/!\nkm/k\nkg\n","foot km kg Kg | foots Foots Km KM")
+    book(l,"sharp s","SET UTF-8\nCHECKSHARPS\nKEEPCASE k\n","2\nStraße/k\nmaß/k\n","Straße STRASSE Maß MASS | Strasse strasse STRAßE")
+    book(l,"a dot behind it","","2\netc.\nend\n","etc. end. | etc")
+    book(l,"words with hyphens","","3\nnorth\nsouth\nx-ray\n","north-south north- -south x-ray north-x-ray | north--sout north-sun")
+    book(l,"breaks of its own","BREAK 2\nBREAK _\nBREAK ^~\n","2\none\ntwo\n","~one | one-two")
+    book(l,"no breaks","BREAK 0\n","2\none\ntwo\n","one | one-two one-")
+    book(l,"letters in and out","SET UTF-8\nICONV 2\nICONV ’ '\nICONV ĳ ij\nIGNORE ·\n","2\ndon't\nijs\n","don’t don't ĳs i·js | dont")
+    book(l,"numbers","","1\na\n","12 1,000.50 3-4 | 1..2 ,5")
+    book(l,"SANT'ELIA","","1\nSant'Elia\n","Sant'Elia SANT'ELIA | sant'elia")
+    book(l,"a stroke in a word and things behind it","","3\nkm\\/h\nword\tpo:noun\nother st:x\n","km/h word other | km h po:noun")
+}
+fn compounds(l: *Lab) {
+    book(l,"one flag for all","COMPOUNDFLAG C\nCOMPOUNDMIN 2\n","3\ntoe/C\nnail/C\nred\n","toenail nailtoe toetoe Toenail | toered redtoe toenai")
+    book(l,"begin, middle and end","COMPOUNDBEGIN x\nCOMPOUNDMIDDLE y\nCOMPOUNDEND z\nONLYINCOMPOUND o\nCOMPOUNDPERMITFLAG p\nSFX S Y 1\nSFX S 0 s/xop .\n","4\nland/x\nhaus/z\nbau/yz\narbeit/S\n","landhaus landbau landbauhaus arbeitshaus | hausland landland bauhaus arbeits landarbeit")
+    book(l,"allowed and forbidden rules","COMPOUNDFLAG C\nCOMPOUNDPERMITFLAG P\nCOMPOUNDFORBIDFLAG F\nSFX A Y 3\nSFX A 0 s .\nSFX A 0 n/P .\nSFX A 0 r/F .\n","2\nbau/CA\nhof/C\n","bauhof baunhof hofbaus hofbaur | bausbau baurhof")
+    book(l,"not twice, not three letters","COMPOUNDFLAG C\nCHECKCOMPOUNDDUP\nCHECKCOMPOUNDTRIPLE\n","3\nfoo/C\nopera/C\neel/C\n","fooeel operafoo | foofoo fooopera")
+    book(l,"two of three","COMPOUNDFLAG C\nCHECKCOMPOUNDTRIPLE\nSIMPLIFIEDTRIPLE\n","2\nglass/C\nsko/C\n","glassko skoglass | glasssko")
+    book(l,"no capital inside","COMPOUNDFLAG C\nCHECKCOMPOUNDCASE\n","2\nfoo/C\nBar/C\n","Barfoo | fooBar BarBar")
+    book(l,"a usual mistake is none","COMPOUNDFLAG C\nCHECKCOMPOUNDREP\nREP 1\nREP x ks\n","4\nvex/C\nol/C\nveksol\nfin/C\n","finvex veksol | vexol")
+    book(l,"two words that are written apart","COMPOUNDFLAG C\n","3\nice/C\nbox/C\nbox ice\n","icebox | boxice")
+    book(l,"not more than two","COMPOUNDFLAG C\nCOMPOUNDWORDMAX 2\n","2\nfoo/C\nbar/C\n","foobar | foobarfoo")
+    book(l,"patterns","COMPOUNDFLAG C\nCHECKCOMPOUNDPATTERN 2\nCHECKCOMPOUNDPATTERN o b\nCHECKCOMPOUNDPATTERN r/X f\n","4\nfoo/C\nbar/CX\nhar/C\nend/C\n","harfoo fooend | foobar barfoo")
+    book(l,"a pattern that changes letters","COMPOUNDFLAG C\nCHECKCOMPOUNDPATTERN 1\nCHECKCOMPOUNDPATTERN o b z\n","2\nfloo/C\nbar/C\n","barfloo flozar | floobar")
+    book(l,"rules for numbers","COMPOUNDMIN 1\nONLYINCOMPOUND c\nCOMPOUNDRULE 2\nCOMPOUNDRULE n*1t\nCOMPOUNDRULE n*mp\n","6\n1/n1\n2/nm\n1th/tc\n2nd/p\n2th/tc\n0/nm\n","11th 211th 112th 22nd 2nd 1222nd | 1th 21th 12nd 2th")
+    book(l,"flags of two letters in a rule","FLAG long\nCOMPOUNDMIN 1\nCOMPOUNDRULE 1\nCOMPOUNDRULE (aa)?(bb)*(cc)\n","3\nx/aa\ny/bb\nz/cc\n","xz xyyz yz | xy xxz zy")
+}
+fn encodings(l: *Lab) {
+    book(l,"ISO8859-1","SET ISO8859-1\nSFX \xE4 Y 1\nSFX \xE4 0 \xFC [\xF6]\n","1\nb\xF6/\xE4\n","bö böü BÖÜ | bo")
+    book(l,"ISO8859-2","SET ISO8859-2\n","1\n\xB3\xF3d\xBC\n","łódź Łódź ŁÓDŹ | lodz")
+    book(l,"ISO8859-15","SET ISO8859-15\n","1\nc\xBDur\n","cœur | cour")
+    book(l,"KOI8-R","SET KOI8-R\n","1\n\xC4\xCF\xCD\n","дом Дом ДОМ | дон")
+    book(l,"CP1251","SET microsoft-cp1251\n","1\n\xE4\xEE\xEC\n","дом | дон")
+    check.ok(!open(l,"SET TIS-620\n","1\na\n"),"an encoding that we do not know")
+}
+fn damaged(l: *Lab) {
+    check.ok(!open(l,"",""),"nothing")
+    check.ok(!open(l,"SET UTF-8\n","word\nother\n"),"no number in front")
+    check.ok(!open(l,"SET UTF-8\n","5\n"),"no words")
+    check.ok(!open(l,"SFX A Y 2\nSFX A 0 s .\nSFX B 0 s .\n","1\na/A\n"),"a rule in the wrong place")
+    check.ok(!open(l,"SFX A Y 1\nSFX A 0 s [ab\n","1\na/A\n"),"a condition without an end")
+    check.ok(!open(l,"SFX A Y x\n","1\na/A\n"),"no number of rules")
+    check.ok(!open(l,"SFX A Y 1\nSFX A 0\n","1\na/A\n"),"half a rule")
+    check.ok(!open(l,"COMPLEXPREFIXES\n","1\na\n"),"from right to left")
+    check.ok(open(l,"SFX A Y 999999999999\nSFX A 0 s .\n","99999999999999\na/A\n") && right(l,"as"[..]),"numbers that are no sizes")
+    check.ok(open(l,"SET UTF-8\n","3\ngood\nb\xFF\xFEd\nfine\n") && right(l,"fine"[..]) && !right(l,"bd"[..]),"a damaged word is one less")
+    check.ok(open(l,"AF 1\nAF A\nFLAG num\n","2\na/7\nb/99999999\n") && right(l,"b"[..]),"flags that are not there")
+    // A rule that feeds itself, and compounds of one letter: an end in any case.
+    check.ok(open(l,"COMPOUNDFLAG C\nCOMPOUNDMIN 1\nSFX C Y 3\nSFX C 0 a/C .\nSFX C 0 aa/C .\nSFX C a 0/C a\n","2\na/C\naa/C\n"),"endless rules")
+    var long: [99]u8
+    for &c in long { *c = 'a' }
+    long[98] = 'b'
+    let _ = right(l,long[..])
+    check.ok(l.s.tired,"and an end to patience")
+    var more: [2000]u8
+    for &c in more { *c = 'a' }
+    check.ok(!right(l,more[..]),"a word without an end")
+    // Each half of a good dictionary, cut anywhere.
+    let aff = "SET UTF-8\nREP 1\nREP a b\nMAP 1\nMAP a(bc)\nPFX A Y 1\nPFX A 0 un/B [^a]\nSFX B Y 1\nSFX B y ies y\nCOMPOUNDRULE 1\nCOMPOUNDRULE A*B\nICONV 1\nICONV a b\nCHECKCOMPOUNDPATTERN 1\nCHECKCOMPOUNDPATTERN a/A b/B c\n"[..]
+    let dic = "3\ntry/AB\nplay/B\tpo:x\nü\\/b/A\n"[..]
+    for i in 0..aff.len+1 { dictionary.close(&l.d); if dictionary.read(&l.d,aff[..i],dic) { let _ = right(l,"untries"[..]) } }
+    for i in 0..dic.len+1 { dictionary.close(&l.d); if dictionary.read(&l.d,aff,dic[..i]) { let _ = right(l,"playtry"[..]) } }
+}
+fn main() -> i64 {
+    let l = heap_alloc_zeroed(sizeof(Lab)) as *Lab
+    if l == null { return 1 }
+    defer heap_free(l as *u8)
+    affixes(l)
+    whole(l)
+    compounds(l)
+    encodings(l)
+    damaged(l)
+    dictionary.close(&l.d)
+    return check.end()
+}

@@ -1,0 +1,727 @@
+// A dictionary in Hunspell's format: NAME.aff with the rules and NAME.dic with the words. Both are files of strangers:
+// a damaged one is a dictionary less. Words are kept as they are written, in UTF-8, and never multiplied by their rules.
+//
+// Read but without a meaning here: PHONE, AM, LEMMA_PRESENT, the syllables of Hungarian (COMPOUNDSYLLABLE,
+// SYLLABLENUM, COMPOUNDROOT), FORCEUCASE, WARN, FORBIDWARN, SUBSTANDARD, MAXCPDSUGS, MAXNGRAMSUGS, MAXDIFF, ONLYMAXDIFF,
+// SUGSWITHDOTS, and what stands behind a word, such as "ph:". A dictionary with COMPLEXPREFIXES is not opened.
+import std.mem
+import std.fs
+import std.os
+import data.letters as letters
+import data.room as room
+import data.store as store
+import spelling.encoding as encoding
+import spelling.signs as signs
+
+const AFFIX_FILE = 16777216
+const WORD_FILE = 50331648
+// Bytes of a word, and of what one rule takes away or adds.
+const WORD = 400
+const PART = 100
+const SETS = 131072
+const KIN = 1024
+// Hunspell's own flag for "only when everything is in capitals".
+const CAPITALS = 65511u16
+
+enum Flags { One, Long, Number, Unicode }
+struct Entry { at: u32, hash: u32, next: u32, flags: u32, len: u32 }
+enum Want { Any, One, In, Out }
+struct Sign { want: Want, from: u32, count: u32 }
+// One rule of PFX or SFX. `next`: the same place in the table, `kin`: a flag with the same place.
+struct Affix {
+    flag: u16, cross: bool, front: bool, strip: []const u8, add: []const u8, cont: u32, signs: u32, sign_count: i64,
+    hash: u64, next: *Affix, kin: *Affix,
+}
+struct Side { heads: []*Affix, kin: []*Affix, longest: i64 }
+// `begin` and `end`: only there.
+struct Swap { from: []const u8, to: []const u8, begin: bool, end: bool }
+struct Step { flag: u16, many: u8 }
+struct Rule { steps: []Step }
+struct Pattern { left: []const u8, right: []const u8, left_flag: u16, right_flag: u16, instead: []const u8 }
+struct Group { parts: [][]const u8 }
+struct Dictionary {
+    room: room.Room, good: bool,
+    from: encoding.Encoding, kind: Flags, turkish: bool,
+    texts: room.Bytes, entries: []Entry, count: i64, heads: []u32, spaces: bool, scripts: u64,
+    // Sets of flags as numbers of 16 bits: how many, then sorted. Set 0 is empty.
+    sets: room.Bytes, known: []u32, known_count: i64, alias: []u32, alias_count: i64,
+    affixes: []Affix, affix_count: i64, signs: []Sign, sign_count: i64, wanted: room.Bytes,
+    sides: [2]Side, continued: []bool, chained: bool,
+    forbidden: u16, nosuggest: u16, keepcase: u16, needaffix: u16, circumfix: u16, onlyin: u16,
+    compound: u16, begin: u16, middle: u16, end: u16, permit: u16, forbid: u16,
+    least: i64, most: i64, sharps: bool, fullstrip: bool, check_case: bool, check_twice: bool, check_swaps: bool,
+    check_triple: bool, simple_triple: bool, more_endings: bool, no_split: bool,
+    swaps: []Swap, swap_count: i64, maps: []Group, map_count: i64, breaks: []Swap, break_count: i64,
+    into: []Swap, into_count: i64, out: []Swap, out_count: i64,
+    rules: []Rule, rule_count: i64, patterns: []Pattern, pattern_count: i64,
+    keys: []const u8, tries: []const u8, extra: []const u8, ignored: []const u8,
+}
+
+// ---- Sets of flags ----
+
+fn flags_at(d: *const Dictionary, set: u32) -> []const u16 {
+    let p = d.sets.data as *const u16
+    return p[set as i64+1..set as i64+1+p[set as i64] as i64]
+}
+@inline(always)
+fn has(d: *const Dictionary, set: u32, flag: u16) -> bool {
+    if set == 0 || flag == 0 { return false }
+    for f in flags_at(d,set) { if f == flag { return true }; if f > flag { return false } }
+    return false
+}
+fn whole(text: []const u8) -> u16 {
+    let n = room.number(text)
+    if n < 1 || n > 65535 { return 0 }
+    return n as u16
+}
+// The next flag of a text in the file's own bytes. 0 at the end and for a damaged one.
+fn flag_next(kind: Flags, text: []const u8, at: *i64) -> u16 {
+    if *at >= text.len { return 0 }
+    match kind {
+        Flags.One => { *at += 1; return text[*at-1] as u16 }
+        Flags.Long => {
+            if *at+2 > text.len { *at = text.len; return 0 }
+            *at += 2
+            return (text[*at-2] as u16)<<8|(text[*at-1] as u16)
+        }
+        Flags.Number => {
+            let from = *at
+            while *at < text.len && text[*at] != ',' { *at += 1 }
+            let end = *at
+            if *at < text.len { *at += 1 }
+            return whole(text[from..end])
+        }
+        Flags.Unicode => {
+            let c = letters.next(text,at)
+            if c > 0xFFFF { return 0 }
+            return c as u16
+        }
+    }
+}
+fn flag(d: *const Dictionary, text: []const u8) -> u16 {
+    var at: i64
+    return flag_next(d.kind,text,&at)
+}
+// `more` is one flag besides those of the text.
+fn set_of(d: *Dictionary, text: []const u8, more: u16) -> u32 {
+    if text.len == 0 && more == 0 { return 0 }
+    var b: [512]u16
+    var n: i64
+    if more != 0 { b[0] = more; n = 1 }
+    var at: i64
+    while at < text.len && n < 512 {
+        let f = flag_next(d.kind,text,&at)
+        if f == 0 { continue }
+        var k = n
+        while k > 0 && b[k-1] > f { k -= 1 }
+        if k > 0 && b[k-1] == f { continue }
+        for i in k..n rev { b[i+1] = b[i] }
+        b[k] = f
+        n += 1
+    }
+    return set_keep(d,(&b[0] as *const u16)[..n])
+}
+fn set_keep(d: *Dictionary, flags: []const u16) -> u32 {
+    if flags.len == 0 { return 0 }
+    var h = 0xcbf29ce484222325u64
+    for f in flags { h = (h^(f as u64))*0x100000001b3u64 }
+    var slot = ((h^h>>29) as i64)&(SETS-1)
+    while d.known[slot] != 0 {
+        let old = flags_at(d,d.known[slot])
+        if old.len == flags.len && mem_cmp_bytes(old.ptr as *const u8,flags.ptr as *const u8,flags.len*2) == 0 { return d.known[slot] }
+        slot = (slot+1)&(SETS-1)
+    }
+    var head: [1]u16
+    head[0] = flags.len as u16
+    let at = d.sets.len/2
+    room.add(&d.sets,(&head[0] as *const u8)[..2])
+    room.add(&d.sets,(flags.ptr as *const u8)[..flags.len*2])
+    if d.sets.bad { return 0 }
+    // A nearly full table only costs memory for sets that are there twice.
+    if d.known_count < SETS/2 { d.known[slot] = at as u32; d.known_count += 1 }
+    return at as u32
+}
+// Flags behind a word or a rule: their own, or the number of a line of AF.
+fn flags_of(d: *Dictionary, text: []const u8) -> u32 {
+    if d.alias_count == 0 { return set_of(d,text,0) }
+    let n = room.number(text)
+    if n < 1 || n > d.alias_count { return 0 }
+    return d.alias[n-1]
+}
+
+// ---- Words ----
+
+const START = 0xcbf29ce484222325u64
+@inline(always)
+fn mix(h: u64, b: u8) -> u64 { return (h^(b as u64))*0x100000001b3u64 }
+fn hash(word: []const u8) -> u32 {
+    var h = START
+    for b in word { h = mix(h,b) }
+    return (h^h>>32) as u32
+}
+@inline(always)
+fn text_of(d: *const Dictionary, e: u32) -> []const u8 {
+    let x = &d.entries[e as i64]
+    return d.texts.data[x.at as i64..x.at as i64+x.len as i64]
+}
+// The first entry with these letters, or 0.
+fn find(d: *const Dictionary, word: []const u8) -> u32 {
+    let h = hash(word)
+    return match_from(d,d.heads[(h as i64)&(d.heads.len-1)],h,word)
+}
+fn match_from(d: *const Dictionary, from: u32, h: u32, word: []const u8) -> u32 {
+    var e = from
+    while e != 0 {
+        let x = &d.entries[e as i64]
+        if x.hash == h && x.len as i64 == word.len && room.same(text_of(d,e),word) { return e }
+        e = x.next
+    }
+    return 0
+}
+// Another entry with the same letters, or 0.
+fn twin(d: *const Dictionary, e: u32) -> u32 {
+    let x = &d.entries[e as i64]
+    if x.next == 0 { return 0 }
+    return match_from(d,x.next,x.hash,text_of(d,e))
+}
+@inline(always)
+fn entry_has(d: *const Dictionary, e: u32, f: u16) -> bool { return f != 0 && has(d,d.entries[e as i64].flags,f) }
+
+// ---- Lines ----
+
+fn line(data: []const u8, at: *i64) -> []const u8 {
+    let from = *at
+    var end = from
+    while end < data.len && data[end] != '\n' { end += 1 }
+    *at = end+1
+    while end > from && (data[end-1] == '\r' || data[end-1] == ' ' || data[end-1] == '\t') { end -= 1 }
+    return data[from..end]
+}
+fn field(text: []const u8, at: *i64) -> []const u8 {
+    while *at < text.len && (text[*at] == ' ' || text[*at] == '\t') { *at += 1 }
+    let from = *at
+    while *at < text.len && text[*at] != ' ' && text[*at] != '\t' { *at += 1 }
+    return text[from..*at]
+}
+fn is(a: []const u8, b: *const u8) -> bool { return room.same(a,b[..str_len(b)]) }
+// A text of the file as it is used: in UTF-8 and, with `strict`, without the letters that the dictionary ignores.
+fn keep(d: *Dictionary, text: []const u8, strict: bool, good: *bool) -> []const u8 {
+    var b: room.Bytes
+    defer room.drop(&b)
+    if !encoding.add(&b,text,d.from) || b.bad { *good = false; return ""[..] }
+    let all = room.all(&b)
+    if !strict || d.ignored.len == 0 { return room.copy(&d.room,all) }
+    var small: [WORD]u8
+    return room.copy(&d.room,without(d,all,small[..]))
+}
+// The word without the letters of IGNORE.
+fn without(d: *const Dictionary, word: []const u8, out: []u8) -> []const u8 {
+    var at: i64
+    var n: i64
+    while at < word.len { let c = letters.next(word,&at); if !among(d.ignored,c) { signs.put(out,&n,c) } }
+    return out[..n]
+}
+fn among(all: []const u8, c: u32) -> bool {
+    var at: i64
+    while at < all.len { if letters.next(all,&at) == c { return true } }
+    return false
+}
+fn file(path: *const store.Path, most: i64, out: *room.Bytes) -> bool {
+    // These names are often links, so they are followed.
+    let fd = os_open(&path.text[0],0x80800,0) // NONBLOCK, CLOEXEC
+    if fd < 0 { return false }
+    defer os_close(fd)
+    var st: FsStat
+    if fs_fstat(fd,&st) != 0 || st.kind != FS_KIND_FILE || st.size < 1 || st.size > most { return false }
+    if !room.grow(out,st.size) { return false }
+    out.len = store.all_of(fd,out.data,st.size)
+    return out.len > 0
+}
+
+// ---- The rules ----
+
+struct Counts { affixes: i64, swaps: i64, maps: i64, breaks: i64, into: i64, out: i64, rules: i64, patterns: i64, alias: i64 }
+// Everything that decides how the rest is read, and how much there can be of each: never more than lines.
+fn first_look(d: *Dictionary, data: []const u8, c: *Counts) -> bool {
+    var at: i64
+    var good = true
+    d.from = encoding.Encoding.Latin1
+    var ignored: []const u8
+    while at < data.len {
+        let l = line(data,&at)
+        var k: i64
+        let name = field(l,&k)
+        if is(name,"PFX") || is(name,"SFX") { c.affixes += 1 }
+        else if is(name,"REP") { c.swaps += 1 }
+        else if is(name,"MAP") { c.maps += 1 }
+        else if is(name,"BREAK") { c.breaks += 1 }
+        else if is(name,"ICONV") { c.into += 1 }
+        else if is(name,"OCONV") { c.out += 1 }
+        else if is(name,"COMPOUNDRULE") { c.rules += 1 }
+        else if is(name,"CHECKCOMPOUNDPATTERN") { c.patterns += 1 }
+        else if is(name,"AF") { c.alias += 1 }
+        else if is(name,"SET") { d.from = encoding.named(field(l,&k)) }
+        else if is(name,"IGNORE") { ignored = field(l,&k) }
+        else if is(name,"COMPLEXPREFIXES") { return false }
+        else if is(name,"LANG") {
+            let w = field(l,&k)
+            if room.starts(w,"tr"[..]) || room.starts(w,"az"[..]) || room.starts(w,"crh"[..]) { d.turkish = true }
+        } else if is(name,"FLAG") {
+            let w = field(l,&k)
+            if is(w,"long") { d.kind = Flags.Long }
+            else if is(w,"num") { d.kind = Flags.Number }
+            else if is(w,"UTF-8") { d.kind = Flags.Unicode }
+            else { return false }
+        }
+    }
+    if d.from == encoding.Encoding.Unknown { return false }
+    d.ignored = keep(d,ignored,false,&good)
+    return good
+}
+// Reads "N" of a table once. The lines behind it are what counts, not the number.
+fn head(seen: *bool, text: []const u8) -> bool {
+    if *seen { return false }
+    *seen = true
+    return room.number(text) >= 0
+}
+fn swap(d: *Dictionary, l: []const u8, at: *i64, anchors: bool, good: *bool) -> Swap {
+    var s: Swap
+    var from = keep(d,field(l,at),true,good)
+    let to = keep(d,field(l,at),true,good)
+    let front = anchors && from.len > 1 && from[0] == '^'
+    let back = anchors && from.len > 1 && from[from.len-1] == '$'
+    if front { s.begin = true; from = from[1..] }
+    if back { s.end = true; from = from[..from.len-1] }
+    s.from = spaced(d,from)
+    s.to = spaced(d,to)
+    return s
+}
+fn spaced(d: *Dictionary, text: []const u8) -> []const u8 {
+    if room.find_byte(text,'_') < 0 { return text }
+    let out = room.many[u8](&d.room,text.len)
+    if out.len != text.len { return text }
+    for i in 0..text.len { out[i] = text[i]; if out[i] == '_' { out[i] = ' ' } }
+    return out
+}
+// The condition of a rule: letters, "." for any, "[abc]" and "[^abc]".
+fn condition(d: *Dictionary, a: *Affix, text: []const u8) -> bool {
+    a.signs = d.sign_count as u32
+    if room.same(text,"."[..]) { return true }
+    var at: i64
+    while at < text.len {
+        if d.sign_count == d.signs.len { return false }
+        var s: Sign
+        let c = letters.next(text,&at)
+        if c == '.' as u32 { s.want = Want.Any }
+        else if c == ']' as u32 { return false }
+        else {
+            s.from = (d.wanted.len/4) as u32
+            s.want = Want.One
+            if c != '[' as u32 { want(d,c); s.count = 1 }
+            else {
+                s.want = Want.In
+                if at < text.len && text[at] == '^' { s.want = Want.Out; at += 1 }
+                loop {
+                    if at >= text.len { return false }
+                    let x = letters.next(text,&at)
+                    if x == ']' as u32 { break }
+                    want(d,x)
+                    s.count += 1
+                }
+            }
+        }
+        d.signs[d.sign_count] = s
+        d.sign_count += 1
+        a.sign_count += 1
+    }
+    return a.sign_count <= WORD
+}
+fn want(d: *Dictionary, c: u32) { var v = c; room.add(&d.wanted,((&v) as *const u8)[..4]) }
+fn affix(d: *Dictionary, l: []const u8, at: *i64, front: bool, flag_is: u16, cross: bool) -> bool {
+    if d.affix_count == d.affixes.len { return false }
+    let a = &d.affixes[d.affix_count]
+    var good = true
+    if flag(d,field(l,at)) != flag_is { return false }
+    a.flag = flag_is
+    a.cross = cross
+    a.front = front
+    let strip = field(l,at)
+    let all = field(l,at)
+    if all.len == 0 { return false }
+    if !is(strip,"0") { a.strip = keep(d,strip,true,&good) }
+    var cut = room.find_byte(all,'/')
+    if cut < 0 { cut = all.len } else { a.cont = flags_of(d,all[cut+1..]) }
+    if !is(all[..cut],"0") { a.add = keep(d,all[..cut],true,&good) }
+    if !good || a.strip.len > PART || a.add.len > PART { return false }
+    if a.cont != 0 {
+        d.chained = true
+        for f in flags_at(d,a.cont) { d.continued[f as i64] = true }
+    }
+    let when_ = field(l,at)
+    if when_.len > 0 && !condition(d,a,keep(d,when_,false,&good)) { return false }
+    d.affix_count += 1
+    return good
+}
+fn rule(d: *Dictionary, text: []const u8) {
+    let steps = room.many[Step](&d.room,text.len)
+    var n: i64
+    var at: i64
+    while at < text.len && steps.len > 0 {
+        let c = text[at]
+        if (c == '*' || c == '?') && n > 0 { steps[n-1].many = c; at += 1; continue }
+        if c == '(' {
+            at += 1
+            let from = at
+            while at < text.len && text[at] != ')' { at += 1 }
+            var k: i64
+            while k < at-from && n < steps.len {
+                let f = flag_next(d.kind,text[from..at],&k)
+                if f != 0 { steps[n] = Step { flag:f }; n += 1 }
+            }
+            at += 1
+            continue
+        }
+        let f = flag_next(d.kind,text,&at)
+        if f != 0 && n < steps.len { steps[n] = Step { flag:f }; n += 1 }
+    }
+    if n > 0 { d.rules[d.rule_count] = Rule { steps:steps[..n] }; d.rule_count += 1 }
+}
+fn flagged(d: *Dictionary, text: []const u8, f: *u16, good: *bool) -> []const u8 {
+    let cut = room.find_byte(text,'/')
+    if cut < 0 { return keep(d,text,true,good) }
+    *f = flag(d,text[cut+1..])
+    return keep(d,text[..cut],true,good)
+}
+// "MAP aàâ" and "MAP ß(ss)".
+fn map(d: *Dictionary, text: []const u8) {
+    let parts = room.many[[]const u8](&d.room,text.len)
+    var n: i64
+    var at: i64
+    while at < text.len && n < parts.len {
+        var from = at
+        let _ = letters.next(text,&at)
+        var end = at
+        if text[from] == '(' {
+            from += 1
+            while at < text.len && text[at] != ')' { at += 1 }
+            end = at
+            at += 1
+        }
+        if end > from { parts[n] = text[from..end]; n += 1 }
+    }
+    if n > 1 { d.maps[d.map_count] = Group { parts:parts[..n] }; d.map_count += 1 }
+}
+fn number(text: []const u8, usual: i64, most: i64) -> i64 {
+    let n = room.number(text)
+    if n < 1 || n > most { return usual }
+    return n
+}
+struct Seen { swaps: bool, maps: bool, breaks: bool, into: bool, out: bool, rules: bool, patterns: bool, alias: bool }
+fn read_rules(d: *Dictionary, data: []const u8) -> bool {
+    var c: Counts
+    if !first_look(d,data,&c) { return false }
+    let r = &d.room
+    d.affixes = room.many[Affix](r,c.affixes)
+    // A condition has fewer signs than bytes.
+    d.signs = room.many[Sign](r,data.len)
+    d.swaps = room.many[Swap](r,c.swaps)
+    d.maps = room.many[Group](r,c.maps)
+    d.breaks = room.many[Swap](r,c.breaks+3)
+    d.into = room.many[Swap](r,c.into)
+    d.out = room.many[Swap](r,c.out)
+    d.rules = room.many[Rule](r,c.rules)
+    d.patterns = room.many[Pattern](r,c.patterns)
+    d.alias = room.many[u32](r,c.alias)
+    d.known = room.many[u32](r,SETS)
+    d.continued = room.many[bool](r,65536)
+    if r.bad { return false }
+    room.add(&d.sets,"\0\0"[..])
+    d.least = 3
+    var seen: Seen
+    var good = true
+    var left: i64
+    var left_flag: u16
+    var left_cross = false
+    var left_front = false
+    var at: i64
+    // A mark of the byte order in front of the first line.
+    if room.starts(data,"\xEF\xBB\xBF"[..]) { at = 3 }
+    while at < data.len && good {
+        let l = line(data,&at)
+        var k: i64
+        let name = field(l,&k)
+        if name.len == 0 || name[0] == '#' { continue }
+        let rest = k
+        let value = field(l,&k)
+        if is(name,"PFX") || is(name,"SFX") {
+            let front = name[0] == 'P'
+            k = rest
+            if left > 0 {
+                if front != left_front || !affix(d,l,&k,front,left_flag,left_cross) { return false }
+                left -= 1
+                continue
+            }
+            left_flag = flag(d,field(l,&k))
+            left_front = front
+            left_cross = is(field(l,&k),"Y")
+            left = room.number(field(l,&k))
+            if left_flag == 0 || left < 0 { return false }
+        }
+        else if is(name,"AF") {
+            if head(&seen.alias,value) { continue }
+            d.alias[d.alias_count] = set_of(d,value,0)
+            d.alias_count += 1
+        }
+        else if is(name,"REP") {
+            if head(&seen.swaps,value) { continue }
+            k = rest
+            let s = swap(d,l,&k,true,&good)
+            if s.from.len > 0 && s.from.len <= PART && s.to.len <= PART { d.swaps[d.swap_count] = s; d.swap_count += 1 }
+        }
+        else if is(name,"MAP") { if !head(&seen.maps,value) { map(d,keep(d,value,false,&good)) } }
+        else if is(name,"BREAK") { if !head(&seen.breaks,value) { k = rest; break_at(d,swap(d,l,&k,true,&good)) } }
+        else if is(name,"ICONV") { if !head(&seen.into,value) { k = rest; let c = conversion(d,l,&k,&good); if c.from.len > 0 { d.into[d.into_count] = c; d.into_count += 1 } } }
+        else if is(name,"OCONV") { if !head(&seen.out,value) { k = rest; let c = conversion(d,l,&k,&good); if c.from.len > 0 { d.out[d.out_count] = c; d.out_count += 1 } } }
+        else if is(name,"COMPOUNDRULE") { if !head(&seen.rules,value) { rule(d,value) } }
+        else if is(name,"CHECKCOMPOUNDPATTERN") {
+            if head(&seen.patterns,value) { continue }
+            let p = &d.patterns[d.pattern_count]
+            p.left = flagged(d,value,&p.left_flag,&good)
+            p.right = flagged(d,field(l,&k),&p.right_flag,&good)
+            p.instead = keep(d,field(l,&k),true,&good)
+            if p.left.len > PART || p.right.len > PART || p.instead.len > PART { return false }
+            d.pattern_count += 1
+        }
+        else if is(name,"FORBIDDENWORD") { d.forbidden = flag(d,value) }
+        else if is(name,"NOSUGGEST") { d.nosuggest = flag(d,value) }
+        else if is(name,"KEEPCASE") { d.keepcase = flag(d,value) }
+        else if is(name,"NEEDAFFIX") || is(name,"PSEUDOROOT") { d.needaffix = flag(d,value) }
+        else if is(name,"CIRCUMFIX") { d.circumfix = flag(d,value) }
+        else if is(name,"ONLYINCOMPOUND") { d.onlyin = flag(d,value) }
+        else if is(name,"COMPOUNDFLAG") { d.compound = flag(d,value) }
+        else if is(name,"COMPOUNDBEGIN") { d.begin = flag(d,value) }
+        else if is(name,"COMPOUNDMIDDLE") { d.middle = flag(d,value) }
+        else if is(name,"COMPOUNDEND") || is(name,"COMPOUNDLAST") { d.end = flag(d,value) }
+        else if is(name,"COMPOUNDPERMITFLAG") { d.permit = flag(d,value) }
+        else if is(name,"COMPOUNDFORBIDFLAG") { d.forbid = flag(d,value) }
+        else if is(name,"COMPOUNDMIN") { d.least = number(value,1,WORD) }
+        else if is(name,"COMPOUNDWORDMAX") { d.most = number(value,0,WORD) }
+        else if is(name,"COMPOUNDMORESUFFIXES") { d.more_endings = true }
+        else if is(name,"CHECKCOMPOUNDCASE") { d.check_case = true }
+        else if is(name,"CHECKCOMPOUNDDUP") { d.check_twice = true }
+        else if is(name,"CHECKCOMPOUNDREP") { d.check_swaps = true }
+        else if is(name,"CHECKCOMPOUNDTRIPLE") { d.check_triple = true }
+        else if is(name,"SIMPLIFIEDTRIPLE") { d.simple_triple = true }
+        else if is(name,"CHECKSHARPS") { d.sharps = true }
+        else if is(name,"FULLSTRIP") { d.fullstrip = true }
+        else if is(name,"NOSPLITSUGS") { d.no_split = true }
+        else if is(name,"KEY") { d.keys = keep(d,value,false,&good) }
+        else if is(name,"TRY") { d.tries = keep(d,value,false,&good) }
+        else if is(name,"WORDCHARS") { d.extra = keep(d,value,false,&good) }
+    }
+    if !seen.breaks {
+        break_at(d,Swap { from:"-"[..] })
+        break_at(d,Swap { from:"-"[..],begin:true })
+        break_at(d,Swap { from:"-"[..],end:true })
+    }
+    return good && !r.bad && !d.sets.bad && !d.wanted.bad && tables(d)
+}
+fn break_at(d: *Dictionary, s: Swap) { if s.from.len > 0 { d.breaks[d.break_count] = s; d.break_count += 1 } }
+// Here "_" in front and behind says where.
+fn conversion(d: *Dictionary, l: []const u8, at: *i64, good: *bool) -> Swap {
+    var s: Swap
+    s.from = keep(d,field(l,at),false,good)
+    s.to = keep(d,field(l,at),false,good)
+    if s.from.len > 1 && s.from[0] == '_' { s.begin = true; s.from = s.from[1..] }
+    if s.from.len > 1 && s.from[s.from.len-1] == '_' { s.end = true; s.from = s.from[..s.from.len-1] }
+    s.to = spaced(d,s.to)
+    return s
+}
+// Finds the rules by what they add, read from the outside of the word, and by their flag.
+fn tables(d: *Dictionary) -> bool {
+    var size: i64 = 64
+    while size < d.affix_count { size *= 2 }
+    for i in 0..2 {
+        d.sides[i].heads = room.many[*Affix](&d.room,size)
+        d.sides[i].kin = room.many[*Affix](&d.room,KIN)
+    }
+    if d.room.bad { return false }
+    for i in 0..d.affix_count rev {
+        let a = &d.affixes[i]
+        var s = &d.sides[1]
+        if a.front { s = &d.sides[0] }
+        var h = START
+        for k in 0..a.add.len { if a.front { h = mix(h,a.add[k]) } else { h = mix(h,a.add[a.add.len-1-k]) } }
+        a.hash = h
+        let slot = slot_of(h,size)
+        a.next = s.heads[slot]
+        s.heads[slot] = a
+        let kin = (a.flag as i64)&(KIN-1)
+        a.kin = s.kin[kin]
+        s.kin[kin] = a
+        if a.add.len > s.longest { s.longest = a.add.len }
+    }
+    return true
+}
+@inline(always)
+fn slot_of(h: u64, size: i64) -> i64 { return ((h^h>>32) as i64)&(size-1) }
+
+// ---- The words ----
+
+// Where a word ends and other things begin: a tab, or a blank before "xx:".
+fn word_end(l: []const u8) -> i64 {
+    for i in 1..l.len {
+        if l[i] == '\t' { return i }
+        if l[i] == ' ' && i+3 < l.len && l[i+3] == ':' && l[i+1] >= 'a' && l[i+1] <= 'z' && l[i+2] >= 'a' && l[i+2] <= 'z' { return i }
+    }
+    return l.len
+}
+fn read_words(d: *Dictionary, data: []const u8) -> bool {
+    var at: i64
+    if room.starts(data,"\xEF\xBB\xBF"[..]) { at = 3 }
+    var k: i64
+    let first = line(data,&at)
+    // The number is only a hint, and often wrong.
+    if room.number(field(first,&k)) < 0 { return false }
+    var lines: i64 = 1
+    for c in data[at-1..] { if c == '\n' { lines += 1 } }
+    // Each word may get a second entry for capitals.
+    var all = room.many[Entry](&d.room,lines*2+2)
+    if all.len == 0 { return false }
+    d.entries = all
+    d.count = 1
+    if !room.grow(&d.texts,data.len/2+256) { return false }
+    var seen: [64]i64
+    while at < data.len {
+        var l = line(data,&at)
+        if l.len == 0 || l[0] == '\t' { continue }
+        l = l[..word_end(l)]
+        var cut: i64 = 1
+        while cut < l.len && (l[cut] != '/' || l[cut-1] == '\\') { cut += 1 }
+        var flags: u32
+        if cut < l.len {
+            var end = cut+1
+            while end < l.len && l[end] != ' ' { end += 1 }
+            flags = flags_of(d,l[cut+1..end])
+        }
+        cut = min_cut(l,cut)
+        let from = d.texts.len
+        var k2: i64
+        var good = true
+        // "\/" is a stroke that belongs to the word.
+        while k2 < cut {
+            var end = k2
+            while end < cut && !(l[end] == '\\' && end+1 < cut && l[end+1] == '/') { end += 1 }
+            if !encoding.add(&d.texts,l[k2..end],d.from) { good = false }
+            k2 = end
+            if end < cut { k2 += 1; room.add_byte(&d.texts,'/'); k2 += 1 }
+        }
+        if d.texts.bad { return false }
+        if d.ignored.len > 0 && d.texts.len-from <= WORD {
+            var b: [WORD+4]u8
+            let w = without(d,d.texts.data[from..d.texts.len],b[..])
+            d.texts.len = from
+            room.add(&d.texts,w)
+        }
+        let size = d.texts.len-from
+        // Nobody asks for a longer one.
+        if !good || size < 1 || size > WORD { d.texts.len = from; continue }
+        if room.find_byte(d.texts.data[from..d.texts.len],' ') >= 0 { d.spaces = true }
+        var i = from
+        seen[signs.script(letters.next(room.all(&d.texts),&i))] += 1
+        d.entries[d.count] = Entry { at:from as u32,len:size as u32,flags:flags }
+        d.count += 1
+    }
+    if d.count < 2 { return false }
+    // A few foreign names do not make a language that is written like that.
+    for s in 1..64 { if seen[s]*50 > d.count { d.scripts |= 1u64<<s } }
+    return tables_of_words(d)
+}
+fn min_cut(l: []const u8, cut: i64) -> i64 {
+    var end = cut
+    while end > 1 && l[end-1] == ' ' { end -= 1 }
+    return end
+}
+fn tables_of_words(d: *Dictionary) -> bool {
+    var size: i64 = 64
+    while size < d.count { size *= 2 }
+    d.heads = room.many[u32](&d.room,size)
+    if d.room.bad { return false }
+    let real = d.count
+    // Backwards, so that the first of the same words is found first.
+    for i in 1..real rev {
+        let x = &d.entries[i]
+        x.hash = hash(text_of(d,i as u32))
+        link(d,i)
+    }
+    // "OpenOffice" may also be "OPENOFFICE", but not "Openoffice".
+    for i in 1..real {
+        let w = text_of(d,i as u32)
+        let c = signs.case_of(w,d.turkish)
+        let flags = d.entries[i].flags
+        if c == signs.Case.None || c == signs.Case.First || (c == signs.Case.All && flags == 0) || has(d,flags,d.forbidden) { continue }
+        var a: [WORD+4]u8
+        var b: [WORD+4]u8
+        let t = signs.turn(signs.turn(w,signs.Form.Small,d.turkish,a[..]),signs.Form.Title,d.turkish,b[..])
+        if find(d,t) != 0 { continue }
+        let at = d.texts.len
+        room.add(&d.texts,t)
+        var f: [513]u16
+        var n: i64
+        for x in flags_at(d,flags) { if x < CAPITALS && n < 512 { f[n] = x; n += 1 } }
+        f[n] = CAPITALS
+        d.entries[d.count] = Entry { at:at as u32,len:t.len as u32,flags:set_keep(d,(&f[0] as *const u16)[..n+1]),hash:hash(t) }
+        link(d,d.count)
+        d.count += 1
+        if d.texts.bad || d.sets.bad { return false }
+    }
+    return true
+}
+fn link(d: *Dictionary, i: i64) {
+    let x = &d.entries[i]
+    let slot = (x.hash as i64)&(d.heads.len-1)
+    x.next = d.heads[slot]
+    d.heads[slot] = i as u32
+}
+
+// ---- Open and close ----
+
+// From the contents of both files.
+fn read(d: *Dictionary, rules: []const u8, words: []const u8) -> bool {
+    *d = Dictionary { good:false }
+    d.good = read_rules(d,rules) && read_words(d,words) && !d.room.bad
+    if !d.good { close(d) }
+    return d.good
+}
+// `name` is that of the files, such as "en_US". The first folder that has both counts.
+fn open(d: *Dictionary, folders: []const []const u8, name: []const u8) -> bool {
+    *d = Dictionary { good:false }
+    for f in folders {
+        var rules: room.Bytes
+        defer room.drop(&rules)
+        var words: room.Bytes
+        defer room.drop(&words)
+        var p: store.Path
+        if !path(&p,f,name,".aff"[..]) || !file(&p,AFFIX_FILE,&rules) { continue }
+        if !path(&p,f,name,".dic"[..]) || !file(&p,WORD_FILE,&words) { continue }
+        if read(d,room.all(&rules),room.all(&words)) { return true }
+    }
+    return false
+}
+fn path(p: *store.Path, folder: []const u8, name: []const u8, end: []const u8) -> bool {
+    if name.len < 1 || name.len > 64 || name[0] == '.' || room.find_byte(name,'/') >= 0 { return false }
+    var b: room.Bytes
+    defer room.drop(&b)
+    room.add(&b,name)
+    room.add(&b,end)
+    return !b.bad && store.join(p,folder,room.all(&b))
+}
+fn close(d: *Dictionary) {
+    room.empty(&d.room)
+    room.drop(&d.texts)
+    room.drop(&d.sets)
+    room.drop(&d.wanted)
+    *d = Dictionary { good:false }
+}
+// What an open dictionary holds, in bytes.
+fn size_of(d: *const Dictionary) -> i64 { return d.room.total+d.texts.cap+d.sets.cap+d.wanted.cap }

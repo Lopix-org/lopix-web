@@ -1,0 +1,732 @@
+// Is this one word right in one dictionary? The word is taken apart by the dictionary's rules: endings and beginnings come
+// off until an entry is left that allows them, and compounds are cut where both sides are words. The order of the steps
+// is that of Hunspell, because the dictionaries are written for it.
+import std.mem
+import data.letters as letters
+import data.room as room
+import spelling.dictionary as dictionary
+import spelling.signs as signs
+
+// Letters of a word. Hunspell calls everything from here on wrong.
+const LETTERS = 100
+const CHAIN = 102
+// A word may ask this often for an entry. Only damaged or hostile rules need more.
+const PATIENCE = 60000
+const SHEET = 1024
+const SHEETS = 40
+const SHARPS = 5
+const BREAKS = 10
+
+// Where in a compound a piece stands.
+enum Place { Alone, Begin, End }
+// The working memory for one thread. `reset` before each word.
+struct Search {
+    d: *const dictionary.Dictionary,
+    // The rules that the last found entry needed.
+    front: *const dictionary.Affix, back: *const dictionary.Affix,
+    left: i64,
+    // `first`: the word has one capital in front. `guess`: for the guesses, which never show some words.
+    // `whole`: no compounds.
+    first: bool, guess: bool, whole: bool,
+    // What was found out besides: a word that the dictionary forbids, a compound, and no patience left.
+    forbidden: bool, joined: bool, tired: bool,
+    chain: [CHAIN]u32, sheet: i64, paper: [SHEET*SHEETS]u8,
+}
+fn reset(s: *Search, d: *const dictionary.Dictionary) {
+    s.d = d
+    s.front = null
+    s.back = null
+    s.left = PATIENCE
+    s.first = false
+    s.forbidden = false
+    s.joined = false
+    s.tired = false
+    s.sheet = 0
+}
+// A buffer for one changed word. Give it back with `s.sheet -= 1`.
+fn sheet(s: *Search) -> []u8 {
+    let at = s.sheet*SHEET
+    s.sheet += 1
+    return s.paper[at..at+SHEET]
+}
+fn full(s: *const Search) -> bool { return s.sheet >= SHEETS }
+fn find(s: *Search, word: []const u8) -> u32 {
+    s.left -= 1
+    if s.left < 0 { s.tired = true; return 0 }
+    return dictionary.find(s.d,word)
+}
+fn owns(s: *const Search, e: u32, flag: u16) -> bool { return dictionary.entry_has(s.d,e,flag) }
+fn cont(s: *const Search, a: *const dictionary.Affix, flag: u16) -> bool { return a != null && a.cont != 0 && dictionary.has(s.d,a.cont,flag) }
+
+// ---- Beginnings and endings ----
+
+fn one_of(d: *const dictionary.Dictionary, x: *const dictionary.Sign, c: u32) -> bool {
+    let all = d.wanted.data as *const u32
+    for i in 0..x.count as i64 { if all[x.from as i64+i] == c { return true } }
+    return false
+}
+fn fits(d: *const dictionary.Dictionary, x: *const dictionary.Sign, c: u32) -> bool {
+    match x.want {
+        dictionary.Want.Any => { return true }
+        dictionary.Want.Out => { return !one_of(d,x,c) }
+        _ => { return one_of(d,x,c) }
+    }
+}
+// The condition of a rule, at the front or at the back of the word without it.
+fn meets(d: *const dictionary.Dictionary, a: *const dictionary.Affix, word: []const u8) -> bool {
+    if a.sign_count == 0 { return true }
+    if a.front {
+        var at: i64
+        for i in 0..a.sign_count {
+            if at >= word.len || !fits(d,&d.signs[a.signs as i64+i],letters.next(word,&at)) { return false }
+        }
+        return true
+    }
+    var end = word.len
+    for i in 0..a.sign_count rev {
+        if end <= 0 { return false }
+        var from = end-1
+        while from > 0 && (word[from]&0xC0) == 0x80 { from -= 1 }
+        end = from
+        if !fits(d,&d.signs[a.signs as i64+i],letters.next(word,&from)) { return false }
+    }
+    return true
+}
+// The word without the rule. Needs a sheet only when the rule took something away.
+fn stem(a: *const dictionary.Affix, word: []const u8, out: []u8) -> []const u8 {
+    let n = a.strip.len
+    if a.front {
+        let rest = word[a.add.len..]
+        if n == 0 { return rest }
+        mem_copy_bytes(out.ptr,a.strip.ptr,n)
+        if rest.len > 0 { mem_copy_bytes(out.ptr+n,rest.ptr,rest.len) }
+        return out[..n+rest.len]
+    }
+    let rest = word[..word.len-a.add.len]
+    if n == 0 { return rest }
+    if rest.len > 0 { mem_copy_bytes(out.ptr,rest.ptr,rest.len) }
+    mem_copy_bytes(out.ptr+rest.len,a.strip.ptr,n)
+    return out[..n+rest.len]
+}
+// Goes through the rules of one side whose letters stand at the edge of the word, the shortest first.
+struct Walk { hash: u64, size: i64, most: i64, a: *const dictionary.Affix }
+fn begin(d: *const dictionary.Dictionary, side: i64, word: []const u8) -> Walk {
+    let s = &d.sides[side]
+    var w = Walk { hash:dictionary.START,most:s.longest }
+    if w.most > word.len { w.most = word.len }
+    if s.heads.len > 0 { w.a = s.heads[dictionary.slot_of(w.hash,s.heads.len)] }
+    return w
+}
+fn step(d: *const dictionary.Dictionary, side: i64, word: []const u8, w: *Walk) -> *const dictionary.Affix {
+    let s = &d.sides[side]
+    loop {
+        while w.a != null {
+            let a = w.a
+            w.a = a.next
+            if a.hash != w.hash || a.add.len != w.size { continue }
+            if side == 0 { if room.same(a.add,word[..w.size]) { return a } }
+            else if room.same(a.add,word[word.len-w.size..]) { return a }
+        }
+        if w.size >= w.most { return null }
+        w.size += 1
+        if side == 0 { w.hash = dictionary.mix(w.hash,word[w.size-1]) } else { w.hash = dictionary.mix(w.hash,word[word.len-w.size]) }
+        w.a = s.heads[dictionary.slot_of(w.hash,s.heads.len)]
+    }
+}
+// May something be left at all?
+fn leaves(s: *const Search, a: *const dictionary.Affix, word: []const u8) -> bool {
+    return (word.len > a.add.len || (word.len == a.add.len && s.d.fullstrip)) && word.len+a.strip.len <= SHEET
+}
+fn needed(s: *const Search, e: u32, a: *const dictionary.Affix, need: u16) -> bool { return need == 0 || owns(s,e,need) || cont(s,a,need) }
+
+// An entry behind one beginning, and perhaps one ending.
+fn with_front(s: *Search, word: []const u8, need: u16, place: Place) -> u32 {
+    let d = s.d
+    if full(s) { return 0 }
+    let out = sheet(s)
+    defer s.sheet -= 1
+    var w = begin(d,0,word)
+    loop {
+        let a = step(d,0,word,&w)
+        if a == null { return 0 }
+        if place == Place.Alone && cont(s,a,d.onlyin) { continue }
+        if place == Place.End && !cont(s,a,d.permit) { continue }
+        if !leaves(s,a,word) { continue }
+        let t = stem(a,word,out)
+        if !meets(d,a,t) { continue }
+        var e = find(s,t)
+        while e != 0 {
+            if owns(s,e,a.flag) && !cont(s,a,d.needaffix) && !cont(s,a,d.circumfix) && needed(s,e,a,need) { s.front = a; return e }
+            e = dictionary.twin(d,e)
+        }
+        if a.cross {
+            e = with_back(s,t,true,a,0,need,place)
+            if e != 0 { s.front = a; return e }
+        }
+    }
+}
+// An entry before one ending. `p`: the beginning that is already off. `outer`: the flag of an ending that is already off.
+fn with_back(s: *Search, word: []const u8, cross: bool, p: *const dictionary.Affix, outer: u16, need: u16, place: Place) -> u32 {
+    let d = s.d
+    if full(s) { return 0 }
+    let out = sheet(s)
+    defer s.sheet -= 1
+    var w = begin(d,1,word)
+    let around = cont(s,p,d.circumfix)
+    loop {
+        let a = step(d,1,word,&w)
+        if a == null { return 0 }
+        if (cross && !a.cross) || (outer != 0 && !cont(s,a,outer)) { continue }
+        if place == Place.Begin && !cont(s,a,d.permit) { continue }
+        if cont(s,a,d.circumfix) != around { continue }
+        if place == Place.Alone && cont(s,a,d.onlyin) { continue }
+        if outer == 0 && cont(s,a,d.needaffix) && (p == null || cont(s,p,d.needaffix)) { continue }
+        if place == Place.End && a.add.len > 0 && p == null && cont(s,a,d.onlyin) { continue }
+        if !leaves(s,a,word) { continue }
+        let t = stem(a,word,out)
+        if !meets(d,a,t) { continue }
+        var e = find(s,t)
+        while e != 0 {
+            if (owns(s,e,a.flag) || cont(s,p,a.flag)) &&
+                (!cross || (p != null && (owns(s,e,p.flag) || cont(s,a,p.flag)))) &&
+                (place != Place.Alone || !owns(s,e,d.onlyin)) && needed(s,e,a,need) { s.back = a; return e }
+            e = dictionary.twin(d,e)
+        }
+    }
+}
+// An entry before two endings.
+fn with_two(s: *Search, word: []const u8, cross: bool, p: *const dictionary.Affix, need: u16) -> u32 {
+    let d = s.d
+    if full(s) { return 0 }
+    let out = sheet(s)
+    defer s.sheet -= 1
+    var w = begin(d,1,word)
+    loop {
+        let a = step(d,1,word,&w)
+        if a == null { return 0 }
+        if !d.continued[a.flag as i64] || (cross && !a.cross) || !leaves(s,a,word) { continue }
+        let t = stem(a,word,out)
+        if !meets(d,a,t) { continue }
+        var e: u32
+        if p == null || cont(s,a,p.flag) { e = with_back(s,t,false,null,a.flag,need,Place.Alone) }
+        else { e = with_back(s,t,cross,p,a.flag,need,Place.Alone) }
+        if e != 0 { s.back = a; return e }
+    }
+}
+fn with_front_and_two(s: *Search, word: []const u8, need: u16) -> u32 {
+    let d = s.d
+    if full(s) { return 0 }
+    let out = sheet(s)
+    defer s.sheet -= 1
+    var w = begin(d,0,word)
+    loop {
+        let a = step(d,0,word,&w)
+        if a == null { return 0 }
+        if !a.cross || !leaves(s,a,word) { continue }
+        let t = stem(a,word,out)
+        if !meets(d,a,t) { continue }
+        let e = with_two(s,t,true,a,need)
+        if e != 0 { s.front = a; return e }
+    }
+}
+fn with_rules(s: *Search, word: []const u8, need: u16, place: Place) -> u32 {
+    s.front = null
+    s.back = null
+    var e = with_front(s,word,need,place)
+    if e == 0 {
+        e = with_back(s,word,false,null,0,need,place)
+        // Hunspell forgets here which rule it was, and dictionaries rely on what it lets pass then.
+        if s.d.chained { s.back = null }
+    }
+    if e == 0 && s.d.chained {
+        e = with_two(s,word,false,null,need)
+        if e == 0 { e = with_front_and_two(s,word,need) }
+    }
+    return e
+}
+
+// ---- Compounds ----
+
+fn never(s: *const Search, e: u32) -> bool {
+    return e != 0 && (owns(s,e,s.d.forbidden) || owns(s,e,dictionary.CAPITALS) || (s.guess && owns(s,e,s.d.nosuggest)))
+}
+// Can the words of the chain begin a rule of COMPOUNDRULE, or with `all` be one?
+fn ruled(s: *const Search, count: i64, all: bool) -> bool {
+    for i in 0..s.d.rule_count { if ruled_by(s,s.d.rules[i].steps,count,all) { return true } }
+    return false
+}
+fn ruled_by(s: *const Search, steps: []const dictionary.Step, count: i64, all: bool) -> bool {
+    // All places in the rule where the chain may be, one bit each.
+    if steps.len > 62 { return false }
+    var at = skip(steps,1)
+    for i in 0..count {
+        var next: u64
+        for k in 0..steps.len {
+            if (at>>k&1) == 0 || !owns(s,s.chain[i],steps[k].flag) { continue }
+            if steps[k].many == '*' { next |= 1u64<<k } else { next |= 1u64<<(k+1) }
+        }
+        at = skip(steps,next)
+        if at == 0 { return false }
+    }
+    return !all || (at>>steps.len&1) != 0
+}
+// A step that may be left out is passed without a word.
+fn skip(steps: []const dictionary.Step, at: u64) -> u64 {
+    var a = at
+    for k in 0..steps.len { if steps[k].many != 0 && (a>>k&1) != 0 { a |= 1u64<<(k+1) } }
+    return a
+}
+// Is this place between two words one that a pattern forbids?
+fn barred(s: *const Search, word: []const u8, at: i64, left: u32, right: u32) -> bool {
+    let d = s.d
+    for i in 0..d.pattern_count {
+        let p = &d.patterns[i]
+        if !room.starts(word[at..],p.right) || (p.left_flag != 0 && !owns(s,left,p.left_flag)) || (p.right_flag != 0 && !owns(s,right,p.right_flag)) { continue }
+        if p.left.len == 0 { return true }
+        // "0": a word without an ending.
+        if p.left[0] == '0' { if room.ends(word[..at],dictionary.text_of(d,left)) { return true } }
+        else if room.ends(word[..at],p.left) { return true }
+    }
+    return false
+}
+fn letter_before(word: []const u8, at: i64) -> u32 {
+    var i = at-1
+    while i > 0 && (word[i]&0xC0) == 0x80 { i -= 1 }
+    return letters.next(word,&i)
+}
+fn capital_between(s: *const Search, word: []const u8, at: i64) -> bool {
+    var i = at
+    let a = letter_before(word,at)
+    let b = letters.next(word,&i)
+    return a != '-' as u32 && b != '-' as u32 && (signs.large(a,s.d.turkish) == a || signs.large(b,s.d.turkish) == b)
+}
+fn three(word: []const u8, at: i64) -> bool {
+    if word[at-1] != word[at] { return false }
+    return (at > 1 && word[at-1] == word[at-2]) || (at+1 < word.len && word[at-1] == word[at+1])
+}
+fn plain(s: *Search, word: []const u8) -> bool {
+    return find(s,word) != 0 || with_rules(s,word,0,Place.Alone) != 0
+}
+// A compound that is really a usual mistake in another word, or two words that the dictionary writes apart.
+fn mistaken(s: *Search, word: []const u8) -> bool {
+    let d = s.d
+    if full(s) || word.len < 2 { return false }
+    let out = sheet(s)
+    defer s.sheet -= 1
+    if d.spaces {
+        for i in 1..word.len {
+            if (word[i]&0xC0) == 0x80 { continue }
+            if plain(s,splice(word,i,0," "[..],out)) { return true }
+        }
+    }
+    return false
+}
+// Three words or more that are also two words without a blank between them.
+fn paired(s: *Search, word: []const u8) -> bool {
+    let whole = s.whole
+    let forbidden = s.forbidden
+    s.whole = true
+    var found = false
+    for i in 1..word.len { if (word[i]&0xC0) != 0x80 && known(s,word[..i]) != 0 && known(s,word[i..]) != 0 { found = true; break } }
+    s.whole = whole
+    s.forbidden = forbidden
+    return found
+}
+fn swapped(s: *Search, word: []const u8) -> bool {
+    let d = s.d
+    if !d.check_swaps || full(s) || word.len < 2 { return false }
+    let out = sheet(s)
+    defer s.sheet -= 1
+    for k in 0..d.swap_count {
+        let r = &d.swaps[k]
+        for i in 0..word.len-r.from.len+1 {
+            if !room.starts(word[i..],r.from) || (r.begin && i > 0) || (r.end && i+r.from.len < word.len) { continue }
+            if plain(s,splice(word,i,r.from.len,r.to,out)) { return true }
+        }
+    }
+    return false
+}
+// The word with other letters in the place of `gone` bytes.
+fn splice(word: []const u8, at: i64, gone: i64, with: []const u8, out: []u8) -> []const u8 {
+    let rest = word[at+gone..]
+    let n = at+with.len+rest.len
+    if n > out.len { return ""[..] }
+    if at > 0 { mem_copy_bytes(out.ptr,word.ptr,at) }
+    if with.len > 0 { mem_copy_bytes(out.ptr+at,with.ptr,with.len) }
+    if rest.len > 0 { mem_copy_bytes(out.ptr+at+with.len,rest.ptr,rest.len) }
+    return out[..n]
+}
+
+// What a cut came to: nothing, the entry of the first word, or a reason against the whole word.
+struct Cut { entry: u32, never: bool }
+// `words`: how many words stand before this part. `ruled_`: they follow COMPOUNDRULE.
+fn compound(s: *Search, word: []const u8, words: i64, in_rule: bool) -> u32 {
+    let d = s.d
+    if words >= CHAIN-2 { return 0 }
+    var from: i64
+    var to = word.len
+    for i in 0..d.least {
+        if from < word.len { from += 1; while from < word.len && (word[from]&0xC0) == 0x80 { from += 1 } }
+        if i > 0 && to > 0 { to -= 1; while to > 0 && (word[to]&0xC0) == 0x80 { to -= 1 } }
+    }
+    // Of three letters one may be missing: then the last word begins one letter before the cut.
+    var end = to
+    if d.simple_triple && end < word.len { end += 1; while end < word.len && (word[end]&0xC0) == 0x80 { end += 1 } }
+    for i in from..end {
+        if (word[i]&0xC0) == 0x80 { continue }
+        if s.left <= 0 { s.tired = true; return 0 }
+        let c = cut(s,word,i,words,in_rule,i >= to,null)
+        if c.entry != 0 || c.never { return c.entry }
+        if i >= to { break }
+        if !in_rule {
+            for k in 0..d.pattern_count {
+                let p = &d.patterns[k]
+                if p.instead.len == 0 || !room.starts(word[i..],p.instead) || full(s) { continue }
+                let out = sheet(s)
+                defer s.sheet -= 1
+                let a = splice(word,i,p.instead.len,p.right,out)
+                if a.len == 0 || full(s) { continue }
+                let out2 = sheet(s)
+                defer s.sheet -= 1
+                let b = splice(a,i,0,p.left,out2)
+                let at = i+p.left.len
+                if at < 1 || at >= b.len { continue }
+                let x = cut(s,b,at,words,false,false,p)
+                if x.entry != 0 || x.never { return x.entry }
+            }
+            if words == 0 && d.rule_count > 0 {
+                let x = cut(s,word,i,0,true,false,null)
+                if x.entry != 0 || x.never { return x.entry }
+            }
+        }
+    }
+    return 0
+}
+// `short`: the rest is too short for a word, unless a letter is missing.
+fn cut(s: *Search, word: []const u8, at: i64, words: i64, in_rule: bool, short: bool, p: *const dictionary.Pattern) -> Cut {
+    let d = s.d
+    let none = Cut { entry:0 }
+    let stop = Cut { entry:0,never:true }
+    let head = word[..at]
+    var affixed = true
+    var checked = false
+    s.front = null
+    s.back = null
+
+    // The first word.
+    var e = find(s,head)
+    if e != 0 && owns(s,e,d.forbid) { return none }
+    while e != 0 {
+        var good = !owns(s,e,d.needaffix)
+        if good && in_rule { s.chain[words] = e; good = ruled(s,words+1,false) }
+        else if good { good = owns(s,e,d.compound) || (words == 0 && owns(s,e,d.begin)) || (words > 0 && owns(s,e,d.middle)) }
+        if good && p != null && p.left_flag != 0 { good = owns(s,e,p.left_flag) }
+        if good { break }
+        e = dictionary.twin(d,e)
+    }
+    if e != 0 { affixed = false }
+    else if in_rule { return none }
+    else {
+        if d.compound != 0 {
+            e = with_front(s,head,d.compound,Place.Begin)
+            if e == 0 {
+                e = with_back(s,head,false,null,0,d.compound,Place.Begin)
+                if e == 0 && d.more_endings { e = with_two(s,head,false,null,d.compound) }
+                if e != 0 && (cont(s,s.back,d.forbid) || cont(s,s.back,d.end)) { e = 0 }
+            }
+        }
+        var need = d.begin
+        if words > 0 { need = d.middle }
+        if e == 0 && need != 0 {
+            s.front = null
+            s.back = null
+            e = with_back(s,head,false,null,0,need,Place.Begin)
+            if e == 0 && d.more_endings { e = with_two(s,head,false,null,need) }
+            if e == 0 { e = with_front(s,head,need,Place.Begin) }
+        }
+        if e != 0 { checked = true }
+    }
+    if e == 0 { return none }
+    if !affixed && (never(s,e) || owns(s,e,d.needaffix)) { return none }
+    if cont(s,s.front,d.forbid) || cont(s,s.back,d.forbid) { return none }
+    if !checked {
+        if cont(s,s.front,d.end) || cont(s,s.back,d.end) { return none }
+        if words == 0 && (cont(s,s.front,d.middle) || cont(s,s.back,d.middle)) { return none }
+    }
+    if never(s,e) { return stop }
+    if p != null && p.left_flag != 0 && !owns(s,e,p.left_flag) { return none }
+    if p == null && !in_rule && ((d.check_triple && three(word,at)) || (d.check_case && capital_between(s,word,at))) { return none }
+
+    // What follows, with "Schiffahrt" also for "Schiff" and "fahrt".
+    var c = none
+    if !short { c = follow(s,word,at,e,words,in_rule,p) }
+    if c.entry == 0 && !c.never && d.simple_triple && at > 2 && word[at-1] == word[at-2] { c = follow(s,word,at-1,e,words,in_rule,p) }
+    return c
+}
+fn follow(s: *Search, word: []const u8, at: i64, first: u32, words: i64, in_rule: bool, p: *const dictionary.Pattern) -> Cut {
+    let d = s.d
+    let none = Cut { entry:0 }
+    let stop = Cut { entry:0,never:true }
+    let yes = Cut { entry:first }
+    let tail = word[at..]
+    let few = d.most == 0 || words+1 < d.most
+
+    // The last word as it is.
+    var e = find(s,tail)
+    while e != 0 {
+        var good = !owns(s,e,d.needaffix)
+        if good && in_rule { s.chain[words+1] = e; good = ruled(s,words+2,true) }
+        else if good { good = owns(s,e,d.compound) || owns(s,e,d.end) }
+        if good && p != null && p.right_flag != 0 { good = owns(s,e,p.right_flag) }
+        if good { break }
+        e = dictionary.twin(d,e)
+    }
+    if e != 0 && in_rule { return yes }
+    if never(s,e) { return stop }
+    if e != 0 && few && (p != null || !barred(s,word,at,first,e)) && (!d.check_twice || e != first) {
+        if swapped(s,word) || mistaken(s,word) { return stop }
+        return yes
+    }
+
+    // The last word with its rules.
+    e = 0
+    if !in_rule {
+        if d.compound != 0 { e = with_rules(s,tail,d.compound,Place.End) }
+        if e == 0 && d.end != 0 { e = with_rules(s,tail,d.end,Place.End) }
+    } else {
+        e = with_rules(s,tail,0,Place.End)
+        if e != 0 { s.chain[words+1] = e; if ruled(s,words+2,true) { return yes } }
+        e = 0
+    }
+    if e != 0 && p != null && p.right_flag != 0 && !owns(s,e,p.right_flag) { e = 0 }
+    if e != 0 && p == null && barred(s,word,at,first,e) { e = 0 }
+    if e != 0 && (cont(s,s.front,d.forbid) || cont(s,s.back,d.forbid)) { e = 0 }
+    if never(s,e) { return stop }
+    if e != 0 && few && (!d.check_twice || e != first) {
+        if swapped(s,word) || mistaken(s,word) { return stop }
+        return yes
+    }
+
+    // Or a compound again.
+    if d.most != 0 && words+2 >= d.most && !in_rule { return none }
+    if in_rule { s.chain[words] = first }
+    e = compound(s,tail,words+1,in_rule)
+    if e != 0 && ((p == null && barred(s,word,at,first,e)) || (p != null && !barred(s,word,at,first,e))) { e = 0 }
+    if e == 0 { return none }
+    if paired(s,word) { return none }
+    if mistaken(s,word) || swapped(s,word) { return stop }
+    let text = dictionary.text_of(d,e)
+    if room.starts(tail,text) {
+        let part = word[..at+text.len]
+        if swapped(s,part) || mistaken(s,part) { return none }
+        if d.forbidden != 0 {
+            var f = find(s,word)
+            if f == 0 { f = with_rules(s,word,0,Place.Alone) }
+            if f != 0 && owns(s,f,d.forbidden) && room.starts(part,dictionary.text_of(d,f)) { return stop }
+        }
+    }
+    return yes
+}
+
+// ---- A whole word ----
+
+// Exactly these letters. The entry that explains them, or 0.
+fn known(s: *Search, typed: []const u8) -> u32 {
+    let d = s.d
+    if d.ignored.len == 0 { return known_clean(s,typed) }
+    if full(s) { return 0 }
+    let out = sheet(s)
+    defer s.sheet -= 1
+    return known_clean(s,dictionary.without(d,typed,out))
+}
+fn known_clean(s: *Search, word: []const u8) -> u32 {
+    let d = s.d
+    if word.len == 0 || word.len > dictionary.WORD { return 0 }
+    var e = find(s,word)
+    if e != 0 && owns(s,e,d.forbidden) { s.forbidden = true; return 0 }
+    while e != 0 && (owns(s,e,d.needaffix) || owns(s,e,d.onlyin) || (s.first && owns(s,e,dictionary.CAPITALS))) { e = dictionary.twin(d,e) }
+    if e != 0 { return e }
+    e = with_rules(s,word,0,Place.Alone)
+    if e != 0 && (owns(s,e,d.onlyin) || (s.first && owns(s,e,dictionary.CAPITALS))) { e = 0 }
+    if e != 0 {
+        if owns(s,e,d.forbidden) { s.forbidden = true; return 0 }
+        return e
+    }
+    if s.whole || (d.compound == 0 && d.begin == 0 && d.rule_count == 0) { return 0 }
+    e = compound(s,word,0,false)
+    if e != 0 { s.joined = true }
+    return e
+}
+fn known_dot(s: *Search, word: []const u8) -> u32 {
+    if full(s) { return 0 }
+    let out = sheet(s)
+    defer s.sheet -= 1
+    return known(s,splice(word,word.len,0,"."[..],out))
+}
+// STRASSE may be Straße: each "ss" may be a "ß", at least one is.
+fn sharp(s: *Search, word: []const u8, from: i64, tries: i64, made: i64) -> u32 {
+    var at = from
+    while at+1 < word.len && !(word[at] == 's' && word[at+1] == 's') { at += 1 }
+    if at+1 < word.len && tries < SHARPS && !full(s) {
+        let out = sheet(s)
+        defer s.sheet -= 1
+        let e = sharp(s,splice(word,at,2,"\xC3\x9F"[..],out),at+2,tries+1,made+1)
+        if e != 0 { return e }
+        return sharp(s,word,at+2,tries+1,made)
+    }
+    if made == 0 { return 0 }
+    return known(s,word)
+}
+fn numeric(word: []const u8) -> bool {
+    var digit = false
+    for i in 0..word.len {
+        if word[i] >= '0' && word[i] <= '9' { digit = true; continue }
+        if (word[i] != ',' && word[i] != '.' && word[i] != '-') || !digit { return false }
+        digit = false
+    }
+    return digit
+}
+// The word as people write it: with the capitals of a sentence, and with a dot behind it.
+fn right(s: *Search, typed: []const u8) -> bool {
+    var b: [SHEET]u8
+    var word = typed
+    if s.d.into_count > 0 { word = convert(s.d.into[..s.d.into_count],word,b[..]) }
+    if s.d.ignored.len > 0 {
+        var c: [SHEET]u8
+        if dictionary.without(s.d,word,c[..]).len == 0 { return true }
+    }
+    return right_from(s,word,0)
+}
+// The longest of the fitting pairs, from the left.
+fn convert(pairs: []const dictionary.Swap, word: []const u8, out: []u8) -> []const u8 {
+    var at: i64
+    var n: i64
+    while at < word.len {
+        var best: *const dictionary.Swap
+        for &p in pairs {
+            if !room.starts(word[at..],p.from) || (p.begin && at > 0) || (p.end && at+p.from.len < word.len) { continue }
+            if best == null || p.from.len > best.from.len { best = p }
+        }
+        var add = word[at..at+1]
+        if best != null { add = best.to }
+        if n+add.len > out.len { return word }
+        if add.len > 0 { mem_copy_bytes(out.ptr+n,add.ptr,add.len) }
+        n += add.len
+        if best != null { at += best.from.len } else { at += 1 }
+    }
+    return out[..n]
+}
+fn right_from(s: *Search, typed: []const u8, depth: i64) -> bool {
+    var word = typed
+    while word.len > 0 && word[0] == ' ' { word = word[1..] }
+    while word.len > 0 && word[word.len-1] == '.' { word = word[..word.len-1] }
+    let dot = word.len < typed.len
+    if word.len == 0 { return true }
+    if word.len > dictionary.WORD || signs.count(word) >= LETTERS { return false }
+    if numeric(word) { return true }
+    // Three sheets, and those below them.
+    if s.sheet+6 > SHEETS || depth > BREAKS { s.tired = true; return false }
+    let a = sheet(s)
+    let b = sheet(s)
+    defer s.sheet -= 2
+    if form(s,&word,dot,a,b) { return true }
+    return apart(s,word,depth)
+}
+fn either(s: *Search, word: []const u8, dot: bool) -> u32 {
+    let e = known(s,word)
+    if e != 0 || !dot { return e }
+    return known_dot(s,word)
+}
+// Tries the capitals that are allowed for a word like this. Leaves the word as it is looked for in pieces.
+fn form(s: *Search, word: *[]const u8, dot: bool, a: []u8, b: []u8) -> bool {
+    let d = s.d
+    s.forbidden = false
+    let c = signs.case_of(*word,d.turkish)
+    if c != signs.Case.First && c != signs.Case.All {
+        if either(s,*word,dot) != 0 { return true }
+        // "VorOrt" in front of a sentence is "vorOrt".
+        if c != signs.Case.Both { return false }
+        var at: i64
+        var n: i64
+        signs.put(a,&n,signs.small(letters.next(*word,&at),d.turkish))
+        let e = either(s,splice((*word)[at..],0,0,a[..n],b),dot)
+        return e != 0 && !owns(s,e,d.keepcase)
+    }
+    let all = c == signs.Case.All
+    if all {
+        if either(s,*word,dot) != 0 { return true }
+        // SANT'ELIA is Sant'Elia.
+        let cut = room.find_byte(*word,'\'')
+        if cut >= 0 && cut < (*word).len-1 && !full(s) {
+            let small = signs.turn(*word,signs.Form.Small,d.turkish,a)
+            let k = room.find_byte(small,'\'')+1
+            let tail = signs.turn(small[k..],signs.Form.Title,d.turkish,b)
+            let out = sheet(s)
+            defer s.sheet -= 1
+            let part = splice(small[..k],k,0,tail,out)
+            if known(s,part) != 0 || known(s,signs.turn(part,signs.Form.Title,d.turkish,b)) != 0 { return true }
+        }
+        if d.sharps && room.find(*word,"SS"[..]) >= 0 {
+            let small = signs.turn(*word,signs.Form.Small,d.turkish,a)
+            let title = signs.turn(small,signs.Form.Title,d.turkish,b)
+            if sharp(s,small,0,0,0) != 0 || sharp(s,title,0,0,0) != 0 { return true }
+            if dot && !full(s) {
+                let out = sheet(s)
+                defer s.sheet -= 1
+                if sharp(s,splice(small,small.len,0,"."[..],out),0,0,0) != 0 || sharp(s,splice(title,title.len,0,"."[..],out),0,0,0) != 0 { return true }
+            }
+        }
+    }
+    let small = signs.turn(*word,signs.Form.Small,d.turkish,a)
+    let title = signs.turn(small,signs.Form.Title,d.turkish,b)
+    if all { *word = title }
+    s.first = !all
+    var e = known(s,*word)
+    s.first = false
+    if s.forbidden { return false }
+    if e != 0 && !(all && owns(s,e,d.keepcase)) { return true }
+    e = known(s,small)
+    if e == 0 && dot {
+        e = known_dot(s,small)
+        if e == 0 {
+            s.first = !all
+            e = known_dot(s,title)
+            s.first = false
+            return e != 0 && !(all && owns(s,e,d.keepcase))
+        }
+    }
+    if e == 0 { return false }
+    return !owns(s,e,d.keepcase) || (!all && d.sharps && room.find(small,"\xC3\x9F"[..]) >= 0)
+}
+// "Nord-Süd" is right when both sides are.
+fn apart(s: *Search, word: []const u8, depth: i64) -> bool {
+    let d = s.d
+    let all = d.breaks[..d.break_count]
+    var count: i64
+    for &p in all {
+        if p.begin || p.end { continue }
+        var at: i64
+        while at+p.from.len <= word.len { if room.starts(word[at..],p.from) { count += 1; at += p.from.len } else { at += 1 } }
+    }
+    if count >= BREAKS { return false }
+    for &p in all {
+        let n = p.from.len
+        if n >= word.len { continue }
+        if p.begin && room.starts(word,p.from) && right_from(s,word[n..],depth+1) { return true }
+        if p.end && room.ends(word,p.from) && right_from(s,word[..word.len-n],depth+1) { return true }
+    }
+    // The second place first: a word of the dictionary may have one itself.
+    for turn in 0..2 {
+        for &p in all {
+            if p.begin || p.end { continue }
+            var at = room.find(word,p.from)
+            if at <= 0 || at >= word.len-p.from.len { continue }
+            if turn == 0 {
+                let more = room.find(word[at+1..],p.from)
+                if more >= 0 && at+1+more < word.len-p.from.len { at += 1+more }
+            }
+            if right_from(s,word[at+p.from.len..],depth+1) && right_from(s,word[..at],depth+1) { return true }
+        }
+    }
+    return false
+}
