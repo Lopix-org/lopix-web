@@ -1,0 +1,132 @@
+// The words of the questions about passkeys, the squares of the code for a phone, and which PIN can be used. Without a
+// window. Words that name a website come in two halves, and it stands between them.
+import engine.events as ev
+
+struct Line { before: *const u8, after: *const u8, site: bool }
+fn plain(s: *const u8) -> Line { return Line { before:s,after:"" } }
+fn about(before: *const u8, after: *const u8) -> Line { return Line { before:before,after:after,site:true } }
+
+// ---- Choose ----
+
+struct Head { title: Line, note: Line, no: *const u8 }
+fn head(kind: ev.PasskeyKind, empty: bool) -> Head {
+    if empty { return Head { title:about("No passkey for ",""),note:plain("Passkeys from other browsers are not here. Sign in another way, then create one in Celest."),no:"OK" } }
+    var h = Head { title:about("Sign in to ",""),note:plain("Choose a passkey."),no:"Cancel" }
+    match kind {
+        ev.PasskeyKind.Authenticator => { h.title = about("Create a passkey for ",""); h.note = plain("Choose where to keep it.") }
+        // Also after the person has closed the question for the PIN.
+        ev.PasskeyKind.OtherToSignIn => { h.note = plain("Celest could not make sure that it is you.") }
+        ev.PasskeyKind.OtherToCreate => { h.title = about("Create a passkey for ",""); h.note = plain("Celest could not make sure that it is you.") }
+        ev.PasskeyKind.NotRead => { h.note = plain("Celest cannot read your passkeys. The keyring that keeps them may be locked.") }
+        _ => {}
+    }
+    return h
+}
+enum Sign { Passkey, Computer, Again, Elsewhere }
+// Without a name it is that of the account.
+struct Row { name: *const u8, note: *const u8, sign: Sign }
+// The engine's words for a key or a phone are always the same ones, and name a phone only when one can be used.
+fn has_phone(text: []const u8) -> bool {
+    let want = "phone"
+    for i in 0..text.len-4 {
+        var n: i64
+        while n < 5 && (text[i+n]|32) == want[n] { n += 1 }
+        if n == 5 { return true }
+    }
+    return false
+}
+fn elsewhere(text: []const u8) -> Row {
+    if has_phone(text) { return Row { name:"Phone or security key…",note:"Scan a code, or touch the key",sign:Sign.Elsewhere } }
+    return Row { name:"Security key…",note:"Plug it in and touch it",sign:Sign.Elsewhere }
+}
+// Row `i` of `count`, counted from 0. `text` is what the engine calls it.
+fn row(kind: ev.PasskeyKind, i: i64, count: i64, text: []const u8) -> Row {
+    match kind {
+        ev.PasskeyKind.Authenticator => { if i > 0 { return elsewhere(text) }; return Row { name:"This computer",note:"In your keyring, with a PIN",sign:Sign.Computer } }
+        ev.PasskeyKind.OtherToSignIn,ev.PasskeyKind.OtherToCreate => { if i > 0 { return elsewhere(text) }; return Row { name:"Try again",note:"With the PIN of your passkeys",sign:Sign.Again } }
+        ev.PasskeyKind.NotRead => { if i > 0 { return elsewhere(text) }; return Row { name:"Unlock and try again",note:"With the password of your keyring",sign:Sign.Again } }
+        ev.PasskeyKind.AccountOrKey => { if i == count-1 { return elsewhere(text) } }
+        _ => {}
+    }
+    return Row { note:"On this computer",sign:Sign.Passkey }
+}
+
+// ---- Key or phone ----
+
+fn key_note(kind: ev.KeyKind) -> Line {
+    if kind == ev.KeyKind.Create { return about("To create a passkey for ",".") }
+    return about("To sign in to ",".")
+}
+// `code`: the picture is of use now. `last` says that all is well.
+struct Way { title: *const u8, first: *const u8, second: *const u8, last: *const u8, code: bool }
+// `said`: 0 while the engine has said nothing about phones, else one more than its ev.Phone.
+fn way(said: i64, code: bool) -> Way {
+    let key = "Or plug in your security key and touch it."
+    let alone = Way { title:"Use your security key",first:"Plug it in and touch it." }
+    if !code { return alone }
+    var v = Way { title:"Use your phone or security key",first:"Scan this with your phone.",second:key,code:true }
+    if said == 0 { return v }
+    match (said-1) as ev.Phone {
+        ev.Phone.Code => { v.last = "Bluetooth is on" }
+        ev.Phone.Connecting => { v = Way { title:v.title,first:"Connecting to your phone…" } }
+        ev.Phone.Waiting => { v = Way { title:v.title,first:"Continue on your phone." } }
+        ev.Phone.BluetoothOff => { v = Way { title:v.title,first:"Switch on Bluetooth to use your phone.",second:key } }
+        ev.Phone.BluetoothForbidden => { v = Way { title:v.title,first:"Celest may not use Bluetooth. Allow it in the settings of this computer to use your phone.",second:key } }
+        ev.Phone.NoBluetooth => { v = alone; v.second = "This computer has no Bluetooth, so a phone cannot be used." }
+    }
+    return v
+}
+
+const LEAST_SIDE = 21
+const MOST_SIDE = 177
+// Empty around it, in squares. Phones need it.
+const QUIET = 4
+const CODE = 200
+fn is_code(code: []const u8, side: i64) -> bool { return side >= LEAST_SIDE && side <= MOST_SIDE && (side-LEAST_SIDE)%4 == 0 && code.len == side*side }
+// How many dots of the monitor a square has: whole ones, and as many as make the picture at least CODE units large.
+fn dots(side: i64, percent: i64) -> i64 { let n = side+2*QUIET; return max(1,(CODE*percent+100*n-1)/(100*n)) }
+// The units that the whole picture needs.
+fn units(side: i64, percent: i64) -> i64 { return (dots(side,percent)*(side+2*QUIET)*100+percent-1)/percent }
+fn max(a: i64, b: i64) -> i64 { if a > b { return a }; return b }
+
+// ---- PIN ----
+
+struct Pin { title: *const u8, note: Line, wrong: *const u8, twice: bool }
+fn pin(kind: ev.PinKind) -> Pin {
+    let who = about(""," wants to know that it is you.")
+    match kind {
+        ev.PinKind.Key => { return Pin { title:"PIN of your security key",note:who } }
+        ev.PinKind.KeyWrong => { return Pin { title:"PIN of your security key",note:who,wrong:"That PIN was wrong. Try again. After too many wrong ones the key is blocked." } }
+        ev.PinKind.NewOwn => { return Pin { title:"Choose a PIN for your passkeys",note:about("At least 6 characters, for the passkey of "," and all others on this computer. If you forget this PIN, the passkeys on this computer are lost."),twice:true } }
+        ev.PinKind.Own => { return Pin { title:"Your passkey PIN",note:who } }
+        ev.PinKind.OwnWrong => { return Pin { title:"Your passkey PIN",note:who,wrong:"That PIN was wrong. Try again. If you forgot it, remove your passkeys in Settings to choose a new PIN." } }
+    }
+}
+fn signs(s: []const u8) -> i64 { var n: i64; for c in s { if (c&0xc0) != 0x80 { n += 1 } }; return n }
+fn same(a: []const u8, b: []const u8) -> bool {
+    var other = (a.len != b.len) as i64
+    if other == 0 { for i in 0..a.len { other |= (a[i]^b[i]) as i64 } }
+    return other == 0
+}
+// Why it cannot be this one, or null. The engine takes no shorter ones either.
+fn refused(kind: ev.PinKind, typed: []const u8, again: []const u8) -> *const u8 {
+    let n = signs(typed)
+    if kind == ev.PinKind.Key || kind == ev.PinKind.KeyWrong { if n < 4 { return "The PIN of a key has at least 4 characters." }; return null }
+    if n < 6 { return "The PIN has at least 6 characters." }
+    if kind == ev.PinKind.NewOwn && !same(typed,again) { return "The two are not the same." }
+    return null
+}
+
+// ---- What became of it ----
+
+fn trouble(what: ev.PasskeyTrouble) -> Line {
+    match what {
+        ev.PasskeyTrouble.KeyEmpty => { return about("This security key has no passkey for ","") }
+        ev.PasskeyTrouble.KeyTaken => { return about("This security key has a passkey for "," already") }
+        ev.PasskeyTrouble.KeyBlocked => { return plain("The security key is blocked. Take it out and put it in again") }
+        ev.PasskeyTrouble.KeyUnfit => { return about("This security key cannot do what "," asks for") }
+        ev.PasskeyTrouble.PhoneEmpty => { return about("This phone has no passkey for ","") }
+        ev.PasskeyTrouble.PhoneTaken => { return about("This phone has a passkey for "," already") }
+        ev.PasskeyTrouble.PhoneUnfit => { return about("This phone cannot do what "," asks for") }
+    }
+}

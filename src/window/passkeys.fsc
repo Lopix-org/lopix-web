@@ -1,49 +1,388 @@
 // Signing in with a passkey: the questions Passkey, Key and Pin, and what the engine tells about them. asks.fsc says when it
 // is their turn and hangs the panel below the address, or at the field for a passkey that is only offered there.
+// The words are in passkey_words.fsc.
+import std.math
+import std.mem
+import core.model as model
+import data.room as room
 import engine.events as ev
+import lopix.access.bridge as at
+import lopix.app.input as input
 import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.app.panel_rows as rows
 import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.draw.text
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.theme.roles
+import lopix.ui.cue
+import lopix.ui.layout
 import window.asks as asks
 import window.browser as browser
+import window.frame as frame
+import window.hosts as hosts
+import window.join as join
+import window.passkey_words as words
+import window.secret as secret
 import window.waiting as waiting
 
 // Controls and timers of this file count from here, away from frame.Id.
 const IDS = 5400
+enum Id { Row = 5400, Again, Up, Down, Scroll, Code, Words, Last }
 // What a window keeps for it, in browser.Frame, and what all of them share, in browser.Browser.
-struct State { number: u64 }
+// `again`: a new PIN for the second time. It is wiped together with the first one, which is in f.asks.secret.
+struct State { number: u64, wrong: *const u8, again: secret.Secret, offset: i64 }
 struct Shared { view: u64 }
 
-// Until this is finished every website hears that the person did not want to.
-fn ready() -> bool { return false }
+const EDGE = 16
+const HIGH = 34
+const UP = 0xff52u32
+const DOWN = 0xff54u32
+const ESCAPE = 0xff1bu32
+// More rows scroll, and the last one that is seen is cut, which says so.
+const ROWS = 5
+// A window has room for so many controls. The newest passkeys come first.
+const MOST = 100
+// The words beside the code.
+const BESIDE = 150
+
+fn ready() -> bool { return true }
+
+// ---- Words ----
+
+fn site_of(w: *kit.Window, site: []const u8, role: TypeRole, width: i64) -> *const u8 {
+    // The engine names it without its scheme.
+    let whole = layouts.join(w,"https://",kit.text(w,site))
+    return hosts.of(w,whole[..str_len(whole)],role,width)
+}
+fn line(w: *kit.Window, l: words.Line, site: []const u8, role: TypeRole) -> *const u8 {
+    if !l.site { return l.before }
+    return layouts.join(w,layouts.join(w,l.before,site_of(w,site,role,asks.WIDE-2*EDGE)),l.after)
+}
+// Title, words and buttons below the address. Without `yes` there is only the other one.
+fn says(w: *kit.Window, o: *const waiting.Open) -> asks.Says {
+    match o.ask {
+        ev.Ask.Key => { return asks.Says { title:way_of(o).title,note:line(w,words.key_note(o.kind as ev.KeyKind),o.site,TypeRole.Body),no:"Cancel" } }
+        ev.Ask.Pin => {
+            let p = words.pin(o.kind as ev.PinKind)
+            return asks.Says { title:p.title,note:line(w,p.note,o.site,TypeRole.Body),no:"Cancel",yes:"Continue" }
+        }
+        _ => {
+            let h = words.head(o.kind as ev.PasskeyKind,o.items.len == 0)
+            return asks.Says { title:line(w,h.title,o.site,TypeRole.Emphasis),note:line(w,h.note,o.site,TypeRole.Body),no:h.no }
+        }
+    }
+}
+fn way_of(o: *const waiting.Open) -> words.Way { return words.way(o.phone,words.is_code(o.code,o.code_side)) }
 
 // ---- The question on the screen, for asks.fsc ----
 
+fn own(a: ev.Ask) -> bool { return a == ev.Ask.Passkey || a == ev.Ask.Key || a == ev.Ask.Pin }
+// The one that this window shows now.
+fn current(f: *browser.Frame) -> *waiting.Open {
+    if f.passkeys.number == 0 { return null }
+    let o = asks.current(f)
+    if o == null || o.number != f.passkeys.number || !own(o.ask) { return null }
+    return o
+}
 // It gets its turn. Returns the control that gets the keyboard, or 0.
-fn begin(f: *browser.Frame, o: *const waiting.Open) -> i64 { return 0 }
+fn begin(f: *browser.Frame, o: *const waiting.Open) -> i64 {
+    let s = &f.passkeys
+    s.number = o.number
+    s.offset = 0
+    s.wrong = null
+    if o.ask == ev.Ask.Pin { s.wrong = words.pin(o.kind as ev.PinKind).wrong; return frame.Id.AskSecret as i64 }
+    if o.ask == ev.Ask.Key || o.items.len == 0 { return frame.Id.AskNo as i64 }
+    return Id.Row as i64
+}
 // Another one has its turn, or none. asks.leave wipes the PIN, which is typed into f.asks.secret.
-fn over(f: *browser.Frame) { f.passkeys = State { number:0 } }
-// Only with `typed`: where the field is in the window. The engine does not say it.
-fn spot(f: *browser.Frame, o: *const waiting.Open) -> Box { return Box { x:f.page_view.x,y:f.page_view.y,w:1,h:1 } }
-// Width and height of what `draw` needs. Below the address only the height counts, and 0 is nothing to draw.
-fn size(f: *browser.Frame, o: *const waiting.Open) -> Box { return Box { w:1 } }
-fn draw(f: *browser.Frame, o: *const waiting.Open, box: Box) {}
-// Title, words and buttons below the address. Without `yes` there is only the other one.
-fn says(w: *kit.Window, o: *const waiting.Open) -> asks.Says { return asks.Says { title:"Sign in with a passkey",note:"",no:"Cancel" } }
-// For asks.answer(f,true,false): `choice` or `secret`, which has what was typed already. False: not yet, the question stays.
-fn fill(f: *browser.Frame, o: *const waiting.Open, a: *ev.Answer) -> bool { return false }
+fn over(f: *browser.Frame) {
+    let s = &f.passkeys
+    if s.number == 0 { return }
+    s.number = 0
+    s.wrong = null
+    s.offset = 0
+    secret.wipe(&s.again)
+    // Its controls go, and the keyboard with them.
+    if f.w != null && !f.closed && with_keys(f) { frame.to_page(f) }
+}
+fn with_keys(f: *browser.Frame) -> bool {
+    let n = kit.focused(f.w)
+    return (n >= IDS && n <= Id.Last as i64) || n == frame.Id.AskNo || n == frame.Id.AskYes || n == frame.Id.AskSecret
+}
+// Only with `typed`: where the field is in the window. The engine does not say it, but where the caret is in it.
+fn spot(f: *browser.Frame, o: *const waiting.Open) -> Box {
+    let page = f.page_view
+    let p = f.placed
+    let k = f.w.view.percent
+    if p == null || !p.about.typing || p.about.caret.height <= 0 { return Box { x:page.x+8,y:page.y,w:1,h:1 } }
+    let c = p.about.caret
+    return Box { x:page.x+c.x as i64*100/k-8,y:page.y+c.y as i64*100/k-6,w:max_i64(1,c.width as i64*100/k),h:c.height as i64*100/k+12 }
+}
+// Width and height of what `draw` needs. Below the address 0 is nothing to draw, and only more than the usual width counts.
+fn size(f: *browser.Frame, o: *const waiting.Open) -> Box {
+    let w = f.w
+    match o.ask {
+        ev.Ask.Key => {
+            let v = way_of(o)
+            if !v.code { return Box { h:column(f,&v,Box { w:asks.WIDE-2*EDGE },false) } }
+            let code = words.units(o.code_side,w.view.percent)
+            return Box { w:2*EDGE+code+EDGE+BESIDE,h:max_i64(code,column(f,&v,Box { w:BESIDE },false)) }
+        }
+        ev.Ask.Pin => { return Box { h:pin_fields(f,o,Box { w:asks.WIDE-2*EDGE },false) } }
+        _ => {
+            if o.items.len == 0 { return Box { w:o.typed as i64,h:o.typed as i64 } }
+            var h = min_i64(count(o),ROWS)*row_high(w)
+            if count(o) > ROWS { h += row_high(w)/2 }
+            // The edges of the other rows of the panel are there already.
+            if o.typed { return Box { w:asks.WIDE,h:offer_head(w,o)+h+rows.BODY } }
+            return Box { h:h-4 }
+        }
+    }
+}
+fn draw(f: *browser.Frame, o: *const waiting.Open, box: Box) {
+    match o.ask {
+        ev.Ask.Key => { key(f,o,box) }
+        ev.Ask.Pin => { let _ = pin_fields(f,o,box,true) }
+        _ => {
+            if o.items.len == 0 { return }
+            if !o.typed { list(f,o,Box { x:box.x-EDGE,y:box.y-4,w:box.w+2*EDGE,h:box.h+4 }); return }
+            var head = offer(f.w,o)
+            rows.place(f.w,box,head[..])
+            let n = offer_head(f.w,o)
+            list(f,o,Box { x:box.x,y:box.y+n,w:box.w,h:box.h-n-rows.BODY })
+        }
+    }
+}
+// For asks.answer(f,true,false): `secret` has what was typed already. False: not yet, the question stays.
+fn fill(f: *browser.Frame, o: *const waiting.Open, a: *ev.Answer) -> bool {
+    if o.ask != ev.Ask.Pin { return false }
+    let s = &f.passkeys
+    s.wrong = words.refused(o.kind as ev.PinKind,a.secret,secret.text(&s.again))
+    if s.wrong == null { return true }
+    var to = frame.Id.AskSecret as i64
+    if a.secret.len > 0 && words.pin(o.kind as ev.PinKind).twice && words.refused(ev.PinKind.Own,a.secret,""[..]) == null { to = Id.Again as i64 }
+    kit.focus(f.w,to)
+    kit.refresh(f.w)
+    return false
+}
+
+// ---- Choose ----
+
+fn count(o: *const waiting.Open) -> i64 { return min_i64(o.items.len,MOST) }
+// The item of row `i`, counted from 0. The key or phone stays the last one, also when some are left out.
+fn item(o: *const waiting.Open, i: i64) -> i64 {
+    if i == count(o)-1 && o.kind == ev.PasskeyKind.AccountOrKey as i64 { return o.items.len-1 }
+    return i
+}
+fn sign(s: words.Sign) -> i64 {
+    match s {
+        words.Sign.Passkey => { return icons.Icon.Key as i64 }
+        words.Sign.Computer => { return icons.Icon.Laptop as i64 }
+        words.Sign.Again => { return icons.Icon.Restart as i64 }
+        words.Sign.Elsewhere => { return icons.Icon.Phone as i64 }
+    }
+}
+fn row(w: *kit.Window, o: *const waiting.Open, i: i64) -> rows.PanelRow {
+    let n = item(o,i)
+    let r = words.row(o.kind as ev.PasskeyKind,n,o.items.len,o.items[n].text)
+    var p = rows.PanelRow { id:Id.Row as i64,row:i+1,name:r.name,note:r.note,icon:sign(r.sign),tall:true }
+    if p.name == null { p.name = kit.text(w,o.items[n].text) }
+    return p
+}
+fn row_high(w: *kit.Window) -> i64 { let r = rows.PanelRow { name:"A",note:"A",tall:true }; return rows.high_of(w,&r,asks.WIDE) }
+fn offer(w: *kit.Window, o: *const waiting.Open) -> [1]rows.PanelRow {
+    let s = says(w,o)
+    return [rows.PanelRow { kind:rows.PanelKind.Ask,name:s.title,note:"Choose a passkey, or type on." }]
+}
+fn offer_head(w: *kit.Window, o: *const waiting.Open) -> i64 { let head = offer(w,o); return rows.high_of(w,&head[0],asks.WIDE)-rows.BODY }
+fn list(f: *browser.Frame, o: *const waiting.Open, box: Box) {
+    let w = f.w
+    let n = count(o)
+    let all = kit.many[rows.PanelRow](w,n)
+    if all.len != n { return }
+    for i in 0..n { all[i] = row(w,o,i) }
+    var b = box
+    if n > ROWS { b = kit.begin_scroll(w,Id.Scroll as i64,box,"Passkeys",n*row_high(w),&f.passkeys.offset) }
+    rows.place(w,Box { x:b.x,y:b.y-rows.BODY,w:b.w,h:b.h },all)
+    if n > ROWS { kit.end_scroll(w) }
+    // Elsewhere the arrows belong to others. In the first picture the keyboard is still on its way here.
+    if !with_keys(f) && w.refocus.name != Id.Row { return }
+    kit.shortcut(w,Id.Up as i64,UP,0)
+    kit.shortcut(w,Id.Down as i64,DOWN,0)
+}
+fn move(f: *browser.Frame, o: *const waiting.Open, by: i64) {
+    if !with_keys(f) { return }
+    let k = f.w.state.focus
+    // Cancel is below the last row.
+    var from = count(o)+1
+    if k.name == Id.Row { from = k.object as i64 }
+    kit.focus_key(f.w,kit.key(Id.Row as i64,max_i64(1,min_i64(count(o),from+by))))
+    f.w.reveal = true
+    kit.refresh(f.w)
+}
+
+// ---- Key or phone ----
+
+// One below the other. Returns how high they are.
+fn column(f: *browser.Frame, v: *const words.Way, box: Box, put: bool) -> i64 {
+    let w = f.w
+    var y: i64
+    for i, s in [v.first,v.second,v.last] {
+        if s == null { continue }
+        if y > 0 { y += 8 }
+        var role = TypeRole.Body
+        if i == 2 { role = TypeRole.Auxiliary }
+        let b = Box { x:box.x,y:box.y+y,w:box.w,h:layouts.measure(w,s,role,box.w).h }
+        y += b.h
+        if !put { continue }
+        if i == 2 { kit.drawing(w,b,draw_good,s as *void) }
+        else {
+            var m = layouts.Mark { name:s,style:role,wrap:true }
+            if i == 1 { m.ink = layouts.Ink.Sub }
+            layouts.mark(w,b,m)
+        }
+        layouts.speak(w,Id.Words as i64,i+1,at.NativeRole.Label,s,b)
+    }
+    return y
+}
+fn draw_good(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let t = v.theme
+    paint_text_centered(c,v.box,v.box.x,v.data as *const u8,text_style(t,TypeRole.Auxiliary),TextOptions { width:v.box.w,wrap:true,rtl:w.view.rtl },readable_ink(t.base,t.ok))
+}
+fn key(f: *browser.Frame, o: *const waiting.Open, box: Box) {
+    let w = f.w
+    let v = way_of(o)
+    if !v.code { let _ = column(f,&v,box,true); return }
+    let side = words.units(o.code_side,w.view.percent)
+    let b = leading_part(w.view,box,0,box.y,side,side).logical
+    kit.drawing(w,b,draw_code,null)
+    layouts.speak(w,Id.Code as i64,1,at.NativeRole.Image,"QR code for your phone",b)
+    let high = column(f,&v,Box { w:BESIDE },false)
+    let _ = column(f,&v,leading_part(w.view,box,side+EDGE,box.y+max_i64(0,(side-high)/2),BESIDE,high).logical,true)
+}
+// Drawn after `view`, when the question may be gone.
+fn draw_code(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let o = current(w.data as *browser.Frame)
+    if o == null || o.ask != ev.Ask.Key || !words.is_code(o.code,o.code_side) { return }
+    // Phones read only dark on white, so no look changes that.
+    let side = o.code_side
+    let one = words.dots(side,v.percent)
+    let whole = one*(side+2*words.QUIET)
+    let at_x = snap_edge(v.box.x,v.percent)
+    let at_y = snap_edge(v.box.y,v.percent)
+    device_round(c,Box { x:at_x,y:at_y,w:whole,h:whole },v.percent,v.theme.radius,0xffffff)
+    for y in 0..side {
+        var x: i64
+        while x < side {
+            let from = x
+            while x < side && o.code[y*side+x] != 0 { x += 1 }
+            if x > from { device_fill(c,Box { x:at_x+(words.QUIET+from)*one,y:at_y+(words.QUIET+y)*one,w:(x-from)*one,h:one },v.percent,0) }
+            x += 1
+        }
+    }
+}
+fn on_phone(to: *void, number: u64, what: ev.Phone) {
+    let s = to as *browser.Seat
+    var o = s.of.asks.waiting.first
+    while o != null { if o.seat == s.number && o.view == number && o.ask == ev.Ask.Key { o.phone = what as i64+1 }; o = o.next }
+    browser.refresh(s.of)
+}
+
+// ---- PIN ----
+
+// Returns how high they are.
+fn pin_fields(f: *browser.Frame, o: *const waiting.Open, box: Box, put: bool) -> i64 {
+    let w = f.w
+    let p = words.pin(o.kind as ev.PinKind)
+    var y: i64
+    if put { pin_field(w,frame.Id.AskSecret as i64,box,"PIN",&f.asks.secret) }
+    y += 22+HIGH
+    if p.twice {
+        y += 17
+        if put { pin_field(w,Id.Again as i64,Box { x:box.x,y:box.y+y,w:box.w },"PIN again",&f.passkeys.again) }
+        y += 22+HIGH
+    }
+    let s = f.passkeys.wrong
+    if s == null { return y }
+    y += 8
+    let b = Box { x:box.x,y:box.y+y,w:box.w,h:layouts.measure(w,s,TypeRole.Body,box.w).h }
+    if put {
+        layouts.mark(w,b,layouts.Mark { name:s,style:TypeRole.Body,ink:layouts.Ink.Bad,wrap:true })
+        layouts.speak(w,Id.Words as i64,4,at.NativeRole.Alert,s,b)
+    }
+    return y+b.h
+}
+fn pin_field(w: *kit.Window, id: i64, box: Box, name: *const u8, s: *secret.Secret) {
+    asks.label(w,Box { x:box.x,y:box.y-5,w:box.w,h:20 },name,layouts.Tone.Base)
+    secret.place_as(w,id,Box { x:box.x,y:box.y+22,w:box.w,h:HIGH },name,s,entered)
+}
+fn entered(data: *void, w: *kit.Window) {
+    let f = data as *browser.Frame
+    let o = current(f)
+    if o == null || o.ask != ev.Ask.Pin { return }
+    if words.pin(o.kind as ev.PinKind).twice && kit.focused(w) != Id.Again as i64 { kit.focus(w,Id.Again as i64); kit.refresh(w); return }
+    asks.entered(data,w)
+}
 
 // ---- What the engine tells. The seat is `to`, and the number that of the view ----
 
-fn on_phone(to: *void, number: u64, what: ev.Phone) {}
-fn on_trouble(to: *void, number: u64, what: ev.PasskeyTrouble, site: []const u8) {}
+fn on_trouble(to: *void, number: u64, what: ev.PasskeyTrouble, site: []const u8) {
+    let s = to as *browser.Seat
+    let p = join.of_view(s,number)
+    if p == null { return }
+    let f = browser.home(s.of,model.tab(&s.of.m,p.tab))
+    if f != null && f.w != null { let _ = kit.notice(f.w,frame.Id.Message as i64,line(f.w,words.trouble(what),site,TypeRole.Body),null) }
+}
 // Nothing of it shall stand there any more, only the last trouble. question_gone came before.
-fn on_over(to: *void, number: u64) {}
+fn on_over(to: *void, number: u64) {
+    let b = (to as *browser.Seat).of
+    for f in b.frames[..b.frame_count] { if f.passkeys.number != 0 && current(f) == null { secret.wipe(&f.asks.secret); secret.wipe(&f.passkeys.again) } }
+    browser.refresh(b)
+}
 fn engine_ended(s: *browser.Seat) {}
 
 // ---- The window ----
 
 fn place(f: *browser.Frame) {}
+fn give_up(f: *browser.Frame, o: *waiting.Open) { let no = ev.Answer { yes:false }; asks.finish(f.of,o,&no) }
+// A person goes on in the page while a passkey is offered at its field, which then goes. That needs no time to look at it.
+fn goes_on(f: *browser.Frame, p: *const browser.Page) {
+    let o = current(f)
+    if o != null && o.typed && p == f.placed { give_up(f,o) }
+}
+// A key for that page. True when it was for the offer: it never takes the keyboard, but Down goes there.
+fn first_key(f: *browser.Frame, p: *const browser.Page, sym: u32, mods: u32) -> bool {
+    let o = current(f)
+    if o == null || !o.typed || p != f.placed || o.seen == 0 { return false }
+    // Shift and the like alone are nothing yet.
+    if sym >= 0xffe1 && sym <= 0xffee { return false }
+    if sym == DOWN && mods == 0 && o.items.len > 0 { cue_key(sym); kit.focus(f.w,Id.Row as i64); kit.refresh(f.w); return true }
+    give_up(f,o)
+    browser.wake(f.of)
+    return sym == ESCAPE && mods == 0
+}
 // True: it was one of ours.
-fn act(f: *browser.Frame, a: *const kit.Action) -> bool { return false }
+fn act(f: *browser.Frame, a: *const kit.Action) -> bool {
+    let o = current(f)
+    if o == null { return a.id >= IDS && a.id <= Id.Last as i64 }
+    if a.kind == kit.ActionKind.Escape {
+        if a.id != 0 || !with_keys(f) { return false }
+        if o.typed { give_up(f,o) } else { asks.answer(f,false,false) }
+        return true
+    }
+    if a.id < IDS || a.id > Id.Last as i64 { return false }
+    if a.kind == kit.ActionKind.Paste && a.id == Id.Again { secret.pasted(f.w,a.id,a.text) }
+    if a.kind != kit.ActionKind.Press { return true }
+    if a.id == Id.Up { move(f,o,-1) }
+    if a.id == Id.Down { move(f,o,1) }
+    if a.id == Id.Row && o.ask == ev.Ask.Passkey && a.row >= 1 && a.row <= count(o) {
+        let r = ev.Answer { yes:true,choice:o.items[item(o,a.row-1)].id }
+        asks.give(f,&r)
+    }
+    return true
+}
 fn timer(f: *browser.Frame, id: i64) -> bool { return false }
-fn leave(f: *browser.Frame) { over(f) }
+fn leave(f: *browser.Frame) { f.passkeys.number = 0; secret.wipe(&f.passkeys.again) }

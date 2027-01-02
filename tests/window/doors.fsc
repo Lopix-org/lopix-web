@@ -35,29 +35,8 @@ fn is(want: *const u8, what: *const u8) {
 }
 fn end() { test_expect(wire.end(&play.fake.out),"a message of the Hub") }
 fn say(what: *const u8, id: u64) -> *wire.Writer { return play.say(what,id) }
-fn plain(what: *const u8) -> *wire.Writer { wire.begin(&play.fake.out,from_hub.SIDE,play.number_of(what)); return &play.fake.out }
 
 // Of the page that is seen, and of one that is gone.
-fn asked(id: u64) {
-    for kind in 0..7 {
-        let w = say("view_request_passkey_choice",id)
-        wire.put(w,kind as u8); wire.put_text(w,"a.example"[..]); wire.put(w,1u32); wire.put_wide(w,"Anna"[..])
-        end()
-        is("view_request_passkey_choice, answer 00; ","a passkey")
-    }
-    var w = say("view_request_security_key_prompt",id)
-    wire.put(w,0u8); wire.put_text(w,"a.example"[..]); wire.put(w,0u32)
-    end()
-    is("view_request_security_key_prompt, answer ; ","a security key")
-    w = say("view_request_pin",id)
-    wire.put(w,0u8); wire.put_text(w,"a.example"[..])
-    end()
-    is("view_request_pin, answer 00; ","a PIN")
-    wire.put(say("view_update_phone_prompt",id),0u8); end()
-    w = say("view_show_passkey_message",id); wire.put(w,0u8); wire.put_text(w,"a.example"[..]); end()
-    play.say("view_dismiss_passkey_prompt",id); end()
-    is("","what needs no answer")
-}
 fn pointed(id: u64, pointer: *const u8) {
     for on in [true,false] { let w = say("view_pointer_lock_change",id); wire.put_bool(w,on); wire.put_text(w,"a.example"[..]); end() }
     is(pointer,"the pointer comes back at once")
@@ -89,8 +68,6 @@ fn main() -> i64 {
     play.open()
     play.pump()
     play.more = heard
-    asked(1)
-    asked(99)
     pointed(1,"view_exit_pointer_lock 0100000000000000; ")
     pointed(99,"view_exit_pointer_lock 6300000000000000; ")
     never_asked()

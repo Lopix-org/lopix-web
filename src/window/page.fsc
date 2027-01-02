@@ -34,6 +34,7 @@ import window.frame as frame
 import window.hosts as hosts
 import window.join as join
 import window.own_pages as own_pages
+import window.passkeys as passkeys
 import window.page_new as page_new
 import window.pointer as pointer
 import window.split as split
@@ -321,6 +322,7 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
             if e.button == 1 && agent.on_page_click(f,p,e.x,e.y) { return true }
             p.touched = true
             p.beside = false
+            passkeys.goes_on(f,p)
             flight.press(f,p,e.x,e.y)
             mouse(p,w,e,ev.Press.Down)
         }
@@ -350,8 +352,8 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
             flight.forget(f)
             key(p,e)
         }
-        stages.StageKind.Compose => { input.compose(g,p.view,e.text) }
-        stages.StageKind.Commit => { input.commit(g,p.view,e.text) }
+        stages.StageKind.Compose => { passkeys.goes_on(f,p); input.compose(g,p.view,e.text) }
+        stages.StageKind.Commit => { passkeys.goes_on(f,p); input.commit(g,p.view,e.text) }
         stages.StageKind.FocusIn => {
             if p == f.split.other {
                 // Only a person makes the other page the active one. The kit may mean the page that stood there before.
@@ -404,6 +406,7 @@ fn first(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
     let f = p.frame
     if f == null { return false }
     if e.sym == ESCAPE && pointer.escape(f,p,e) { return true }
+    if passkeys.first_key(f,p,e.sym,e.mods) { return true }
     if e.sym == ESCAPE && e.mods == 0 && f.full_of == p.id { end_full(f); browser.wake(f.of); return true }
     if e.sym == ESCAPE && e.mods == 0 && (f.agent.cursor.picking || f.agent.gate.active) { agent.cancel_overlay(f); return true }
     return commands.reserved(f,e.sym,e.mods)

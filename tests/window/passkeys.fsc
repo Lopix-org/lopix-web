@@ -1,0 +1,329 @@
+// The questions about passkeys in the window of tests/window/window.fsc, against the same played Hub: mouse, keyboard,
+// Escape, what the page takes back, and that no PIN stays in memory. With arguments it writes pictures, too.
+import std.io
+import std.mem
+import std.testing
+import core.model as model
+import core.text as names
+import engine.events as ev
+import lopix.app.input as input
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import lopix.ui.state
+import protocol.types as t
+import window.asks as asks
+import window.browser as browser
+import window.frame as frame
+import window.own_pages as own_pages
+import window.page as page
+import window.page_settings as page_settings
+import window.passkey_words as words
+import window.passkeys as passkeys
+import window.secret as secret
+import window.waiting as waiting
+import window.window as played
+import wire.wire as wire
+
+const PAGE = "https://northridge.example/trails/upper-path"
+const SITE = "northridge.example"
+const PIN = "731946"
+const ENTER = 0xff0du32
+const BACKSPACE = 0xff08u32
+
+// ---- The Hub ----
+
+fn answers(name: *const u8, rd: *wire.Reader) -> bool {
+    if str_equal(name,"view_enqueue_key_event") || str_equal(name,"update_settings") { return false }
+    if str_equal(name,"view_request_passkey_choice, answer") {
+        played.word("choice ")
+        if wire.get_bool(rd) { played.num(wire.get[u32](rd) as u64) } else { played.word("none") }
+        played.word("; ")
+    }
+    if str_equal(name,"view_request_security_key_prompt, answer") { played.word("given up; ") }
+    if str_equal(name,"view_request_pin, answer") {
+        played.word("pin ")
+        if wire.get_bool(rd) { for c in wire.get_text(rd) { let one = [c,0u8]; played.word(&one[0]) } } else { played.word("none") }
+        played.word("; ")
+    }
+    return true
+}
+fn end() { test_expect(wire.end(&played.fake.out),"a message of the Hub") }
+fn bytes(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+var request: u64
+fn choice(view: u64, kind: ev.PasskeyKind, options: []const *const u8) {
+    let w = played.say("view_request_passkey_choice",view)
+    request = w.last_request
+    wire.put(w,kind as i64 as u8); wire.put_text(w,bytes(SITE)); wire.put(w,options.len as u32)
+    for s in options { wire.put_wide(w,bytes(s)) }
+    end(); ready()
+}
+// A real one, which says "FIDO:/" and 40 digits. Any other size is only a pattern.
+fn real(y: i64) -> *const u8 {
+    let all = ["#######...#...#...###.#######","#.....#..#...#...##.#.#.....#","#.###.#.#..#...#..#.#.#.###.#","#.###.#..#..##..##....#.###.#",
+        "#.###.#..#..##..#####.#.###.#","#.....#...###.###.#.#.#.....#","#######.#.#.#.#.#.#.#.#######","........#..#...#...#.........",
+        "###.#####...#...#..#.##...#..","..##.#.#.#.###.###.########.#","#####.##..###.###.#...#..###.","#.#.##..###.###.####..###.#.#",
+        "#.....##..##..##..#..###..#.#","##.#.....###..##..#...##...#.","...#..##.##..#...#..##.##.##.","..#..#..####...#...#.....#.#.",
+        ".#.#.######.#...#....#..#..##","..#.#..##..###.###.########..","#.#.###.#..##.###.#....#..###",".###.#..#.#.###.####.#.###..#",
+        "#....##.##.#..##..#.#####.#..","........#.##..##..#.#...##.##","#######.#.#..#...#.##.#.##..#","#.....#.####...#...##...##..#",
+        "#.###.#.##..#...#...#######.#","#.###.#...####.###.##......#.","#.###.#.##.##.###.#.##...##.#","#.....#.#.#.###.###.#########",
+        "#######.####..##..####...##.#"]
+    return all[y]
+}
+fn dark(x: i64, y: i64, side: i64) -> bool { if side == 29 { return real(y)[x] == '#' }; return (x*x*7+y*13+x*y*5)%11 < 5 }
+fn key(view: u64, side: i64) {
+    let w = played.say("view_request_security_key_prompt",view)
+    request = w.last_request
+    wire.put(w,0u8); wire.put_text(w,bytes(SITE)); wire.put(w,(side*side) as u32)
+    for y in 0..side { for x in 0..side { wire.put(w,dark(x,y,side) as u8) } }
+    end(); ready()
+}
+fn phone(view: u64, what: ev.Phone) { wire.put(played.say("view_update_phone_prompt",view),what as i64 as u8); end(); played.pump() }
+fn pin(view: u64, kind: ev.PinKind) {
+    let w = played.say("view_request_pin",view)
+    request = w.last_request
+    wire.put(w,kind as i64 as u8); wire.put_text(w,bytes(SITE))
+    end(); ready()
+}
+fn trouble(view: u64, what: ev.PasskeyTrouble) { let w = played.say("view_show_passkey_message",view); wire.put(w,what as i64 as u8); wire.put_text(w,bytes(SITE)); end(); played.pump() }
+fn dismiss(view: u64) { let _ = played.say("view_dismiss_passkey_prompt",view); end(); played.pump() }
+fn cancel() { wire.control(&played.fake.out,played.HUB,wire.CANCELLED,request); played.pump() }
+
+// ---- The window ----
+
+fn w() -> *kit.Window { return played.front().w }
+fn ready() { played.pump(); trial.wait_guard(w()); let o = asks.current(played.front()); if o != null { o.seen -= waiting.GUARD_MS } }
+fn shown() -> bool { return passkeys.current(played.front()) != null && kit.has(w(),frame.Id.AskNo as i64) }
+fn gone(what: *const u8) { test_expect(passkeys.current(played.front()) == null && !kit.has(w(),frame.Id.AskNo as i64) && !kit.has(w(),passkeys.Id.Row as i64),what); clean(what) }
+fn press(id: i64, row: i64) { let _ = trial.click(w(),id,row) }
+fn hit(sym: u32) { let _ = trial.key(w(),sym,0); played.pump() }
+fn write(id: i64, s: *const u8) {
+    let p = secret.placed(w(),id)
+    test_expect(p != null,"a field for the PIN")
+    if p == null { return }
+    let e = kit.AreaEvent { kind:kit.AreaKind.Text,text:bytes(s),data:p as *void }
+    test_expect(secret.hear(null,w(),&e),"typing")
+    kit.refresh(w())
+    played.pump()
+}
+// Nowhere in a window of ours, nor in what the kit keeps of it.
+fn clean(what: *const u8) {
+    let f = played.front()
+    let places = [(f as *const u8)[..sizeof(browser.Frame)],(f.w as *const u8)[..sizeof(kit.Window)],(played.b as *const u8)[..sizeof(browser.Browser)]]
+    for s in places { for i in 0..s.len-6 { if s[i] == PIN[0] && mem_cmp_bytes(&s[i],PIN,6) == 0 { io_print("  PIN left: "); io_println(what); test_expect(false,"no PIN stays"); return } } }
+}
+
+// ---- The tests ----
+
+var TWO: [2]*const u8
+const ELSE = "Use a phone or security key"
+fn choices() {
+    choice(1,ev.PasskeyKind.AccountOrKey,[TWO[0],TWO[1],ELSE][..])
+    let o = passkeys.current(played.front())
+    test_expect(o != null && str_equal(asks.says(w(),o,false).title,"Sign in to northridge.example"),"it names the website")
+    test_expect(kit.focused(w()) == passkeys.Id.Row,"the first row has the keyboard")
+    played.picture("key-choice")
+    press(passkeys.Id.Row as i64,2)
+    played.told("choice 1; ","a click takes a row")
+    gone("and it is gone")
+    test_expect(kit.focused(w()) == frame.Id.Page,"the page has the keyboard again")
+    choice(1,ev.PasskeyKind.AccountOrKey,[TWO[0],TWO[1],ELSE][..])
+    hit(passkeys.DOWN); hit(passkeys.DOWN); hit(passkeys.DOWN); hit(passkeys.UP); hit(passkeys.DOWN)
+    test_expect(w().state.focus.object == 3,"the arrows stop at the last row")
+    hit(ENTER)
+    played.told("choice 2; ","Enter takes it: the key or phone")
+    test_expect(kit.focused(w()) == frame.Id.Page,"and the page has the keyboard")
+    choice(1,ev.PasskeyKind.Account,TWO[..])
+    hit(played.ESCAPE)
+    played.told("choice none; ","Escape is a no")
+    gone("after Escape")
+    choice(1,ev.PasskeyKind.Account,TWO[..])
+    press(frame.Id.AskNo as i64,1)
+    played.told("choice none; ","and so is Cancel")
+    var many: [140]*const u8
+    for i in 0..140 { many[i] = "A very long name of an account that has no room in one row of this panel, whatever the font" }
+    many[139] = ELSE
+    choice(1,ev.PasskeyKind.AccountOrKey,many[..])
+    played.picture("key-many")
+    press(passkeys.Id.Row as i64,100)
+    for i in 0..120 { hit(passkeys.DOWN) }
+    hit(ENTER)
+    played.told("choice 139; ","with very many the key is still the last row")
+    let kinds = [ev.PasskeyKind.Authenticator,ev.PasskeyKind.OtherToSignIn,ev.PasskeyKind.OtherToCreate,ev.PasskeyKind.NotRead]
+    for i, k in kinds {
+        choice(1,k,["One",ELSE][..])
+        played.picture(["key-where","key-other","key-other-new","key-locked"][i])
+        press(passkeys.Id.Row as i64,1)
+        played.told("choice 0; ","the first way")
+    }
+    choice(1,ev.PasskeyKind.Account,TWO[..0])
+    played.picture("key-none")
+    test_expect(kit.has(w(),frame.Id.AskNo as i64) && !kit.has(w(),passkeys.Id.Row as i64),"none for this website")
+    hit(ENTER)
+    played.told("choice none; ","that is only said")
+}
+fn keys() {
+    key(1,29)
+    phone(1,ev.Phone.Code)
+    test_expect(kit.focused(w()) == frame.Id.AskNo && !kit.has(w(),frame.Id.AskYes as i64),"only Cancel")
+    played.picture("key-phone")
+    test_expect(passkeys.size(played.front(),passkeys.current(played.front())).h >= 200,"large enough for a phone")
+    for p in [ev.Phone.Connecting,ev.Phone.Waiting,ev.Phone.BluetoothOff,ev.Phone.BluetoothForbidden,ev.Phone.NoBluetooth] {
+        phone(1,p)
+        test_expect(shown() && passkeys.size(played.front(),passkeys.current(played.front())).h < 200,"the code goes when it is of no use")
+        played.picture(["","key-off","key-forbidden","key-no-bluetooth","key-connecting","key-waiting"][p as i64])
+    }
+    phone(2,ev.Phone.Code); phone(99,ev.Phone.Code)
+    test_expect(!passkeys.way_of(passkeys.current(played.front())).code,"what another page says changes nothing")
+    played.told("","and nothing of that is an answer")
+    press(frame.Id.AskNo as i64,1)
+    played.told("given up; ","Cancel gives up")
+    key(1,0)
+    played.picture("key-only")
+    hit(played.ESCAPE)
+    played.told("given up; ","and so does Escape")
+    key(1,177)
+    played.picture("key-largest")
+    cancel(); dismiss(1)
+    gone("the key was touched")
+    played.told("","that answers nothing")
+}
+fn pins() {
+    pin(1,ev.PinKind.Own)
+    test_expect(kit.focused(w()) == frame.Id.AskSecret,"the field has the keyboard")
+    write(frame.Id.AskSecret as i64,"73194")
+    played.picture("key-pin")
+    hit(ENTER)
+    played.told("","too short")
+    test_expect(passkeys.current(played.front()) != null && played.front().passkeys.wrong != null,"and it says so")
+    write(frame.Id.AskSecret as i64,"6")
+    test_expect(str_equal(&played.front().asks.secret.stars.edit.line.text.bytes[0],"******"),"the field holds only stars")
+    hit(ENTER)
+    played.told("pin 731946; ","Enter gives it")
+    gone("after Enter")
+    pin(1,ev.PinKind.OwnWrong)
+    test_expect(played.front().asks.secret.len == 0,"the next question begins empty")
+    played.picture("key-pin-wrong")
+    write(frame.Id.AskSecret as i64,PIN)
+    press(frame.Id.AskYes as i64,1)
+    played.told("pin 731946; ","Continue")
+    gone("after Continue")
+    pin(1,ev.PinKind.NewOwn)
+    write(frame.Id.AskSecret as i64,PIN)
+    hit(ENTER)
+    test_expect(kit.focused(w()) == passkeys.Id.Again,"Enter goes on to the second one")
+    write(passkeys.Id.Again as i64,"731947")
+    hit(ENTER)
+    played.told("","not the same")
+    played.picture("key-pin-new")
+    hit(BACKSPACE)
+    write(passkeys.Id.Again as i64,"6")
+    hit(ENTER)
+    played.told("pin 731946; ","typed twice")
+    gone("a new PIN")
+}
+// Each way in which a question ends while a PIN is half typed, in both fields.
+fn endings() {
+    let f = played.front()
+    let first = browser.tab_of(f).node.id
+    for way in 0..6 {
+        pin(1,ev.PinKind.NewOwn)
+        write(frame.Id.AskSecret as i64,PIN)
+        write(passkeys.Id.Again as i64,PIN)
+        match way {
+            0 => { hit(played.ESCAPE); played.told("pin none; ","Escape"); gone("after Escape") }
+            1 => { press(frame.Id.AskNo as i64,1); played.told("pin none; ","Cancel"); gone("after Cancel") }
+            2 => { cancel(); played.told("","taken back"); gone("taken back by the engine") }
+            3 => { dismiss(1); played.told("pin none; ","over"); gone("when all is over") }
+            4 => { wire.put_bool(played.say("view_top_level_navigation_commit",1),true); end(); played.told("pin none; ","another page"); gone("another page") }
+            _ => {
+                trial.key(w(),'t',played.CTRL); played.pump()
+                gone("another tab")
+                test_expect(played.b.asks.waiting.count == 1,"the question waits at its tab")
+                played.act(kit.ActionKind.Press,frame.Id.Tabs as i64,first as i64)
+                ready()
+                test_expect(passkeys.current(f) != null && f.asks.secret.len == 0,"and comes back empty")
+                hit(played.ESCAPE)
+                played.log_len = 0
+            }
+        }
+    }
+}
+fn two() {
+    choice(1,ev.PasskeyKind.Account,TWO[..])
+    let before = request
+    pin(1,ev.PinKind.Key)
+    test_expect(kit.has(w(),passkeys.Id.Row as i64) && !kit.has(w(),frame.Id.AskSecret as i64),"one after the other")
+    press(passkeys.Id.Row as i64,1); ready()
+    test_expect(before != request && kit.focused(w()) == frame.Id.AskSecret,"then the next one has the keyboard")
+    played.picture("key-pin-key")
+    hit(played.ESCAPE)
+    played.told("choice 0; pin none; ","both are answered")
+}
+fn stage_key(sym: u32) -> bool { let f = played.front(); let r = passkeys.first_key(f,f.placed,sym,0); played.pump(); return r }
+fn offers() {
+    let f = played.front()
+    f.placed.about.typing = true
+    f.placed.about.caret = ev.Rect { x:700*played.scale as i32/100,y:300*played.scale as i32/100,width:1,height:20*played.scale as i32/100 }
+    frame.to_page(f); played.pump()
+    choice(1,ev.PasskeyKind.Field,TWO[..])
+    test_expect(kit.focused(w()) == frame.Id.Page,"an offer never takes the keyboard")
+    test_expect(kit.has(w(),passkeys.Id.Row as i64) && !kit.has(w(),frame.Id.AskNo as i64),"only the passkeys")
+    played.picture("key-field")
+    test_expect(!stage_key(0xffe1) && passkeys.current(f) != null,"Shift alone is nothing")
+    test_expect(!stage_key('a'),"the page gets the key")
+    played.told("choice none; ","and the offer goes")
+    gone("typed on")
+    choice(1,ev.PasskeyKind.Field,TWO[..])
+    test_expect(stage_key(played.ESCAPE),"Escape is only for the offer")
+    played.told("choice none; ","which goes")
+    choice(1,ev.PasskeyKind.Field,TWO[..])
+    press(passkeys.Id.Row as i64,2)
+    played.told("choice 1; ","a click takes one")
+    choice(1,ev.PasskeyKind.Field,TWO[..])
+    test_expect(stage_key(passkeys.DOWN) && kit.focused(w()) == passkeys.Id.Row,"Down goes there")
+    hit(passkeys.DOWN); hit(ENTER)
+    played.told("choice 1; ","and Enter takes one")
+    choice(1,ev.PasskeyKind.Field,TWO[..])
+    passkeys.goes_on(f,f.placed); played.pump()
+    played.told("choice none; ","a press in the page")
+    f.placed.about.typing = false
+}
+fn troubles() {
+    let want = ["This security key has no passkey for northridge.example","This security key has a passkey for northridge.example already","The security key is blocked. Take it out and put it in again",
+        "This security key cannot do what northridge.example asks for","This phone has no passkey for northridge.example","This phone has a passkey for northridge.example already","This phone cannot do what northridge.example asks for"]
+    for i, s in want { trouble(1,i as ev.PasskeyTrouble); let m = trial.message(w()); test_expect(m != null && str_equal(m,s),s) }
+    dismiss(1)
+    test_expect(trial.message(w()) != null,"the last one stays")
+}
+fn listed() {
+    own_pages.show(played.front(),own_pages.Kind.Settings); played.pump()
+    played.front().set.part = page_settings.Part.Privacy
+    kit.refresh(w()); played.pump()
+    played.picture("key-settings")
+    press(page_settings.Id.Passkeys as i64,1); played.pump()
+    test_expect(names.same(names.read(&browser.tab_of(played.front()).face.address),"about:settings#privacy"[..]) && own_pages.shown(played.front()) == own_pages.Kind.None,"the engine's own list, in a tab")
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    TWO = ["sam@tidewater.example","hut keeper"]
+    played.look_of(argc,argv)
+    played.open()
+    played.pump()
+    trial.type_text(w(),"northridge.example/trails/upper-path"[..])
+    let _ = trial.submit(w(),false)
+    played.state(1,PAGE,"North Ridge Trails",false,false)
+    played.pump()
+    frame.to_page(played.front())
+    played.pump()
+    played.more = answers
+    played.log_len = 0
+    choices()
+    keys()
+    pins()
+    endings()
+    two()
+    offers()
+    troubles()
+    listed()
+    played.close()
+    return test_finish()
+}

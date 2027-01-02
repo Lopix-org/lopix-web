@@ -1,0 +1,72 @@
+// What the questions about passkeys say, the squares of a code, and which PIN can be used.
+import std.mem
+import std.testing
+import engine.events as ev
+import window.passkey_words as words
+
+fn bytes(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+fn has(s: *const u8, part: *const u8) -> bool {
+    if s == null { return false }
+    for i in 0..str_len(s)-str_len(part)+1 { if mem_cmp_bytes(s+i,part,str_len(part)) == 0 { return true } }
+    return false
+}
+fn named(l: words.Line) -> bool { return l.site && l.before != null && l.after != null }
+fn choices() {
+    for i in 0..7 { let h = words.head(i as ev.PasskeyKind,false); test_expect(named(h.title) && str_len(h.note.before) > 0 && str_equal(h.no,"Cancel"),"every kind names the website") }
+    test_expect(has(words.head(ev.PasskeyKind.Authenticator,false).title.before,"Create") && has(words.head(ev.PasskeyKind.OtherToCreate,false).title.before,"Create"),"a new one")
+    let none = words.head(ev.PasskeyKind.Account,true)
+    test_expect(has(none.title.before,"No passkey") && has(none.note.before,"other browsers are not here") && str_equal(none.no,"OK"),"none for this website")
+    let with = bytes("Use a phone or security key")
+    let without = bytes("Use a security key")
+    for k in [ev.PasskeyKind.AccountOrKey,ev.PasskeyKind.Authenticator,ev.PasskeyKind.OtherToSignIn,ev.PasskeyKind.OtherToCreate,ev.PasskeyKind.NotRead] {
+        let last = words.row(k,1,2,with)
+        test_expect(last.sign == words.Sign.Elsewhere && has(last.name,"Phone"),"the last row is somewhere else")
+        test_expect(!has(words.row(k,1,2,without).name,"Phone"),"and names no phone when none can be used")
+        test_expect(words.row(k,0,2,with).sign != words.Sign.Elsewhere,"the first one is not")
+    }
+    for k in [ev.PasskeyKind.Account,ev.PasskeyKind.Field,ev.PasskeyKind.AccountOrKey] { test_expect(words.row(k,0,2,bytes("phone")).name == null,"an account has its own name, whatever that is") }
+    test_expect(words.row(ev.PasskeyKind.Account,1,2,bytes("phone")).name == null && !words.has_phone(""[..]) && words.has_phone(bytes("Phone")),"also the last one")
+}
+fn ways() {
+    for said in 0..7 {
+        let v = words.way(said,true)
+        test_expect(v.code == (said < 2) && str_len(v.first) > 0,"the code is there only while it can be read")
+        test_expect((v.last != null) == (said == 1),"Bluetooth is on when the engine says so")
+        test_expect(!words.way(said,false).code,"no code, no picture")
+    }
+    test_expect(has(words.way(1+ev.Phone.BluetoothOff as i64,true).first,"Switch on Bluetooth"),"off")
+    test_expect(has(words.way(1+ev.Phone.NoBluetooth as i64,true).title,"security key") && !has(words.way(1+ev.Phone.NoBluetooth as i64,true).title,"phone"),"none")
+    test_expect(named(words.key_note(ev.KeyKind.SignIn)) && named(words.key_note(ev.KeyKind.Create)),"for which website")
+}
+fn codes() {
+    let p = "x"
+    for side in 0..200 { test_expect(words.is_code(p[..side*side],side) == (side >= 21 && side <= 177 && side%4 == 1),"its sides") }
+    test_expect(!words.is_code(p[..440],21) && !words.is_code(p[..442],21) && !words.is_code(p[..441],-21),"and all of its squares")
+    for percent in [75,100,125,150,200,400] {
+        var side = 21
+        while side <= 177 {
+            let n = words.dots(side,percent)*(side+8)
+            test_expect(n*100 >= 200*percent && (words.dots(side,percent) == 1 || (n-side-8)*100 < 200*percent),"as large as it must be, in whole dots")
+            test_expect(words.units(side,percent)*percent >= n*100 && words.units(side,percent) <= 400,"with room for it")
+            side += 4
+        }
+    }
+}
+fn pins() {
+    for i in 0..5 { test_expect(named(words.pin(i as ev.PinKind).note),"every PIN is for a website") }
+    test_expect(words.pin(ev.PinKind.Own).wrong == null && words.pin(ev.PinKind.KeyWrong).wrong != null && has(words.pin(ev.PinKind.OwnWrong).wrong,"Settings"),"what was wrong")
+    test_expect(has(words.pin(ev.PinKind.NewOwn).note.after,"If you forget this PIN, the passkeys on this computer are lost."),"what it means to forget it")
+    let none = ""[..]
+    test_expect(words.refused(ev.PinKind.Key,"123"[..],none) != null && words.refused(ev.PinKind.Key,"1234"[..],none) == null,"four for a key")
+    test_expect(words.refused(ev.PinKind.Own,"12345"[..],none) != null && words.refused(ev.PinKind.OwnWrong,"123456"[..],none) == null,"six for ours")
+    test_expect(words.refused(ev.PinKind.Own,bytes("ääääää"),none) == null && words.refused(ev.PinKind.Own,bytes("äää"),none) != null,"signs and not bytes")
+    test_expect(words.refused(ev.PinKind.NewOwn,"123456"[..],"123457"[..]) != null && words.refused(ev.PinKind.NewOwn,"123456"[..],"12345"[..]) != null && words.refused(ev.PinKind.NewOwn,"123456"[..],"123456"[..]) == null,"the same one twice")
+}
+fn main() -> i64 {
+    choices()
+    ways()
+    codes()
+    pins()
+    for i in 0..7 { let l = words.trouble(i as ev.PasskeyTrouble); test_expect(l.site == (i != ev.PasskeyTrouble.KeyBlocked as i64) && str_len(l.before) > 0,"every trouble has words") }
+    return test_finish()
+}
