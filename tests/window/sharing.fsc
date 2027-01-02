@@ -1,0 +1,246 @@
+// The signs of a website that sees the screen, in the window of tests/window/window.fsc and against the same played Hub.
+// With arguments it writes pictures, too, as the other tests of a window do.
+import std.mem
+import std.testing
+import core.commands as commands
+import core.edit as edit
+import core.model as model
+import data.choices as choices
+import data.settings as settings
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import lopix.ui.layout
+import lopix.ui.state
+import lopix.ui.tab_rows
+import protocol.types as t
+import window.browser as browser
+import window.commands as own_commands
+import window.frame as frame
+import window.join as join
+import window.menus as menus
+import window.sharing as sharing
+import window.side as side
+import window.sleep as sleep
+import window.suggestions as suggestions
+import window.tail as tail
+import window.window as play
+import wire.wire as wire
+
+const TAB = 0xff09u32
+const ENTER = 0xff0du32
+const CTRL = 4u32
+fn f() -> *browser.Frame { return play.front() }
+fn w() -> *kit.Window { return play.front().w }
+fn m() -> *model.Model { return &play.b.m }
+fn settle() { browser.settle(play.b); play.pump() }
+
+var stopped: u64
+var stops: i64
+fn hears(name: *const u8, rd: *wire.Reader) -> bool {
+    if !str_equal(name,"view_stop_sharing_display") { return str_equal(name,"update_settings") }
+    stopped = wire.get[u64](rd)
+    stops += 1
+    return true
+}
+// What the engine says of this page now.
+fn now(view: u64, screen: bool, camera: bool, microphone: bool, zoom: f64) {
+    let a = t.URL { text:"https://northridge.example/trails"[..] }
+    var flags: [3]t.TabIndicator
+    var n: i64
+    if microphone { flags[n] = t.TabIndicator.UsingMicrophone; n += 1 }
+    if camera { flags[n] = t.TabIndicator.UsingCamera; n += 1 }
+    if screen { flags[n] = t.TabIndicator.SharingDisplay; n += 1 }
+    let s = t.ViewState { url:a,displayed_url:a,title:"North Ridge Trails"[..],zoom_level:zoom,page_mute_state:t.MuteState.Unmuted,visible_tab_indicators:flags[..n] }
+    t.write_ViewState(play.say("view_state_changed",view),&s)
+    let _ = wire.end(&play.fake.out)
+    settle()
+}
+fn view_of(tab: u64) -> u64 {
+    let p = join.find(play.b,model.tab(m(),tab).face.node.id)
+    if p == null { return 0 }
+    for v in p.seat.e.views { if v != null && v.number == p.view { return v.id } }
+    return 0
+}
+fn opened(space: u64) -> u64 {
+    let id = edit.open_tab(m(),edit.Open { window:f().window,space:space,address:"https://northridge.example/trails"[..],background:true })
+    settle()
+    now(view_of(id),false,false,false,1.0)
+    return id
+}
+fn go(tab: u64) { let _ = edit.choose(m(),f().window,tab); settle(); kit.refresh(w()); play.pump() }
+fn there(id: frame.Id) -> bool { return trial.spot(w(),id as i64,1).w > 0 }
+fn uses(row: u64) -> TabUse {
+    for &r in side.rows_of(f(),browser.space_of(f())) { if r.row as u64 == row { return r.uses } }
+    return TabUse.None
+}
+
+fn room_at_the_end() {
+    let wide = tail.fit(800,240,90,60)
+    test_expect(wide.words && wide.size,"everything fits")
+    let less = tail.fit(400,240,90,60)
+    test_expect(!less.words && less.size,"first the words go")
+    let least = tail.fit(220,240,90,60)
+    test_expect(!least.words && !least.size,"then the size")
+    test_expect(!tail.fit(800,240,90,0).size,"no size, nothing to show")
+}
+
+var mine: u64
+var other: u64
+var far: u64
+var work: u64
+var home: u64
+fn in_front() {
+    now(view_of(mine),true,true,true,1.0)
+    test_expect(uses(mine) == TabUse.Screen && there(frame.Id.SharingStop) && !there(frame.Id.Sharing),"the page in front has the chip, and its words are no button")
+    play.picture("sharing")
+    now(view_of(mine),true,false,false,1.5)
+    test_expect(there(frame.Id.Size) && trial.spot(w(),frame.Id.Size as i64,1).x+trial.spot(w(),frame.Id.Size as i64,1).w <= trial.spot(w(),frame.Id.SharingStop as i64,1).x,"the size stands before it")
+    play.picture("sharing-size")
+    let before = stops
+    trial.click(w(),frame.Id.SharingStop as i64,1)
+    settle()
+    test_expect(stops == before+1 && stopped == view_of(mine),"Stop asks the engine once")
+    test_expect(there(frame.Id.SharingStop) && uses(mine) == TabUse.Screen,"and the sign waits for its answer")
+    now(view_of(mine),false,false,false,1.0)
+    test_expect(!there(frame.Id.SharingStop) && uses(mine) == TabUse.None && !f().editing,"then it goes")
+}
+fn with_keys() {
+    now(view_of(mine),true,false,false,1.0)
+    trial.key(w(),'l',CTRL)
+    settle()
+    test_expect(f().editing && !there(frame.Id.Sharing),"who types has the field")
+    trial.key(w(),0xff1b,0)
+    settle()
+    trial.key(w(),'l',CTRL)
+    settle()
+    // The list below the address may take the first ones.
+    var n: i64
+    while n < 4 && kit.focused(w()) != frame.Id.SharingStop as i64 { trial.key(w(),TAB,0); settle(); n += 1 }
+    test_eq_i64(kit.focused(w()),frame.Id.SharingStop as i64,"Tab leads from the address to Stop")
+    test_eq_i64(n,1,"at once")
+    test_expect(!f().editing && trial.spot(w(),frame.Id.SharingStop as i64,1).w > 20,"and the chip is back")
+    play.picture("sharing-keyboard")
+    let before = stops
+    trial.key(w(),ENTER,0)
+    settle()
+    test_eq_i64(stops,before+1,"Enter stops")
+    now(view_of(mine),false,false,false,1.0)
+    test_expect(!f().editing,"and the address does not open by itself")
+}
+fn elsewhere() {
+    now(view_of(other),true,false,false,1.0)
+    test_expect(uses(other) == TabUse.Screen && !there(frame.Id.SharingStop),"another tab has only its sign while the tabs are in sight")
+    menus.tab(f(),other)
+    play.pump()
+    play.picture("sharing-menu")
+    trial.key(w(),0xff1b,0)
+    let before = stops
+    play.act(kit.ActionKind.Press,frame.Id.SharingEnd as i64,other as i64)
+    settle()
+    test_expect(stops == before+1 && stopped == view_of(other),"its menu stops that one")
+
+    f().beside = false
+    kit.refresh(w())
+    play.pump()
+    test_expect(there(frame.Id.Sharing) && there(frame.Id.SharingStop),"without the tabs the address says it")
+    play.picture("sharing-hidden")
+    trial.click(w(),frame.Id.SharingStop as i64,1)
+    settle()
+    test_expect(stops == before+2 && stopped == view_of(other),"Stop is for that tab")
+    trial.click(w(),frame.Id.Sharing as i64,1)
+    settle()
+    test_expect(browser.tab_of(f()).node.id == other,"and the words lead there")
+    test_expect(!there(frame.Id.Sharing) && there(frame.Id.SharingStop),"where they are only words")
+    f().beside = true
+    now(view_of(other),false,false,false,1.0)
+    go(mine)
+}
+fn folders_and_spaces() {
+    now(view_of(far),true,false,false,1.0)
+    let s = browser.space_of(f())
+    test_expect(sharing.inside(play.b,&model.space(m(),work).node) && !sharing.inside(play.b,&s.node),"only the space with that tab")
+    play.picture("sharing-space")
+    now(view_of(far),false,true,true,1.0)
+    test_expect(!sharing.inside(play.b,&model.space(m(),work).node),"not for a camera or microphone")
+    now(view_of(far),false,false,false,1.0)
+    let folder = edit.new_folder(m(),home,"Trips"[..])
+    let _ = edit.move(m(),other,edit.Place { into:folder,pinned:true,before:edit.LAST })
+    now(view_of(other),true,false,false,1.0)
+    test_expect(uses(folder) == TabUse.Screen,"and the folder around one")
+    let _ = edit.set_folder_open(m(),folder,false)
+    settle()
+    play.picture("sharing-folder")
+    settings.set_number(&play.b.settings,settings.Key.Tabs,choices.ICONS)
+    kit.refresh(w())
+    play.pump()
+    play.picture("sharing-icons")
+    settings.set_number(&play.b.settings,settings.Key.Tabs,0)
+    own_commands.run(f(),commands.Do.FindTab,0)
+    play.pump()
+    trial.type_text(w(),"trails"[..])
+    play.pump()
+    var said: i64
+    for i in 1..f().ask.count+1 {
+        let x = suggestions.row(f(),i)
+        if x != null && x.tab as u64 == other { let d = suggestions.one(f(),x,"trails"[..]); test_expect(str_equal(d.end,"Shares your screen · Home · Switch to tab"),"the list of all tabs says it"); said += 1 }
+    }
+    test_eq_i64(said,1,"in its row")
+    play.picture("sharing-list")
+    trial.key(w(),0xff1b,0)
+    trial.key(w(),0xff1b,0)
+    play.pump()
+}
+fn kept() {
+    let t = model.tab(m(),other)
+    let why = sleep.why(play.b,t)
+    test_expect(why != null && str_equal(why,"It shares your screen"),"it is never unloaded")
+    now(view_of(other),false,false,true,1.0)
+    test_expect(uses(mine) == TabUse.None && sharing.use_of(join.find(play.b,t.face.node.id)) == TabUse.Microphone,"a microphone has a sign, too")
+}
+// Its page waits for Undo and must not go on.
+fn closed() {
+    let v = view_of(far)
+    now(v,true,false,false,1.0)
+    let before = stops
+    let _ = edit.close_tab(m(),far)
+    settle()
+    test_expect(stops > before && stopped == v,"closing a tab ends it")
+    test_expect(!sharing.inside(play.b,&model.space(m(),work).node),"and nothing shows it")
+}
+fn narrow() {
+    now(view_of(mine),true,false,false,1.5)
+    for wide in [900,700,560,480] {
+        let _ = trial.resize(w(),wide*play.scale/100,600*play.scale/100)
+        play.pump()
+        test_expect(there(frame.Id.SharingStop),"Stop is there in every width")
+        if wide == 900 { play.picture("sharing-900") }
+        if wide == 700 { play.picture("sharing-700") }
+        if wide == 480 { play.picture("sharing-480") }
+    }
+    test_expect(!there(frame.Id.Size),"the size gave way")
+}
+fn main(argc: i64, argv: **u8) -> i64 {
+    play.look_of(argc,argv)
+    room_at_the_end()
+    play.open()
+    play.pump()
+    play.more = hears
+    home = browser.space_of(f()).node.id
+    frame.go(f(),"https://northridge.example/"[..],0)
+    play.pump()
+    mine = browser.tab_of(f()).node.id
+    now(1,false,false,false,1.0)
+    other = opened(home)
+    work = edit.new_space(m(),0,"Work"[..],0,false)
+    far = opened(work)
+    go(mine)
+    in_front()
+    with_keys()
+    elsewhere()
+    folders_and_spaces()
+    kept()
+    closed()
+    narrow()
+    play.close()
+    return test_finish()
+}

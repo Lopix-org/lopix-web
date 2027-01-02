@@ -118,6 +118,10 @@ open **Settings → Shortcuts**.
 - **Permissions.** A website that wants your camera, microphone or location
   asks below the address. **Allow this time** lasts until you close its last
   tab. Select the lock in the address bar to change your answer.
+- **Screen sharing.** While a website sees your screen, its tab has a sign and
+  the address bar says so, with a **Stop** button. For a tab that is not in
+  front, right-click it and choose **Stop sharing your screen**. Closing the
+  tab also ends it.
 - **Downloads.** The button in the toolbar shows how far a download is, then
   a check mark, or a warning if it failed. Press **Ctrl+J** for the list.
   Clearing it leaves the files on disk. Use your file manager to remove them.

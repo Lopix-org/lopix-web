@@ -33,6 +33,7 @@ import window.marks_bar as marks_bar
 import window.own_pages as own_pages
 import window.page_new as page_new
 import window.part_search as part_search
+import window.sharing as sharing
 import window.size as size
 import window.split as split
 import window.top as top
@@ -182,6 +183,11 @@ fn tab(f: *browser.Frame, id: u64) {
     if t == null { return }
     f.about = id
     var l: List
+    // For the one in front the address has a button.
+    if t != browser.tab_of(f) && sharing.shares(join.find(f.of,t.face.node.id)) {
+        add(&l,items.MenuItem { target:kit.key(frame.Id.SharingEnd as i64,id as i64),name:sharing.STOP,icon:icons.Icon.ShareScreen as i64 })
+        line(&l)
+    }
     if model.pinned(t) { command(f,&l,commands.Do.Unpin,null,icons.Icon.Pin,true) } else { command(f,&l,commands.Do.Pin,null,icons.Icon.Pin,true) }
     var star = "Add a bookmark"
     if t.face.address.len > 0 && bookmarks.has(&f.of.bookmarks,words.read(&t.face.address)) != null { star = "Remove the bookmark" }
@@ -249,7 +255,11 @@ fn more_spaces(f: *browser.Frame) {
     var i: i64
     while n != null {
         let s = n as *model.Space
-        if i >= f.custom.shown { add(&l,items.MenuItem { target:kit.key(frame.Id.Space as i64,n.id as i64),name:kit.text(f.w,words.read(&s.name)),icon:s.icon }) }
+        if i >= f.custom.shown {
+            var name = kit.text(f.w,words.read(&s.name))
+            if sharing.inside(f.of,n) { name = layouts.join(f.w,name,sharing.IN_IT) }
+            add(&l,items.MenuItem { target:kit.key(frame.Id.Space as i64,n.id as i64),name:name,icon:s.icon })
+        }
         i += 1
         n = n.next
     }

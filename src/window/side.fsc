@@ -10,6 +10,7 @@ import core.text as words
 import data.choices as choices
 import data.settings as settings
 import lopix.app.kit as kit
+import lopix.app.layouts as layouts
 import lopix.app.side as kit_side
 import lopix.app.tab_list
 import lopix.draw.canvas
@@ -32,6 +33,7 @@ import window.menus as menus
 import window.own_pages as own_pages
 import window.playing as playing
 import window.several as several
+import window.sharing as sharing
 import window.split as split
 import window.top as top
 
@@ -113,12 +115,25 @@ fn spaces(f: *browser.Frame, now: *const model.Space, room: *Box) {
     for i in 0..shown {
         let s = n as *model.Space
         let b = from_start(f,&foot)
-        kit.place_button(w,kit.key(frame.Id.Space as i64,n.id as i64),b,PushButton { name:kit.text(w,words.read(&s.name)),icon:s.icon,plain:true,symbol:true,quiet:true,on:s == now },null)
+        let k = kit.key(frame.Id.Space as i64,n.id as i64)
+        let shares = sharing.inside(f.of,n)
+        var name = kit.text(w,words.read(&s.name))
+        if shares { name = layouts.join(w,name,sharing.IN_IT) }
+        kit.place_button(w,k,b,PushButton { name:name,icon:s.icon,plain:true,symbol:true,quiet:true,on:s == now },null)
+        if shares { sharing.at_button(w,b,k,s == now) }
         if framed { bar.dashes(w,b) }
         n = n.next
     }
     q.shown = shown
-    if shown < all && places > 0 { kit.button(w,frame.Id.MoreSpaces as i64,from_start(f,&foot),PushButton { name:"More spaces",icon:icons.Icon.Layers as i64,plain:true,symbol:true,quiet:true },null) }
+    if shown < all && places > 0 {
+        var shares: bool
+        while n != null { shares = shares || sharing.inside(f.of,n); n = n.next }
+        let b = from_start(f,&foot)
+        var name = "More spaces"
+        if shares { name = "More spaces. A tab in one shares your screen" }
+        kit.button(w,frame.Id.MoreSpaces as i64,b,PushButton { name:name,icon:icons.Icon.Layers as i64,plain:true,symbol:true,quiet:true },null)
+        if shares { sharing.at_button(w,b,kit.key(frame.Id.MoreSpaces as i64,1),false) }
+    }
 }
 fn shown_spaces(places: i64, all: i64) -> i64 {
     if all <= places { return all }
@@ -200,6 +215,7 @@ fn rows_of(f: *browser.Frame, s: *model.Space) -> []const SideRow {
         if d.kind == model.Kind.Folder {
             let folder = d as *model.Folder
             out[n] = SideRow { kind:TabKind.Folder,row:d.id as i64,name:kit.text(f.w,words.read(&folder.name)),open:folder.open }
+            if sharing.inside(f.of,d) { out[n].uses = TabUse.Screen }
             n += 1
             var fskip: Skipped
             var t = folder.tabs.first
@@ -233,6 +249,7 @@ fn row(f: *browser.Frame, t: *model.Tab, inside: bool) -> SideRow {
     if own != own_pages.Kind.None { r.icon = own_pages.of(own).icon as i64; return r }
     let p = join.find(b,q.node.id)
     r.crashed = p != null && p.about.crashed
+    r.uses = sharing.use_of(p)
     r.picture = pictures.find(&b.icons,q.icon)
     if r.picture.dots == null && q.address.len > 0 { r.picture = pictures.of_address(&b.icons,&b.worker,words.read(&q.address)) }
     if p != null && p.card.now == playing.Now.Silent { r.sound = TabSound.Silent }

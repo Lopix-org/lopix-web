@@ -51,6 +51,8 @@ import window.page_import as page_import
 import window.page_new as page_new
 import window.part_search as part_search
 import window.suggestions as suggestions
+import window.tail as tail
+import window.sharing as sharing
 import window.site as site
 import window.size as size
 import window.trouble as trouble
@@ -108,6 +110,7 @@ fn place(f: *browser.Frame, t: *const model.Tab, box: Box) {
             let m = native_metrics(&w.theme,0,false)
             kit.drawing(w,leading_part(w.view,b,m.search_pad,b.y+(b.h-m.toolbar_icon)/2,m.toolbar_icon,m.toolbar_icon).logical,draw_bad,mark.icon as *void)
         }
+        sharing.behind(f,b)
         suggestions.place(f)
     } else { at_rest(f,t,b) }
 }
@@ -169,7 +172,17 @@ fn at_rest(f: *browser.Frame, t: *const model.Tab, b: Box) {
     let web = t != null && t.face.address.len > 0 && own == own_pages.Kind.None && !join.is_source(t) && !t.face.crashed && !trouble.down(f)
     var size_wide: i64
     if web { size_wide = size.wide(f,t,b) }
-    if size_wide > 0 { d.tail = size_wide+8 }
+    var chip_wide: i64
+    let chip = sharing.chip(f)
+    if chip != null {
+        let m = native_metrics(&w.theme,0,false)
+        let fits = tail.fit(b.w-m.search_pad-m.toolbar_icon-m.search_gap-40,chip.whole+8,chip.short+8,size_wide)
+        chip.words = fits.words
+        if !fits.size { size_wide = 0 }
+        chip_wide = sharing.wide(chip)+4
+        d.tail = chip_wide
+    }
+    if size_wide > 0 { d.tail += size_wide+8 }
     let to_store = web && store.len > 0 && b.w > d.tail+add_wide+200
     if to_store { d.tail += add_wide+8 }
     if own == own_pages.Kind.None {
@@ -181,13 +194,14 @@ fn at_rest(f: *browser.Frame, t: *const model.Tab, b: Box) {
     d.text = layouts.join(w,layouts.join(w,d.before,d.site),d.after)
     let a = kit.Area { name:"Address",draw:draw_rest,input:enter,keys:kit.Keys.Some,role:at.NativeRole.Entry,value:value,data:d as *void }
     kit.area(w,frame.Id.Address as i64,b,&a)
+    if chip != null { sharing.place(f,b,b.w-35,chip) }
     if !web { return }
     site.lock(f,b,d.mark.icon,d.mark.bad)
     // Later than the area, so it is above it.
     let known = bookmarks.has(&f.of.bookmarks,words.read(&t.face.address)) != null
     var name = own_commands.with_keys(f,"Add a bookmark",commands.Do.Bookmark)
     if known { name = "Remove the bookmark" }
-    if size_wide > 0 { size.place(f,b,b.w-37,size_wide) }
+    if size_wide > 0 { size.place(f,b,b.w-37-chip_wide,size_wide) }
     if to_store {
         var why: *const u8
         if !to_add.primary { why = to_add.name }

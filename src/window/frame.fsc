@@ -91,6 +91,7 @@ import window.popup as popup
 import window.several as several
 import window.side as side
 import window.signs as signs
+import window.sharing as sharing
 import window.site as site
 import window.small as small
 import window.spelling as spelling
@@ -118,7 +119,9 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Bar, Mark, Find
     Playing, PlayingSecond, PlayingThird, PlayingFourth, PlayingFifth, PlayingPause, PlayingNext, PlayingMute, PlayingClose,
     AgentOverlay, AgentSocket, AgentTick, AgentCursor, AgentWait, Lasting, PasteGo,
     // The card of the downloads, its buttons, and what moves at their button.
-    LoadsCard, CardDo, LoadPause, LoadRing, LoadMark, Flight, FlightLayer, Engine }
+    LoadsCard, CardDo, LoadPause, LoadRing, LoadMark, Flight, FlightLayer,
+    // Who sees the screen: sharing.press.
+    Sharing, SharingStop, SharingEnd, Engine }
 const COMMANDS = 1000
 const WIDTH = 1280
 const HEIGHT = 800
@@ -627,7 +630,7 @@ fn press(f: *browser.Frame, a: *const kit.Action) {
         own_commands.run(f,what,target)
         return
     }
-    if downloads.press(f,a) || site.press(f,a) || certificate.press(f,a) || playing.press(f,a) { return }
+    if downloads.press(f,a) || site.press(f,a) || certificate.press(f,a) || playing.press(f,a) || sharing.press(f,a) { return }
     match a.id {
         Id.Address => { to_address(f) }
         Id.More => { menus.program(f) }
@@ -662,6 +665,7 @@ fn press(f: *browser.Frame, a: *const kit.Action) {
         Id.AskQuiet => { asks.silence(f) }
         Id.AskList => { asks.listed(f,a) }
         Id.SplitWith => { split.pair(f,f.about,a.row as u64) }
+        Id.SharingEnd => { sharing.stop_tab(b,a.row as u64) }
         Id.SplitSwap => { split.swap(f) }
         Id.SplitButton => { split.press(f) }
         Id.AgainBeside,Id.ShutBeside => { split.crashed(f,a.id == Id.AgainBeside) }

@@ -51,6 +51,7 @@ import window.passkeys as passkeys
 import window.playing as playing
 import window.pointer as pointer
 import window.popup as popup
+import window.sharing as sharing
 import window.signs as signs
 import window.sleep as sleep
 import window.small as small
@@ -277,6 +278,7 @@ fn follow(b: *browser.Browser) {
     }
 }
 fn apply(b: *browser.Browser, c: *const model.Change) {
+    sharing.sweep(b)
     match c.what {
         model.What.PageNew => { open(b,c.id,0,null) }
         model.What.PageEnd => { end(b,find(b,c.page)) }
@@ -482,6 +484,8 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
     // Also of a page that is refused or covered: the pointer must always come back.
     if what == ev.Change.Held { pointer.on_held(own,number,about,s); return }
     if what == ev.Change.Grants { lasting.follow(b) }
+    // Every window may show a sign of it, and a website cannot hide that it sees the screen.
+    if what == ev.Change.Sharing || what == ev.Change.Uses { sharing.sweep(b); browser.refresh(b) }
     // Core knows neither, and both stand in the window: the lock and the panel below it.
     if (old.safety != about.safety || old.blocked != about.blocked) && p.frame != null && p.frame.w != null { kit.refresh(p.frame.w) }
     // Also of a page that is refused.

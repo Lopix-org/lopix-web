@@ -1,0 +1,210 @@
+// Who sees the screen, a camera or a microphone: the sign at a tab, a folder and a space, and the one in the address with its
+// button. It follows what the engine says, so it stays until the website has really stopped.
+import std.math
+import core.edit as edit
+import core.model as model
+import engine.view as view
+import lopix.access.bridge as at
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.draw.text as drawn
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.theme.roles
+import lopix.ui.cue
+import lopix.ui.layout
+import lopix.ui.paint
+import lopix.ui.push_button
+import lopix.ui.state
+import lopix.ui.tab_rows
+import window.browser as browser
+import window.frame as frame
+import window.join as join
+import window.suggestions as suggestions
+
+const HIGH = 28
+const STOP_HIGH = 22
+// The smallest that the icons of the kit have.
+const SIGN = 16
+const HERE = "Sharing your screen"
+const ELSEWHERE = "Another tab shares your screen"
+// Behind the name of a space.
+const IN_IT = ". A tab in it shares your screen"
+const STOP = "Stop sharing your screen"
+
+// ---- Who ----
+
+// A closed tab keeps its page for Undo. Nobody can see that one.
+fn has_tab(p: *const browser.Page) -> bool {
+    let t = model.tab(&p.seat.of.m,p.tab)
+    return t != null && t.face.node.id == p.id
+}
+fn shares(p: *const browser.Page) -> bool { return p != null && p.about.sharing && !p.about.crashed && join.runs(p.seat) && has_tab(p) }
+// The screen goes first, then the camera.
+fn use_of(p: *const browser.Page) -> TabUse {
+    if p == null || p.about.crashed || !join.runs(p.seat) { return TabUse.None }
+    if p.about.sharing { return TabUse.Screen }
+    if p.about.camera { return TabUse.Camera }
+    if p.about.microphone { return TabUse.Microphone }
+    return TabUse.None
+}
+// In the list of all tabs, before what Enter does there.
+fn said(p: *const browser.Page) -> *const u8 {
+    match use_of(p) {
+        TabUse.Screen => { return "Shares your screen · " }
+        TabUse.Camera => { return "Uses the camera · " }
+        TabUse.Microphone => { return "Uses the microphone · " }
+        _ => { return "" }
+    }
+}
+// The screen only, for a folder or a space with such a tab in it.
+fn inside(b: *browser.Browser, top: *const model.Node) -> bool {
+    var p = b.pages
+    while p != null {
+        if shares(p) {
+            var n = &model.tab(&b.m,p.tab).node
+            while n != null && n != top { if n.list == null { n = null } else { n = n.list.owner } }
+            if n != null { return true }
+        }
+        p = p.next
+    }
+    return false
+}
+// The one that the address of this window speaks of. Without the tabs in sight nothing else shows another one.
+fn spoken(f: *browser.Frame) -> *browser.Page {
+    let own = browser.page_of(f)
+    if shares(own) { return own }
+    if f.beside && !kit.is_full_screen(f.w) { return null }
+    var p = f.of.pages
+    while p != null && !shares(p) { p = p.next }
+    return p
+}
+// The website hears that its picture has ended, and says so when it has.
+fn stop(p: *browser.Page) {
+    if p == null || !join.runs(p.seat) { return }
+    view.stop_sharing(p.seat.e,p.view)
+    browser.wake(p.seat.of)
+}
+fn stop_tab(b: *browser.Browser, tab: u64) { let t = model.tab(&b.m,tab); if t != null { stop(join.find(b,t.face.node.id)) } }
+// Closing a tab ends it at once, although its page waits for Undo.
+fn sweep(b: *browser.Browser) {
+    var p = b.pages
+    while p != null { if p.about.sharing && !has_tab(p) { stop(p) }; p = p.next }
+}
+
+// ---- At the button of a space ----
+
+fn at_button(w: *kit.Window, b: Box, k: ControlKey, on: bool) {
+    let d = kit.take[Button](w)
+    if d == null { return }
+    *d = Button { key:k,on:on }
+    // At the lower corner of its icon, as the kit does it at a tab without a name.
+    kit.drawing(w,leading_part(w.view,b,b.w/2,b.y+b.h/2,TAB_BADGE,TAB_BADGE).logical,draw_button,d as *void)
+}
+struct Button { key: ControlKey, on: bool }
+fn draw_button(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let d = v.data as *const Button
+    let t = v.theme
+    var bg = t.base
+    if d.on { bg = wash(t,t.base,Wash.Tint) }
+    else if same_key(w.state.hover,d.key) { bg = wash(t,t.base,Wash.Hover) }
+    device_round(c,snapped(v.box,v.percent),v.percent,TAB_BADGE/2,bg)
+    paint_arrow(c,w.view,inset(v.box,1),icons.Icon.ShareScreen as i64,indicator_ink(bg,t.key))
+}
+
+// ---- In the address ----
+
+// `here`: the page in front, whose words are no button.
+struct Chip { page: *browser.Page, here: bool, name: *const u8, whole: i64, short: i64, stop: i64, words: bool }
+fn bold(t: *const Theme) -> TextStyle { var s = text_style(t,TypeRole.Auxiliary); s.weight = 600; return s }
+fn long(w: *kit.Window, s: *const u8) -> i64 { return drawn.measure_text(w.canvas,s,bold(&w.theme),drawn.TextOptions { rtl:w.view.rtl }).logical.w+1 }
+// Null when there is nothing to say.
+fn chip(f: *browser.Frame) -> *Chip {
+    let p = spoken(f)
+    if p == null { return null }
+    let d = kit.take[Chip](f.w)
+    if d == null { return null }
+    *d = Chip { page:p,here:p == browser.page_of(f),name:ELSEWHERE,stop:long(f.w,"Stop")+20 }
+    if d.here { d.name = HERE }
+    d.short = 10+SIGN+8+d.stop+3
+    d.whole = d.short+long(f.w,d.name)+8
+    return d
+}
+fn wide(d: *const Chip) -> i64 { if d.words { return d.whole }; return d.short }
+// `end`: how far from the start of the field it ends.
+fn place(f: *browser.Frame, field: Box, end: i64, d: *Chip) {
+    let w = f.w
+    let n = wide(d)
+    let b = leading_part(w.view,field,end-n,field.y+(field.h-HIGH)/2,n,HIGH).logical
+    kit.describe(w,at.Publication { key:layouts.piece(frame.Id.Sharing as i64,1,layouts.Piece.Words),role:at.NativeRole.Group,name:d.name,device:place_box(w.view,b).device })
+    // The buttons of the kit stand on the ground of the window, so they are drawn again. They know the keyboard and the screen reader.
+    if !d.here { kit.place_button(w,kit.key(frame.Id.Sharing as i64,1),b,PushButton { name:d.name,plain:true,symbol:!d.words },null) }
+    kit.drawing(w,b,draw,d as *void)
+    let s = leading_part(w.view,b,n-3-d.stop,b.y+(HIGH-STOP_HIGH)/2,d.stop,STOP_HIGH).logical
+    stop_button(w,s)
+    kit.drawing(w,s,draw_stop,d as *void)
+}
+fn stop_button(w: *kit.Window, b: Box) { kit.place_button(w,kit.key(frame.Id.SharingStop as i64,1),b,PushButton { name:STOP,plain:true,symbol:true },null) }
+// Who types has the whole field. Tab still leads from there to the button: this takes the keyboard, says so, and the button
+// with the same key is in the next picture.
+fn behind(f: *browser.Frame, field: Box) {
+    if spoken(f) == null { return }
+    let s = kit.Area { name:STOP,draw:draw_none,input:back,keys:kit.Keys.Some,role:at.NativeRole.Command }
+    kit.area(f.w,frame.Id.SharingStop as i64,Box { x:field.x+field.w/2,y:field.y-1,w:1,h:1 },&s)
+}
+fn draw_none(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {}
+fn back(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
+    if e.kind != kit.AreaKind.Focus { return false }
+    let f = w.data as *browser.Frame
+    frame.stop_editing(f)
+    suggestions.stop(f)
+    kit.refresh(w)
+    return true
+}
+fn ground(t: *const Theme) -> u32 { return wash(t,t.deep,Wash.Tint) }
+fn draw(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let d = v.data as *const Chip
+    let t = v.theme
+    let b = v.box
+    var bg = ground(t)
+    if !d.here && same_key(w.state.hover,kit.key(frame.Id.Sharing as i64,1)) { bg = wash(t,bg,Wash.Hover) }
+    // The ground of an area is that of the window.
+    device_fill(c,snapped(b,v.percent),v.percent,t.deep)
+    edge(c,v,HIGH/2,bg)
+    let i = leading_part(w.view,b,10,b.y+(HIGH-SIGN)/2,SIGN,SIGN).logical
+    icons.paint_icon(c,icons.Icon.ShareScreen as i64,icons.measure_icon(i.x,i.y,SIGN,v.percent),indicator_ink(bg,t.key),w.view.rtl)
+    if d.words { paint_row_text(c,w.view,bold(t),b,10+SIGN+8,d.whole-d.short-8,d.name,drawn.TextAlign.Leading,readable_ink(bg,t.key)) }
+    if !d.here && at_key(w,frame.Id.Sharing) { focus_outline(c,t,inset(b,2),HIGH/2-2,bg) }
+}
+fn at_key(w: *const kit.Window, id: frame.Id) -> bool { return w.native.active && focus_shown() && same_key(w.state.focus,kit.key(id as i64,1)) }
+// High contrast has no pale grounds, so a line shows the shape.
+fn edge(c: *const Canvas, v: *const kit.AreaView, radius: i64, bg: u32) {
+    var width: i64
+    if v.theme.frame == v.theme.ink { width = 1 }
+    edge_fill(c,v.box,v.percent,radius,width,v.theme.ink,bg)
+}
+fn draw_stop(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let d = v.data as *const Chip
+    let t = v.theme
+    let k = &w.state
+    var under = ground(t)
+    if !d.here && same_key(k.hover,kit.key(frame.Id.Sharing as i64,1)) { under = wash(t,under,Wash.Hover) }
+    var bg = t.action
+    if same_key(k.hover,kit.key(frame.Id.SharingStop as i64,1)) { bg = tint(bg,t.on_action,18) }
+    device_fill(c,snapped(v.box,v.percent),v.percent,under)
+    edge_fill(c,v.box,v.percent,STOP_HIGH/2,0,bg,bg)
+    drawn.paint_text_centered(c,v.box,v.box.x,"Stop",bold(t),drawn.TextOptions { width:v.box.w,rtl:w.view.rtl,align:drawn.TextAlign.Center },t.on_action)
+    if at_key(w,frame.Id.SharingStop) { focus_outline(c,t,inset(v.box,2),STOP_HIGH/2-2,bg) }
+}
+// True when it was one of these two.
+fn press(f: *browser.Frame, a: *const kit.Action) -> bool {
+    if a.id != frame.Id.Sharing && a.id != frame.Id.SharingStop { return false }
+    let p = spoken(f)
+    if p == null { return true }
+    if a.id == frame.Id.SharingStop { stop(p) } else { let _ = edit.choose(&f.of.m,f.window,p.tab) }
+    // The button goes away below the keyboard.
+    frame.to_page(f)
+    return true
+}
