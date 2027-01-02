@@ -306,11 +306,12 @@ fn silence(f: *browser.Frame) {
     waiting.quiet(&f.of.asks.waiting,o)
     answer(f,o.ask == ev.Ask.Alert,false)
 }
-// The panel is gone and nobody pressed a button: that is a no.
+// The panel is gone and nobody pressed a button: that is a no, but a time may have been chosen in it.
 fn turned_away(f: *browser.Frame) {
     let o = current(f)
     if o == null || !f.asks.open || kit.panel_open(f.w,frame.Id.AskPanel as i64) { return }
-    let a = ev.Answer { yes:o.ask == ev.Ask.Alert }
+    var a = ev.Answer { yes:o.ask == ev.Ask.Alert }
+    if o.ask == ev.Ask.Date { dates.left(f,o,&a) }
     finish(f.of,o,&a)
 }
 // A row was chosen. The arrows only move, a click or Enter takes it.
@@ -584,11 +585,15 @@ fn at_field(f: *browser.Frame, o: *waiting.Open) -> bool {
     let w = f.w
     var spot = f.page_view
     if o.ask == ev.Ask.Date { spot = dates.spot(f,o) } else { spot = passkeys.spot(f,o) }
+    // Without a place it is below the address, or above its own one of two pages.
+    if spot.w < 1 && f.split.on { spot = leading_part(w.view,f.page_view,8,f.page_view.y,2,7).logical }
     let name = says(w,o,false).title
     let a = kit.Area { name:name,draw:draw_nothing }
     kit.area(w,frame.Id.AskSpot as i64,intersect_box(spot,f.page_view),&a)
     let need = size(f,o)
-    let hang = panels.PanelAt { id:frame.Id.AskPanel as i64,name:name,at:frame.Id.AskSpot as i64,width:max_i64(1,need.w),height:max_i64(1,need.h) }
+    var hang = panels.PanelAt { id:frame.Id.AskPanel as i64,name:name,at:frame.Id.AskSpot as i64,width:max_i64(1,need.w),height:max_i64(1,need.h) }
+    // The mark that opens a calendar is at the end of its field.
+    if o.ask == ev.Ask.Date { hang.end = f.dates.hang == dates.Hang.Mark; if spot.w < 1 && !f.split.on { hang.at = frame.Id.Address as i64 } }
     var box: Box
     // A page goes on hearing the keys while something is only offered.
     if o.typed { if !kit.asking_panel(w,&hang,&box) { return false } }

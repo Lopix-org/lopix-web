@@ -1,40 +1,109 @@
 // The calendar and the clock at a field of a page for a date or a time: the question Date. asks.fsc says when it is its
-// turn, hangs the panel at the field and takes a press beside it as a no. What is in the panel comes from here.
+// turn, hangs the panel at the field and tells when it has gone. What is in the panel comes from here, and the text
+// of websites is in moments.fsc.
+import std.math
+import data.history as history
 import engine.events as ev
 import lopix.app.kit as kit
+import lopix.app.layouts as layouts
 import lopix.draw.canvas
+import lopix.i18n.dates
+import lopix.ui.calendar as calendar
+import lopix.ui.control
 import window.asks as asks
 import window.browser as browser
+import window.flight as flight
+import window.moments as moments
 import window.waiting as waiting
 
 // Controls and timers of this file count from here, away from frame.Id.
 const IDS = 5300
-// What a window keeps for it, in browser.Frame.
-struct State { number: u64 }
+// About the picture in a field that opens the calendar. The engine does not say where the field is, only where it was pressed.
+const MARK_WIDE = 22
+const MARK_HIGH = 28
 
-// Until this is finished every field hears no at once, as if the person had closed the calendar.
-fn ready() -> bool { return false }
+// Where the panel hangs: at the mark that was pressed, at the cursor of the page, or below the address.
+enum Hang { Mark, Cursor, Address }
+// What a window keeps for it, in browser.Frame. `was` is what the field had, `now` what the calendar shows.
+struct State { number: u64, was: moments.Value, now: calendar.DateState, hang: Hang, spot: Box, text: moments.Written }
+
+fn ready() -> bool { return true }
 
 // ---- The question on the screen, for asks.fsc ----
 
+fn kind_of(o: *const waiting.Open) -> ev.DateKind { return o.kind as ev.DateKind }
 // It gets its turn. Returns the control that gets the keyboard, or 0.
-fn begin(f: *browser.Frame, o: *const waiting.Open) -> i64 { return 0 }
+fn begin(f: *browser.Frame, o: *const waiting.Open) -> i64 {
+    let s = &f.dates
+    *s = State { number:o.number,was:moments.read(kind_of(o),o.detail),hang:Hang.Address }
+    s.now.at = s.was.at
+    s.now.set = s.was.set
+    let page = f.page_view
+    let p = f.placed
+    if flight.fresh(&f.flight,kit.now()) && contains(page,f.flight.x,f.flight.y) {
+        s.hang = Hang.Mark
+        s.spot = Box { x:f.flight.x-MARK_WIDE/2,y:f.flight.y-MARK_HIGH/2,w:MARK_WIDE,h:MARK_HIGH }
+    // The engine still names the last cursor when its field has lost the keyboard. A field for a date has none.
+    } else if p != null && p.about.typing && p.about.caret.height > 0 {
+        let c = p.about.caret
+        let unit = f.w.view.percent
+        let b = Box { x:page.x+c.x as i64*100/unit,y:page.y+c.y as i64*100/unit,w:max_i64(1,c.width as i64*100/unit),h:max_i64(1,c.height as i64*100/unit) }
+        // A page can scroll its cursor out of sight.
+        if contains(page,b.x,b.y) { s.hang = Hang.Cursor; s.spot = b }
+    }
+    return IDS
+}
 // Another one has its turn, or none: what was chosen goes.
 fn over(f: *browser.Frame) { f.dates = State { number:0 } }
-// Where the field is in the window. The engine does not say it.
-fn spot(f: *browser.Frame, o: *const waiting.Open) -> Box { return Box { x:f.page_view.x,y:f.page_view.y,w:1,h:1 } }
+// Where it hangs in the window.
+fn spot(f: *browser.Frame, o: *const waiting.Open) -> Box { return f.dates.spot }
+fn spec(f: *browser.Frame, o: *const waiting.Open) -> calendar.DateSpec {
+    return moments.spec(kind_of(o),&f.dates.was,o.least,o.most,today())
+}
+// By the clock of this computer, in its time zone.
+fn today() -> Moment {
+    var c: history.Calendar
+    let seconds = browser.now()/1000
+    if history.localtime_r(&seconds,&c) == null { return Moment { year:0 } }
+    return Moment { year:c.year as i64+1900,month:c.month as i64+1,day:c.day as i64,hour:c.hour as i64,minute:c.minute as i64,second:c.second as i64 }
+}
 // Width and height of what `draw` needs.
-fn size(f: *browser.Frame, o: *const waiting.Open) -> Box { return Box { w:1,h:1 } }
-fn draw(f: *browser.Frame, o: *const waiting.Open, box: Box) {}
+fn size(f: *browser.Frame, o: *const waiting.Open) -> Box { let s = spec(f,o); return kit.date_picker_size(f.w,&s) }
+fn draw(f: *browser.Frame, o: *const waiting.Open, box: Box) { let s = spec(f,o); kit.date_picker(f.w,IDS,box,&s,&f.dates.now) }
 // Title and words. The panel at the field has no buttons of its own, so `yes` and `no` count for nothing.
-fn says(w: *kit.Window, o: *const waiting.Open) -> asks.Says { return asks.Says { title:"Choose a date",note:"" } }
+fn says(w: *kit.Window, o: *const waiting.Open) -> asks.Says {
+    let what = [" asks for a date"," asks for a date and a time"," asks for a time"," asks for a month"," asks for a week"]
+    return asks.Says { title:layouts.join(w,asks.site_of(w,o),what[o.kind]),note:"" }
+}
 // For asks.answer(f,true,false): the chosen value as `text`, empty to clear the field. False: not yet, the question stays.
-fn fill(f: *browser.Frame, o: *const waiting.Open, a: *ev.Answer) -> bool { return false }
+fn fill(f: *browser.Frame, o: *const waiting.Open, a: *ev.Answer) -> bool {
+    let s = &f.dates
+    if s.number != o.number || !changed(s) { return false }
+    let rules = spec(f,o)
+    if !kit.date_fits(&rules,&s.now) { return false }
+    s.text = moments.Written { len:0 }
+    if s.now.set { s.text = moments.write(kind_of(o),s.now.at,&s.was) }
+    a.yes = true
+    a.text = s.text.text[..s.text.len]
+    return true
+}
+fn changed(s: *const State) -> bool { return s.now.set != s.was.set || (s.now.set && !same_moment(s.now.at,s.was.at)) }
+// The panel was closed. A day with a time is taken by a press beside it, for there is no other button for that.
+// Escape gives the keyboard back to the window and a press does not, which is how the kit tells them apart.
+fn left(f: *browser.Frame, o: *const waiting.Open, a: *ev.Answer) { if moments.has_time(kind_of(o)) && !f.w.over.keys { let _ = fill(f,o,a) } }
 
 // ---- The window ----
 
 fn place(f: *browser.Frame) {}
 // True: it was one of ours.
-fn act(f: *browser.Frame, a: *const kit.Action) -> bool { return false }
+fn act(f: *browser.Frame, a: *const kit.Action) -> bool {
+    if a.id != IDS { return false }
+    let o = asks.current(f)
+    if a.kind != kit.ActionKind.Submit || o == null || o.ask != ev.Ask.Date { return true }
+    var r: ev.Answer
+    // Who takes what was there already changes nothing. A time that the website does not take stays to be put right.
+    if fill(f,o,&r) || !changed(&f.dates) { asks.finish(f.of,o,&r) }
+    return true
+}
 fn timer(f: *browser.Frame, id: i64) -> bool { return false }
 fn leave(f: *browser.Frame) { over(f) }
