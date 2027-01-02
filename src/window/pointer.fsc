@@ -1,36 +1,286 @@
 // The mouse of games and pointers that websites draw. A page that wants the pointer for itself gets it until the person
-// presses Esc, goes to another window or leaves the page.
+// presses Esc, goes to another window or leaves the page. The rules are in data/pointing.fsc.
+import std.math
+import std.mem
+import data.pointing as pointing
+import data.room as room
 import engine.events as ev
 import engine.view as view
+import lopix.access.bridge as at
+import lopix.app.clock as clock
+import lopix.app.hold as holds
 import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.app.panels as panels
+import lopix.app.pointer_pictures as pointers
+import lopix.app.stage as stages
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.draw.paths as paths
+import lopix.draw.text as drawn
+import lopix.platform.popup_message
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.theme.roles
+import lopix.ui.layout
+import lopix.ui.paint as style
 import window.browser as browser
+import window.frame as frame
+import window.hosts as hosts
+import window.join as join
+import window.own_pages as own_pages
+import window.page as page
+import window.split as split
 
 // Controls and timers of this file count from here, away from frame.Id.
 const IDS = 5800
-// What a window keeps for it, in browser.Frame, and a page, in browser.Page.
-struct State { number: u64 }
-struct Mine { wide: i32 }
+enum Id { Line, Words, Over }
+// How long the line stays.
+const SHOW_MS = 5000
+const DOTS = pointing.MOST*pointing.MOST
 
-// Until this is finished no page keeps the pointer, and a picture as pointer is the arrow.
-fn ready() -> bool { return false }
+// The line of a window that says who has the pointer: `page`, whose website is `site`. `count` tells one line from the next.
+struct State { on: bool, page: u64, site: room.Bytes, until: i64, count: i64 }
+// What a page keeps. `rest`: what the engine has not heard yet of the movement, `state`: the keys that are down.
+// `dots`: the pointer that it draws, at `x` and `y` of the page. `arrow`: it would reach out of the page there.
+struct Mine { rest: pointing.Rest, state: u32, dots: *u32, picture: pointing.Picture, drawn: bool, arrow: bool, x: i64, y: i64 }
 
-// ---- What the engine tells. The number is that of the view, which need not be a tab ----
+fn ready() -> bool { return true }
 
-// about.held: it wants the pointer, or has given it back. The page waits for view.take_pointer or view.free_pointer.
-fn on_held(s: *browser.Seat, number: u64, about: *const ev.Page, site: []const u8) {
-    if !ready() { if about.held { view.free_pointer(s.e,number) }; return }
+// ---- Held ----
+
+fn holds_it(p: *const browser.Page) -> bool { return p != null && p.frame != null && p.frame.w != null && kit.holds_pointer(&p.stage) }
+fn may(f: *browser.Frame, p: *browser.Page) -> bool {
+    let w = f.w
+    var s = pointing.Scene { active:frame.active(w),keys:!f.editing && kit.focused(w) == split.id_of(f,p) }
+    s.front = p == f.placed && p == browser.page_of(f) && !p.blank && !p.refused && !p.about.covered && !p.about.crashed && own_pages.shown(f) == own_pages.Kind.None
+    s.above = f.asks.number != 0 || f.peek || w.panel.id != 0 || f.agent.cursor.picking || f.agent.gate.active
+    for sheet in [panels.Sheet.Panel,panels.Sheet.Ask,panels.Sheet.Drop] { s.above = s.above || panels.on(w,sheet) }
+    return pointing.may_hold(s)
 }
-// The seat is `to`. Without pixels: the pointer of the page counts again.
-fn on_picture(to: *void, number: u64, i: *const ev.Image, x: i32, y: i32) {}
+// about.held: it wants the pointer, or has given it back. The page waits for view.take_pointer or view.free_pointer.
+// The number is that of the view, which need not be a tab.
+fn on_held(s: *browser.Seat, number: u64, about: *const ev.Page, site: []const u8) {
+    let p = join.of_view(s,number)
+    if !about.held { if holds_it(p) { kit.release_pointer(&p.stage) }; return }
+    // First the kit, so that no movement of before counts.
+    if p == null || p.frame == null || p.frame.w == null || !may(p.frame,p) || kit.hold_pointer(&p.stage) != holds.HoldReason.None { view.free_pointer(s.e,number); return }
+    p.pointer.rest = pointing.Rest {}
+    view.take_pointer(s.e,number)
+    let q = &p.frame.pointer
+    q.page = p.id
+    q.site.len = 0
+    room.add(&q.site,site)
+    begin_line(p.frame)
+}
+// What the surface of a page hears, before the page. True: the page has nothing to do with it.
+fn hear(p: *browser.Page, w: *kit.Window, e: *const stages.StageEvent) -> bool {
+    let m = &p.pointer
+    match e.kind {
+        stages.StageKind.HoldBegin => { return true }
+        stages.StageKind.HoldMove => {
+            let way = pointing.step(&m.rest,e.move_x,e.move_y)
+            if (way.x == 0 && way.y == 0) || !join.runs(p.seat) { return true }
+            var own = *e
+            own.move_x = way.x as f64
+            own.move_y = way.y as f64
+            own.state = (m.state&0xff)|p.stage.buttons<<7
+            page.mouse(p,w,&own,ev.Press.Move)
+            browser.arm(p.seat.of)
+            return true
+        }
+        stages.StageKind.HoldEnd => {
+            // Whoever ended it: the engine does nothing when it was the page.
+            if join.runs(p.seat) { view.free_pointer(p.seat.e,p.view); browser.wake(p.seat.of) }
+            kit.refresh(w)
+            return true
+        }
+        // The pointer comes back to where it was.
+        stages.StageKind.Leave => { return kit.holds_pointer(&p.stage) }
+        stages.StageKind.Size => { shape(p,false) }
+        stages.StageKind.Move,stages.StageKind.Down,stages.StageKind.Up => { m.state = e.state; m.x = e.x; m.y = e.y; shape(p,false) }
+        stages.StageKind.KeyDown,stages.StageKind.KeyUp => { m.state = pointing.with_key(e.state,e.sym,e.kind == stages.StageKind.KeyUp) }
+        _ => {}
+    }
+    return false
+}
+// Before every shortcut. The engine hears the key first and ends holding and full screen with it, and no page sees it.
+// Here both end at once, also when the engine does not answer.
+fn escape(f: *browser.Frame, p: *browser.Page, e: *const stages.StageEvent) -> bool {
+    if !kit.holds_pointer(&p.stage) { return false }
+    if join.runs(p.seat) { page.key(p,e) }
+    kit.release_pointer(&p.stage)
+    if f.full_of == p.id { page.end_full(f) }
+    browser.wake(f.of)
+    return true
+}
+
+// ---- Drawn by the page ----
+
+// The seat is `to`. Without pixels: the pointer of the page counts again. Pictures in the page of an extension are the arrow.
+fn on_picture(to: *void, number: u64, i: *const ev.Image, x: i32, y: i32) {
+    let p = join.of_view(to as *browser.Seat,number)
+    if p == null { return }
+    let m = &p.pointer
+    let picture = pointing.Picture { width:i.width as i64,height:i.height as i64,hot_x:x as i64,hot_y:y as i64 }
+    m.drawn = i.pixels != null && pointing.fits(picture)
+    if m.drawn && m.dots == null { m.dots = heap_alloc(DOTS*4) as *u32; m.drawn = m.dots != null }
+    if !m.drawn { named(p); return }
+    mem_copy_bytes(m.dots as *u8,i.pixels as *const u8,picture.width*picture.height*4)
+    m.picture = picture
+    shape(p,true)
+}
+fn named(p: *browser.Page) { if p.frame != null { kit.stage_pointer(&p.stage,page.pointer_name(p.about.pointer)) } }
+// A large one could look like a part of the browser beside the page, so there it is the arrow. The server hears of it only
+// when that changes, or when the kit has forgotten the picture.
+fn shape(p: *browser.Page, fresh: bool) {
+    let m = &p.pointer
+    if !m.drawn || p.frame == null { return }
+    let arrow = pointing.leaves(m.picture,m.x,m.y,p.stage.width,p.stage.height,p.stage.percent)
+    if !fresh && arrow == m.arrow && (arrow || p.stage.picture != 0) { return }
+    m.arrow = arrow
+    if arrow { kit.stage_pointer(&p.stage,"default"); return }
+    // As many dots as the picture has, also on a fine monitor: so the engine counts the point in it.
+    let q = pointers.PointerPicture { dots:(m.dots as *const u32)[..m.picture.width*m.picture.height],width:m.picture.width,height:m.picture.height,hot_x:m.picture.hot_x,hot_y:m.picture.hot_y }
+    if !kit.stage_pointer_picture(&p.stage,&q) { m.drawn = false; named(p) }
+}
 // The page is gone.
-fn drop(p: *browser.Page) {}
+fn drop(p: *browser.Page) { if p.pointer.dots != null { heap_free(p.pointer.dots as *u8) }; p.pointer = Mine {} }
+// Its pages are gone already, and with each surface the kit has given the pointer back.
 fn engine_ended(s: *browser.Seat) {}
+
+// ---- The line that says who has it ----
+
+fn begin_line(f: *browser.Frame) {
+    let q = &f.pointer
+    q.on = true
+    q.count += 1
+    q.until = kit.now()+SHOW_MS
+    let _ = kit.after(f.w,IDS+Id.Over as i64,SHOW_MS)
+    if f.full_of == q.page { hush(f) }
+    kit.refresh(f.w)
+}
+// A page that has the pointer fills the screen, too: one line for both.
+fn on_full(f: *browser.Frame, p: *const browser.Page) -> bool {
+    if !holds_it(p) || f.pointer.page != p.id { return false }
+    begin_line(f)
+    return true
+}
+// The message of page.begin_full has just said the half of it. One with Undo stays.
+fn hush(f: *browser.Frame) {
+    let q = &f.w.app.aside
+    if !q.shown || q.window != f.w || q.id != frame.Id.Message as i64 || q.label[0] != 0 { return }
+    popup_message_close(&q.message,0)
+    q.shown = false
+}
+// Also above a page that has the whole screen.
+fn place(f: *browser.Frame) {
+    let q = &f.pointer
+    let p = join.find(f.of,q.page)
+    var held = holds_it(p) && p.frame == f
+    if held && !may(f,p) { kit.release_pointer(&p.stage); held = false }
+    if !q.on { return }
+    let w = f.w
+    let stays = held && kit.now() < q.until
+    var to = 0.0
+    var ms = clock.GO_MS
+    if stays { to = 1.0; ms = clock.COME_MS }
+    let seen = clock.glide_from(w,kit.key(IDS+Id.Line as i64,q.count),0.0,to,ms)
+    if !stays && seen <= 0.0 { q.on = false; return }
+    line(f,f.page_view,seen)
+}
+
+const HIGH = 44
+const AWAY = 24
+const SIGN = 18
+const GAP = 12
+const START = 16
+const END = 20
+const KEY_HIGH = 22
+const KEY_PAD = 8
+const NAME = 300
+// A page so narrow needs the room beside the line.
+const NARROW = 440
+// So much of a name should be seen before the sentence gets shorter.
+const NAME_LEAST = 120
+struct Line { said: *const u8, ends: *const u8, sign: Box, text: Box, key: Box, tail: Box, pill: Box, seen: f64 }
+
+fn key_style(t: *const Theme) -> TextStyle { var s = text_style(t,TypeRole.Auxiliary); s.weight = 600; return s }
+fn line(f: *browser.Frame, area: Box, seen: f64) {
+    let w = f.w
+    let q = &f.pointer
+    var side = AWAY
+    if area.w < NARROW { side = AWAY/3 }
+    let wide = area.w-2*side
+    let l = kit.take[Line](w)
+    l.seen = seen
+    let both = f.full_of == q.page
+    var words = [" has your mouse pointer"," has your pointer"]
+    l.ends = "gives it back"
+    if both { words = [" fills the screen and has your mouse pointer"," has the screen and your pointer"]; l.ends = "ends both" }
+    let key = drawn.measure_text(w.canvas,"Esc",key_style(&w.theme),drawn.TextOptions {}).logical.w+1+2*KEY_PAD
+    let tail = GAP+hosts.wide(w,l.ends,TypeRole.Body)
+    var room_of = wide-START-SIGN-GAP-GAP-key-END
+    let site = layouts.join(w,"https://",kit.text(w,room.all(&q.site)))
+    var from = ""[..]
+    if q.site.len > 0 { from = site[..str_len(site)] }
+    let name = min_i64(NAME_LEAST,hosts.wide(w,hosts.of(w,from,TypeRole.Body,NAME),TypeRole.Body))
+    // First the end goes, then the sentence gets shorter, then the name, which keeps its own end.
+    var said = words[0]
+    var left = room_of-tail-hosts.wide(w,said,TypeRole.Body)
+    var ended = left >= name
+    if !ended { left += tail }
+    if left < name { said = words[1]; left = room_of-hosts.wide(w,said,TypeRole.Body) }
+    var start = START+SIGN+GAP
+    if left >= NAME_LEAST/2 || left >= name { l.said = layouts.join(w,hosts.of(w,from,TypeRole.Body,min_i64(NAME,left)),said) }
+    else {
+        // No room for a name, which is in the address bar. Only the key must always be there.
+        l.said = "Pointer held"
+        if room_of < hosts.wide(w,l.said,TypeRole.Body) { start = START; room_of += SIGN+GAP }
+    }
+    if room_of < 1 { return }
+    let text = min_i64(room_of,hosts.wide(w,l.said,TypeRole.Body))
+    var all = start+text+GAP+key+END
+    if ended { all += tail }
+    let y = area.y+AWAY
+    l.pill = Box { x:area.x+(area.w-all)/2,y:y,w:all,h:HIGH }
+    if start > START { l.sign = leading_part(w.view,l.pill,START,y+(HIGH-SIGN)/2,SIGN,SIGN).logical }
+    l.text = leading_part(w.view,l.pill,start,y,text,HIGH).logical
+    l.key = leading_part(w.view,l.pill,start+text+GAP,y+(HIGH-KEY_HIGH)/2,key,KEY_HIGH).logical
+    if ended { l.tail = leading_part(w.view,l.pill,all-END-tail+GAP,y,tail-GAP,HIGH).logical }
+    // With room for the shadow, and no press ends at it.
+    let layer = intersect_logical(inset(l.pill,-style.POPUP_MARGIN),area)
+    if !kit.overlay(w,IDS+Id.Line as i64,layer) { return }
+    kit.drawing(w,layer,draw,l as *void)
+    layouts.speak(w,IDS+Id.Words as i64,1,at.NativeRole.Alert,layouts.join(w,layouts.join(w,l.said,". Esc "),l.ends),l.pill)
+    kit.end_overlay(w)
+}
+fn intersect_logical(a: Box, b: Box) -> Box {
+    let x = max_i64(a.x,b.x)
+    let y = max_i64(a.y,b.y)
+    return Box { x:x,y:y,w:min_i64(a.x+a.w,b.x+b.w)-x,h:min_i64(a.y+a.h,b.y+b.h)-y }
+}
+fn draw(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let l = v.data as *const Line
+    let t = v.theme
+    paths.cairo_push_group(c.cr)
+    style.popup_panel(c,t,l.pill,true,t.base)
+    if l.sign.w > 0 { icons.paint_icon(c,icons.Icon.Mouse as i64,icons.measure_icon(l.sign.x,l.sign.y,l.sign.w,v.percent),indicator_ink(t.base,t.key),w.view.rtl) }
+    drawn.paint_text_centered(c,l.text,l.text.x,l.said,text_style(t,TypeRole.Body),drawn.TextOptions { width:l.text.w,rtl:w.view.rtl },readable_ink(t.base,t.ink))
+    edge_fill(c,l.key,v.percent,4,1,wash(t,t.base,Wash.Frame),t.control)
+    drawn.paint_text_centered(c,l.key,l.key.x+KEY_PAD,"Esc",key_style(t),drawn.TextOptions { width:l.key.w-2*KEY_PAD+1 },readable_ink(t.control,t.ink))
+    if l.tail.w > 0 { drawn.paint_text_centered(c,l.tail,l.tail.x,l.ends,text_style(t,TypeRole.Body),drawn.TextOptions { width:l.tail.w,rtl:w.view.rtl },readable_ink(t.base,t.sub)) }
+    paths.cairo_pop_group_to_source(c.cr)
+    style.cairo_paint_with_alpha(c.cr,l.seen)
+}
 
 // ---- The window ----
 
-// Also above a page that has the whole screen.
-fn place(f: *browser.Frame) {}
 // True: it was one of ours.
 fn act(f: *browser.Frame, a: *const kit.Action) -> bool { return false }
-fn timer(f: *browser.Frame, id: i64) -> bool { return false }
-fn leave(f: *browser.Frame) {}
+fn timer(f: *browser.Frame, id: i64) -> bool {
+    if id != IDS+Id.Over as i64 { return false }
+    kit.refresh(f.w)
+    return true
+}
+fn leave(f: *browser.Frame) { room.drop(&f.pointer.site) }

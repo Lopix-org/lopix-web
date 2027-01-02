@@ -35,6 +35,7 @@ import window.hosts as hosts
 import window.join as join
 import window.own_pages as own_pages
 import window.page_new as page_new
+import window.pointer as pointer
 import window.split as split
 
 // How long the page before stays while the new one has no picture yet. This avoids a flash.
@@ -227,7 +228,7 @@ fn begin_full(f: *browser.Frame, p: *browser.Page) -> bool {
     f.full_seen = f.full_before
     // It could draw a desktop or a browser with another address.
     let t = browser.tab_of(f)
-    if t != null { let _ = kit.notice(f.w,frame.Id.Message as i64,layouts.join(f.w,hosts.of(f.w,words.read(&t.face.address),TypeRole.Body,300)," fills the screen. Escape ends it."),null) }
+    if t != null && !pointer.on_full(f,p) { let _ = kit.notice(f.w,frame.Id.Message as i64,layouts.join(f.w,hosts.of(f.w,words.read(&t.face.address),TypeRole.Body,300)," fills the screen. Escape ends it."),null) }
     kit.refresh(f.w)
     return true
 }
@@ -303,6 +304,7 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
     // The next refresh of a page changes nothing around it.
     if e.kind == stages.StageKind.Shown { direct.watch(f); return true }
     if e.kind == stages.StageKind.NoGraphics { direct.fail(b); return true }
+    if pointer.hear(p,w,e) { return true }
     if !join.runs(p.seat) { return false }
     let g = p.seat.e
     // What was on its way when the cover came is not for the page below it.
@@ -312,16 +314,17 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
         // What a move changes in the window asks for its picture itself: over_link, and `mouse` for the place of the link.
         stages.StageKind.Move => { mouse(p,w,e,ev.Press.Move); browser.arm(b); return true }
         stages.StageKind.Down => {
-            // Back and forward on the mouse.
-            if e.button == 8 { join.act(p,view.Act.Back); return true }
-            if e.button == 9 { join.act(p,view.Act.Forward); return true }
+            // Back and forward on the mouse. A game that holds the pointer has them for itself.
+            let held = kit.holds_pointer(&p.stage)
+            if e.button == 8 && !held { join.act(p,view.Act.Back); return true }
+            if e.button == 9 && !held { join.act(p,view.Act.Forward); return true }
             if e.button == 1 && agent.on_page_click(f,p,e.x,e.y) { return true }
             p.touched = true
             p.beside = false
             flight.press(f,p,e.x,e.y)
             mouse(p,w,e,ev.Press.Down)
         }
-        stages.StageKind.Up => { if e.button < 8 { mouse(p,w,e,ev.Press.Up) } }
+        stages.StageKind.Up => { if e.button < 8 || kit.holds_pointer(&p.stage) { mouse(p,w,e,ev.Press.Up) } }
         stages.StageKind.Leave => { mouse(p,w,e,ev.Press.Leave) }
         stages.StageKind.Wheel => {
             if (e.mods&input.CONTROL) != 0 {
@@ -345,8 +348,7 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
             if p.about.crashed { return false }
             p.touched = true
             flight.forget(f)
-            let k = ev.Key { up:e.kind == stages.StageKind.KeyUp,repeat:e.repeat,keysym:e.sym,plain:frame.plain(e.sym),code:e.code as i64,state:e.state,text:e.text,turn:b.turn }
-            input.key(g,p.view,&k)
+            key(p,e)
         }
         stages.StageKind.Compose => { input.compose(g,p.view,e.text) }
         stages.StageKind.Commit => { input.commit(g,p.view,e.text) }
@@ -384,11 +386,16 @@ fn after_panel(f: *browser.Frame) {
     let at = w.state.focus
     if !valid_key(at) || same_key(at,f.lent) || parts.of(w,at) == null { frame.to_page(f) }
 }
+fn key(p: *browser.Page, e: *const stages.StageEvent) {
+    let k = ev.Key { up:e.kind == stages.StageKind.KeyUp,repeat:e.repeat,keysym:e.sym,plain:frame.plain(e.sym),code:e.code as i64,state:e.state,text:e.text,turn:p.seat.of.turn }
+    input.key(p.seat.e,p.view,&k)
+}
+// Of a held pointer `move_x` and `move_y` say how far it went, and the place stays.
 fn mouse(p: *browser.Page, w: *kit.Window, e: *const stages.StageEvent, press: ev.Press) {
     let f = p.frame
     let aside = e.x < p.box.w/2 && e.y > p.box.h-e.percent*60/100
     if aside != f.aside { f.aside = aside; if f.hover.len > 0 { kit.refresh(w) } }
-    let m = ev.Mouse { press:press,x:e.x as i32,y:e.y as i32,screen_x:w.drag.rx as i32,screen_y:w.drag.ry as i32,button:e.button as i32,clicks:max_i64(1,e.count) as i32,state:e.state }
+    let m = ev.Mouse { press:press,x:e.x as i32,y:e.y as i32,screen_x:w.drag.rx as i32,screen_y:w.drag.ry as i32,button:e.button as i32,clicks:max_i64(1,e.count) as i32,state:e.state,moved_x:e.move_x,moved_y:e.move_y }
     input.mouse(p.seat.e,p.view,&m)
 }
 // Before the page: what no website may take away.
@@ -396,6 +403,7 @@ fn first(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
     let p = e.data as *browser.Page
     let f = p.frame
     if f == null { return false }
+    if e.sym == ESCAPE && pointer.escape(f,p,e) { return true }
     if e.sym == ESCAPE && e.mods == 0 && f.full_of == p.id { end_full(f); browser.wake(f.of); return true }
     if e.sym == ESCAPE && e.mods == 0 && (f.agent.cursor.picking || f.agent.gate.active) { agent.cancel_overlay(f); return true }
     return commands.reserved(f,e.sym,e.mods)

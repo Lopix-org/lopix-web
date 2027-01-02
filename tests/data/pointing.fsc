@@ -1,0 +1,49 @@
+// When a page may hold the pointer, that slow movements are not lost, and where a pointer drawn by a page gives way to the arrow.
+import std.testing
+import data.pointing as pointing
+
+fn steps(by: f64, times: i64) -> i64 {
+    var r: pointing.Rest
+    var sum: i64
+    for i in 0..times { sum += pointing.step(&r,by,0.0).x }
+    return sum
+}
+fn out(wide: i64, hot: i64, x: i64, y: i64, percent: i64) -> bool {
+    return pointing.leaves(pointing.Picture { width:wide,height:wide,hot_x:hot,hot_y:hot },x,y,1000,600,percent)
+}
+fn main() -> i64 {
+    let good = pointing.Scene { front:true,active:true,keys:true }
+    test_expect(pointing.may_hold(good),"in front with the keyboard")
+    for i in 0..4 {
+        var s = good
+        if i == 0 { s.front = false }
+        if i == 1 { s.active = false }
+        if i == 2 { s.keys = false }
+        if i == 3 { s.above = true }
+        test_expect(!pointing.may_hold(s),"and only then")
+    }
+
+    test_expect(steps(0.25,40) == 10 && steps(-0.25,40) == -10,"slow movements add up in both directions")
+    test_expect(steps(1.5,3) == 4 && steps(7.0,2) == 14,"fast ones, too")
+    var r = pointing.Rest { x:0.75 }
+    let back = pointing.step(&r,-1.0,0.5)
+    test_expect(back.x == 0 && back.y == 0 && r.x == -0.25 && r.y == 0.5,"the rest turns around with the hand")
+    let zero = 0.0
+    let wrong = pointing.step(&r,zero/zero,1.0e30)
+    test_expect(wrong.x == 0 && wrong.y == 0 && r.x == -0.25 && r.y == 0.5,"what is no movement changes nothing")
+
+    test_expect(pointing.with_key(0x100,0xffe1,false) == 0x101 && pointing.with_key(0x105,0xffe3,true) == 0x101,"Shift and Ctrl")
+    test_expect(pointing.with_key(4,'a',false) == 4,"a letter is none of them")
+
+    test_expect(pointing.fits(pointing.Picture { width:128,height:1,hot_x:127 }),"the largest one")
+    for p in [pointing.Picture { width:129,height:1 },pointing.Picture { width:0,height:4 },pointing.Picture { width:4,height:4,hot_x:4 },pointing.Picture { width:4,height:4,hot_y:-1 }] {
+        test_expect(!pointing.fits(p),"a wrong size, or a point beside the picture")
+    }
+    test_expect(!out(32,16,0,0,100),"a small one may stand at the edge")
+    test_expect(out(33,16,15,300,100) && !out(33,16,16,300,100),"a larger one may not reach over the left edge")
+    test_expect(out(64,32,500,31,100) && !out(64,32,500,32,100),"nor over the upper one")
+    test_expect(out(64,32,969,300,100) && !out(64,32,968,300,100),"nor over the right one")
+    test_expect(out(64,32,500,569,100) && !out(64,32,500,568,100),"nor over the lower one")
+    test_expect(!out(64,32,0,0,200) && out(65,32,0,0,200),"on a fine monitor small means as many dots more")
+    return test_finish()
+}

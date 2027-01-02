@@ -1,0 +1,58 @@
+// The rules for a pointer that a page holds, and for one that it draws. No window in here. What comes in is from websites.
+import std.math
+
+// ---- Held ----
+
+// The page may have the pointer: it is the one in front, its window is the active one, the keyboard is on it, and nothing
+// of ours lies above it.
+struct Scene { front: bool, active: bool, keys: bool, above: bool }
+fn may_hold(s: Scene) -> bool { return s.front && s.active && s.keys && !s.above }
+
+// The engine counts whole dots. What is left of a movement goes to the next one, or a slow hand would not move at all.
+struct Rest { x: f64, y: f64 }
+struct Way { x: i64, y: i64 }
+const FAR = 100000.0
+fn whole(rest: *f64, by: f64) -> i64 {
+    // Also false for what is no number.
+    if !(by <= FAR && by >= -FAR) { return 0 }
+    let sum = *rest+by
+    let n = sum as i64
+    *rest = sum-n as f64
+    return n
+}
+fn step(r: *Rest, x: f64, y: f64) -> Way { return Way { x:whole(&r.x,x),y:whole(&r.y,y) } }
+
+// A movement of a held pointer comes without the keys and buttons that are down, so they are remembered as X11 counts them.
+// `sym` is the key that went down or up just now: the state that comes with it is the one before.
+fn with_key(state: u32, sym: u32, up: bool) -> u32 {
+    var bit: u32
+    match sym {
+        0xffe1,0xffe2 => { bit = 1 }
+        0xffe3,0xffe4 => { bit = 4 }
+        0xffe9,0xffea => { bit = 8 }
+        0xffeb,0xffec => { bit = 64 }
+        _ => {}
+    }
+    if up { return state&~bit }
+    return state|bit
+}
+
+// ---- Drawn by the page ----
+
+// In dots of the monitor. `hot_x` and `hot_y` are the dot that points.
+struct Picture { width: i64, height: i64, hot_x: i64, hot_y: i64 }
+const MOST = 128
+// Units of the window: nobody takes so small a picture for a part of the browser.
+const SMALL = 32
+
+fn fits(p: Picture) -> bool {
+    return p.width >= 1 && p.height >= 1 && p.width <= MOST && p.height <= MOST && p.hot_x >= 0 && p.hot_y >= 0 && p.hot_x < p.width && p.hot_y < p.height
+}
+// The picture would reach out of a page of this size, with the pointer at this dot of it.
+fn leaves(p: Picture, x: i64, y: i64, width: i64, height: i64, percent: i64) -> bool {
+    let small = SMALL*max_i64(100,percent)/100
+    if p.width <= small && p.height <= small { return false }
+    let left = x-p.hot_x
+    let top = y-p.hot_y
+    return left < 0 || top < 0 || left+p.width > width || top+p.height > height
+}
