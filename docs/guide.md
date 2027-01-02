@@ -1,8 +1,9 @@
 # Using Celest
 
 Open **Celest** from the applications menu. Press **Ctrl+L** and type
-a web address or search terms, then press **Enter**. The sidebar holds
-your tabs. Press **Ctrl+B** if you can't see it.
+a web address or search terms, then press **Enter**. For an address that
+you copied, right-click the bar and choose **Paste and go**. The sidebar
+holds your tabs. Press **Ctrl+B** if you can't see it.
 
 ## Keep a set of sites together
 
@@ -108,8 +109,12 @@ open **Settings → Shortcuts**.
 - **Search suggestions.** In **Settings → Search**, enabling **Suggestions
   while you type** lets a supported search engine receive search text
   before you press Enter. Private windows skip these requests.
-- **Downloads.** Clearing the list in Downloads leaves the files on disk.
-  Use your file manager to remove them.
+- **Permissions.** A website that wants your camera, microphone or location
+  asks below the address. **Allow this time** lasts until you close its last
+  tab. Select the lock in the address bar to change your answer.
+- **Downloads.** The button in the toolbar shows how far a download is, then
+  a check mark, or a warning if it failed. Press **Ctrl+J** for the list.
+  Clearing it leaves the files on disk. Use your file manager to remove them.
 - **Extensions.** Open **Menu → Extensions** to manage add-ons. Check the
   requested permissions before installing. Some add-ons may only work
   partially with the preview engine.

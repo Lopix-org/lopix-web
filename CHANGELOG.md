@@ -1,5 +1,17 @@
 # Celest changes
 
+## Unreleased
+
+**Downloads show what happens.** The file flies into the button in the toolbar when a download begins. A ring shows how far it is, then comes a check mark or a warning. A card below the button opens the file or its folder, or says why the download failed and tries again. The list can pause a download.
+
+**The address stays still when you press it.** A click selects all of it, a drag or a double click selects a part. `https://` comes into sight when the cursor goes there, and copying always gives the whole address. **Paste and go** is in the right-click menu.
+
+**Selected text on websites keeps its color** and gets your accent color behind it, so you can read it on every page. Selecting down to the edge of a page now scrolls at the usual speed on fast monitors.
+
+**Allow this time** lasts until you close the website. Before, a microphone or camera stopped after five minutes behind another tab.
+
+Pages and downloads that a website builds itself now open and appear in the list.
+
 ## 1.0.0-alpha.4
 
 There are now packages for Debian 13, Ubuntu 24.04 and 26.04, Fedora 44 and 45, and OpenMandriva Rock and ROME, next to Arch Linux and CachyOS.
