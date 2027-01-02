@@ -8,7 +8,7 @@ BUILD := build/$(MEMORY)
 LIBS := build/lopix-libs-$(LOPIX_LIBS_REV)
 AUDIT := --mem-warnings-as-errors --mem-strict-static -Wmem-unchecked-alloc
 FLAGS ?= -O2 --memory=$(MEMORY)
-COMPILE = $(FICSHC) -I src -I tests -I engine -I $(LIBS)/src -I $(FICSH_ROOT) $(FLAGS)
+COMPILE = $(FICSHC) $(INSTEAD) -I src -I tests -I engine -I $(LIBS)/src -I $(FICSH_ROOT) $(FLAGS)
 SOURCES = $(shell find src fetch agent -name '*.fsc') $(wildcard helper/*)
 # engine/pin.tsv is the only place that names the engine.
 pin = $(shell sed -n 's/^$(1)\t//p' engine/pin.tsv)
@@ -164,6 +164,17 @@ pads-guest: $(BUILD)/tests/pads/guest
 		/usr/bin/timeout -k 2 40 /usr/bin/qemu-system-x86_64 -no-user-config -nodefaults -cpu host -accel kvm -m 256M -no-reboot -display none -nic none -monitor none \
 		-serial stdio -kernel /kernel -initrd /initramfs -append 'console=ttyS0 panic=-1 loglevel=4' >build/pads/log 2>&1; sed -n '/^ok\|^FAIL\|PADS/p' build/pads/log
 	grep -q '^LOPIX_PADS_PASS' build/pads/log
+
+# The browser and a test with played gamepads: tests/pads/played has the file of the same name that is taken instead of ours.
+# The program that is delivered never has it. The gamepad is the pipe /tmp/home/pad: see there.
+$(BUILD)/played/lopix-celest $(BUILD)/tests/window/pads: INSTEAD = -I tests/pads/played
+$(BUILD)/tests/window/pads: tests/pads/played/pads/kernel.fsc
+.PHONY: played-pads
+played-pads: $(BUILD)/played/lopix-celest
+$(BUILD)/played/lopix-celest: src/main.fsc tests/pads/played/pads/kernel.fsc $(SOURCES) $(LIBS)/.ready Makefile
+	mkdir -p $(@D)
+	$(COMPILE) $(AUDIT) $< -o $@.tmp
+	mv $@.tmp $@
 
 # The libraries of the commit in dependencies.lock, never of a working copy.
 $(LIBS)/.ready: dependencies.lock

@@ -6,8 +6,11 @@ import data.letters as letters
 import data.room as room
 
 const LIMIT = 16
-const AXES = 32
-const BUTTONS = 64
+// As many as the engine shows to websites (GamepadSharedState.h). Of a device with more these are the first ones.
+const AXES = 8
+const BUTTONS = 32
+// The axes of the kernel that are looked at. Behind them are fingers on a touchpad.
+const CODES = 32
 const NAME = 128
 const EVERY_MS = 8
 const STICK = 32767
@@ -40,7 +43,7 @@ enum From: u8 { Key, Full, Trigger, Stick, Less, More }
 struct Input { from: From, code: u16, number: i32, least: i16, most: i16 }
 struct Values { axes: [AXES]i16, buttons: [BUTTONS]i16 }
 struct Pad {
-    handle: u32, // 0: this place is free
+    handle: u32, place: i64, // in Set.pads, which is free when `handle` is 0
     able: Able, standard: bool,
     axes: [AXES]Input, axis_count: i64, buttons: [BUTTONS]Input, button_count: i64,
     ranges: [64]Range,
@@ -130,7 +133,7 @@ fn lay(p: *Pad) {
     let places = places(p)
     if places == Places.Unknown {
         for code in 0x100..0x300 { let _ = key(p,-1,From.Key,code) }
-        for code in 0..AXES { stick(p,-1,code) }
+        for code in 0..CODES { stick(p,-1,code) }
         return
     }
     var right = [2,5]
@@ -209,13 +212,13 @@ fn come(s: *Set, a: *const Able, ranges: []const Range, keys: []const u64, at: [
     let i = room_for(s)
     if i < 0 || s.last == 0xffffffff || ranges.len != 64 { return -1 }
     let p = &s.pads[i]
-    *p = Pad { able:*a }
+    *p = Pad { place:i,able:*a }
     s.last += 1
     p.handle = s.last
     for code in 0..64 {
         p.ranges[code] = ranges[code]
         // Fingers on a touchpad and axes without a range say nothing.
-        if code >= AXES || ranges[code].least >= ranges[code].most { p.able.axes &= ~(1u64 << code) }
+        if code >= CODES || ranges[code].least >= ranges[code].most { p.able.axes &= ~(1u64 << code) }
     }
     var name: room.Bytes
     defer room.drop(&name)

@@ -1,27 +1,153 @@
-// Gamepads: reading them, telling every engine whose websites want them, and making them rumble.
+// Gamepads: one set of devices for all windows, private ones too, and each engine hears of it only while its websites ask.
+// When none asks the devices rest, and nothing wakes up. What they say changes nothing that a window shows.
 import engine.events as ev
+import engine.pads as out
 import lopix.app.kit as kit
+import pads.kernel as kernel
+import pads.rules as rules
+import std.math
 import window.browser as browser
 
 // Controls and timers of this file count from here, away from frame.Id.
 const IDS = 5700
-struct Shared { open: i64 }
+// What an engine calls a gamepad: 0 when it has too many already.
+struct Name { handle: u32, number: u32 }
+struct Listener { may: bool, asks: bool, ear: rules.Ear, names: [rules.LIMIT]Name }
+struct Shared {
+    kernel: kernel.Kernel, seats: [browser.SEATS]Listener,
+    on: *browser.Frame, // its window waits for the devices
+}
 
-// Until this is finished no website finds a gamepad.
-fn ready() -> bool { return false }
+fn ready() -> bool { return true }
+fn listener(s: *browser.Seat) -> *Listener { return &s.of.pads.seats[s-(&s.of.seats[0])] }
 
 // ---- What the engine tells. The seat is `to` ----
 
-fn on_pad(to: *void, m: *const ev.PadWish) {}
+fn on_pad(to: *void, m: *const ev.PadWish) {
+    let s = to as *browser.Seat
+    let l = listener(s)
+    match m.step {
+        ev.PadStep.Start => { l.may = m.on; if !m.on { l.asks = false; follow(s.of) } }
+        ev.PadStep.Poll => { l.asks = l.may && m.on; follow(s.of) }
+        ev.PadStep.Rumble => {
+            if !l.asks && (m.strong != 0 || m.weak != 0) { return }
+            for n in l.names { if n.number != 0 && n.number == m.pad { kernel.rumble(&s.of.pads.kernel,n.handle,m.strong,m.weak,m.ms as u32) } }
+        }
+        // The kernel has no such motors, and the engine was told so.
+        ev.PadStep.RumbleTriggers => {}
+    }
+}
 // Its numbers of gamepads count for nothing any more.
-fn engine_ended(s: *browser.Seat) {}
+fn engine_ended(s: *browser.Seat) {
+    let l = listener(s)
+    let asked = l.asks
+    *l = Listener { may:false }
+    if asked { follow(s.of) }
+}
+
+// ---- Telling the engines ----
+
+fn follow(b: *browser.Browser) {
+    let d = &b.pads
+    var asked = false
+    for &l in d.seats { asked = asked || l.asks }
+    if !asked || b.ending { kernel.rest(&d.kernel); wait(b); return }
+    if !kernel.start(&d.kernel) { return }
+    kernel.wake(&d.kernel)
+    tell(b)
+}
+fn tell(b: *browser.Browser) {
+    for i, &s in b.seats { if s.used && b.pads.seats[i].asks { tell_one(b,s,&b.pads.seats[i]) } }
+    wait(b)
+    browser.arm(b)
+}
+fn tell_one(b: *browser.Browser, s: *browser.Seat, l: *Listener) {
+    let set = &b.pads.kernel.set
+    loop {
+        let handle = rules.went(set,&l.ear)
+        if handle == 0 { break }
+        for &n in l.names { if n.handle == handle { out.disconnect(s.e,n.number); *n = Name { handle:0 } } }
+    }
+    // The next one waits until one of those goes.
+    while shown(l) < out.MOST {
+        let p = rules.came(set,&l.ear)
+        if p == null { break }
+        l.names[p.place] = Name { handle:p.handle,number:connect(s,p) }
+    }
+    var pads: [rules.LIMIT]*const rules.Pad
+    var states: [rules.LIMIT]ev.PadState
+    var count: i64
+    for p in pads[..rules.changed(set,&l.ear,kit.now(),pads[..])] {
+        let number = l.names[p.place].number
+        if number != 0 { states[count] = state(p,number); count += 1 }
+    }
+    if count > 0 { let _ = out.moved(s.e,states[..count]) }
+}
+fn shown(l: *const Listener) -> i64 {
+    var n: i64
+    for a in l.names { if a.number != 0 { n += 1 } }
+    return n
+}
+fn connect(s: *browser.Seat, p: *const rules.Pad) -> u32 {
+    var axes: [rules.AXES]ev.PadPart
+    var buttons: [rules.BUTTONS]ev.PadPart
+    for i in 0..p.axis_count { axes[i] = part(&p.axes[i]) }
+    for i in 0..p.button_count { buttons[i] = part(&p.buttons[i]) }
+    let about = ev.Pad { name:p.able.name[..p.able.name_len],standard:p.standard,rumbles:p.able.rumbles,axes:axes[..p.axis_count],buttons:buttons[..p.button_count] }
+    let first = state(p,0)
+    return out.connect(s.e,&about,&first)
+}
+fn part(n: *const rules.Input) -> ev.PadPart { return ev.PadPart { number:n.number,least:n.least,most:n.most } }
+fn state(p: *const rules.Pad, number: u32) -> ev.PadState {
+    return ev.PadState { pad:number,axes:p.values.axes[..p.axis_count],buttons:p.values.buttons[..p.button_count] }
+}
+
+// ---- Waiting ----
+
+// For the devices, or after a change for the 8 ms until the next one may be told. A pad can speak a thousand times in a second,
+// so nobody listens in between: its words wait in the kernel.
+fn wait(b: *browser.Browser) { wait_in(b,browser.any(b)) }
+fn wait_in(b: *browser.Browser, f: *browser.Frame) {
+    let d = &b.pads
+    if d.on != null && d.on != f { kit.unwatch(d.on.w,IDS); kit.cancel(d.on.w,IDS) }
+    d.on = null
+    if f == null { return }
+    var due = -1
+    var asked = false
+    for &l in d.seats {
+        if !l.asks { continue }
+        asked = true
+        let ms = rules.due(&d.kernel.set,&l.ear,kit.now())
+        if ms >= 0 && (due < 0 || ms < due) { due = ms }
+    }
+    kit.unwatch(f.w,IDS)
+    kit.cancel(f.w,IDS)
+    if !asked || !d.kernel.open || b.ending { return }
+    d.on = f
+    if due >= 0 || !kit.watch(f.w,IDS,d.kernel.all) { let _ = kit.after(f.w,IDS,max_i64(1,due)) }
+}
+// Its descriptor has something, or the 8 ms are over.
+fn heard(f: *browser.Frame) {
+    kernel.turn(&f.of.pads.kernel)
+    tell(f.of)
+    kit.still(f.w)
+}
 
 // ---- The window ----
 
-fn place(f: *browser.Frame) {}
-// True: it was one of ours.
+// A browser whose last window closed while a page asked goes on in the next one.
+fn place(f: *browser.Frame) { if f.of.pads.on == null { wait(f.of) } }
 fn act(f: *browser.Frame, a: *const kit.Action) -> bool { return false }
-fn timer(f: *browser.Frame, id: i64) -> bool { return false }
-fn leave(f: *browser.Frame) {}
+fn timer(f: *browser.Frame, id: i64) -> bool {
+    if id != IDS { return false }
+    heard(f)
+    return true
+}
+// The kit has forgotten what this window waited for.
+fn leave(f: *browser.Frame) {
+    if f.of.pads.on != f { return }
+    f.of.pads.on = null
+    wait_in(f.of,browser.others(f))
+}
 // The program ends.
-fn close(b: *browser.Browser) {}
+fn close(b: *browser.Browser) { kernel.stop(&b.pads.kernel) }

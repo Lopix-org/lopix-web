@@ -1,0 +1,124 @@
+// What an engine hears of gamepads, and when. Against the played Hub of tests/window/window.fsc, with the played devices of
+// tests/pads/played in the place of the kernel's.
+import std.mem
+import std.os
+import std.testing
+import core.text as words
+import engine.pads as out
+import lopix.app.kit as kit
+import pads.kernel as kernel
+import pads.rules as rules
+import protocol.from_hub as from_hub
+import protocol.types as t
+import sandbox
+import window.pads as pads
+import window.window as play
+import wire.wire as wire
+
+var came: i64 = 0
+var went: i64 = 0
+var moved: i64 = 0
+var last: u32 = 0
+var gone: u32 = 0
+var least: u32 = 0
+var axes: i64 = 0
+var buttons: i64 = 0
+var standard: bool = false
+var rumbles: bool = false
+var pressed: i16 = 0
+var named: bool = false
+fn heard(name: *const u8, rd: *wire.Reader) -> bool {
+    if str_equal(name,"gamepad_connected") {
+        var d: t.GamepadDescription
+        var s: t.GamepadState
+        t.read_GamepadDescription(rd,&d)
+        t.read_GamepadState(rd,&s)
+        came += 1; last = d.handle
+        axes = d.axes.len; buttons = d.buttons.len; standard = d.has_standard_mapping; rumbles = d.supports_dual_rumble
+        named = words.same(d.id,"Played X-Box 360 pad"[..])
+        test_expect(s.axis_values.len == axes && s.button_values.len == buttons && !d.supports_trigger_rumble,"one value for each part")
+        return true
+    }
+    if str_equal(name,"gamepad_disconnected") { went += 1; gone = wire.get[u32](rd); return true }
+    if str_equal(name,"gamepad_states_changed") {
+        let list = wire.get_many[t.GamepadState](rd,wire.get[u32](rd) as u64)
+        for &s in list { t.read_GamepadState(rd,s); last = s.handle; if s.button_values.len > 0 { pressed = s.button_values[0] } }
+        moved += 1
+        return true
+    }
+    return false
+}
+fn plain(what: *const u8) -> *wire.Writer { wire.begin(&play.fake.out,from_hub.SIDE,play.number_of(what)); return &play.fake.out }
+fn tell(what: *const u8, on: bool) { wire.put_bool(plain(what),on); test_expect(wire.end(&play.fake.out),what); play.pump() }
+fn shake(number: u32, low: u16, ms: u32) {
+    let w = plain("gamepad_rumble")
+    wire.put(w,number); wire.put(w,low); wire.put(w,0u16); wire.put(w,ms)
+    test_expect(wire.end(&play.fake.out),"a message")
+    play.pump()
+}
+fn press(key: i32, value: i32) {
+    let e = [rules.Event { kind:1,code:key as u16,value:value },rules.Event {}]
+    test_expect(os_write(play.b.pads.kernel.all,&e[0] as *const u8,48) == 48,"an event")
+}
+fn watched() -> bool { for w in play.app.rounds.watches { if w.window != null && w.id == pads.IDS { return true } }; return false }
+fn timed() -> bool { for w in play.app.rounds.timers { if w.window != null && w.id == pads.IDS { return true } }; return false }
+fn round() { pads.heard(play.front()); play.pump() }
+
+fn main() -> i64 {
+    sandbox.only()
+    play.scale = 100
+    play.open()
+    play.pump()
+    play.more = heard
+    let k = &play.b.pads.kernel
+    test_expect(!k.open && !watched(),"nothing is opened before a page asks")
+    // A test of websites brings its own.
+    tell("gamepad_start",true); tell("gamepad_set_polling",true)
+    test_expect(!k.open && came == 0,"and nothing for a test of websites")
+
+    tell("gamepad_start",false)
+    test_expect(!k.open,"a page is there, and nobody wants to hear yet")
+    tell("gamepad_set_polling",true)
+    test_expect(k.open && came == 2 && watched() && !timed(),"both gamepads are told")
+    test_expect(axes == 8 && buttons == 32 && !standard && !rumbles,"the strange one with its first parts")
+    press(0x130,1)
+    round()
+    test_expect(moved == 1 && pressed == 1 && last == 1,"a press at once")
+    test_expect(watched() && !timed(),"and then the devices are waited for")
+    press(0x130,0)
+    round()
+    test_expect(moved == 1 && timed() && !watched(),"the next one waits, and nobody listens meanwhile")
+    os_sleep_ms(10)
+    round()
+    test_expect(moved == 2 && pressed == 0 && watched() && !timed(),"until the 8 ms are over")
+
+    shake(1,7,9000)
+    test_expect(k.rumbles == 1 && k.handle == k.set.pads[0].handle && k.low == 7 && k.ms == 5000,"rumble, never too long")
+    shake(99,7,100)
+    test_expect(k.rumbles == 1,"not with a number that nobody has")
+
+    // Too many: those that do not fit come when another one goes.
+    for i in 0..10 { kernel.plug(k,"Played X-Box 360 pad",false) }
+    round()
+    test_expect(came == out.MOST && named && standard && buttons == 17 && axes == 4 && rumbles,"as many as the engine shows")
+    rules.go(&k.set,0)
+    round()
+    test_expect(went == 1 && gone == 1 && came == out.MOST+1,"the next one takes its place")
+
+    tell("gamepad_set_polling",false)
+    test_expect(k.resting && !watched() && !timed(),"the page has gone, and nothing wakes up")
+    rules.go(&k.set,1)
+    tell("gamepad_set_polling",true)
+    test_expect(!k.resting && went == 2 && gone == 2 && watched(),"what went meanwhile")
+
+    // Another engine still asks when this one ends.
+    play.b.pads.seats[1].asks = true
+    pads.engine_ended(&play.b.seats[0])
+    test_expect(!k.resting && watched(),"others still ask")
+    play.b.pads.seats[1].asks = false
+    pads.follow(play.b)
+    test_expect(k.resting && !watched(),"and then nobody")
+    play.more = null
+    play.close()
+    return test_finish()
+}
