@@ -125,6 +125,40 @@ fn languages() {
     engine.change(&c.e,"{\"languages\":[\"en-US\",\"en\"]}"[..])
 }
 
+// Pages and files that a website builds itself have an address with a number of the engine in it.
+fn made_address(x: *client.Client) -> bool { return client.has(&x.address.data[0],"blob:http://127.0.0.1:8080/") }
+fn painted(x: *client.Client) -> bool { return x.frames > 0 }
+fn made_file(x: *client.Client) -> bool { return x.download == ev.Load.Done && client.has(&x.file.data[0],"/made.txt") }
+fn made() {
+    let maker = "http://127.0.0.1:8080/made.html"
+    check(client.title_is(&c,maker,"Maker",WAIT),"a page that makes others")
+    c.download = ev.Load.Running
+    click(60,105,1)
+    check(client.until(&c,made_file,WAIT),"a file that it made is in the list, with its name")
+    c.opened = 0
+    c.last_opened = 0
+    click(60,25,1)
+    check(client.until(&c,opened,WAIT) && c.last_opened != 0,"another one, in a new tab")
+    let first = c.view
+    client.turn(&c,c.last_opened)
+    check(client.until(&c,made_address,WAIT) && title("Made page"),"with its address and title")
+    view.close(&c.e,c.view)
+    // The page listens only when it is painted.
+    c.frames = 0
+    client.turn(&c,first)
+    client.until(&c,painted,WAIT)
+    click(60,65,1)
+    check(title("Made page") && made_address(&c) && client.until(&c,can_back,WAIT),"a page that it made, in the same tab")
+    c.history_len = 0
+    view.save(&c.e,c.view)
+    check(client.until(&c,saved,WAIT),"whose history can be kept")
+    c.step_count = 0
+    view.entries(&c.e,c.view,-1)
+    check(client.until(&c,stepped,WAIT),"and has the page before")
+    view.act(&c.e,c.view,view.Act.Back)
+    check(title("Maker"),"back")
+}
+
 fn main(argc: i64, argv: **u8) -> i64 {
     sandbox.only()
     if argc < 2 { return 2 }
@@ -237,6 +271,8 @@ fn main(argc: i64, argv: **u8) -> i64 {
     view.act(&c.e,c.view,view.Act.Forward)
     check(title("Local page"),"which works")
 
+    made()
+
     // An address that would end the engine
     c.loaded = 0
     check(view.load(&c.e,c.view,"http://1.2.3.999/"[..]) && client.until(&c,client.is_loaded,WAIT) && engine.fd(&c.e) >= 0,"a wrong address does no harm")
@@ -273,6 +309,10 @@ fn main(argc: i64, argv: **u8) -> i64 {
     // The same profile again: the setting is there before we send it.
     client.stop(&c)
     check(client.begin(&c,argv[1],"/tmp/profile") == ev.Stage.Ready && c.e.updates_off,"no search for updates after a new start")
+    // The history that made() has kept names a page which no engine has any more.
+    check(client.open_view(&c) && view.restore(&c.e,c.view,c.history[..c.history_len]) && client.until(&c,can_back,WAIT),"a made page of the last time does no harm")
+    view.act(&c.e,c.view,view.Act.Back)
+    check(title("Maker"),"and leads back to the page that made it")
     client.number("ms ",(os_clock_ns()-from)/1000000); client.number(", failed ",failed); io_println("")
     if failed > 0 { return 1 }
     return 0
