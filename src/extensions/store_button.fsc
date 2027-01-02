@@ -17,6 +17,10 @@ const COMMENTS = @embed_bytes("../../helper/comments.js")
 const PLAYER = @embed_bytes("../../helper/player.js")
 const SEARCH = @embed_bytes("../../helper/search.js")
 const AGENT = @embed_bytes("../../helper/agent.js")
+const KIND = @embed_bytes("../../helper/kind.js")
+const STYLES = @embed_bytes("../../helper/styles.js")
+const PACK = @embed_bytes("../../helper/pack.js")
+const SAVE = @embed_bytes("../../helper/save.js")
 const WINDOW = @embed_bytes("../../helper/window.js")
 
 struct Button { secret: [SECRET]u8, folder: store.Path, on: bool }
@@ -24,8 +28,9 @@ struct Button { secret: [SECRET]u8, folder: store.Path, on: bool }
 // Gone: the engine does not have it any more.
 // Now: what plays in a tab, and Next: it waits for what a person wants there. window/playing.fsc has both.
 // Search: OpenSearch link found on a page, Found: OpenSearch description parsed on demand. window/part_search.fsc.
+// Kind: what fills a tab that is no page, Saved: how far "save" in Next has come. window/save_page.fsc.
 // Agent: chunked DOM snapshot / element rect payload from helper/agent.js.
-enum Word { None, Look, Add, Wait, Gone, Now, Next, Search, Found, Agent }
+enum Word { None, Look, Add, Wait, Gone, Now, Next, Search, Found, Agent, Kind, Saved }
 
 // Only enable this on versions where in-page/comments reproduced the bug.
 // Writing an empty file on upgrade also clears the previous profile copy.
@@ -46,8 +51,8 @@ fn open(b: *Button, data: []const u8) -> bool {
     if at < 0 { return false }
     room.add(&code,WINDOW[..at]); room.add(&code,b.secret[..]); room.add(&code,WINDOW[at+str_len(MARK)..])
     if code.bad { return false }
-    let names = ["manifest.json","page.css","page.js","comments.js","player.js","search.js","agent.js","window.js"]
-    let texts = [MANIFEST,STYLE,PAGE,comments_for(stamp.VERSION),PLAYER,SEARCH,AGENT,room.all(&code)]
+    let names = ["manifest.json","page.css","page.js","comments.js","player.js","search.js","agent.js","kind.js","styles.js","pack.js","save.js","window.js"]
+    let texts = [MANIFEST,STYLE,PAGE,comments_for(stamp.VERSION),PLAYER,SEARCH,AGENT,KIND,STYLES,PACK,SAVE,room.all(&code)]
     for i, name in names { if !keep(home,name,texts[i]) { return false } }
     b.on = true
     return true
@@ -92,7 +97,7 @@ fn read(b: *const Button, address: []const u8, path: *[]const u8) -> Word {
     var rest = address[head.len+n+1..]
     if rest.len <= SECRET || rest[SECRET] != '/' || !room.same(rest[..SECRET],b.secret[..]) { return Word.None }
     rest = rest[SECRET+1..]
-    for i, word in ["look/","add/","wait/","gone/","now/","next/","search/","found/","agent/"] {
+    for i, word in ["look/","add/","wait/","gone/","now/","next/","search/","found/","agent/","kind/","saved/"] {
         let w = word[..str_len(word)]
         if room.starts(rest,w) { *path = rest[w.len..]; return (i+1) as Word }
     }
