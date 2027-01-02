@@ -633,6 +633,32 @@ fn website() {
     played.pump()
     played.log_len = 0
 }
+// Who has the keyboard when a panel of the bar has closed: the page when a press took it from there, else the button.
+// `keys`: the keyboard can go to the button, too.
+fn back_from(button: i64, panel: i64, keys: bool) {
+    let f = played.front()
+    for press in [true,false] {
+        if !press && !keys { break }
+        frame.to_page(f)
+        played.pump()
+        test_expect(kit.focused(w()) == frame.Id.Page,"the page has the keyboard")
+        if press { let _ = trial.click(w(),button,1) }
+        else { kit.focus(w(),button); played.pump(); trial.key(w(),ENTER,0) }
+        played.pump()
+        test_expect(kit.panel_open(w(),panel),"the panel")
+        trial.key(w(),ESCAPE,0)
+        played.pump()
+        test_expect(!kit.panel_open(w(),panel),"Escape closes it")
+        if press { test_expect(kit.focused(w()) == frame.Id.Page,"and the page has it again") }
+        else { test_expect(kit.focused(w()) == button,"who came with the keyboard goes on from the button") }
+    }
+}
+fn keyboard() {
+    back_from(frame.Id.Site as i64,frame.Id.SitePanel as i64,false)
+    back_from(frame.Id.Downloads as i64,frame.Id.LoadsPanel as i64,true)
+    back_from(addons.Id.Puzzle as i64,addons.Id.ListPanel as i64,true)
+    played.log_len = 0
+}
 // The state of a page of this size, with or without encryption.
 fn sized(zoom: f64, where: *const u8, name: *const u8) {
     let s = t.ViewState { url:t.URL { text:whole(where) },displayed_url:t.URL { text:whole(where) },title:whole(name),zoom_level:zoom,page_background_color:0xfffbf9f4 }
@@ -663,6 +689,7 @@ fn sizes() {
     trial.key(w(),ESCAPE,0)
     played.pump()
     test_expect(!kit.panel_open(w(),frame.Id.SizePanel as i64) && !shown(frame.Id.Size),"and goes with its panel")
+    test_expect(kit.focused(w()) == frame.Id.Page,"the page has the keyboard, not the address beside the number")
     // Another usual size.
     played.log_len = 0
     let old = settings.number(&played.b.settings,settings.Key.Zoom)
@@ -797,7 +824,8 @@ fn certificates() {
 }
 fn finding() {
     let f = played.front()
-    trial.key(w(),'f',played.CTRL)
+    test_expect(kit.focused(w()) == frame.Id.Page,"the panels and questions before gave the keyboard back")
+    played.unused(1,played.ask_page('f',played.CTRL))
     trial.type_text(w(),"path"[..])
     played.pump()
     played.log_len = 0
@@ -907,6 +935,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     other_programs()
     finding()
     website()
+    keyboard()
     sizes()
     certificates()
     closing()

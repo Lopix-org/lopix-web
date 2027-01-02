@@ -15,11 +15,14 @@ import engine.pictures as pictures
 import engine.view as view
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
+import lopix.app.parts as parts
 import lopix.app.reel
 import lopix.app.stage as stages
 import lopix.draw.canvas
 import lopix.theme.metrics
+import lopix.ui.cue
 import lopix.ui.layout
+import lopix.ui.state
 import window.asks as asks
 import window.agent as agent
 import window.browser as browser
@@ -355,11 +358,28 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
             }
             frame.stop_editing(f); view.focus(g,p.view,true); b.report = true; kit.refresh(w)
         }
-        stages.StageKind.FocusOut => { b.turn += 1; view.focus(g,p.view,false); b.report = true }
+        stages.StageKind.FocusOut => {
+            f.lent = w.state.focus
+            b.turn += 1; view.focus(g,p.view,false); b.report = true
+        }
         _ => {}
     }
     browser.wake(b)
     return true
+}
+// At the end of every picture. The kit leaves the keyboard on the button of a panel that has closed. When a press on
+// that button took it from the page, the page gets it back: a website without it waits with its microphone. So it does
+// when the button went together with the panel. Whoever came there with the keyboard goes on from the button.
+fn after_panel(f: *browser.Frame) {
+    let w = f.w
+    let open = w.panel.id != 0
+    let closed = f.hung && !open
+    // A key and no press has opened it.
+    if open && !f.hung && focus_shown() { f.lent = ControlKey {} }
+    f.hung = open
+    if !closed || f.editing || valid_key(w.refocus) || own_pages.shown(f) != own_pages.Kind.None { return }
+    let at = w.state.focus
+    if !valid_key(at) || same_key(at,f.lent) || parts.of(w,at) == null { frame.to_page(f) }
 }
 fn mouse(p: *browser.Page, w: *kit.Window, e: *const stages.StageEvent, press: ev.Press) {
     let f = p.frame
