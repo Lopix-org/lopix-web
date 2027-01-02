@@ -1,0 +1,40 @@
+// Selected text keeps its own colour above a wash of ours. It has to be readable and the wash has to be seen, for every accent
+// in every look, on light and on dark pages: the engine does not know which of them it has before it.
+import std.testing
+import lopix.theme.index
+import lopix.theme.roles
+import window.frame as frame
+
+// What can be read, a link that already had little contrast, and a wash that the eye finds.
+const TEXT = 6.0
+const LINK = 3.2
+const SEEN = 1.3
+struct Page { ground: u32, ink: u32, link: u32 }
+
+fn above(ground: u32, wash: u32) -> u32 { return tint(ground,wash&0xffffff,wash>>24) }
+
+fn main() -> i64 {
+    let pages = [
+        Page { ground:0xffffff,ink:0x111111,link:0x0066cc },Page { ground:0xf4f5f7,ink:0x1b1d23,link:0x0066cc },
+        Page { ground:0x000000,ink:0xe8e8e8,link:0x8ab4f8 },Page { ground:0x16181c,ink:0xe8e8e8,link:0x8ab4f8 },
+        Page { ground:0x1c1c1e,ink:0xffffff,link:0x8ab4f8 },Page { ground:0x222326,ink:0xf5f5f6,link:0x8ab4f8 }]
+    for look in 0..4 {
+        for accent in 0..7 {
+            var t: Theme
+            test_expect(resolve(Appearance { light:(look&1) != 0,high_contrast:(look&2) != 0,accent:accent,scale:100 },&t),"a look")
+            let l = frame.look_of(&t)
+            for place in [frame.IDLE_MARK,frame.LIGHT_MARK,frame.DARK_MARK,frame.MARK] {
+                let wash = l.colours[place]
+                // The engine changes a colour that hides everything in a way of its own.
+                test_expect(wash>>24 > 0 && wash>>24 < 255,"a wash")
+                for &p in pages {
+                    let under = above(p.ground,wash)
+                    test_expect(contrast(p.ink,under) >= TEXT,"text can be read")
+                    test_expect(contrast(p.link,under) >= LINK,"and a link")
+                    test_expect(contrast(p.ground,under) >= SEEN,"and the wash is seen")
+                }
+            }
+        }
+    }
+    return test_finish()
+}

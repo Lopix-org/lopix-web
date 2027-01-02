@@ -810,6 +810,13 @@ fn languages(buf: []u8, out: [][]const u8) -> i64 {
     for s in ["en-US","en"] { if n < out.len { out[n] = s[..str_len(s)]; n += 1 } }
     return n
 }
+// The places of selected text among them: in a page without the keyboard, in light and in dark parts of a page that are not as
+// the look, and in all others. Without the keyboard the engine has a grey of its own for parts that are not as the look. WASH is how much of the colour is there, 40 percent.
+const IDLE_MARK = 13
+const LIGHT_MARK = 14
+const DARK_MARK = 15
+const MARK = 20
+const WASH = 0x66000000u32
 // What the engine hears of a theme: colours for forms, menus and its own pages, in its order of roles.
 fn look_of(t: *const Theme) -> join.Look {
     var l = join.Look { dark:!light_theme(t),less_motion:t.motion_ms == 0,more_contrast:t.ring >= 3 }
@@ -817,5 +824,14 @@ fn look_of(t: *const Theme) -> join.Look {
         t.field_edge,tint(t.deep,t.action,60),tint(t.deep,t.action,110),t.key,0xc060c0,t.sub,t.error,t.action,
         t.field_edge,t.control,t.ink,0xffffff,t.face,0xe0c040]
     for i, c in all { l.colours[i] = c|0xff000000 }
+    // Selected text keeps its own colour, and the engine does not know whether the page behind it is light or dark. So these are
+    // washes that leave both readable. The accents of the light look are too dark to be seen on a dark page, and the brightest of
+    // the dark look leave too little to a link there and are hardly seen on white. So both move towards the middle.
+    var mark = tint(t.action,0,38)
+    if !l.dark { mark = tint(t.action,0xffffff,77) }
+    l.colours[LIGHT_MARK] = mark|WASH
+    l.colours[DARK_MARK] = mark|WASH
+    l.colours[MARK] = mark|WASH
+    l.colours[IDLE_MARK] = 0xa0a0a0|WASH
     return l
 }
