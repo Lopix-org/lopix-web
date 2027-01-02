@@ -37,6 +37,12 @@ view**. Both tabs stay open.
 If only one page appears, widen the window or hide the sidebar. Blank tabs
 and browser pages such as Settings cannot join a split view.
 
+## Play games on websites
+
+Connect a gamepad and press one of its buttons. Websites see it from then
+on. A game can also hold your mouse pointer, and a line at the top of the
+page tells you so. Press **Esc** to get the pointer back.
+
 ## Ask Celest Agent
 
 Enter `about:agent` in the address bar to choose a local model or a cloud

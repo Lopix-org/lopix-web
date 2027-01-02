@@ -10,6 +10,10 @@
 
 **Allow this time** lasts until you close the website. Before, a microphone or camera stopped after five minutes behind another tab.
 
+**Games on websites can use a gamepad**, rumble included, **and hold the mouse pointer.** Press **Esc** to get the pointer back. Websites can also show a pointer of their own.
+
+Date and time fields open a calendar.
+
 Pages and downloads that a website builds itself now open and appear in the list.
 
 ## 1.0.0-alpha.4
