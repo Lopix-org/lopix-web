@@ -4,6 +4,7 @@ import engine.engine as engine
 import engine.events as ev
 import engine.files as files
 import engine.pace as pace
+import engine.pictures as pictures
 import engine.view as view
 import protocol.from_hub as from_hub
 import protocol.to_hub as to_hub
@@ -24,11 +25,18 @@ const SUPER = 64u32
 // ---- Calls ----
 // Nothing that a person does reaches a covered page.
 fn hears(e: *engine.Engine, number: u64) -> *engine.View { let v = engine.find(e,number); if v != null && v.page.covered { return null }; return v }
-// Moves are kept until the next other input or the end of the round: only the last one counts.
+// Moves are kept until the next other input or the end of the round: only the last one counts. A held pointer has no
+// place, so there the way of all of them counts.
 fn mouse(e: *engine.Engine, number: u64, m: *const ev.Mouse) {
     let v = hears(e,number)
     if v == null { return }
-    if m.press == ev.Press.Move { v.moved = true; v.move = *m; return }
+    if m.press == ev.Press.Move {
+        var next = *m
+        if v.moved { next.moved_x = way(next.moved_x)+way(v.move.moved_x); next.moved_y = way(next.moved_y)+way(v.move.moved_y) }
+        v.moved = true
+        v.move = next
+        return
+    }
     flush_view(e,v)
     send_mouse(e,v,m)
 }
@@ -37,6 +45,14 @@ fn flush_view(e: *engine.Engine, v: *engine.View) {
     if !v.moved { return }
     v.moved = false
     send_mouse(e,v,&v.move)
+}
+// Not farther than a page is large, and a number at all.
+fn way(n: f64) -> f64 {
+    let most = pictures.SIDE as f64
+    if n > most { return most }
+    if n < -most { return -most }
+    if n == n { return n }
+    return 0.0
 }
 fn send_mouse(e: *engine.Engine, v: *engine.View, m: *const ev.Mouse) {
     var w = t.MouseEvent { type_:t.MouseEventType.MouseMove,position:point(m.x,m.y),screen_position:point(m.screen_x,m.screen_y),modifiers:modifiers(m.state),click_count:m.clicks }
@@ -62,6 +78,7 @@ fn send_mouse(e: *engine.Engine, v: *engine.View, m: *const ev.Mouse) {
     if pressed && button == 0 { return }
     if pressed { w.button = button as u8 as t.MouseButton }
     w.buttons = held as u8 as t.MouseButton
+    if v.taken && m.press != ev.Press.Leave && m.press != ev.Press.Cancel { w.locked_pointer_movement = wire.some(t.FloatPoint { x:way(m.moved_x) as f32,y:way(m.moved_y) as f32 }) }
     let id = next(e,v.number,What.Nothing).id
     match m.press {
     ev.Press.Down => { if button == 1 { pace.press(&v.pace,id,m.x,m.y,v.page.zoom,v.page.pointer == ev.Pointer.Text) } }

@@ -3,6 +3,7 @@
 // Never waits, except that `stop` gives the engine a moment to save. `leave` does not wait for that either.
 import std.mem
 import std.os
+import engine.dates as dates
 import engine.desktop as desktop
 import engine.downloads as downloads
 import engine.events as ev
@@ -11,10 +12,14 @@ import engine.hub as hub
 import engine.input as input
 import engine.menu as menu
 import engine.pace as pace
+import engine.pads as pads
+import engine.passkeys as passkeys
 import engine.pictures as pictures
 import engine.questions as questions
 import engine.search as search
 import engine.sites as sites
+import engine.small as small
+import engine.spelling as spelling
 import engine.text as text
 import engine.view as view
 import engine.windows as windows
@@ -30,7 +35,7 @@ const DOUBTS = 256
 const LAYOUTS = 64
 
 // The engine creates a view in up to 200 ms. Until then `id` is 0 and calls wait in `early`.
-enum Kind { Tab, Popup }
+enum Kind { Tab, Popup, Small }
 struct View {
     number: u64, id: u64, kind: Kind, owner: u64, closing: bool, gone: bool, focused: bool, early: *wire.Writer,
     page: ev.Page, address: u64, title: u64, site: [256]u8, site_len: i64, origin: sites.Site, close: u64, discard_generation: u64,
@@ -46,6 +51,8 @@ struct View {
     decided: [4]ev.Grant,
     // The address of another website than that of the page, until it is known whether the page is covered. See view.hold.
     held: wire.Room, next: []const u8, held_at: i64,
+    // The window holds the pointer for it. Its pointer is a picture.
+    taken: bool, pictured: bool,
 }
 // Async replies may arrive in any order, including multiple requests of the same kind.
 struct Waiting { request_id: u64, cancelled: bool, number: i32, view: u64 }
@@ -72,6 +79,7 @@ struct Engine {
     // How many messages only brought a finished picture or the end of an input. See only_pictures.
     steady: u64,
     reports: [windows.MOST]windows.Report, pastes: [desktop.PASTES]desktop.Paste, paste: u64,
+    spelled: [spelling.MOST]spelling.Asked, pads: [pads.MOST]pads.Known, pad: u32,
 }
 
 // ---- Start and end ----
@@ -105,6 +113,11 @@ fn begin(e: *Engine, s: *const hub.Setup, on: *const ev.Events) {
     extensions.hear(heard)
     windows.hear(heard)
     desktop.hear(heard)
+    dates.hear(heard)
+    passkeys.hear(heard)
+    small.hear(heard)
+    spelling.hear(heard)
+    pads.hear(heard)
     e.h.link.cancelled = questions.cancelled
     heard.settings_changed = on_settings
     e.stage = ev.Stage.Starting
@@ -144,6 +157,8 @@ fn leave(e: *Engine) -> hub.Leaving {
     windows.forget(e)
     for &a in e.asked { a.number = 0 }
     for &p in e.pastes { p.number = 0 }
+    spelling.forget(e)
+    pads.forget(e)
     e.programs = 0
     e.used = 0
     e.gone = 0

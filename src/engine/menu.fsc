@@ -1,4 +1,5 @@
 // The menu of a page after a right click: what is below the pointer, and what can be done with it.
+import std.math
 import engine.engine as engine
 import engine.events as ev
 import engine.extensions as extensions
@@ -8,12 +9,13 @@ import protocol.to_hub as to_hub
 import protocol.types as t
 import wire.wire as wire
 
+const GUESSES = 10
 // Ladybird retains a menu's navigations. Only its ID may be sent back, once.
 struct Last { view: u64, id: u64 }
 enum Act {
     OpenLink, OpenLinkBehind, OpenLinkWindow, OpenLinkPrivate, SaveLink,
     OpenPicture, SavePicture, CopyPicture, SaveMedia,
-    PlayPause, Mute, Loop, Controls, FullScreen,
+    PlayPause, Mute, Loop, Controls, FullScreen, SmallVideo,
 }
 
 // ---- Calls, for the last menu only ----
@@ -37,6 +39,7 @@ fn act(e: *engine.Engine, view: u64, what: Act) {
     Act.Loop => { to_hub.view_do_context_menu_media_action(o,v.id,t.ContextMenuMediaAction.ToggleLoop) }
     Act.Controls => { to_hub.view_do_context_menu_media_action(o,v.id,t.ContextMenuMediaAction.ToggleControls) }
     Act.FullScreen => { to_hub.view_do_context_menu_media_action(o,v.id,t.ContextMenuMediaAction.ToggleFullscreen) }
+    Act.SmallVideo => { to_hub.view_do_context_menu_media_action(o,v.id,t.ContextMenuMediaAction.TogglePictureInPicture) }
     }
 }
 // An item of an extension in this menu, or in the menu of its button.
@@ -74,7 +77,19 @@ fn on_menu(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestContextMen
         q.muted = d.is_muted
         q.looping = d.is_looping
         q.controls = d.has_user_agent_controls
+        q.small = d.is_picture_in_picture
+        q.can_be_small = d.can_enter_picture_in_picture
     }
+    if r.misspelled_word.has { q.wrong = text.tidy(room,r.misspelled_word.value,text.SHORT); q.guesses = guesses(room,r.spelling_guesses) }
     q.items = extensions.menu_items(rd,r.extension_menus)
     if e.on.menu != null { e.on.menu(e.on.to,&q) }
+}
+fn guesses(room: *wire.Room, list: []const []const u8) -> []const []const u8 {
+    var none: []const []const u8
+    let n = min_i64(list.len,GUESSES)
+    if n == 0 { return none }
+    let out = wire.room_take(room,n*sizeof([]const u8)) as *[]const u8
+    if out == null { return none }
+    for i in 0..n { out[i] = text.tidy(room,list[i],text.SHORT) }
+    return out[0..n]
 }

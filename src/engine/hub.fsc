@@ -32,6 +32,8 @@ struct Setup {
     card: bool, card_major: u32, card_minor: u32, card_name: []const u8, layouts: []const u64,
     // Lets the engine decode video on the graphics card. A trial, off unless the user has chosen it.
     video_on_card: bool,
+    // The window has a place for small videos, and somebody who checks spelling. Without them no page can ask for either.
+    small_video: bool, spelling: bool,
 }
 // `until`: until when an answer of `why` may take, once somebody has asked.
 struct Hub { link: link.Link, process: *Process, theme: i64, until: i64 }
@@ -163,6 +165,10 @@ fn info_of(s: *const Setup) -> t.UIInfo {
     info.supports_private_browsing_windows = true
     info.prefers_reduced_motion = s.less_motion
     info.prefers_more_contrast = s.more_contrast
+    info.supports_picture_in_picture = s.small_video
+    info.has_spell_checker = s.spelling
+    // One list of words for everybody. What a person is about to write we do not guess: `spell_checker_can_suggest`.
+    info.spell_checker_learns_for_every_tag = s.spelling
     if s.card {
         info.presentation_gpu_device = wire.some(t.GpuDeviceIdentity { bytes:s.card_name })
         info.presentation_render_node = wire.some(t.DrmRenderNode { major:s.card_major,minor:s.card_minor })

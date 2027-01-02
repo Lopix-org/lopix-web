@@ -21,6 +21,8 @@ import protocol.types as t
 import wire.wire as wire
 
 const HISTORY_LIMIT = 16777216
+// A larger picture is no pointer: a page could hide the window behind it.
+const POINTER_SIDE = 128
 // The engine says at once whether it covers the page, but in a message of its own.
 const HOLD_NS = 10000000
 
@@ -86,9 +88,14 @@ fn close(e: *engine.Engine, view: u64) {
     let v = engine.find(e,view)
     if v == null { return }
     let id = v.id
-    let popup = v.kind == engine.Kind.Popup
+    let kind = v.kind
     if !engine.drop_view(e,v) || id == 0 { return } // Without an id its answer ends it.
-    if popup { to_hub.extension_popup_dismissed(&e.h.link.out,id) } else { to_hub.destroy_view(&e.h.link.out,id) }
+    match kind {
+    engine.Kind.Popup => { to_hub.extension_popup_dismissed(&e.h.link.out,id) }
+    // The engine ends it itself, see small.on_close.
+    engine.Kind.Small => { to_hub.pip_did_close(&e.h.link.out,id,false) }
+    _ => { to_hub.destroy_view(&e.h.link.out,id) }
+    }
 }
 // False for an address that no page can have, such as javascript: or mailto:.
 fn load(e: *engine.Engine, view: u64, to: []const u8) -> bool {
@@ -244,6 +251,23 @@ fn full(e: *engine.Engine, view: u64, on: bool) {
     if on { to_hub.view_set_is_fullscreen(o,v.id,t.ViewportIsFullscreen.Yes); return }
     if v.page.full { to_hub.view_exit_fullscreen(o,v.id); v.page.full = false }
     to_hub.view_set_is_fullscreen(o,v.id,t.ViewportIsFullscreen.No)
+}
+// After Change.Held: the window holds the pointer now, and from here on ev.Mouse says how far it went. The page
+// waits for this, and no mouse event of before it counts as one of a game.
+fn take_pointer(e: *engine.Engine, view: u64) {
+    let v = engine.find(e,view)
+    if v == null || !v.page.held || v.taken { return }
+    v.taken = to_hub.view_did_capture_pointer(&e.h.link.out,v.id)
+}
+// The page gives it back. Ends with Change.Held.
+fn free_pointer(e: *engine.Engine, view: u64) {
+    let v = engine.find(e,view)
+    if v != null && v.page.held { to_hub.view_exit_pointer_lock(engine.out(e,v),v.id) }
+}
+// No website behind this page sees the screen any more. Ends with Change.Sharing.
+fn stop_sharing(e: *engine.Engine, view: u64) {
+    let v = engine.find(e,view)
+    if v != null { to_hub.view_stop_sharing_display(engine.out(e,v),v.id) }
 }
 // The pages before (-1) or after (1) this one. Ends with `entries`, whose step is for go_to.
 fn entries(e: *engine.Engine, view: u64, direction: i32) {
@@ -417,11 +441,13 @@ fn state(e: *engine.Engine, v: *engine.View, rd: *wire.Reader, s: *const t.ViewS
     p.camera = false
     p.microphone = false
     p.place = false
+    p.sharing = false
     for flag in s.visible_tab_indicators {
         if flag == t.TabIndicator.PlayingAudio { p.sound = true }
         if flag == t.TabIndicator.UsingCamera { p.camera = true }
         if flag == t.TabIndicator.UsingMicrophone { p.microphone = true }
         if flag == t.TabIndicator.UsingLocation { p.place = true }
+        if flag == t.TabIndicator.SharingDisplay { p.sharing = true }
     }
     p.muted = s.page_mute_state == t.MuteState.Muted
     p.zoom = s.zoom_level
@@ -465,6 +491,7 @@ fn state(e: *engine.Engine, v: *engine.View, rd: *wire.Reader, s: *const t.ViewS
     if p.undo != old.undo || p.redo != old.redo { engine.tell(e,v,ev.Change.Edits,none) }
     if p.sound != old.sound || p.muted != old.muted { engine.tell(e,v,ev.Change.Sound,none) }
     if p.camera != old.camera || p.microphone != old.microphone || p.place != old.place { engine.tell(e,v,ev.Change.Uses,none) }
+    if p.sharing != old.sharing { engine.tell(e,v,ev.Change.Sharing,none) }
     if p.zoom != old.zoom { engine.tell(e,v,ev.Change.Zoom,none) }
     if p.background != old.background { engine.tell(e,v,ev.Change.Background,none) }
     if p.blocked != old.blocked { engine.tell(e,v,ev.Change.Blocked,none) }
@@ -568,6 +595,7 @@ fn on_crash(to: *void, rd: *wire.Reader, m: *const from_hub.ViewWebContentCrashe
     let v = engine.seen(e,m.view_id)
     if v == null { return }
     questions.drop_all(e,v)
+    if v.page.held { v.page.held = false; v.taken = false; engine.tell(e,v,ev.Change.Held,""[..]) }
     if v.page.crashed { return }
     v.page.crashed = true
     engine.tell(e,v,ev.Change.Crashed,""[..])
@@ -600,7 +628,7 @@ const POINTERS: [25]ev.Pointer = [
     ev.Pointer.Alias,ev.Pointer.Move,ev.Pointer.Wait,ev.Pointer.Progress,ev.Pointer.Forbidden,ev.Pointer.Cross,ev.Pointer.ZoomIn,ev.Pointer.ZoomOut,
     ev.Pointer.Text,
 ]
-// A pointer that the page drew itself becomes the arrow.
+// A picture is an event of its own, and the arrow for whoever does not hear that.
 fn on_pointer(to: *void, rd: *wire.Reader, m: *const from_hub.ViewCursorChange) {
     let e = to as *engine.Engine
     let v = engine.seen(e,m.view_id)
@@ -608,10 +636,19 @@ fn on_pointer(to: *void, rd: *wire.Reader, m: *const from_hub.ViewCursorChange) 
     var p = ev.Pointer.Arrow
     let k = m.cursor.standard as i64
     if m.cursor.which == 0 && k >= 0 && k < 25 { p = POINTERS[k] }
-    if p == v.page.pointer { return }
-    v.page.pointer = p
-    engine.tell(e,v,ev.Change.Pointer,""[..])
+    if p != v.page.pointer { v.page.pointer = p; engine.tell(e,v,ev.Change.Pointer,""[..]) }
+    let i = &m.cursor.image
+    var image: ev.Image
+    if m.cursor.which == 1 && i.bitmap.has && i.bitmap.value.size.width <= POINTER_SIDE && i.bitmap.value.size.height <= POINTER_SIDE {
+        let bitmap = wire.some(i.bitmap)
+        image = text.image(rd,&bitmap)
+    }
+    let before = v.pictured
+    v.pictured = image.pixels != null
+    if (!before && !v.pictured) || v.gone || e.ending || e.on.pointer_picture == null { return }
+    e.on.pointer_picture(e.on.to,v.number,&image,within(i.hotspot.x,image.width),within(i.hotspot.y,image.height))
 }
+fn within(n: i32, size: i32) -> i32 { if n < 0 || size < 1 { return 0 }; if n >= size { return size-1 }; return n }
 fn on_found(to: *void, rd: *wire.Reader, m: *const from_hub.ViewFindInPage) {
     let e = to as *engine.Engine
     let v = engine.seen(e,m.view_id)
@@ -639,8 +676,18 @@ fn set_full(to: *void, rd: *wire.Reader, id: u64, on: bool) {
     let v = engine.seen(to as *engine.Engine,id)
     if v != null && v.page.full != on { v.page.full = on; say(to,rd,id,ev.Change.FullScreen,""[..]) }
 }
-// The kit cannot hold the pointer in one place yet.
-fn on_lock(to: *void, rd: *wire.Reader, m: *const from_hub.ViewPointerLockChange) { if m.locked { to_hub.view_exit_pointer_lock(&(to as *engine.Engine).h.link.out,m.view_id) } }
+fn on_lock(to: *void, rd: *wire.Reader, m: *const from_hub.ViewPointerLockChange) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    // Nobody here would ever give it back.
+    if v == null || e.on.page == null { if m.locked { to_hub.view_exit_pointer_lock(&e.h.link.out,m.view_id) }; return }
+    if !m.locked && !v.page.held { return }
+    v.page.held = m.locked
+    v.taken = false
+    var who = ""[..]
+    if m.locked { who = m.host }
+    say(to,rd,m.view_id,ev.Change.Held,who)
+}
 fn on_awake(to: *void, rd: *wire.Reader, m: *const from_hub.ViewScreenWakeLockStateChanged) {
     let v = engine.seen(to as *engine.Engine,m.view_id)
     if v != null { v.page.awake = m.state == t.ScreenWakeLockState.Acquired; say(to,rd,m.view_id,ev.Change.Awake,""[..]) }

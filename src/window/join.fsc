@@ -41,15 +41,20 @@ import window.outside as outside
 import window.own_pages as own_pages
 import window.page_settings as page_settings
 import window.part_blocking as part_blocking
+import window.pads as pads
 import window.page as page
 import window.part_permissions as part_permissions
 import window.part_network as part_network
 import window.part_search as part_search
 import window.part_websites as part_websites
+import window.passkeys as passkeys
 import window.playing as playing
+import window.pointer as pointer
 import window.popup as popup
 import window.signs as signs
 import window.sleep as sleep
+import window.small as small
+import window.spelling as spelling
 import window.split as split
 import window.suggestions as suggestions
 import window.trouble as trouble
@@ -134,6 +139,7 @@ fn setup(b: *browser.Browser, s: *Spoken, folder: *const u8) -> hub.Setup {
         dark:l.dark,less_motion:l.less_motion,more_contrast:l.more_contrast,
         // A tab of the last time may be the first thing that this engine loads.
         settings:first_words(b),history:session.HISTORY,video_on_card:b.keep.card == card_trial.Way.On && b.keep.video,
+        small_video:small.ready(),spelling:spelling.ready(),
         card:b.direct.on,card_major:b.direct.major,card_minor:b.direct.minor,card_name:b.direct.name[..],layouts:b.direct.layouts[..b.direct.count] }
 }
 // Valid until the next call.
@@ -196,8 +202,10 @@ fn lost(s: *browser.Seat) {
     loads.drop_seat(&b.loads,s.number)
     extras.gone(&b.extras,s.number)
     playing.lost(s)
+    parts_ended(s)
     pages.engine_lost(&b.m,s.number)
 }
+fn parts_ended(s: *browser.Seat) { passkeys.engine_ended(s); small.engine_ended(s); spelling.engine_ended(s); pads.engine_ended(s); pointer.engine_ended(s) }
 // Its program ends by itself, and the windows go on meanwhile. See follow_left.
 fn leave(s: *browser.Seat) {
     let b = s.of
@@ -236,18 +244,22 @@ fn stop(b: *browser.Browser) {
         if !s.used { continue }
         leave(s)
         drop_pages(s)
+        parts_ended(s)
         part_permissions.close(s)
         part_websites.close(s)
         heap_free(s.e as *u8)
         *s = browser.Seat { of:b }
     }
+    spelling.close(b)
+    pads.close(b)
     wait_left(b)
 }
 fn events(s: *browser.Seat) -> ev.Events {
     return ev.Events { to:s as *void,stage:on_stage,settings:part_permissions.on_settings,page:on_page,icon:on_icon,opened:on_opened,wanted:on_wanted,found:on_found,selected:agent.on_selected,
-        history:on_history,visited:on_visited,buffer:popup.on_buffer,buffer_gone:popup.on_buffer_gone,card_refused:direct.on_refused,picture:popup.on_picture,
-        unused_key:popup.on_unused_key,buttons:buttons.on_buttons,button_menu:buttons.on_button_menu,shortcuts:buttons.on_shortcuts,popup:popup.on_popup,question:asks.on_question,question_gone:asks.on_question_gone,menu:menus.on_menu,
-        download:downloads.on_download,window:wishes.on_window,copied:on_copied,copied_data:on_copied_data,paste:on_paste,notice:notices.on_notice,notice_gone:notices.on_gone,saved:capture.saved,media:outside.on_media,message:on_message,offered:suggestions.offered,program:asks.on_program }
+        history:on_history,visited:on_visited,buffer:small.on_buffer,buffer_gone:small.on_buffer_gone,card_refused:direct.on_refused,picture:small.on_picture,
+        unused_key:small.on_unused_key,buttons:buttons.on_buttons,button_menu:buttons.on_button_menu,shortcuts:buttons.on_shortcuts,popup:popup.on_popup,question:asks.on_question,question_gone:asks.on_question_gone,menu:menus.on_menu,
+        download:downloads.on_download,window:wishes.on_window,copied:on_copied,copied_data:on_copied_data,paste:on_paste,notice:notices.on_notice,notice_gone:notices.on_gone,saved:capture.saved,media:outside.on_media,message:on_message,offered:suggestions.offered,program:asks.on_program,
+        pointer_picture:pointer.on_picture,small:small.on_small,phone:passkeys.on_phone,passkey_trouble:passkeys.on_trouble,passkey_over:passkeys.on_over,spelling:spelling.on_spelling,pad:pads.on_pad }
 }
 fn on_stage(to: *void, stage: ev.Stage) { let s = to as *browser.Seat; s.stage = stage; s.of.loud = true; if stage == ev.Stage.Ready { page_settings.tell(s.of,s); store_button.started(&s.of.addons.page.button,s.number as i64) }; browser.refresh(s.of) }
 
@@ -320,6 +332,7 @@ fn leave_engine(b: *browser.Browser, number: u64) {
     loads.drop_seat(&b.loads,number)
     extras.gone(&b.extras,number)
     playing.lost(s)
+    parts_ended(s)
     part_permissions.close(s)
     part_websites.close(s)
     heap_free(s.e as *u8)
@@ -426,6 +439,7 @@ fn drop(p: *browser.Page) {
     else { var q = b.pages; while q != null { if q.next == p { q.next = p.next }; q = q.next } }
     if p.private { part_websites.private_gone(p.seat) }
     playing.drop(p)
+    pointer.drop(p)
     part_search.drop(p)
     heap_free(p as *u8)
     lasting.follow(b)
@@ -462,9 +476,11 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
     let b = own.of
     let m = &b.m
     let p = of_view(own,number)
-    if p == null { return }
+    if p == null { if what == ev.Change.Held { pointer.on_held(own,number,about,s) } else { small.on_page(own,number,what,about,s) }; return }
     let old = p.about
     p.about = *about
+    // Also of a page that is refused or covered: the pointer must always come back.
+    if what == ev.Change.Held { pointer.on_held(own,number,about,s); return }
     if what == ev.Change.Grants { lasting.follow(b) }
     // Core knows neither, and both stand in the window: the lock and the panel below it.
     if (old.safety != about.safety || old.blocked != about.blocked) && p.frame != null && p.frame.w != null { kit.refresh(p.frame.w) }

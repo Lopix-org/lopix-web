@@ -1,0 +1,37 @@
+// Which words are wrong, and what was meant. The engine sends the text of form fields, and the menu of a page offers
+// better words. The settings are Key.Spelling and Key.SpellingLanguages.
+import engine.events as ev
+import engine.spelling as calls
+import lopix.app.kit as kit
+import window.browser as browser
+
+// Controls and timers of this file count from here, away from frame.Id.
+const IDS = 5600
+struct Shared { asked: i64 }
+
+// Until this is finished the engine hears that nobody checks, and asks nothing: join.setup.
+fn ready() -> bool { return false }
+
+// ---- What the engine tells. The seat is `to` ----
+
+// Check and Guesses want one answer each, now or later, but from the thread of the window.
+fn on_spelling(to: *void, m: *const ev.Spelling) {
+    let s = to as *browser.Seat
+    if ready() { return }
+    var right: []const ev.Range
+    var none: []const []const u8
+    if m.step == ev.SpellingStep.Check { let _ = calls.errors(s.e,m.number,right) }
+    if m.step == ev.SpellingStep.Guesses { let _ = calls.guesses(s.e,m.number,none) }
+}
+// Nobody waits for its answers any more.
+fn engine_ended(s: *browser.Seat) {}
+
+// ---- The window ----
+
+fn place(f: *browser.Frame) {}
+// True: it was one of ours.
+fn act(f: *browser.Frame, a: *const kit.Action) -> bool { return false }
+fn timer(f: *browser.Frame, id: i64) -> bool { return false }
+fn leave(f: *browser.Frame) {}
+// The program ends.
+fn close(b: *browser.Browser) {}

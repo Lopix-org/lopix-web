@@ -9,6 +9,10 @@ const SIDE = 1702371772u32
 enum Outcome { Done, Ignored, Refused, Unheard, Unknown, Damaged }
 struct AppOpenNewTab { urls: []t.URL, }
 struct AppOpenNewWindow { urls: []t.URL, is_private: t.IsPrivate, }
+struct PipOpen { view_id: u64, owner_view_id: u64, video_size: t.IntSize, }
+struct PipHide { view_id: u64, }
+struct PipSetVideoSize { view_id: u64, video_size: t.IntSize, }
+struct PipClose { view_id: u64, }
 struct ExtensionShortcutsChanged { shortcuts: [][]const u8, private_shortcuts: [][]const u8, }
 struct ExtensionActionsChanged { actions: []t.ExtensionAction, has_loaded_extensions: bool, }
 struct ExtensionSidebarOpen { view_id: u64, window_key: u64, extension_id: []const u8, }
@@ -24,6 +28,17 @@ struct NotificationClose { id: u64, }
 struct MediaSessionUpdate { state: wire.Optional[t.MediaSessionState], }
 struct GeolocationRequestPosition { nothing: u8, }
 struct GeolocationStartWatching { id: u64, }
+struct GamepadStart { ignore_system_gamepads: bool, }
+struct GamepadSetPolling { polling: bool, }
+struct GamepadRumble { handle: u32, low_frequency_magnitude: u16, high_frequency_magnitude: u16, duration_ms: u32, }
+struct GamepadRumbleTriggers { handle: u32, left_magnitude: u16, right_magnitude: u16, duration_ms: u32, }
+struct SpellCheckerCloseDocument { document_tag: i64, }
+struct SpellCheckerCheck { document_tag: i64, text: []const u8, }
+struct SpellCheckerGuesses { document_tag: i64, word: []const u8, }
+struct SpellCheckerIgnore { document_tag: i64, word: []const u8, }
+struct SpellCheckerLearn { document_tag: i64, word: []const u8, }
+struct SpellCheckerSuggest { document_tag: i64, text: []const u8, caret_offset: u32, }
+struct SpellCheckerFindTextReplacement { document_tag: i64, text: []const u8, }
 struct AppFocusViewFromNotification { view_id: u64, }
 struct AppOpenUrlInNewTabFromNotification { url: t.URL, view_id: wire.Optional[u64], is_private: t.IsPrivate, }
 struct ExternalUrlResolveHandler { url: t.URL, }
@@ -61,7 +76,10 @@ struct ViewRequestExternalUrlConfirmation { view_id: u64, url: t.URL, initiator_
 struct ViewRequestPermission { view_id: u64, request: t.PermissionPromptRequest, }
 struct ViewRequestPasskeyChoice { view_id: u64, kind: t.PasskeyChoiceKind, rp_id: []const u8, options: [][]const u8, }
 struct ViewRequestSecurityKeyPrompt { view_id: u64, kind: t.SecurityKeyPromptKind, rp_id: []const u8, qr_code: []const u8, }
+struct ViewUpdatePhonePrompt { view_id: u64, state: t.PhonePromptState, }
+struct ViewDismissPasskeyPrompt { view_id: u64, }
 struct ViewRequestPin { view_id: u64, reason: t.PinPromptReason, rp_id: []const u8, }
+struct ViewShowPasskeyMessage { view_id: u64, message: t.PasskeyMessage, rp_id: []const u8, }
 struct ViewRequestDatePicker { view_id: u64, input_type: []const u8, value: []const u8, minimum: []const u8, maximum: []const u8, }
 struct ViewOpenNewView { view_id: u64, new_view_id: u64, new_view_state: t.ViewState, activate_tab: t.ActivateTab, hints: t.WebViewHints, }
 struct ViewInstallBackingStores { view_id: u64, page_id: u64, bitmap_ids: []i32, backing_stores: []t.SharedImage, }
@@ -103,6 +121,7 @@ struct ViewRequestFilePicker { view_id: u64, accepted_file_types: t.FileFilter, 
 struct ViewShowValidationMessage { view_id: u64, position: t.IntPoint, message: []const u8, }
 struct ViewRequestSelectDropdown { view_id: u64, select_rect: t.IntRect, item_font_size: f32, items: []t.SelectItem, }
 struct ViewUpdateSelectDropdown { view_id: u64, select_rect: t.IntRect, item_font_size: f32, items: []t.SelectItem, }
+struct ViewPictureInPictureControlActivated { view_id: u64, control: t.PictureInPictureControl, }
 struct ViewFindInPage { view_id: u64, current_match_index: u64, total_match_count: wire.Optional[u64], }
 struct ViewScreenWakeLockStateChanged { view_id: u64, state: t.ScreenWakeLockState, }
 struct ViewWebContentCrashed { view_id: u64, reason: t.WebContentCrashReason, }
@@ -111,6 +130,10 @@ struct ViewWebContentCrashed { view_id: u64, reason: t.WebContentCrashReason, }
 struct Heard {
     app_open_new_tab: fn(*void, *wire.Reader, *const AppOpenNewTab),
     app_open_new_window: fn(*void, *wire.Reader, *const AppOpenNewWindow),
+    pip_open: fn(*void, *wire.Reader, *const PipOpen),
+    pip_hide: fn(*void, *wire.Reader, *const PipHide),
+    pip_set_video_size: fn(*void, *wire.Reader, *const PipSetVideoSize),
+    pip_close: fn(*void, *wire.Reader, *const PipClose),
     extension_shortcuts_changed: fn(*void, *wire.Reader, *const ExtensionShortcutsChanged),
     extension_actions_changed: fn(*void, *wire.Reader, *const ExtensionActionsChanged),
     extension_sidebar_open: fn(*void, *wire.Reader, *const ExtensionSidebarOpen),
@@ -125,6 +148,15 @@ struct Heard {
     notification_close: fn(*void, *wire.Reader, *const NotificationClose),
     media_session_update: fn(*void, *wire.Reader, *const MediaSessionUpdate),
     geolocation_request_position: fn(*void, *wire.Reader, *const GeolocationRequestPosition),
+    gamepad_start: fn(*void, *wire.Reader, *const GamepadStart),
+    gamepad_set_polling: fn(*void, *wire.Reader, *const GamepadSetPolling),
+    gamepad_rumble: fn(*void, *wire.Reader, *const GamepadRumble),
+    gamepad_rumble_triggers: fn(*void, *wire.Reader, *const GamepadRumbleTriggers),
+    spell_checker_close_document: fn(*void, *wire.Reader, *const SpellCheckerCloseDocument),
+    spell_checker_check: fn(*void, *wire.Reader, *const SpellCheckerCheck),
+    spell_checker_guesses: fn(*void, *wire.Reader, *const SpellCheckerGuesses),
+    spell_checker_ignore: fn(*void, *wire.Reader, *const SpellCheckerIgnore),
+    spell_checker_learn: fn(*void, *wire.Reader, *const SpellCheckerLearn),
     app_focus_view_from_notification: fn(*void, *wire.Reader, *const AppFocusViewFromNotification),
     app_open_url_in_new_tab_from_notification: fn(*void, *wire.Reader, *const AppOpenUrlInNewTabFromNotification),
     external_url_resolve_handler: fn(*void, *wire.Reader, *const ExternalUrlResolveHandler),
@@ -157,6 +189,13 @@ struct Heard {
     view_request_before_unload: fn(*void, *wire.Reader, *const ViewRequestBeforeUnload),
     view_request_external_url_confirmation: fn(*void, *wire.Reader, *const ViewRequestExternalUrlConfirmation),
     view_request_permission: fn(*void, *wire.Reader, *const ViewRequestPermission),
+    view_request_passkey_choice: fn(*void, *wire.Reader, *const ViewRequestPasskeyChoice),
+    view_request_security_key_prompt: fn(*void, *wire.Reader, *const ViewRequestSecurityKeyPrompt),
+    view_update_phone_prompt: fn(*void, *wire.Reader, *const ViewUpdatePhonePrompt),
+    view_dismiss_passkey_prompt: fn(*void, *wire.Reader, *const ViewDismissPasskeyPrompt),
+    view_request_pin: fn(*void, *wire.Reader, *const ViewRequestPin),
+    view_show_passkey_message: fn(*void, *wire.Reader, *const ViewShowPasskeyMessage),
+    view_request_date_picker: fn(*void, *wire.Reader, *const ViewRequestDatePicker),
     view_open_new_view: fn(*void, *wire.Reader, *const ViewOpenNewView),
     view_install_backing_stores: fn(*void, *wire.Reader, *const ViewInstallBackingStores),
     view_add_backing_stores: fn(*void, *wire.Reader, *const ViewAddBackingStores),
@@ -196,6 +235,7 @@ struct Heard {
     view_show_validation_message: fn(*void, *wire.Reader, *const ViewShowValidationMessage),
     view_request_select_dropdown: fn(*void, *wire.Reader, *const ViewRequestSelectDropdown),
     view_update_select_dropdown: fn(*void, *wire.Reader, *const ViewUpdateSelectDropdown),
+    view_picture_in_picture_control_activated: fn(*void, *wire.Reader, *const ViewPictureInPictureControlActivated),
     view_find_in_page: fn(*void, *wire.Reader, *const ViewFindInPage),
     view_screen_wake_lock_state_changed: fn(*void, *wire.Reader, *const ViewScreenWakeLockStateChanged),
     view_web_content_crashed: fn(*void, *wire.Reader, *const ViewWebContentCrashed),
@@ -204,6 +244,10 @@ fn deliver(rd: *wire.Reader, wr: *wire.Writer, number: i32, heard: *const Heard,
     match number {
     2 => { return on_app_open_new_tab(rd,wr,heard,to) }
     3 => { return on_app_open_new_window(rd,wr,heard,to) }
+    4 => { return on_pip_open(rd,wr,heard,to) }
+    5 => { return on_pip_hide(rd,wr,heard,to) }
+    6 => { return on_pip_set_video_size(rd,wr,heard,to) }
+    7 => { return on_pip_close(rd,wr,heard,to) }
     9 => { return on_extension_shortcuts_changed(rd,wr,heard,to) }
     10 => { return on_extension_actions_changed(rd,wr,heard,to) }
     11 => { return on_extension_sidebar_open(rd,wr,heard,to) }
@@ -219,6 +263,17 @@ fn deliver(rd: *wire.Reader, wr: *wire.Writer, number: i32, heard: *const Heard,
     26 => { return on_media_session_update(rd,wr,heard,to) }
     28 => { return on_geolocation_request_position(rd,wr,heard,to) }
     30 => { return on_geolocation_start_watching(rd,wr,heard,to) }
+    48 => { return on_gamepad_start(rd,wr,heard,to) }
+    49 => { return on_gamepad_set_polling(rd,wr,heard,to) }
+    50 => { return on_gamepad_rumble(rd,wr,heard,to) }
+    51 => { return on_gamepad_rumble_triggers(rd,wr,heard,to) }
+    52 => { return on_spell_checker_close_document(rd,wr,heard,to) }
+    53 => { return on_spell_checker_check(rd,wr,heard,to) }
+    55 => { return on_spell_checker_guesses(rd,wr,heard,to) }
+    57 => { return on_spell_checker_ignore(rd,wr,heard,to) }
+    58 => { return on_spell_checker_learn(rd,wr,heard,to) }
+    59 => { return on_spell_checker_suggest(rd,wr,heard,to) }
+    61 => { return on_spell_checker_find_text_replacement(rd,wr,heard,to) }
     63 => { return on_app_focus_view_from_notification(rd,wr,heard,to) }
     64 => { return on_app_open_url_in_new_tab_from_notification(rd,wr,heard,to) }
     65 => { return on_external_url_resolve_handler(rd,wr,heard,to) }
@@ -256,7 +311,10 @@ fn deliver(rd: *wire.Reader, wr: *wire.Writer, number: i32, heard: *const Heard,
     128 => { return on_view_request_permission(rd,wr,heard,to) }
     130 => { return on_view_request_passkey_choice(rd,wr,heard,to) }
     132 => { return on_view_request_security_key_prompt(rd,wr,heard,to) }
+    134 => { return on_view_update_phone_prompt(rd,wr,heard,to) }
+    135 => { return on_view_dismiss_passkey_prompt(rd,wr,heard,to) }
     136 => { return on_view_request_pin(rd,wr,heard,to) }
+    138 => { return on_view_show_passkey_message(rd,wr,heard,to) }
     139 => { return on_view_request_date_picker(rd,wr,heard,to) }
     142 => { return on_view_open_new_view(rd,wr,heard,to) }
     146 => { return on_view_install_backing_stores(rd,wr,heard,to) }
@@ -298,14 +356,11 @@ fn deliver(rd: *wire.Reader, wr: *wire.Writer, number: i32, heard: *const Heard,
     215 => { return on_view_show_validation_message(rd,wr,heard,to) }
     216 => { return on_view_request_select_dropdown(rd,wr,heard,to) }
     218 => { return on_view_update_select_dropdown(rd,wr,heard,to) }
+    219 => { return on_view_picture_in_picture_control_activated(rd,wr,heard,to) }
     220 => { return on_view_find_in_page(rd,wr,heard,to) }
     222 => { return on_view_screen_wake_lock_state_changed(rd,wr,heard,to) }
     223 => { return on_view_web_content_crashed(rd,wr,heard,to) }
     1 => { return Outcome.Ignored } // crash_reports_changed
-    4 => { return Outcome.Ignored } // pip_open
-    5 => { return Outcome.Ignored } // pip_hide
-    6 => { return Outcome.Ignored } // pip_set_video_size
-    7 => { return Outcome.Ignored } // pip_close
     8 => { return Outcome.Ignored } // new_tab_page_override_changed
     12 => { return Outcome.Ignored } // extension_sidebar_visibility
     13 => { return Outcome.Ignored } // extension_sidebar_close
@@ -323,17 +378,6 @@ fn deliver(rd: *wire.Reader, wr: *wire.Writer, number: i32, heard: *const Heard,
     44 => { return Outcome.Ignored } // system_prompt_did_open
     45 => { return Outcome.Ignored } // system_prompt_did_close
     46 => { return Outcome.Ignored } // default_browser_make_default
-    48 => { return Outcome.Ignored } // gamepad_start
-    49 => { return Outcome.Ignored } // gamepad_set_polling
-    50 => { return Outcome.Ignored } // gamepad_rumble
-    51 => { return Outcome.Ignored } // gamepad_rumble_triggers
-    52 => { return Outcome.Ignored } // spell_checker_close_document
-    53 => { return Outcome.Ignored } // spell_checker_check
-    55 => { return Outcome.Ignored } // spell_checker_guesses
-    57 => { return Outcome.Ignored } // spell_checker_ignore
-    58 => { return Outcome.Ignored } // spell_checker_learn
-    59 => { return Outcome.Ignored } // spell_checker_suggest
-    61 => { return Outcome.Ignored } // spell_checker_find_text_replacement
     69 => { return Outcome.Ignored } // external_url_release_handler
     70 => { return Outcome.Ignored } // detached_downloads_changed
     80 => { return Outcome.Ignored } // app_update_tabs_display
@@ -352,9 +396,6 @@ fn deliver(rd: *wire.Reader, wr: *wire.Writer, number: i32, heard: *const Heard,
     116 => { return Outcome.Ignored } // web_ui_closed
     119 => { return Outcome.Ignored } // view_session_history_changed
     122 => { return Outcome.Ignored } // view_did_make_link_to_highlight
-    134 => { return Outcome.Ignored } // view_update_phone_prompt
-    135 => { return Outcome.Ignored } // view_dismiss_passkey_prompt
-    138 => { return Outcome.Ignored } // view_show_passkey_message
     141 => { return Outcome.Ignored } // view_request_dictionary_lookup
     143 => { return Outcome.Ignored } // view_update_zoom
     144 => { return Outcome.Ignored } // view_navigation_load_start
@@ -385,7 +426,6 @@ fn deliver(rd: *wire.Reader, wr: *wire.Writer, number: i32, heard: *const Heard,
     201 => { return Outcome.Ignored } // view_maximize_window
     202 => { return Outcome.Ignored } // view_minimize_window
     212 => { return Outcome.Ignored } // view_tab_indicator_change
-    219 => { return Outcome.Ignored } // view_picture_in_picture_control_activated
     221 => { return Outcome.Ignored } // view_page_background_color_change
     224 => { return Outcome.Ignored } // view_crash_overlay_state_change
     225 => { return Outcome.Ignored } // view_crash_report_saved
@@ -419,6 +459,45 @@ fn on_app_open_new_window(rd: *wire.Reader, wr: *wire.Writer, heard: *const Hear
     if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
     if heard.app_open_new_window == null { return Outcome.Unheard }
     heard.app_open_new_window(to,rd,&v)
+    return Outcome.Done
+}
+fn on_pip_open(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: PipOpen
+    if rd.request_id != 0 { return Outcome.Damaged }
+    v.view_id = wire.get[u64](rd)
+    v.owner_view_id = wire.get[u64](rd)
+    t.read_IntSize(rd,&v.video_size)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.pip_open == null { return Outcome.Unheard }
+    heard.pip_open(to,rd,&v)
+    return Outcome.Done
+}
+fn on_pip_hide(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: PipHide
+    if rd.request_id != 0 { return Outcome.Damaged }
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.pip_hide == null { return Outcome.Unheard }
+    heard.pip_hide(to,rd,&v)
+    return Outcome.Done
+}
+fn on_pip_set_video_size(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: PipSetVideoSize
+    if rd.request_id != 0 { return Outcome.Damaged }
+    v.view_id = wire.get[u64](rd)
+    t.read_IntSize(rd,&v.video_size)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.pip_set_video_size == null { return Outcome.Unheard }
+    heard.pip_set_video_size(to,rd,&v)
+    return Outcome.Done
+}
+fn on_pip_close(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: PipClose
+    if rd.request_id != 0 { return Outcome.Damaged }
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.pip_close == null { return Outcome.Unheard }
+    heard.pip_close(to,rd,&v)
     return Outcome.Done
 }
 fn on_extension_shortcuts_changed(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
@@ -594,6 +673,118 @@ fn on_geolocation_start_watching(rd: *wire.Reader, wr: *wire.Writer, heard: *con
     var a_error: t.GeolocationError
     a_error.type_ = t.GeolocationErrorType.PositionUnavailable
     to_hub.geolocation_error(wr,a_id,&a_error)
+    return Outcome.Refused
+}
+fn on_gamepad_start(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: GamepadStart
+    if rd.request_id != 0 { return Outcome.Damaged }
+    v.ignore_system_gamepads = wire.get_bool(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.gamepad_start == null { return Outcome.Unheard }
+    heard.gamepad_start(to,rd,&v)
+    return Outcome.Done
+}
+fn on_gamepad_set_polling(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: GamepadSetPolling
+    if rd.request_id != 0 { return Outcome.Damaged }
+    v.polling = wire.get_bool(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.gamepad_set_polling == null { return Outcome.Unheard }
+    heard.gamepad_set_polling(to,rd,&v)
+    return Outcome.Done
+}
+fn on_gamepad_rumble(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: GamepadRumble
+    if rd.request_id != 0 { return Outcome.Damaged }
+    v.handle = wire.get[u32](rd)
+    v.low_frequency_magnitude = wire.get[u16](rd)
+    v.high_frequency_magnitude = wire.get[u16](rd)
+    v.duration_ms = wire.get[u32](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.gamepad_rumble == null { return Outcome.Unheard }
+    heard.gamepad_rumble(to,rd,&v)
+    return Outcome.Done
+}
+fn on_gamepad_rumble_triggers(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: GamepadRumbleTriggers
+    if rd.request_id != 0 { return Outcome.Damaged }
+    v.handle = wire.get[u32](rd)
+    v.left_magnitude = wire.get[u16](rd)
+    v.right_magnitude = wire.get[u16](rd)
+    v.duration_ms = wire.get[u32](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.gamepad_rumble_triggers == null { return Outcome.Unheard }
+    heard.gamepad_rumble_triggers(to,rd,&v)
+    return Outcome.Done
+}
+fn on_spell_checker_close_document(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: SpellCheckerCloseDocument
+    if rd.request_id != 0 { return Outcome.Damaged }
+    v.document_tag = wire.get[i64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.spell_checker_close_document == null { return Outcome.Unheard }
+    heard.spell_checker_close_document(to,rd,&v)
+    return Outcome.Done
+}
+fn on_spell_checker_check(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: SpellCheckerCheck
+    if rd.request_id == 0 { return Outcome.Damaged }
+    v.document_tag = wire.get[i64](rd)
+    v.text = wire.get_wide(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.spell_checker_check == null { return Outcome.Unheard }
+    heard.spell_checker_check(to,rd,&v)
+    return Outcome.Done
+}
+fn on_spell_checker_guesses(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: SpellCheckerGuesses
+    if rd.request_id == 0 { return Outcome.Damaged }
+    v.document_tag = wire.get[i64](rd)
+    v.word = wire.get_wide(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.spell_checker_guesses == null { return Outcome.Unheard }
+    heard.spell_checker_guesses(to,rd,&v)
+    return Outcome.Done
+}
+fn on_spell_checker_ignore(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: SpellCheckerIgnore
+    if rd.request_id != 0 { return Outcome.Damaged }
+    v.document_tag = wire.get[i64](rd)
+    v.word = wire.get_wide(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.spell_checker_ignore == null { return Outcome.Unheard }
+    heard.spell_checker_ignore(to,rd,&v)
+    return Outcome.Done
+}
+fn on_spell_checker_learn(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: SpellCheckerLearn
+    if rd.request_id != 0 { return Outcome.Damaged }
+    v.document_tag = wire.get[i64](rd)
+    v.word = wire.get_wide(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.spell_checker_learn == null { return Outcome.Unheard }
+    heard.spell_checker_learn(to,rd,&v)
+    return Outcome.Done
+}
+fn on_spell_checker_suggest(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: SpellCheckerSuggest
+    if rd.request_id == 0 { return Outcome.Damaged }
+    v.document_tag = wire.get[i64](rd)
+    v.text = wire.get_wide(rd)
+    v.caret_offset = wire.get[u32](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    var a_suggestion: wire.Optional[t.WritingSuggestion]
+    to_hub.reply_spell_checker_suggest(wr,rd.request_id,&a_suggestion)
+    return Outcome.Refused
+}
+fn on_spell_checker_find_text_replacement(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: SpellCheckerFindTextReplacement
+    if rd.request_id == 0 { return Outcome.Damaged }
+    v.document_tag = wire.get[i64](rd)
+    v.text = wire.get_wide(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    var a_replacement: wire.Optional[t.TextReplacement]
+    to_hub.reply_spell_checker_find_text_replacement(wr,rd.request_id,&a_replacement)
     return Outcome.Refused
 }
 fn on_app_focus_view_from_notification(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
@@ -990,9 +1181,9 @@ fn on_view_request_passkey_choice(rd: *wire.Reader, wr: *wire.Writer, heard: *co
     }
     v.options = list1
     if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
-    var a_index: wire.Optional[u32]
-    to_hub.reply_view_request_passkey_choice(wr,rd.request_id,a_index)
-    return Outcome.Refused
+    if heard.view_request_passkey_choice == null { return Outcome.Unheard }
+    heard.view_request_passkey_choice(to,rd,&v)
+    return Outcome.Done
 }
 fn on_view_request_security_key_prompt(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
     var v: ViewRequestSecurityKeyPrompt
@@ -1002,8 +1193,28 @@ fn on_view_request_security_key_prompt(rd: *wire.Reader, wr: *wire.Writer, heard
     v.rp_id = wire.get_text(rd)
     v.qr_code = wire.get_text(rd)
     if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
-    to_hub.reply_view_request_security_key_prompt(wr,rd.request_id)
-    return Outcome.Refused
+    if heard.view_request_security_key_prompt == null { return Outcome.Unheard }
+    heard.view_request_security_key_prompt(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_update_phone_prompt(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewUpdatePhonePrompt
+    if rd.request_id != 0 { return Outcome.Damaged }
+    v.view_id = wire.get[u64](rd)
+    v.state = wire.get[u8](rd) as t.PhonePromptState
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_update_phone_prompt == null { return Outcome.Unheard }
+    heard.view_update_phone_prompt(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_dismiss_passkey_prompt(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewDismissPasskeyPrompt
+    if rd.request_id != 0 { return Outcome.Damaged }
+    v.view_id = wire.get[u64](rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_dismiss_passkey_prompt == null { return Outcome.Unheard }
+    heard.view_dismiss_passkey_prompt(to,rd,&v)
+    return Outcome.Done
 }
 fn on_view_request_pin(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
     var v: ViewRequestPin
@@ -1012,9 +1223,20 @@ fn on_view_request_pin(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, 
     v.reason = wire.get[u8](rd) as t.PinPromptReason
     v.rp_id = wire.get_text(rd)
     if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
-    var a_pin: wire.Optional[[]const u8]
-    to_hub.reply_view_request_pin(wr,rd.request_id,a_pin)
-    return Outcome.Refused
+    if heard.view_request_pin == null { return Outcome.Unheard }
+    heard.view_request_pin(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_show_passkey_message(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewShowPasskeyMessage
+    if rd.request_id != 0 { return Outcome.Damaged }
+    v.view_id = wire.get[u64](rd)
+    v.message = wire.get[u8](rd) as t.PasskeyMessage
+    v.rp_id = wire.get_text(rd)
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_show_passkey_message == null { return Outcome.Unheard }
+    heard.view_show_passkey_message(to,rd,&v)
+    return Outcome.Done
 }
 fn on_view_request_date_picker(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
     var v: ViewRequestDatePicker
@@ -1025,9 +1247,9 @@ fn on_view_request_date_picker(rd: *wire.Reader, wr: *wire.Writer, heard: *const
     v.minimum = wire.get_wide(rd)
     v.maximum = wire.get_wide(rd)
     if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
-    var a_picked_value: wire.Optional[[]const u8]
-    to_hub.reply_view_request_date_picker(wr,rd.request_id,a_picked_value)
-    return Outcome.Refused
+    if heard.view_request_date_picker == null { return Outcome.Unheard }
+    heard.view_request_date_picker(to,rd,&v)
+    return Outcome.Done
 }
 fn on_view_open_new_view(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
     var v: ViewOpenNewView
@@ -1469,6 +1691,16 @@ fn on_view_update_select_dropdown(rd: *wire.Reader, wr: *wire.Writer, heard: *co
     if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
     if heard.view_update_select_dropdown == null { return Outcome.Unheard }
     heard.view_update_select_dropdown(to,rd,&v)
+    return Outcome.Done
+}
+fn on_view_picture_in_picture_control_activated(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {
+    var v: ViewPictureInPictureControlActivated
+    if rd.request_id != 0 { return Outcome.Damaged }
+    v.view_id = wire.get[u64](rd)
+    v.control = wire.get[u8](rd) as t.PictureInPictureControl
+    if rd.bad || rd.at != rd.data.len { return Outcome.Damaged }
+    if heard.view_picture_in_picture_control_activated == null { return Outcome.Unheard }
+    heard.view_picture_in_picture_control_activated(to,rd,&v)
     return Outcome.Done
 }
 fn on_view_find_in_page(rd: *wire.Reader, wr: *wire.Writer, heard: *const Heard, to: *void) -> Outcome {

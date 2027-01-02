@@ -1,0 +1,153 @@
+// Spelling. The engine sends text of form fields and wants to know which words are wrong. It counts in UTF-16, the window in
+// bytes of UTF-8. The answer may come much later or never, so what is open stands in a table.
+import std.mem
+import engine.engine as engine
+import engine.events as ev
+import engine.text as text
+import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
+import protocol.types as t
+import wire.wire as wire
+
+const MOST = 32
+// Longer texts have no errors, and so have more words than that.
+const TEXT = 1048576
+const ERRORS = 10000
+const GUESSES = 32
+// key: the number of the engine. checked: our copy of the text, to turn bytes into the numbers of the engine.
+struct Asked { number: u64, key: u64, document: i64, guesses: bool, room: wire.Room, checked: []const u8 }
+
+// ---- Answers. False when nobody waits for it any more ----
+// The wrong words, in the order of the text. What is no whole letter of the text, or lies before the last one, is left out.
+fn errors(e: *engine.Engine, number: u64, list: []const ev.Range) -> bool {
+    let a = find(e,number)
+    if a == null || a.guesses { return false }
+    var mine = *a
+    *a = Asked { number:0 }
+    defer wire.room_free(&mine.room)
+    return send_errors(e,mine.key,mine.checked,list)
+}
+fn send_errors(e: *engine.Engine, key: u64, s: []const u8, list: []const ev.Range) -> bool {
+    var room: wire.Room
+    defer wire.room_free(&room)
+    let most = count(list)
+    let out = wire.room_take(&room,most*sizeof(t.SpellingError)) as *t.SpellingError
+    var n: i64
+    var at: i64
+    var units: i64
+    if out != null {
+        for r in list[..most] {
+            if r.at < at || r.len < 1 || r.at >= s.len || r.len > s.len-r.at { continue }
+            let from = units+walk(s,&at,r.at)
+            units = from
+            if at != r.at { continue }
+            units += walk(s,&at,r.at+r.len)
+            if at != r.at+r.len { continue }
+            out[n] = t.SpellingError { offset:from as u32,length:(units-from) as u32 }
+            n += 1
+        }
+    }
+    return to_hub.reply_spell_checker_check(&e.h.link.out,key,out[0..n])
+}
+fn count(list: []const ev.Range) -> i64 { if list.len > ERRORS { return ERRORS }; return list.len }
+// Goes on to the first letter that begins at `to` or after it, and says how many units of UTF-16 that was.
+fn walk(s: []const u8, at: *i64, to: i64) -> i64 {
+    var units: i64
+    while *at < to { units += 1; if wire.letter(s,at) > 0xFFFF { units += 1 } }
+    return units
+}
+// Better words, the best first. None: nobody knows one.
+fn guesses(e: *engine.Engine, number: u64, list: []const []const u8) -> bool {
+    let a = find(e,number)
+    if a == null || !a.guesses { return false }
+    let key = a.key
+    clear(a)
+    var good: [GUESSES][]const u8
+    var n: i64
+    for s in list { if n < GUESSES && s.len > 0 && s.len <= text.SHORT && text.is_utf8(s) { good[n] = s; n += 1 } }
+    return to_hub.reply_spell_checker_guesses(&e.h.link.out,key,good[..n])
+}
+fn find(e: *engine.Engine, number: u64) -> *Asked {
+    if number != 0 { for &a in e.spelled { if a.number == number { return a } } }
+    return null
+}
+fn clear(a: *Asked) { wire.room_free(&a.room); *a = Asked { number:0 } }
+
+// ---- For the last menu: ev.Menu.wrong ----
+fn replace(e: *engine.Engine, view: u64, word: []const u8) { let id = menu_of(e,view,word); if id != 0 { to_hub.view_replace_context_menu_misspelling(&e.h.link.out,id,word) } }
+// Both come back as an event, for whoever keeps the words.
+fn ignore(e: *engine.Engine, view: u64, word: []const u8) { let id = menu_of(e,view,word); if id != 0 { to_hub.view_ignore_misspelling(&e.h.link.out,id,word) } }
+fn learn(e: *engine.Engine, view: u64, word: []const u8) { let id = menu_of(e,view,word); if id != 0 { to_hub.view_learn_misspelling(&e.h.link.out,id,word) } }
+fn menu_of(e: *engine.Engine, view: u64, word: []const u8) -> u64 {
+    let v = engine.find(e,view)
+    if v == null || e.menu.view != view || word.len < 1 || word.len > text.SHORT || !text.is_utf8(word) { return 0 }
+    return v.id
+}
+
+// ---- Events ----
+fn hear(h: *from_hub.Heard) {
+    h.spell_checker_check = on_check
+    h.spell_checker_guesses = on_guesses
+    h.spell_checker_ignore = on_ignore
+    h.spell_checker_learn = on_learn
+    h.spell_checker_close_document = on_close
+}
+// Nothing of this changes what a window shows, as with a finished picture: engine.only_pictures.
+fn tell(e: *engine.Engine, s: *const ev.Spelling) {
+    e.steady += 1
+    if !e.ending && e.on.spelling != null { e.on.spelling(e.on.to,s) }
+}
+fn ask(e: *engine.Engine, key: u64, document: i64, s: []const u8, wants: ev.SpellingStep) {
+    var free: *Asked
+    for &a in e.spelled { if a.number == 0 { free = a; break } }
+    let guesses = wants == ev.SpellingStep.Guesses
+    var copy: *u8
+    if free != null && s.len > 0 && s.len <= TEXT && !e.ending && e.on.spelling != null { copy = wire.room_take(&free.room,s.len) }
+    if copy == null {
+        e.steady += 1
+        if free != null { clear(free) }
+        nothing(e,key,guesses)
+        return
+    }
+    mem_copy_bytes(copy,s.ptr,s.len)
+    e.next += 1
+    free.number = e.next
+    free.key = key
+    free.document = document
+    free.guesses = guesses
+    free.checked = copy[0..s.len]
+    let m = ev.Spelling { number:free.number,step:wants,document:document,text:s }
+    tell(e,&m)
+}
+fn nothing(e: *engine.Engine, key: u64, guesses: bool) {
+    let o = &e.h.link.out
+    var errors: []t.SpellingError
+    var words: [][]const u8
+    if guesses { to_hub.reply_spell_checker_guesses(o,key,words) } else { to_hub.reply_spell_checker_check(o,key,errors) }
+}
+fn on_check(to: *void, rd: *wire.Reader, m: *const from_hub.SpellCheckerCheck) { ask(to as *engine.Engine,rd.request_id,m.document_tag,m.text,ev.SpellingStep.Check) }
+fn on_guesses(to: *void, rd: *wire.Reader, m: *const from_hub.SpellCheckerGuesses) { ask(to as *engine.Engine,rd.request_id,m.document_tag,m.word,ev.SpellingStep.Guesses) }
+fn word(to: *void, document: i64, s: []const u8, step: ev.SpellingStep) {
+    let e = to as *engine.Engine
+    if s.len < 1 || s.len > text.SHORT { e.steady += 1; return }
+    let m = ev.Spelling { step:step,document:document,text:s }
+    tell(e,&m)
+}
+fn on_ignore(to: *void, rd: *wire.Reader, m: *const from_hub.SpellCheckerIgnore) { word(to,m.document_tag,m.word,ev.SpellingStep.Ignore) }
+fn on_learn(to: *void, rd: *wire.Reader, m: *const from_hub.SpellCheckerLearn) { word(to,m.document_tag,m.word,ev.SpellingStep.Learn) }
+fn on_close(to: *void, rd: *wire.Reader, m: *const from_hub.SpellCheckerCloseDocument) {
+    let e = to as *engine.Engine
+    for &a in e.spelled {
+        if a.number == 0 || a.document != m.document_tag { continue }
+        nothing(e,a.key,a.guesses)
+        clear(a)
+    }
+    let s = ev.Spelling { step:ev.SpellingStep.Close,document:m.document_tag }
+    tell(e,&s)
+}
+// The engine does not want the answer any more.
+fn cancelled(e: *engine.Engine, key: u64) -> bool {
+    for &a in e.spelled { if a.number != 0 && a.key == key { clear(a); return true } }
+    return false
+}
+fn forget(e: *engine.Engine) { for &a in e.spelled { clear(a) } }

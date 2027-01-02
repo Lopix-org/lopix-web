@@ -36,6 +36,7 @@ import window.capture as capture
 import window.cards as cards
 import window.custom as custom
 import window.clearing as clearing
+import window.dates as dates
 import window.downloads as downloads
 import window.direct as direct
 import window.flight as flight
@@ -63,11 +64,16 @@ import window.page_settings as page_settings
 import window.page_store as page_store
 import window.part_blocking as part_blocking
 import window.part_search as part_search
+import window.pads as pads
+import window.passkeys as passkeys
 import window.playing as playing
+import window.pointer as pointer
 import window.popup as popup
 import window.saving as saving
 import window.side as side
 import window.signs as signs
+import window.small as small
+import window.spelling as spelling
 import window.split as split
 import window.suggestions as suggestions
 import window.top as top
@@ -134,6 +140,8 @@ struct Page {
     box: Box, percent: i64, beside: bool,
     // How many pictures it has shown, and of which website the last one is. `changes`: `site` is there, but no picture of it yet.
     pictures: i64, pictured: u64, site: u64, changes: bool,
+    // A pointer that the page drew itself.
+    pointer: pointer.Mine,
 }
 enum Panel { None, NewSpace, RenameSpace, RenameFolder, NewFolder }
 struct Frame {
@@ -187,6 +195,7 @@ struct Frame {
     // Whether a person can see this window, and its monitor.
     own_signs: signs.Own,
     agent: agent.FrameState,
+    dates: dates.State, passkeys: passkeys.State, pointer: pointer.State,
 }
 struct Browser {
     m: model.Model, app: *kit.App,
@@ -230,6 +239,7 @@ struct Browser {
     private_used: bool,
     signs: *signs.Service, direct: direct.Direct,
     agent: agent.Shared,
+    passkeys: passkeys.Shared, small: small.Shared, spelling: spelling.Shared, pads: pads.Shared,
 }
 
 // Milliseconds since 1970, as core and data count.
@@ -315,6 +325,7 @@ fn drop_frame(b: *Browser, f: *Frame) {
     certificate.leave(f)
     notices.leave(f)
     menus.forget(&f.extras)
+    dates.leave(f); passkeys.leave(f); small.leave(f); spelling.leave(f); pads.leave(f); pointer.leave(f)
     room.drop(&f.typed); room.drop(&f.shown); room.drop(&f.link); room.drop(&f.hover)
     var to: i64
     for i in 0..b.frame_count { if b.frames[i] != f { b.frames[to] = b.frames[i]; to += 1 } }

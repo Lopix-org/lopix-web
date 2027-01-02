@@ -1,0 +1,40 @@
+// The calendar and the clock at a field of a page for a date or a time: the question Date. asks.fsc says when it is its
+// turn, hangs the panel at the field and takes a press beside it as a no. What is in the panel comes from here.
+import engine.events as ev
+import lopix.app.kit as kit
+import lopix.draw.canvas
+import window.asks as asks
+import window.browser as browser
+import window.waiting as waiting
+
+// Controls and timers of this file count from here, away from frame.Id.
+const IDS = 5300
+// What a window keeps for it, in browser.Frame.
+struct State { number: u64 }
+
+// Until this is finished every field hears no at once, as if the person had closed the calendar.
+fn ready() -> bool { return false }
+
+// ---- The question on the screen, for asks.fsc ----
+
+// It gets its turn. Returns the control that gets the keyboard, or 0.
+fn begin(f: *browser.Frame, o: *const waiting.Open) -> i64 { return 0 }
+// Another one has its turn, or none: what was chosen goes.
+fn over(f: *browser.Frame) { f.dates = State { number:0 } }
+// Where the field is in the window. The engine does not say it.
+fn spot(f: *browser.Frame, o: *const waiting.Open) -> Box { return Box { x:f.page_view.x,y:f.page_view.y,w:1,h:1 } }
+// Width and height of what `draw` needs.
+fn size(f: *browser.Frame, o: *const waiting.Open) -> Box { return Box { w:1,h:1 } }
+fn draw(f: *browser.Frame, o: *const waiting.Open, box: Box) {}
+// Title and words. The panel at the field has no buttons of its own, so `yes` and `no` count for nothing.
+fn says(w: *kit.Window, o: *const waiting.Open) -> asks.Says { return asks.Says { title:"Choose a date",note:"" } }
+// For asks.answer(f,true,false): the chosen value as `text`, empty to clear the field. False: not yet, the question stays.
+fn fill(f: *browser.Frame, o: *const waiting.Open, a: *ev.Answer) -> bool { return false }
+
+// ---- The window ----
+
+fn place(f: *browser.Frame) {}
+// True: it was one of ours.
+fn act(f: *browser.Frame, a: *const kit.Action) -> bool { return false }
+fn timer(f: *browser.Frame, id: i64) -> bool { return false }
+fn leave(f: *browser.Frame) { over(f) }

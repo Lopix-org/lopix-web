@@ -1,0 +1,107 @@
+// What no part of the window has answered yet is answered as if nobody had heard of it: every byte that the engine gets is
+// the one that it got before there were such parts. A part that is finished has a test of its own, and its lines go from here.
+// Against the played Hub of tests/window/window.fsc.
+import std.io
+import std.mem
+import std.testing
+import link.link as link
+import lopix.app.trial as trial
+import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
+import protocol.types as t
+import sandbox
+import window.window as play
+import wire.wire as wire
+
+var log: [8192]u8
+var len: i64
+
+fn put(s: []const u8) { if s.len > 0 && s.len < 8192-len { mem_copy_bytes(&log[len],s.ptr,s.len); len += s.len } }
+// Every message, whole, without the number of a request: it counts the questions of this test.
+fn heard(name: *const u8, rd: *wire.Reader) -> bool {
+    put(name[..str_len(name)])
+    put(" "[..])
+    for c in rd.data[wire.HEADER..] { let two = ["0123456789abcdef"[c as i64>>4],"0123456789abcdef"[c as i64&15]]; put(two[..]) }
+    put("; "[..])
+    return true
+}
+fn is(want: *const u8, what: *const u8) {
+    play.pump()
+    let ok = len == str_len(want) && mem_cmp_bytes(&log[0],want,len) == 0
+    if !ok { io_print("  got: "); let _ = io_write_all(1,&log[0],len); io_println(""); io_print("  not: "); io_println(want) }
+    test_expect(ok,what)
+    test_expect(trial.message(play.front().w) == null && play.b.asks.waiting.count == 0 && play.front().w.panel.id == 0,"and nobody sees anything")
+    len = 0
+}
+fn end() { test_expect(wire.end(&play.fake.out),"a message of the Hub") }
+fn say(what: *const u8, id: u64) -> *wire.Writer { return play.say(what,id) }
+fn plain(what: *const u8) -> *wire.Writer { wire.begin(&play.fake.out,from_hub.SIDE,play.number_of(what)); return &play.fake.out }
+
+// Of the page that is seen, and of one that is gone.
+fn asked(id: u64) {
+    var w = say("view_request_date_picker",id)
+    for s in ["date","2026-12-31","",""] { wire.put_wide(w,s[..str_len(s)]) }
+    end()
+    is("view_request_date_picker, answer 00; ","a date")
+    for kind in 0..7 {
+        w = say("view_request_passkey_choice",id)
+        wire.put(w,kind as u8); wire.put_text(w,"a.example"[..]); wire.put(w,1u32); wire.put_wide(w,"Anna"[..])
+        end()
+        is("view_request_passkey_choice, answer 00; ","a passkey")
+    }
+    w = say("view_request_security_key_prompt",id)
+    wire.put(w,0u8); wire.put_text(w,"a.example"[..]); wire.put(w,0u32)
+    end()
+    is("view_request_security_key_prompt, answer ; ","a security key")
+    w = say("view_request_pin",id)
+    wire.put(w,0u8); wire.put_text(w,"a.example"[..])
+    end()
+    is("view_request_pin, answer 00; ","a PIN")
+    wire.put(say("view_update_phone_prompt",id),0u8); end()
+    w = say("view_show_passkey_message",id); wire.put(w,0u8); wire.put_text(w,"a.example"[..]); end()
+    play.say("view_dismiss_passkey_prompt",id); end()
+    is("","what needs no answer")
+}
+fn pointed(id: u64, pointer: *const u8) {
+    for on in [true,false] { let w = say("view_pointer_lock_change",id); wire.put_bool(w,on); wire.put_text(w,"a.example"[..]); end() }
+    is(pointer,"the pointer comes back at once")
+    var dots: [64]u8
+    let file = wire.sealed("pointer",dots[..],wire.BUFFER_SEALS)
+    let c = t.Cursor { which:1,image:t.ImageCursor { bitmap:wire.some(t.Pixels { file:file,size:t.IntSize { width:4,height:4 },format:t.BitmapFormat.BGRA8888 }) } }
+    t.write_Cursor(say("view_cursor_change",id),&c)
+    end()
+    var shares = [t.TabIndicator.SharingDisplay]
+    let s = t.ViewState { zoom_level:1.0,page_mute_state:t.MuteState.Unmuted,visible_tab_indicators:shares[..] }
+    t.write_ViewState(say("view_state_changed",id),&s)
+    end()
+    is("","a picture as pointer, and a shared screen")
+}
+// We say that we have none of it, so the real engine never sends this. If it did it would wait for a word of ours.
+fn never_asked() {
+    var w = say("pip_open",50); wire.put(w,1u64); wire.put(w,64i32); wire.put(w,36i32); end()
+    play.pump()
+    test_expect(len > 0,"the small video is refused")
+    len = 0
+    play.say("pip_hide",50); end()
+    wire.put_bool(plain("gamepad_start"),false); end()
+    wire.put_bool(plain("gamepad_set_polling"),true); end()
+    is("","gamepads")
+    wire.put_wide(say("spell_checker_check",5),"wrnog"[..]); end()
+    wire.put_wide(say("spell_checker_guesses",5),"wrnog"[..]); end()
+    is("spell_checker_check, answer 00000000; spell_checker_guesses, answer 00000000; ","no errors, and no better words")
+}
+fn main() -> i64 {
+    sandbox.only()
+    play.scale = 100
+    play.open()
+    play.pump()
+    play.more = heard
+    asked(1)
+    asked(99)
+    pointed(1,"view_exit_pointer_lock 0100000000000000; ")
+    pointed(99,"view_exit_pointer_lock 6300000000000000; ")
+    never_asked()
+    play.more = null
+    play.close()
+    return test_finish()
+}

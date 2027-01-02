@@ -20,6 +20,8 @@ enum Change {
     Blocked, // `blocked` is another number
     Given, // The page can be closed. `kept` is the number of its state for view.remember or view.forget
     Covered, // `covered` is another one
+    Held, // The page wants the pointer for itself, or gives it back: `held`. text: the website. See view.take_pointer
+    Sharing, // `sharing` is another one
 }
 enum Right { Camera, Place, Microphone, Notices }
 enum Visit { Typed, Link, Redirect, Other, Title }
@@ -38,6 +40,10 @@ struct Page {
     loading: bool, progress: i32,
     back: bool, forward: bool, undo: bool, redo: bool, source: bool,
     sound: bool, muted: bool, camera: bool, microphone: bool, place: bool,
+    // A website sees the screen, or a part of it: view.stop_sharing.
+    sharing: bool,
+    // The pointer belongs to the page, as in a game, and has no place any more.
+    held: bool,
     zoom: f64, background: u32, pointer: Pointer, private: bool,
     // A page that crashed shows it. Loading again helps.
     crashed: bool,
@@ -67,7 +73,8 @@ struct Picture { number: u64, width: i32, height: i32, scale: f64, damage: Rect 
 // ---- Input ----
 // `state` is the mask of X11 before the event, `x` and `y` are pixels of the page.
 enum Press { Move, Down, Up, Leave, Cancel }
-struct Mouse { press: Press, x: i32, y: i32, screen_x: i32, screen_y: i32, button: i32, clicks: i32, state: u32 }
+// `moved_x` and `moved_y`: how far a held pointer went, in pixels of the page. They count only after view.take_pointer.
+struct Mouse { press: Press, x: i32, y: i32, screen_x: i32, screen_y: i32, button: i32, clicks: i32, state: u32, moved_x: f64, moved_y: f64 }
 // Steps to the right and down. Fine: from a touchpad, any part of a step.
 enum Glide { None, Going, Coasting, Ended }
 struct Wheel { x: i32, y: i32, screen_x: i32, screen_y: i32, right: f64, down: f64, fine: bool, glide: Glide, state: u32 }
@@ -91,13 +98,26 @@ enum Ask {
     Leave, // What was typed is lost
     Paste,
     SaveAs, // text: the name. Answer with a path
+    // What follows has a `kind`, which is a number of the enum after it.
+    Date, // DateKind. detail: what is in the field, least, most: as the page wrote them. Answer: text, empty to clear the field
+    Passkey, // PasskeyKind. site, items: the names. typed: at a field, without the keyboard. Answer: choice, the index
+    Key, // KeyKind. site, code: the picture for a phone. Any answer means that the person gave up. Else it ends by itself
+    Pin, // PinKind. site. Answer: secret
 }
+enum DateKind { Date, DateTime, Time, Month, Week }
+// NotRead: the passkeys of this computer could not be read.
+enum PasskeyKind { Account, AccountOrKey, Field, Authenticator, OtherToSignIn, OtherToCreate, NotRead }
+enum KeyKind { SignIn, Create }
+enum PinKind { Key, KeyWrong, NewOwn, Own, OwnWrong } // Key: that of a security key. Own: that of our passkeys
 struct Item { id: i64, text: []const u8, head: bool, chosen: bool, off: bool }
 struct Question {
     number: u64, view: u64, ask: Ask, site: []const u8, text: []const u8, detail: []const u8,
     items: []const Item, many: bool, again: bool, typed: bool, signed: bool, colour: u32, spot: Rect,
     // Of Install. added: how many groups it did not have before. They come first in items.
     update: bool, allowed_before: bool, replaces: bool, added: i64,
+    kind: i64, least: []const u8, most: []const u8,
+    // A square of code_side dots on each side, row by row. 0 is light, the rest dark. Nothing: there is none.
+    code: []const u8, code_side: i64,
 }
 // All zero is "no". always: do not ask this site again.
 struct Answer { yes: bool, always: bool, text: []const u8, secret: []const u8, choice: i64, colour: u32, files: []const []const u8 }
@@ -116,6 +136,10 @@ struct Menu {
     request: u64,
     view: u64, x: i32, y: i32, link: []const u8, picture: []const u8, media: []const u8, selected: []const u8,
     editable: bool, video: bool, playing: bool, muted: bool, looping: bool, controls: bool, can_copy_picture: bool,
+    // The video is in the small window, or could go there: menu.Act.SmallVideo.
+    small: bool, can_be_small: bool,
+    // The word below the pointer when it is wrong, and better ones: spelling.replace, ignore and learn.
+    wrong: []const u8, guesses: []const []const u8,
     items: []const MenuItem,
 }
 enum Load { Running, Paused, Done, Cancelled, Failed, Gone }
@@ -132,6 +156,30 @@ struct Button { extension: []const u8, name: []const u8, face: Face, tabs: []con
 enum Stage { Off, Starting, Ready, InUse, Stuck, Failed, Ended }
 // A small page below a button. It is a view: give it a size and `show` at Open, and put it on the screen at Show.
 enum Popup { Open, Size, Show, Close }
+// A video in a window of its own, which is a view: give it a size and `show` at Open. After Close it is gone.
+// Hide: out of sight, Close follows. Back: a person wants it in its tab again, End: not at all. Answer both with small.close.
+enum SmallStep { Open, Size, Hide, Close, Back, End }
+// width and height: those of the video, with Open and Size.
+struct Small { view: u64, owner: u64, step: SmallStep, width: i32, height: i32 }
+// What a phone does that shall sign in, while the question Key is open. Code: it can read the picture.
+enum Phone { Code, BluetoothOff, BluetoothForbidden, NoBluetooth, Connecting, Waiting }
+// Why a passkey did not work. Empty: none for this website, Taken: one is there already.
+enum PasskeyTrouble { KeyEmpty, KeyTaken, KeyBlocked, KeyUnfit, PhoneEmpty, PhoneTaken, PhoneUnfit }
+// number: answer it once with spelling.errors (Check) or spelling.guesses (Guesses), at any time. The others have none.
+// document: who asks. Ignored words hold for one document, and Close ends it.
+enum SpellingStep { Check, Guesses, Ignore, Learn, Close }
+struct Spelling { number: u64, step: SpellingStep, document: i64, text: []const u8 }
+// Bytes of the text that was checked.
+struct Range { at: i64, len: i64 }
+// What websites want from gamepads. Start: look for them, `on` is false when a test brings its own. Poll: tell what moves, or stop that.
+enum PadStep { Start, Poll, Rumble, RumbleTriggers }
+// strong, weak: for RumbleTriggers left and right. 65535 is the most. 0 and 0: be still.
+struct PadWish { step: PadStep, on: bool, pad: u32, strong: u16, weak: u16, ms: i64 }
+// number: the place in the standard layout of the web, -1 without one. least and most: what the values go through.
+struct PadPart { number: i32, least: i16, most: i16 }
+struct Pad { name: []const u8, standard: bool, rumbles: bool, triggers_rumble: bool, axes: []const PadPart, buttons: []const PadPart }
+// As many values as the gamepad has parts.
+struct PadState { pad: u32, axes: []const i16, buttons: []const i16 }
 // private: a private window plays, and nothing else about it is known here.
 struct Playing {
     any: bool, private: bool, title: []const u8, artist: []const u8, album: []const u8, playing: bool, length: f64, at: f64, picture: Image,
@@ -174,6 +222,14 @@ struct Events {
     question: fn(*void, *const Question),
     question_gone: fn(*void, u64),
     menu: fn(*void, *const Menu),
+    // A picture of the page as pointer, and the dot of it that points. Without pixels: `pointer` counts again.
+    pointer_picture: fn(*void, u64, *const Image, i32, i32),
+    small: fn(*void, *const Small),
+    phone: fn(*void, u64, Phone),
+    passkey_trouble: fn(*void, u64, PasskeyTrouble, []const u8), // which website
+    passkey_over: fn(*void, u64), // Nothing of it shall stand there any more. Its questions are gone already
+    spelling: fn(*void, *const Spelling),
+    pad: fn(*void, *const PadWish),
     download: fn(*void, *const Download),
     buttons: fn(*void, []const Button),
     button_menu: fn(*void, u64, []const MenuItem),

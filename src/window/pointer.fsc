@@ -1,0 +1,36 @@
+// The mouse of games and pointers that websites draw. A page that wants the pointer for itself gets it until the person
+// presses Esc, goes to another window or leaves the page.
+import engine.events as ev
+import engine.view as view
+import lopix.app.kit as kit
+import window.browser as browser
+
+// Controls and timers of this file count from here, away from frame.Id.
+const IDS = 5800
+// What a window keeps for it, in browser.Frame, and a page, in browser.Page.
+struct State { number: u64 }
+struct Mine { wide: i32 }
+
+// Until this is finished no page keeps the pointer, and a picture as pointer is the arrow.
+fn ready() -> bool { return false }
+
+// ---- What the engine tells. The number is that of the view, which need not be a tab ----
+
+// about.held: it wants the pointer, or has given it back. The page waits for view.take_pointer or view.free_pointer.
+fn on_held(s: *browser.Seat, number: u64, about: *const ev.Page, site: []const u8) {
+    if !ready() { if about.held { view.free_pointer(s.e,number) }; return }
+}
+// The seat is `to`. Without pixels: the pointer of the page counts again.
+fn on_picture(to: *void, number: u64, i: *const ev.Image, x: i32, y: i32) {}
+// The page is gone.
+fn drop(p: *browser.Page) {}
+fn engine_ended(s: *browser.Seat) {}
+
+// ---- The window ----
+
+// Also above a page that has the whole screen.
+fn place(f: *browser.Frame) {}
+// True: it was one of ours.
+fn act(f: *browser.Frame, a: *const kit.Action) -> bool { return false }
+fn timer(f: *browser.Frame, id: i64) -> bool { return false }
+fn leave(f: *browser.Frame) {}

@@ -1,0 +1,85 @@
+// Signing in without a password: which passkey, a security key or a phone, a PIN, and what became of it. What has an
+// answer is a question of questions.fsc, and the rest are events. The name of the website is the one that the passkey is for.
+import engine.engine as engine
+import engine.events as ev
+import engine.questions as questions
+import engine.text as text
+import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
+import protocol.types as t
+import wire.wire as wire
+
+// The sides of a QR code: 21 dots, and 4 more with each size.
+const LEAST_SIDE = 21
+const MOST_SIDE = 177
+
+fn hear(h: *from_hub.Heard) {
+    h.view_request_passkey_choice = on_choice
+    h.view_request_security_key_prompt = on_key
+    h.view_request_pin = on_pin
+    h.view_update_phone_prompt = on_phone
+    h.view_show_passkey_message = on_trouble
+    h.view_dismiss_passkey_prompt = on_over
+}
+fn on_choice(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestPasskeyChoice) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    let kind = m.kind as i64
+    let list = questions.items(rd,m.options.len)
+    // No names at all is a question too: there is no passkey for this website.
+    if v == null || kind > ev.PasskeyKind.NotRead as i64 || list.len != m.options.len {
+        var none: wire.Optional[u32]
+        to_hub.reply_view_request_passkey_choice(&e.h.link.out,rd.request_id,none)
+        return
+    }
+    for i, s in m.options { list[i] = ev.Item { id:i,text:text.tidy(rd.room,s,text.SHORT) } }
+    var q = ev.Question { ask:ev.Ask.Passkey,site:text.tidy(rd.room,m.rp_id,text.SHORT),kind:kind,items:list,typed:m.kind == t.PasskeyChoiceKind.AccountForFormControl }
+    questions.put(e,v,&q,rd.request_id)
+}
+fn on_key(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestSecurityKeyPrompt) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    let kind = m.kind as i64
+    if v == null || kind > ev.KeyKind.Create as i64 { to_hub.reply_view_request_security_key_prompt(&e.h.link.out,rd.request_id); return }
+    let side = side_of(m.qr_code)
+    var q = ev.Question { ask:ev.Ask.Key,site:text.tidy(rd.room,m.rp_id,text.SHORT),kind:kind,code_side:side }
+    if side > 0 { q.code = m.qr_code }
+    questions.put(e,v,&q,rd.request_id)
+}
+// 0: it is none.
+fn side_of(code: []const u8) -> i64 {
+    var side = LEAST_SIDE
+    while side <= MOST_SIDE { if side*side == code.len { return side }; side += 4 }
+    return 0
+}
+fn on_pin(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestPin) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    let kind = m.reason as i64
+    if v == null || kind > ev.PinKind.OwnWrong as i64 {
+        var none: wire.Optional[[]const u8]
+        to_hub.reply_view_request_pin(&e.h.link.out,rd.request_id,none)
+        return
+    }
+    var q = ev.Question { ask:ev.Ask.Pin,site:text.tidy(rd.room,m.rp_id,text.SHORT),kind:kind }
+    questions.put(e,v,&q,rd.request_id)
+}
+fn on_phone(to: *void, rd: *wire.Reader, m: *const from_hub.ViewUpdatePhonePrompt) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v != null && !e.ending && e.on.phone != null && m.state as i64 <= ev.Phone.Waiting as i64 { e.on.phone(e.on.to,v.number,m.state as i64 as ev.Phone) }
+}
+fn on_trouble(to: *void, rd: *wire.Reader, m: *const from_hub.ViewShowPasskeyMessage) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v != null && !e.ending && e.on.passkey_trouble != null && m.message as i64 <= ev.PasskeyTrouble.PhoneUnfit as i64 {
+        e.on.passkey_trouble(e.on.to,v.number,m.message as i64 as ev.PasskeyTrouble,text.tidy(rd.room,m.rp_id,text.SHORT))
+    }
+}
+fn on_over(to: *void, rd: *wire.Reader, m: *const from_hub.ViewDismissPasskeyPrompt) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v == null { return }
+    questions.passkey_over(e,v)
+    if !v.gone && !e.ending && e.on.passkey_over != null { e.on.passkey_over(e.on.to,v.number) }
+}

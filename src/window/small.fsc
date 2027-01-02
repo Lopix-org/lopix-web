@@ -1,0 +1,41 @@
+// A video in a small window of its own, above all others. That window has no Frame: it belongs to no tabs, and what it
+// needs is in browser.Browser. Its view of the engine gets a size, pictures and input like every other one.
+import engine.events as ev
+import engine.small as calls
+import lopix.app.kit as kit
+import window.browser as browser
+import window.popup as popup
+
+// Controls and timers of this file count from here, away from frame.Id.
+const IDS = 5500
+struct Shared { view: u64, seat: *browser.Seat }
+
+// Until this is finished the engine hears that we have no such window, and no page offers it: join.setup.
+fn ready() -> bool { return false }
+// This view is the small video.
+fn is(s: *const browser.Seat, number: u64) -> bool { let p = &s.of.small; return number != 0 && p.view == number && p.seat == s }
+
+// ---- What the engine tells. The seat is `to`, and the number that of the view ----
+
+fn on_small(to: *void, m: *const ev.Small) {
+    let s = to as *browser.Seat
+    // Without this word it would keep the video for ever.
+    if !ready() { if m.step == ev.SmallStep.Open { calls.close(s.e,m.view,false) }; return }
+}
+// A change of a view that is no tab.
+fn on_page(s: *browser.Seat, number: u64, what: ev.Change, about: *const ev.Page, text: []const u8) {}
+// Everything that is not for the small video goes on to the popup and the pages.
+fn on_buffer(to: *void, number: u64, x: *const ev.Buffer) { if !is(to as *browser.Seat,number) { popup.on_buffer(to,number,x) } }
+fn on_buffer_gone(to: *void, number: u64, buffer: u64) { if !is(to as *browser.Seat,number) { popup.on_buffer_gone(to,number,buffer) } }
+fn on_picture(to: *void, number: u64, i: *const ev.Picture) { if !is(to as *browser.Seat,number) { popup.on_picture(to,number,i) } }
+fn on_unused_key(to: *void, number: u64, k: *const ev.Key) { if !is(to as *browser.Seat,number) { popup.on_unused_key(to,number,k) } }
+// No view of this engine lives any more.
+fn engine_ended(s: *browser.Seat) { if s.of.small.seat == s { s.of.small = Shared { view:0 } } }
+
+// ---- The windows with tabs ----
+
+fn place(f: *browser.Frame) {}
+// True: it was one of ours.
+fn act(f: *browser.Frame, a: *const kit.Action) -> bool { return false }
+fn timer(f: *browser.Frame, id: i64) -> bool { return false }
+fn leave(f: *browser.Frame) {}

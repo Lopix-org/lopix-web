@@ -1,0 +1,49 @@
+// Signing in with a passkey: the questions Passkey, Key and Pin, and what the engine tells about them. asks.fsc says when it
+// is their turn and hangs the panel below the address, or at the field for a passkey that is only offered there.
+import engine.events as ev
+import lopix.app.kit as kit
+import lopix.draw.canvas
+import window.asks as asks
+import window.browser as browser
+import window.waiting as waiting
+
+// Controls and timers of this file count from here, away from frame.Id.
+const IDS = 5400
+// What a window keeps for it, in browser.Frame, and what all of them share, in browser.Browser.
+struct State { number: u64 }
+struct Shared { view: u64 }
+
+// Until this is finished every website hears that the person did not want to.
+fn ready() -> bool { return false }
+
+// ---- The question on the screen, for asks.fsc ----
+
+// It gets its turn. Returns the control that gets the keyboard, or 0.
+fn begin(f: *browser.Frame, o: *const waiting.Open) -> i64 { return 0 }
+// Another one has its turn, or none. asks.leave wipes the PIN, which is typed into f.asks.secret.
+fn over(f: *browser.Frame) { f.passkeys = State { number:0 } }
+// Only with `typed`: where the field is in the window. The engine does not say it.
+fn spot(f: *browser.Frame, o: *const waiting.Open) -> Box { return Box { x:f.page_view.x,y:f.page_view.y,w:1,h:1 } }
+// Width and height of what `draw` needs. Below the address only the height counts, and 0 is nothing to draw.
+fn size(f: *browser.Frame, o: *const waiting.Open) -> Box { return Box { w:1 } }
+fn draw(f: *browser.Frame, o: *const waiting.Open, box: Box) {}
+// Title, words and buttons below the address. Without `yes` there is only the other one.
+fn says(w: *kit.Window, o: *const waiting.Open) -> asks.Says { return asks.Says { title:"Sign in with a passkey",note:"",no:"Cancel" } }
+// For asks.answer(f,true,false): `choice` or `secret`, which has what was typed already. False: not yet, the question stays.
+fn fill(f: *browser.Frame, o: *const waiting.Open, a: *ev.Answer) -> bool { return false }
+
+// ---- What the engine tells. The seat is `to`, and the number that of the view ----
+
+fn on_phone(to: *void, number: u64, what: ev.Phone) {}
+fn on_trouble(to: *void, number: u64, what: ev.PasskeyTrouble, site: []const u8) {}
+// Nothing of it shall stand there any more, only the last trouble. question_gone came before.
+fn on_over(to: *void, number: u64) {}
+fn engine_ended(s: *browser.Seat) {}
+
+// ---- The window ----
+
+fn place(f: *browser.Frame) {}
+// True: it was one of ours.
+fn act(f: *browser.Frame, a: *const kit.Action) -> bool { return false }
+fn timer(f: *browser.Frame, id: i64) -> bool { return false }
+fn leave(f: *browser.Frame) { over(f) }

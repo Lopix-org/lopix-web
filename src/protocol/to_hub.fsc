@@ -328,6 +328,27 @@ fn view_inspect_context_menu_element(wr: *wire.Writer, view_id: u64) -> bool {
     return wire.end(wr)
 }
 
+fn view_replace_context_menu_misspelling(wr: *wire.Writer, view_id: u64, replacement: []const u8) -> bool {
+    wire.begin(wr,SIDE,76)
+    wire.put(wr,view_id)
+    wire.put_wide(wr,replacement)
+    return wire.end(wr)
+}
+
+fn view_ignore_misspelling(wr: *wire.Writer, view_id: u64, word: []const u8) -> bool {
+    wire.begin(wr,SIDE,77)
+    wire.put(wr,view_id)
+    wire.put_wide(wr,word)
+    return wire.end(wr)
+}
+
+fn view_learn_misspelling(wr: *wire.Writer, view_id: u64, word: []const u8) -> bool {
+    wire.begin(wr,SIDE,78)
+    wire.put(wr,view_id)
+    wire.put_wide(wr,word)
+    return wire.end(wr)
+}
+
 fn view_do_context_menu_navigation_action(wr: *wire.Writer, view_id: u64, context_menu_id: u64, target: t.ContextMenuNavigationTarget, action: t.ContextMenuNavigationAction) -> bool {
     wire.begin(wr,SIDE,79)
     wire.put(wr,view_id)
@@ -429,6 +450,20 @@ fn view_prepare_for_close_without_prompting(wr: *wire.Writer, view_id: u64, clos
 fn finish_prepared_close(wr: *wire.Writer, close_id: u64) -> bool {
     wire.begin(wr,SIDE,107)
     wire.put(wr,close_id)
+    return wire.end(wr)
+}
+
+fn pip_did_resize(wr: *wire.Writer, view_id: u64, size: *const t.IntSize) -> bool {
+    wire.begin(wr,SIDE,108)
+    wire.put(wr,view_id)
+    t.write_IntSize(wr,&(*size))
+    return wire.end(wr)
+}
+
+fn pip_did_close(wr: *wire.Writer, view_id: u64, video_keeps_playing: bool) -> bool {
+    wire.begin(wr,SIDE,109)
+    wire.put(wr,view_id)
+    wire.put_bool(wr,video_keeps_playing)
     return wire.end(wr)
 }
 
@@ -550,6 +585,28 @@ fn geolocation_error(wr: *wire.Writer, id: u64, error: *const t.GeolocationError
     wire.begin(wr,SIDE,126)
     wire.put(wr,id)
     t.write_GeolocationError(wr,&(*error))
+    return wire.end(wr)
+}
+
+fn gamepad_connected(wr: *wire.Writer, description: *const t.GamepadDescription, state: *const t.GamepadState) -> bool {
+    wire.begin(wr,SIDE,130)
+    t.write_GamepadDescription(wr,&(*description))
+    t.write_GamepadState(wr,&(*state))
+    return wire.end(wr)
+}
+
+fn gamepad_disconnected(wr: *wire.Writer, handle: u32) -> bool {
+    wire.begin(wr,SIDE,131)
+    wire.put(wr,handle)
+    return wire.end(wr)
+}
+
+fn gamepad_states_changed(wr: *wire.Writer, states: []t.GamepadState) -> bool {
+    wire.begin(wr,SIDE,132)
+    wire.put(wr,states.len as u32)
+    for &e1 in states {
+        t.write_GamepadState(wr,&(*e1))
+    }
     return wire.end(wr)
 }
 
@@ -938,6 +995,12 @@ fn view_set_scales_frames_to_fit(wr: *wire.Writer, view_id: u64, scales_frames_t
     return wire.end(wr)
 }
 
+fn view_enable_picture_in_picture_controls(wr: *wire.Writer, view_id: u64) -> bool {
+    wire.begin(wr,SIDE,204)
+    wire.put(wr,view_id)
+    return wire.end(wr)
+}
+
 fn view_update_interface_color_scheme(wr: *wire.Writer, view_id: u64) -> bool {
     wire.begin(wr,SIDE,205)
     wire.put(wr,view_id)
@@ -992,6 +1055,12 @@ fn view_commit_text_from_input_method(wr: *wire.Writer, view_id: u64, text: []co
 
 fn view_toggle_page_mute_state(wr: *wire.Writer, view_id: u64) -> bool {
     wire.begin(wr,SIDE,220)
+    wire.put(wr,view_id)
+    return wire.end(wr)
+}
+
+fn view_stop_sharing_display(wr: *wire.Writer, view_id: u64) -> bool {
+    wire.begin(wr,SIDE,221)
     wire.put(wr,view_id)
     return wire.end(wr)
 }
@@ -1064,6 +1133,42 @@ fn reply_extension_permission_prompt(wr: *wire.Writer, request_id: u64, accepted
 fn reply_geolocation_request_position(wr: *wire.Writer, request_id: u64, result: *const t.GeolocationResult) -> bool {
     wire.begin_id(wr,CLIENT_SIDE,29,request_id)
     t.write_GeolocationResult(wr,&(*result))
+    return wire.end(wr)
+}
+
+fn reply_spell_checker_check(wr: *wire.Writer, request_id: u64, errors: []t.SpellingError) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,54,request_id)
+    wire.put(wr,errors.len as u32)
+    for &e1 in errors {
+        t.write_SpellingError(wr,&(*e1))
+    }
+    return wire.end(wr)
+}
+
+fn reply_spell_checker_guesses(wr: *wire.Writer, request_id: u64, guesses: [][]const u8) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,56,request_id)
+    wire.put(wr,guesses.len as u32)
+    for &e1 in guesses {
+        wire.put_wide(wr,(*e1))
+    }
+    return wire.end(wr)
+}
+
+fn reply_spell_checker_suggest(wr: *wire.Writer, request_id: u64, suggestion: *const wire.Optional[t.WritingSuggestion]) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,60,request_id)
+    wire.put_bool(wr,suggestion.has)
+    if suggestion.has {
+        t.write_WritingSuggestion(wr,&suggestion.value)
+    }
+    return wire.end(wr)
+}
+
+fn reply_spell_checker_find_text_replacement(wr: *wire.Writer, request_id: u64, replacement: *const wire.Optional[t.TextReplacement]) -> bool {
+    wire.begin_id(wr,CLIENT_SIDE,62,request_id)
+    wire.put_bool(wr,replacement.has)
+    if replacement.has {
+        t.write_TextReplacement(wr,&replacement.value)
+    }
     return wire.end(wr)
 }
 

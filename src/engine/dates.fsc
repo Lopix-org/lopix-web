@@ -1,0 +1,37 @@
+// The field of a page for a date or a time. The engine asks for a new value when somebody opens it, and does not say where it is.
+import std.mem
+import engine.engine as engine
+import engine.events as ev
+import engine.questions as questions
+import engine.text as text
+import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
+import wire.wire as wire
+
+// As long as a date with a time and all its digits can be, and more.
+const MOST = 64
+
+// A date has only plain signs. Everything else is as good as none.
+fn plain(s: []const u8) -> []const u8 {
+    if s.len > MOST { return ""[..] }
+    for c in s { if c < 32 || c > 126 { return ""[..] } }
+    return s
+}
+fn kind(s: []const u8) -> i64 {
+    let names = ["date","datetime-local","time","month","week"]
+    for i, n in names { if text.same(s,n[..str_len(n)]) { return i } }
+    return -1
+}
+fn hear(h: *from_hub.Heard) { h.view_request_date_picker = on_date }
+fn on_date(to: *void, rd: *wire.Reader, m: *const from_hub.ViewRequestDatePicker) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    let kind = kind(m.input_type)
+    if v == null || kind < 0 {
+        var none: wire.Optional[[]const u8]
+        to_hub.reply_view_request_date_picker(&e.h.link.out,rd.request_id,none)
+        return
+    }
+    var q = ev.Question { ask:ev.Ask.Date,site:questions.site(v),kind:kind,detail:plain(m.value),least:plain(m.minimum),most:plain(m.maximum) }
+    questions.put(e,v,&q,rd.request_id)
+}

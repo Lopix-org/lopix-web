@@ -53,6 +53,7 @@ import window.certificate as certificate
 import window.clearing as clearing
 import window.commands as own_commands
 import window.custom as custom
+import window.dates as dates
 import window.direct as direct
 import window.downloads as downloads
 import window.drag as drag
@@ -82,12 +83,17 @@ import window.page_history as page_history
 import window.page_import as page_import
 import window.page_new as page_new
 import window.page_settings as page_settings
+import window.pads as pads
+import window.passkeys as passkeys
 import window.playing as playing
+import window.pointer as pointer
 import window.popup as popup
 import window.several as several
 import window.side as side
 import window.signs as signs
 import window.site as site
+import window.small as small
+import window.spelling as spelling
 import window.split as split
 import window.size as size
 import window.suggestions as suggestions
@@ -163,7 +169,7 @@ fn view(data: *void, w: *kit.Window) {
     // The desktop has ended it, or it has just begun. Core hears nothing of that.
     if f.full_of != 0 && f.full_seen != whole { let _ = kit.after(w,Id.Due as i64,0) }
     let alone = p != null && ((whole && p.id == f.full_of) || (page.leaving(f) && p == browser.page_of(f)))
-    if alone && !p.blank && !p.about.covered && p.frame == f && own_pages.shown(f) == own_pages.Kind.None { f.out = false; f.over = false; f.split.on = false; measure(f,w.area); if whole { f.filled_by = p.id }; surface_of(f,p,w.area,0); return }
+    if alone && !p.blank && !p.about.covered && p.frame == f && own_pages.shown(f) == own_pages.Kind.None { f.out = false; f.over = false; f.split.on = false; measure(f,w.area); if whole { f.filled_by = p.id }; surface_of(f,p,w.area,0); pointer.place(f); return }
     // While the settings wait for new keys, none of them may act.
     if !page_settings.waits(f) { own_commands.place(f); buttons.shortcuts(f) }
     var room = w.area
@@ -183,6 +189,12 @@ fn view(data: *void, w: *kit.Window) {
     buttons.list_panel(f)
     popup.place(f)
     install.place(f)
+    dates.place(f)
+    passkeys.place(f)
+    small.place(f)
+    spelling.place(f)
+    pads.place(f)
+    pointer.place(f)
     agent_cursor.place(f)
     flight.place(f)
     agent_ui.place_float(f,room)
@@ -398,6 +410,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
     if addons.act(f,a) { browser.settle(b); return }
     if own_pages.act(f,a) { browser.settle(b); return }
     if agent_ui.act(f,a) { browser.settle(b); return }
+    if dates.act(f,a) || passkeys.act(f,a) || small.act(f,a) || spelling.act(f,a) || pads.act(f,a) || pointer.act(f,a) { browser.settle(b); return }
     match a.kind {
         kit.ActionKind.Press => { press(f,a) }
         kit.ActionKind.Change => {
@@ -550,7 +563,7 @@ fn timer(f: *browser.Frame, id: i64) {
         Id.AgentTick => { agent.round(b) }
         Id.AgentCursor => { agent_cursor.tick(f) }
         Id.AgentWait => { agent.snap_timeout(f) }
-        _ => {}
+        _ => { let _ = dates.timer(f,id) || passkeys.timer(f,id) || small.timer(f,id) || spelling.timer(f,id) || pads.timer(f,id) || pointer.timer(f,id) }
     }
 }
 fn found(b: *browser.Browser) {

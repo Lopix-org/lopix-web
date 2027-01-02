@@ -22,6 +22,7 @@ enum Verdict { Wait, Yes, No }
 struct Open {
     next: *Open, number: u64, seat: u64, view: u64, ask: ev.Ask, room: room.Room, labels: room.Room,
     site: []const u8, text: []const u8, detail: []const u8, items: []ev.Item, many: bool, typed: bool, colour: u32, spot: ev.Rect,
+    kind: i64, least: []const u8, most: []const u8, code: []const u8, code_side: i64,
     // When it came into sight, 0 while it is hidden.
     seen: i64,
     handler: *programs.Handler, ticket: u64, due: i64,
@@ -32,8 +33,11 @@ struct Open {
 struct Noise { seat: u64, view: u64, site: u64, count: i64, last: i64, quiet: bool }
 struct Waiting { first: *Open, count: i64, noise: [PAGES]Noise }
 
-fn form(a: ev.Ask) -> Form {
+fn form(a: ev.Ask, typed: bool) -> Form {
     match a {
+        ev.Ask.Date => { return Form.Field }
+        // Offered where a person types a name anyway.
+        ev.Ask.Passkey => { if typed { return Form.Field }; return Form.Below }
         ev.Ask.Alert,ev.Ask.Confirm,ev.Ask.Text,ev.Ask.Leave,ev.Ask.Program => { return Form.Middle }
         ev.Ask.Files,ev.Ask.SaveAs => { return Form.Files }
         ev.Ask.Choice => { return Form.Field }
@@ -111,6 +115,10 @@ fn take(w: *Waiting, seat: u64, q: *const ev.Question, now: i64) -> Verdict {
     o.site = room.copy(&o.room,q.site)
     o.text = room.copy(&o.room,q.text)
     o.detail = room.copy(&o.room,q.detail)
+    o.kind = q.kind; o.code_side = q.code_side
+    o.least = room.copy(&o.room,q.least)
+    o.most = room.copy(&o.room,q.most)
+    o.code = room.copy(&o.room,q.code)
     o.items = copy(&o.labels,q.items)
     // What cannot be shown whole is not asked.
     if o.room.bad || o.labels.bad { free(o); return no }

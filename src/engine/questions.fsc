@@ -5,7 +5,9 @@ import std.mem
 import std.os
 import engine.engine as engine
 import engine.events as ev
+import engine.dates as dates
 import engine.files as files
+import engine.spelling as spelling
 import engine.text as text
 import protocol.from_hub as from_hub
 import protocol.to_hub as to_hub
@@ -14,8 +16,8 @@ import wire.wire as wire
 
 const MOST = 64
 const ITEMS = 20000
-// key: the number that the engine gave it, if any.
-struct Asked { number: u64, view: u64, ask: ev.Ask, key: u64 }
+// key: the number that the engine gave it, if any. count: how many items it has.
+struct Asked { number: u64, view: u64, ask: ev.Ask, key: u64, count: i64 }
 
 // ---- Calls ----
 // False when the question is gone or was answered already.
@@ -68,6 +70,24 @@ fn reply(e: *engine.Engine, q: *const Asked, a: *const ev.Answer) -> bool {
     ev.Ask.Program => { if a.yes { e.programs += 1 }; return to_hub.reply_view_request_external_url_confirmation(o,q.key,a.yes) }
     ev.Ask.Leave => { return to_hub.reply_view_request_before_unload(o,q.key,a.yes) }
     ev.Ask.Paste => { return to_hub.reply_view_request_paste_confirmation(o,q.key,a.yes) }
+    ev.Ask.Date => {
+        if a.yes && a.text.len > 0 && dates.plain(a.text).len == 0 { words.has = false }
+        return to_hub.reply_view_request_date_picker(o,q.key,words)
+    }
+    ev.Ask.Passkey => {
+        var c: wire.Optional[u32]
+        if a.yes && a.choice >= 0 && a.choice < q.count { c = wire.some(a.choice as u32) }
+        return to_hub.reply_view_request_passkey_choice(o,q.key,c)
+    }
+    ev.Ask.Key => { return to_hub.reply_view_request_security_key_prompt(o,q.key) }
+    ev.Ask.Pin => {
+        var secret: wire.Optional[[]const u8]
+        if a.yes && a.secret.len > 0 && a.secret.len <= text.SHORT && text.is_utf8(a.secret) { secret = wire.some(a.secret) }
+        let ok = to_hub.reply_view_request_pin(o,q.key,secret)
+        // The next message would not write over all of it.
+        if o.body.data != null { mem_set_bytes(o.body.data,0,o.body.len) }
+        return ok
+    }
     _ => {} // The permissions
     }
     var end = t.PromptOutcome.Dismissed
@@ -86,7 +106,7 @@ fn send_files(e: *engine.Engine, key: u64, a: *const ev.Answer) -> bool {
 
 // ---- Asking and ending ----
 fn put(e: *engine.Engine, v: *engine.View, q: *ev.Question, key: u64) {
-    var mine = Asked { ask:q.ask,key:key }
+    var mine = Asked { ask:q.ask,key:key,count:q.items.len }
     if v != null { mine.view = v.number }
     if v != null && v.page.covered && of_sight(q.ask) { let no = ev.Answer { yes:false }; reply(e,&mine,&no); return }
     var free: *Asked
@@ -123,8 +143,8 @@ fn drop_all(e: *engine.Engine, v: *engine.View) { for &a in e.asked { if a.numbe
 // Another page is there. A "no" without a key would hit a question of that page.
 fn drop_old(e: *engine.Engine, v: *engine.View) { for &a in e.asked { if a.number != 0 && a.view == v.number { end(e,a,a.key != 0) } } }
 fn is_dialog(a: ev.Ask) -> bool { return a == ev.Ask.Alert || a == ev.Ask.Confirm || a == ev.Ask.Text }
-// These stand in the middle or at a place of the page. A covered page cannot ask them.
-fn of_sight(a: ev.Ask) -> bool { return is_dialog(a) || a == ev.Ask.Choice }
+// These stand in the middle or at a place of the page, or sign in to it. A covered page cannot ask them.
+fn of_sight(a: ev.Ask) -> bool { return is_dialog(a) || a == ev.Ask.Choice || a == ev.Ask.Date || a == ev.Ask.Passkey || a == ev.Ask.Key || a == ev.Ask.Pin }
 fn cover(e: *engine.Engine, v: *engine.View) { for &a in e.asked { if a.number != 0 && a.view == v.number && of_sight(a.ask) { end(e,a,true) } } }
 fn drop_dialogs(to: *void, id: u64) {
     let e = to as *engine.Engine
@@ -140,7 +160,16 @@ fn cancelled(to: *void, key: u64) -> bool {
     }
     for &p in e.pastes { if p.number != 0 && p.key == key { p.number = 0; return true } }
     for &r in e.reports { if r.wish == key { r.wish = 0; return true } }
-    return false
+    return spelling.cancelled(e,key)
+}
+// The engine is done with the passkey, which may come before it cancels the question Key or after that. Any answer to
+// that one would say that the person gave up, so it is let go without one.
+fn passkey_over(e: *engine.Engine, v: *engine.View) {
+    for &a in e.asked {
+        if a.number == 0 || a.view != v.number { continue }
+        if a.ask == ev.Ask.Passkey || a.ask == ev.Ask.Pin { end(e,a,true) }
+        else if a.ask == ev.Ask.Key { let key = a.key; end(e,a,false); wire.control(&e.h.link.out,from_hub.SIDE,wire.ABANDONED,key) }
+    }
 }
 // The engine took it back.
 fn taken_back(to: *void, id: u64, ask: ev.Ask, key: u64) {

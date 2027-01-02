@@ -1,6 +1,9 @@
 // Made by engine/tools from the messages of the engine. Do not edit: make protocol
 import wire.wire as wire
 
+// Compositing::PictureInPictureControl
+enum PictureInPictureControl: u8 { BackToTab = 0, Close = 1, _ }
+
 // Gfx::IntPoint
 struct IntPoint { x: i32, y: i32, }
 fn read_IntPoint(rd: *wire.Reader, v: *IntPoint) {
@@ -144,6 +147,87 @@ fn write_SerializedPolicy(wr: *wire.Writer, v: *const SerializedPolicy) {
     wire.put(wr,v.source as i32)
     write_Origin(wr,&v.self_origin)
     wire.put_text(wr,v.pre_parsed_policy_string)
+}
+
+// Web::Gamepad::GamepadInputDescriptor
+struct GamepadInputDescriptor { canonical_index: wire.Optional[u32], logical_minimum: i16, logical_maximum: i16, }
+fn read_GamepadInputDescriptor(rd: *wire.Reader, v: *GamepadInputDescriptor) {
+    v.canonical_index.has = wire.get_bool(rd)
+    if v.canonical_index.has {
+        v.canonical_index.value = wire.get[u32](rd)
+    }
+    v.logical_minimum = wire.get[i16](rd)
+    v.logical_maximum = wire.get[i16](rd)
+}
+fn write_GamepadInputDescriptor(wr: *wire.Writer, v: *const GamepadInputDescriptor) {
+    wire.put_bool(wr,v.canonical_index.has)
+    if v.canonical_index.has {
+        wire.put(wr,v.canonical_index.value)
+    }
+    wire.put(wr,v.logical_minimum)
+    wire.put(wr,v.logical_maximum)
+}
+
+// Web::Gamepad::GamepadDescription
+struct GamepadDescription { handle: u32, id: []const u8, has_standard_mapping: bool, supports_dual_rumble: bool, supports_trigger_rumble: bool, axes: []GamepadInputDescriptor, buttons: []GamepadInputDescriptor, }
+fn read_GamepadDescription(rd: *wire.Reader, v: *GamepadDescription) {
+    v.handle = wire.get[u32](rd)
+    v.id = wire.get_text(rd)
+    v.has_standard_mapping = wire.get_bool(rd)
+    v.supports_dual_rumble = wire.get_bool(rd)
+    v.supports_trigger_rumble = wire.get_bool(rd)
+    let list1 = wire.get_many[GamepadInputDescriptor](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        read_GamepadInputDescriptor(rd,&(*e1))
+    }
+    v.axes = list1
+    let list1 = wire.get_many[GamepadInputDescriptor](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        read_GamepadInputDescriptor(rd,&(*e1))
+    }
+    v.buttons = list1
+}
+fn write_GamepadDescription(wr: *wire.Writer, v: *const GamepadDescription) {
+    wire.put(wr,v.handle)
+    wire.put_text(wr,v.id)
+    wire.put_bool(wr,v.has_standard_mapping)
+    wire.put_bool(wr,v.supports_dual_rumble)
+    wire.put_bool(wr,v.supports_trigger_rumble)
+    wire.put(wr,v.axes.len as u32)
+    for &e1 in v.axes {
+        write_GamepadInputDescriptor(wr,&(*e1))
+    }
+    wire.put(wr,v.buttons.len as u32)
+    for &e1 in v.buttons {
+        write_GamepadInputDescriptor(wr,&(*e1))
+    }
+}
+
+// Web::Gamepad::GamepadState
+struct GamepadState { handle: u32, axis_values: []i16, button_values: []i16, }
+fn read_GamepadState(rd: *wire.Reader, v: *GamepadState) {
+    v.handle = wire.get[u32](rd)
+    let list1 = wire.get_many[i16](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        (*e1) = wire.get[i16](rd)
+    }
+    v.axis_values = list1
+    let list1 = wire.get_many[i16](rd,wire.get[u32](rd) as u64)
+    for &e1 in list1 {
+        (*e1) = wire.get[i16](rd)
+    }
+    v.button_values = list1
+}
+fn write_GamepadState(wr: *wire.Writer, v: *const GamepadState) {
+    wire.put(wr,v.handle)
+    wire.put(wr,v.axis_values.len as u32)
+    for &e1 in v.axis_values {
+        wire.put(wr,(*e1))
+    }
+    wire.put(wr,v.button_values.len as u32)
+    for &e1 in v.button_values {
+        wire.put(wr,(*e1))
+    }
 }
 
 // Web::HTML::CrossProcessId
@@ -796,6 +880,17 @@ fn write_MediaContextMenu(wr: *wire.Writer, v: *const MediaContextMenu) {
     }
 }
 
+// Web::SpellingError
+struct SpellingError { offset: u32, length: u32, }
+fn read_SpellingError(rd: *wire.Reader, v: *SpellingError) {
+    v.offset = wire.get[u32](rd)
+    v.length = wire.get[u32](rd)
+}
+fn write_SpellingError(wr: *wire.Writer, v: *const SpellingError) {
+    wire.put(wr,v.offset)
+    wire.put(wr,v.length)
+}
+
 // Web::TextEditingCommand::Type
 enum TextEditingCommandType: u8 { MoveBackward = 0, MoveForward = 1, MoveWordBackward = 2, MoveWordForward = 3, MoveUp = 4, MoveDown = 5, MoveToBeginningOfParagraph = 6, MoveToEndOfParagraph = 7, MoveToBeginningOfLine = 8, MoveToEndOfLine = 9, MoveToLeftEndOfLine = 10, MoveToRightEndOfLine = 11, PageUp = 12, PageDown = 13, DeleteBackward = 14, DeleteForward = 15, DeleteWordBackward = 16, DeleteWordForward = 17, DeleteToEndOfParagraph = 18, _ }
 
@@ -808,6 +903,32 @@ fn read_TextEditingCommand(rd: *wire.Reader, v: *TextEditingCommand) {
 fn write_TextEditingCommand(wr: *wire.Writer, v: *const TextEditingCommand) {
     wire.put(wr,v.type_ as u8)
     wire.put_bool(wr,v.extend_selection)
+}
+
+// Web::TextReplacement
+struct TextReplacement { start: u32, length: u32, text: []const u8, }
+fn read_TextReplacement(rd: *wire.Reader, v: *TextReplacement) {
+    v.start = wire.get[u32](rd)
+    v.length = wire.get[u32](rd)
+    v.text = wire.get_wide(rd)
+}
+fn write_TextReplacement(wr: *wire.Writer, v: *const TextReplacement) {
+    wire.put(wr,v.start)
+    wire.put(wr,v.length)
+    wire.put_wide(wr,v.text)
+}
+
+// Web::WritingSuggestion
+struct WritingSuggestion { replacement_start: u32, replacement_length: u32, text: []const u8, }
+fn read_WritingSuggestion(rd: *wire.Reader, v: *WritingSuggestion) {
+    v.replacement_start = wire.get[u32](rd)
+    v.replacement_length = wire.get[u32](rd)
+    v.text = wire.get_wide(rd)
+}
+fn write_WritingSuggestion(wr: *wire.Writer, v: *const WritingSuggestion) {
+    wire.put(wr,v.replacement_start)
+    wire.put(wr,v.replacement_length)
+    wire.put_wide(wr,v.text)
 }
 
 // Web::DevicePixelPoint
@@ -3282,11 +3403,17 @@ enum NewWindow: i32 { No = 0, Yes = 1, Private = 2, _ }
 // WebView::PasskeyChoiceKind
 enum PasskeyChoiceKind: u8 { Account = 0, AccountOrSecurityKey = 1, AccountForFormControl = 2, Authenticator = 3, OtherWaysToSignIn = 4, OtherWaysToCreate = 5, PasskeysNotRead = 6, _ }
 
+// WebView::PasskeyMessage
+enum PasskeyMessage: u8 { SecurityKeyHasNoPasskey = 0, SecurityKeyAlreadyHasPasskey = 1, SecurityKeyPinBlocked = 2, SecurityKeyNotSupported = 3, PhoneHasNoPasskey = 4, PhoneAlreadyHasPasskey = 5, PhoneNotSupported = 6, _ }
+
 // WebView::PermissionDecision
 enum PermissionDecision: u8 { Allow = 0, AllowOnce = 1, Block = 2, _ }
 
 // WebView::PermissionPromptKind
 enum PermissionPromptKind: u8 { Question = 0, SystemDeniedNotice = 1, _ }
+
+// WebView::PhonePromptState
+enum PhonePromptState: u8 { ShowsQRCode = 0, BluetoothIsOff = 1, BluetoothIsNotAllowed = 2, NoBluetooth = 3, Connecting = 4, WaitingForUser = 5, _ }
 
 // WebView::PinPromptReason
 enum PinPromptReason: u8 { SecurityKeyRequired = 0, SecurityKeyWrong = 1, NewBrowserPin = 2, BrowserPinRequired = 3, BrowserPinWrong = 4, _ }

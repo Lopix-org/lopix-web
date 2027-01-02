@@ -1,0 +1,652 @@
+// Dates, passkeys, the small video, spelling, gamepads, a shared screen and a held pointer: every message of the engine
+// with its event, and the answer byte for byte. Against a Hub played by this test, as in tests/view.fsc. What the layer
+// sends is written down as its name and its bytes, without the eight bytes that say which view or request: those are numbers.
+import std.io
+import std.mem
+import std.os
+import std.testing
+import engine.engine as engine
+import engine.events as ev
+import engine.hub as hub
+import engine.input as input
+import engine.menu as menu
+import engine.pads as pads
+import engine.questions as questions
+import engine.small as small
+import engine.spelling as spelling
+import engine.view as view
+import link.link as link
+import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
+import protocol.types as t
+import wire.wire as wire
+import mock_hub as mock
+
+const ROOM = 16384
+struct Log { data: [ROOM]u8, len: i64 }
+var sent: Log
+var told: Log
+var e: engine.Engine
+var fake: link.Link
+var question: u64
+var spelled: u64
+var closes: bool // The window closes the view inside of the next event.
+
+fn put(l: *Log, s: []const u8) { if s.len > 0 && s.len < ROOM-l.len { mem_copy_bytes(&l.data[l.len],s.ptr,s.len); l.len += s.len } }
+fn word(l: *Log, s: *const u8) { put(l,s[..str_len(s)]); put(l," "[..]) }
+fn text(l: *Log, s: []const u8) { put(l,"'"[..]); put(l,s); put(l,"' "[..]) }
+fn num(l: *Log, n: i64) {
+    var d: [24]u8
+    var at: i64 = 24
+    var rest = n
+    if n < 0 { rest = -n }
+    loop { at -= 1; d[at] = (rest%10+48) as u8; rest = rest/10; if rest == 0 { break } }
+    if n < 0 { at -= 1; d[at] = '-' }
+    put(l,d[at..]); put(l," "[..])
+}
+fn done(l: *Log) { if l.len > 0 { l.len -= 1 }; put(l,"; "[..]) }
+fn is(l: *Log, want: *const u8, what: *const u8) {
+    pump()
+    let ok = l.len == str_len(want) && mem_cmp_bytes(&l.data[0],want,l.len) == 0
+    if !ok { io_print("  got: "); let _ = io_write_all(1,&l.data[0],l.len); io_println(""); io_print("  not: "); io_println(want) }
+    test_expect(ok,what)
+    l.len = 0
+}
+fn forget() { pump(); sent.len = 0; told.len = 0 }
+
+// ---- The window ----
+// By the number of the engine, 0 when there is none any more.
+fn who(v: u64) -> i64 { let x = engine.find(&e,v); if x == null { return 0 }; return x.id as i64 }
+fn end_it(v: u64) { if closes { closes = false; view.close(&e,v) } }
+fn on_page(to: *void, v: u64, what: ev.Change, p: *const ev.Page, s: []const u8) {
+    match what {
+    ev.Change.Held => { word(&told,"held"); num(&told,who(v)); num(&told,p.held as i64); text(&told,s) }
+    ev.Change.Sharing => { word(&told,"sharing"); num(&told,who(v)); num(&told,p.sharing as i64) }
+    ev.Change.Pointer => { word(&told,"pointer"); num(&told,p.pointer as i64) }
+    _ => { return }
+    }
+    done(&told)
+    end_it(v)
+}
+fn on_question(to: *void, q: *const ev.Question) {
+    question = q.number
+    let names = ["date","passkey","key","pin"]
+    word(&told,names[q.ask as i64-ev.Ask.Date as i64]); num(&told,who(q.view)); num(&told,q.kind); text(&told,q.site)
+    if q.ask == ev.Ask.Date { text(&told,q.detail); text(&told,q.least); text(&told,q.most) }
+    if q.ask == ev.Ask.Key { num(&told,q.code.len); num(&told,q.code_side) }
+    for &i in q.items { num(&told,i.id); text(&told,i.text) }
+    if q.typed { word(&told,"typed") }
+    done(&told)
+    end_it(q.view)
+}
+fn on_question_gone(to: *void, n: u64) { word(&told,"gone"); if n == question { word(&told,"it") }; done(&told) }
+fn on_image(to: *void, v: u64, i: *const ev.Image, x: i32, y: i32) {
+    word(&told,"image"); num(&told,i.width as i64); num(&told,i.height as i64); num(&told,x as i64); num(&told,y as i64)
+    if i.pixels != null { num(&told,*i.pixels as i64) }
+    done(&told)
+}
+fn on_small(to: *void, s: *const ev.Small) {
+    let steps = ["open","size","hide","close","back","end"]
+    word(&told,"small"); word(&told,steps[s.step as i64]); num(&told,who(s.view)); num(&told,who(s.owner)); num(&told,s.width as i64); num(&told,s.height as i64); done(&told)
+    end_it(s.view)
+}
+fn on_phone(to: *void, v: u64, what: ev.Phone) { word(&told,"phone"); num(&told,who(v)); num(&told,what as i64); done(&told) }
+fn on_trouble(to: *void, v: u64, what: ev.PasskeyTrouble, site: []const u8) { word(&told,"trouble"); num(&told,who(v)); num(&told,what as i64); text(&told,site); done(&told) }
+fn on_over(to: *void, v: u64) { word(&told,"over"); num(&told,who(v)); done(&told) }
+fn on_spelling(to: *void, s: *const ev.Spelling) {
+    let steps = ["check","guesses","ignore","learn","close"]
+    spelled = s.number
+    if s.text.len > 100 { return }
+    word(&told,steps[s.step as i64]); num(&told,s.document); text(&told,s.text); done(&told)
+}
+fn on_pad(to: *void, p: *const ev.PadWish) {
+    let steps = ["start","poll","rumble","triggers"]
+    word(&told,steps[p.step as i64]); num(&told,p.on as i64); num(&told,p.pad as i64); num(&told,p.strong as i64); num(&told,p.weak as i64); num(&told,p.ms); done(&told)
+}
+fn on_menu(to: *void, m: *const ev.Menu) {
+    word(&told,"menu"); text(&told,m.wrong); for s in m.guesses { text(&told,s) }; num(&told,m.small as i64); num(&told,m.can_be_small as i64); done(&told)
+}
+
+// ---- The Hub ----
+fn on_call(to: *void, side: u32, number: i32, rd: *wire.Reader) {
+    if number == wire.ABANDONED { word(&sent,"let-go"); num(&sent,rd.request_id as i64); done(&sent); return }
+    word(&sent,mock.name(side,number))
+    var from = wire.HEADER
+    if side == from_hub.SIDE { num(&sent,rd.request_id as i64) }
+    else if rd.data.len >= wire.HEADER+8 { num(&sent,wire.get[u64](rd) as i64); from += 8 }
+    for c in rd.data[from..] { let two = ["0123456789abcdef"[c as i64>>4],"0123456789abcdef"[c as i64&15]]; put(&sent,two[..]) }
+    if rd.data.len > from { put(&sent," "[..]) }
+    done(&sent)
+}
+fn number_of(what: *const u8) -> i32 {
+    for i in 1..1000 { if str_equal(from_hub.name_of(i as i32),what) { return i as i32 } }
+    test_expect(false,what)
+    return 0
+}
+// Begins a message about a view, or about a document: that is a number of the same size.
+fn say(what: *const u8, id: u64) -> *wire.Writer { return mock.send(&fake.out,number_of(what),id) }
+fn plain(what: *const u8) -> *wire.Writer { wire.begin(&fake.out,from_hub.SIDE,number_of(what)); return &fake.out }
+fn end() { test_expect(wire.end(&fake.out),"a message of the Hub") }
+fn simple(what: *const u8, id: u64) { say(what,id); end() }
+fn last() -> u64 { return fake.out.last_request }
+fn cancel(key: u64) { wire.control(&fake.out,from_hub.SIDE,wire.CANCELLED,key) }
+fn pump() { for i in 0..4 { engine.round(&e); link.flush(&fake); while link.receive(&fake) {} } }
+fn files() -> i64 { var n: i64; for i in 0..1024 { if @syscall(72,i,1) >= 0 { n += 1 } }; return n }
+// An engine with one view that the Hub calls 7.
+fn one() -> u64 {
+    fake = link.Link { peer:on_call }
+    var theirs: i64
+    var other: i64
+    test_expect(link.open(&e.h.link,&theirs) && link.open(&fake,&other),"a pair of sockets")
+    os_close(other); os_close(fake.socket)
+    fake.socket = theirs
+    @syscall(72,theirs,4,0x800)
+    let on = ev.Events { page:on_page,question:on_question,question_gone:on_question_gone,menu:on_menu,pointer_picture:on_image,small:on_small,phone:on_phone,
+        passkey_trouble:on_trouble,passkey_over:on_over,spelling:on_spelling,pad:on_pad }
+    let s = hub.Setup { dark:false }
+    var colours: [hub.ROLES]u32
+    test_expect(hub.set_theme(&e.h,&colours[0],false),"the colours")
+    engine.begin(&e,&s,&on)
+    wire.begin_id(&fake.out,to_hub.SIDE,to_hub.INITIALIZE_ANSWER,e.h.link.out.last_request)
+    let i = t.InitialState { scripting_enabled:true }
+    t.write_InitialState(&fake.out,&i)
+    end()
+    let v = another(7)
+    forget()
+    return v
+}
+fn another(id: u64) -> u64 {
+    let o = view.Open { width:100,height:50,scale:1.0 }
+    let v = view.open(&e,&o)
+    wire.begin_id(&fake.out,to_hub.SIDE,to_hub.CREATE_VIEW_ANSWER,e.h.link.out.last_request)
+    wire.put(&fake.out,id)
+    let s = t.ViewState { zoom_level:1.0,page_mute_state:t.MuteState.Unmuted }
+    t.write_ViewState(&fake.out,&s)
+    end()
+    pump()
+    return v
+}
+fn stop() { engine.stop(&e); link.close(&fake); closes = false }
+fn goes_on() { test_expect(e.h.link.damaged == 0 && engine.fd(&e) >= 0,"everything could be read") }
+
+// ---- Questions ----
+fn date(id: u64, kind: *const u8, value: *const u8, least: *const u8, most: *const u8) {
+    let w = say("view_request_date_picker",id)
+    for s in [kind,value,least,most] { wire.put_wide(w,s[..str_len(s)]) }
+    end()
+}
+fn passkey(id: u64, kind: u8, names: []const []const u8) {
+    let w = say("view_request_passkey_choice",id)
+    wire.put(w,kind); wire.put_text(w,"a.example"[..]); wire.put(w,names.len as u32)
+    for s in names { wire.put_wide(w,s) }
+    end()
+}
+fn key(id: u64, kind: u8, dots: i64) {
+    let w = say("view_request_security_key_prompt",id)
+    wire.put(w,kind); wire.put_text(w,"a.example"[..]); wire.put(w,dots as u32)
+    for i in 0..dots { wire.put(w,(i&1) as u8) }
+    end()
+}
+fn pin(id: u64, kind: u8) { let w = say("view_request_pin",id); wire.put(w,kind); wire.put_text(w,"a.example"[..]); end() }
+fn answer(a: ev.Answer) -> bool { return questions.answer(&e,question,&a) }
+
+fn dates() {
+    one()
+    date(7,"date","2026-12-31","2026-01-01","")
+    is(&told,"date 7 0 '' '2026-12-31' '2026-01-01' ''; ","a date")
+    test_expect(answer(ev.Answer { yes:true,text:"2026-02-28"[..] }) && !answer(ev.Answer { yes:true,text:"2026-02-28"[..] }),"one answer")
+    is(&sent,"view_request_date_picker, answer 1 01010a000000323032362d30322d3238; ","the new value")
+    for s in ["datetime-local","time","month","week"] { date(7,s,"","","") }
+    is(&told,"date 7 1 '' '' '' ''; date 7 2 '' '' '' ''; date 7 3 '' '' '' ''; date 7 4 '' '' '' ''; ","the other kinds")
+    test_expect(answer(ev.Answer { yes:true }),"nothing")
+    is(&sent,"view_request_date_picker, answer 5 010100000000; ","clears the field")
+    forget()
+    date(7,"colour","","","")
+    date(9,"date","","","")
+    is(&sent,"view_request_date_picker, answer 6 00; view_request_date_picker, answer 7 00; ","an unknown kind and an unknown page hear no")
+    is(&told,"","and nobody else hears of them")
+    date(7,"date","\xc3\xa4","12345678901234567890123456789012345678901234567890123456789012345","1\n2")
+    is(&told,"date 7 0 '' '' '' ''; ","what no date can be is empty")
+    test_expect(answer(ev.Answer { yes:true,text:"\xff"[..] }),"an answer of ours that is none")
+    is(&sent,"view_request_date_picker, answer 8 00; ","does not go out")
+    goes_on()
+    stop()
+}
+fn choices() {
+    one()
+    passkey(7,0,["Anna"[..],"B\xe2\x80\xaeob"[..]][..])
+    is(&told,"passkey 7 0 'a.example' 0 'Anna' 1 'Bob'; ","names, made harmless")
+    test_expect(answer(ev.Answer { yes:true,choice:1 }),"the second one")
+    is(&sent,"view_request_passkey_choice, answer 1 0101000000; ","its index")
+    for n in [-1,2] { passkey(7,1,["A"[..],"B"[..]][..]); pump(); test_expect(answer(ev.Answer { yes:true,choice:n }),"one that is not there") }
+    is(&sent,"view_request_passkey_choice, answer 2 00; view_request_passkey_choice, answer 3 00; ","is no answer")
+    forget()
+    var none: [][]const u8
+    passkey(7,2,none)
+    is(&told,"passkey 7 2 'a.example' typed; ","at a field, and without any")
+    passkey(7,7,none)
+    passkey(9,0,none)
+    is(&sent,"view_request_passkey_choice, answer 5 00; view_request_passkey_choice, answer 6 00; ","an unknown kind, an unknown page")
+    goes_on()
+    stop()
+}
+fn pins() {
+    one()
+    pin(7,4)
+    is(&told,"pin 7 4 'a.example'; ","why, and for whom")
+    test_expect(answer(ev.Answer { yes:true,secret:"12\xc3\xa4"[..] }),"a PIN")
+    let o = &e.h.link.out.body
+    var left = false
+    for i in 0..o.len { if o.data[i] != 0 { left = true } }
+    test_expect(!left,"is not kept")
+    is(&sent,"view_request_pin, answer 1 01040000003132c3a4; ","but sent")
+    for s in [""[..],"\xff"[..]] { pin(7,0); pump(); test_expect(answer(ev.Answer { yes:true,secret:s }),"none") }
+    pin(7,1); pump()
+    test_expect(answer(ev.Answer { secret:"1234"[..] }),"a no")
+    pin(7,5); pin(9,0)
+    is(&sent,"view_request_pin, answer 2 00; view_request_pin, answer 3 00; view_request_pin, answer 4 00; view_request_pin, answer 5 00; view_request_pin, answer 6 00; ","never say more than no")
+    goes_on()
+    stop()
+}
+// An answer to this one always says that the person gave up.
+fn keys() {
+    one()
+    key(7,1,21*21)
+    is(&told,"key 7 1 'a.example' 441 21; ","with a picture for a phone")
+    wire.put(say("view_update_phone_prompt",7),4u8); end()
+    wire.put(say("view_update_phone_prompt",7),6u8); end()
+    wire.put(say("view_update_phone_prompt",9),0u8); end()
+    is(&told,"phone 7 4; ","what the phone does")
+    test_expect(answer(ev.Answer { yes:true }),"the person gives up")
+    simple("view_dismiss_passkey_prompt",7)
+    is(&sent,"view_request_security_key_prompt, answer 1; ","once")
+    is(&told,"over 7; ","and it is over")
+    for n in [20*20,22*22,441+1,181*181,0] { key(7,0,n) }
+    is(&told,"key 7 0 'a.example' 0 0; key 7 0 'a.example' 0 0; key 7 0 'a.example' 0 0; key 7 0 'a.example' 0 0; key 7 0 'a.example' 0 0; ","no picture that a phone could read")
+    forget()
+    key(7,2,0); key(9,0,0)
+    is(&sent,"view_request_security_key_prompt, answer 7; view_request_security_key_prompt, answer 8; ","nobody could be asked")
+    stop()
+    // It ends by itself. The two messages about that come in any order.
+    let wants = ["let-go 1; view_request_passkey_choice, answer 3 00; view_request_pin, answer 2 00; ","view_request_passkey_choice, answer 3 00; view_request_pin, answer 2 00; let-go 1; "]
+    let ends = ["gone; gone it; gone; over 7; ","gone it; gone; gone; over 7; "]
+    for first in 0..2 {
+        one()
+        key(7,0,0)
+        pin(7,0)
+        passkey(7,0,["A"[..]][..])
+        pump()
+        told.len = 0
+        if first == 0 { cancel(1); simple("view_dismiss_passkey_prompt",7) } else { simple("view_dismiss_passkey_prompt",7); cancel(1) }
+        is(&sent,wants[first],"never an answer to the key")
+        is(&told,ends[first],"and the window takes all of them away")
+        test_expect(!answer(ev.Answer { yes:true }),"too late")
+        is(&sent,"","nothing more")
+        goes_on()
+        stop()
+    }
+    one()
+    for i in 0..8 { let w = say("view_show_passkey_message",7); wire.put(w,i as u8); wire.put_text(w,"a.example"[..]); end() }
+    is(&told,"trouble 7 0 'a.example'; trouble 7 1 'a.example'; trouble 7 2 'a.example'; trouble 7 3 'a.example'; trouble 7 4 'a.example'; trouble 7 5 'a.example'; trouble 7 6 'a.example'; ","seven reasons")
+    stop()
+}
+fn crash() { wire.put(say("view_web_content_crashed",7),t.WebContentCrashReason.ProcessCrash as i32); end() }
+fn all_four() { date(7,"time","","",""); passkey(7,0,["A"[..]][..]); key(7,0,0); pin(7,0); pump() }
+const NO = "view_request_pin, answer 4 00; view_request_security_key_prompt, answer 3; view_request_passkey_choice, answer 2 00; view_request_date_picker, answer 1 00; "
+fn endings() {
+    // Another page, a crash, another website that asks to sign in, and a closed tab.
+    for way in 0..4 {
+        let v = one()
+        all_four()
+        told.len = 0
+        if way == 0 { wire.put_bool(say("view_top_level_navigation_commit",7),true); end() }
+        if way == 1 { crash() }
+        if way == 2 { wire.put_bool(say("view_page_cover_change",7),true); end() }
+        if way == 3 { view.close(&e,v); pump(); test_expect(sent.len > 17,"and then the view goes"); sent.len -= 16 }
+        is(&sent,NO,"every one hears no")
+        is(&told,"gone it; gone; gone; gone; ","and the window takes them away")
+        sent.len = 0
+        if way == 2 { all_four(); is(&sent,"view_request_date_picker, answer 5 00; view_request_passkey_choice, answer 6 00; view_request_security_key_prompt, answer 7; view_request_pin, answer 8 00; ","a covered page asks nothing"); is(&told,"","and nobody sees it") }
+        stop()
+    }
+    // Taken back before the answer, and after it.
+    one()
+    all_four()
+    told.len = 0
+    for i in 1..5 { cancel(i as u64) }
+    is(&sent,"let-go 1; let-go 2; let-go 3; let-go 4; ","taken back")
+    is(&told,"gone; gone; gone; gone it; ","each one")
+    test_expect(!answer(ev.Answer { yes:true }),"no answer any more")
+    all_four()
+    test_expect(answer(ev.Answer { yes:true,secret:"1"[..] }),"an answer")
+    cancel(8)
+    is(&sent,"view_request_pin, answer 8 010100000031; ","that was on its way counts")
+    stop()
+    // A full table, and a window that closes the page inside of the question.
+    one()
+    for i in 0..questions.MOST+1 { date(7,"date","","","") }
+    is(&sent,"view_request_date_picker, answer 65 00; ","one too many")
+    stop()
+    for what in 0..4 {
+        one()
+        closes = true
+        if what == 0 { date(7,"date","","","") }
+        if what == 1 { passkey(7,0,["A"[..]][..]) }
+        if what == 2 { key(7,0,0) }
+        if what == 3 { pin(7,0) }
+        let want = ["view_request_date_picker, answer 1 00; destroy_view 7; ","view_request_passkey_choice, answer 1 00; destroy_view 7; ","view_request_security_key_prompt, answer 1; destroy_view 7; ","view_request_pin, answer 1 00; destroy_view 7; "]
+        is(&sent,want[what],"no, and then the end")
+        stop()
+    }
+}
+
+// ---- The small video ----
+fn film(id: u64, owner: u64, wide: i32, high: i32) { let w = say("pip_open",id); wire.put(w,owner); wire.put(w,wide); wire.put(w,high); end() }
+fn videos() {
+    let owner = one()
+    film(8,7,640,360)
+    is(&told,"small open 8 7 640 360; ","it opens")
+    is(&sent,"view_set_presents_from_cpu_memory 8 01; view_enable_picture_in_picture_controls 8; ","with its controls, and it is never created")
+    let v = engine.seen(&e,8).number
+    film(8,7,640,360)
+    let w = say("pip_set_video_size",8); wire.put(w,100i32); wire.put(w,200i32); end()
+    for n in [0i32,-5,16385] { let w = say("pip_set_video_size",8); wire.put(w,n); wire.put(w,200i32); end() }
+    for c in 0..3 { wire.put(say("view_picture_in_picture_control_activated",8),c as u8); end() }
+    wire.put(say("view_picture_in_picture_control_activated",7),1u8); end()
+    simple("pip_hide",8); simple("pip_hide",7)
+    is(&told,"small size 8 7 100 200; small back 8 7 0 0; small end 8 7 0 0; small hide 8 7 0 0; ","each step once, and no nonsense")
+    small.resized(&e,v,320,180); small.resized(&e,v,0,180); small.resized(&e,owner,320,180)
+    is(&sent,"pip_did_resize 8 40010000b4000000; ","the size of the window")
+    simple("pip_close",8)
+    is(&told,"small close 0 7 0 0; ","the engine ends it")
+    is(&sent,"destroy_view 8; ","and waits for this")
+    test_expect(engine.find(&e,v) == null,"our view is gone")
+    // A person closes it. Then the engine says the same, and still waits.
+    film(9,7,64,36); pump()
+    small.close(&e,engine.seen(&e,9).number,true)
+    small.close(&e,owner,true)
+    simple("pip_hide",9); simple("pip_close",9)
+    forget_first("view_set_presents_from_cpu_memory 9 01; view_enable_picture_in_picture_controls 9; ")
+    is(&sent,"pip_did_close 9 01; destroy_view 9; ","closed from here, and the video goes on")
+    told.len = 0
+    film(10,7,64,36); pump(); sent.len = 0
+    view.close(&e,engine.seen(&e,10).number)
+    is(&sent,"pip_did_close 10 00; ","closed like a page")
+    closes = true
+    film(11,7,64,36); pump()
+    forget_first("view_set_presents_from_cpu_memory 11 01; view_enable_picture_in_picture_controls 11; ")
+    is(&sent,"pip_did_close 11 00; ","closed inside of the event")
+    told.len = 0
+    film(12,99,64,36); film(13,7,0,36); film(14,7,64,16385)
+    is(&sent,"pip_did_close 12 00; pip_did_close 13 00; pip_did_close 14 00; ","without an owner or a size there is no window")
+    e.on.small = null
+    film(15,7,64,36)
+    is(&sent,"pip_did_close 15 00; ","nor without somebody who shows it")
+    simple("pip_close",15); simple("pip_close",7)
+    is(&sent,"destroy_view 15; ","one that we never had goes, and no page")
+    is(&told,"","nobody heard of them")
+    e.on.small = on_small
+    var full: [engine.VIEWS]*engine.View
+    for i in 0..engine.VIEWS { full[i] = engine.new_view(&e,1000+i as u64,engine.Kind.Tab) }
+    film(16,7,64,36)
+    is(&sent,"pip_did_close 16 00; ","a full table")
+    goes_on()
+    stop()
+}
+fn forget_first(s: *const u8) {
+    pump()
+    let n = str_len(s)
+    test_expect(sent.len >= n && mem_cmp_bytes(&sent.data[0],s,n) == 0,s)
+    for i in n..sent.len { sent.data[i-n] = sent.data[i] }
+    sent.len -= n
+}
+
+// ---- Spelling ----
+fn check(document: u64, s: []const u8) -> u64 { wire.put_wide(say("spell_checker_check",document),s); end(); pump(); return spelled }
+fn errors(n: u64, list: []const ev.Range) -> bool { return spelling.errors(&e,n,list) }
+fn at(at: i64, len: i64) -> ev.Range { return ev.Range { at:at,len:len } }
+fn words() {
+    let v = one()
+    // ü is two bytes and one unit, the face four bytes and two units.
+    var n = check(5,"\xc3\xbc \xf0\x9f\x98\x80 wrnog"[..])
+    is(&told,"check 5 '\xc3\xbc \xf0\x9f\x98\x80 wrnog'; ","a text")
+    test_expect(errors(n,[at(0,2),at(3,4),at(8,5)][..]) && !errors(n,[at(0,2)][..]),"one answer")
+    is(&sent,"spell_checker_check, answer 1 03000000000000000100000002000000020000000500000005000000; ","in units of UTF-16")
+    // Half of a pair alone. The Hub sends it in UTF-16.
+    var w = say("spell_checker_check",5)
+    wire.put_bool(w,false); wire.put(w,4u32)
+    for c in [0xD83Du16,'a' as u16,'b' as u16,0xDC00u16] { wire.put(w,c) }
+    end()
+    is(&told,"check 5 '\xef\xbf\xbdab\xef\xbf\xbd'; ","the sign for a damaged letter")
+    test_expect(errors(spelled,[at(3,2),at(5,3)][..]),"an answer")
+    is(&sent,"spell_checker_check, answer 2 0200000001000000020000000300000001000000; ","counts one for each half")
+    // Ranges that make no sense are left out, and the good ones between them stay.
+    n = check(5,"\xc3\xbcab cd"[..])
+    test_expect(errors(n,[at(-1,2),at(1,2),at(2,0),at(2,2),at(2,2),at(3,1),at(5,1),at(6,2),at(6,0x7fffffffffffffff),at(7,1),at(6,1)][..]),"an answer")
+    is(&sent,"spell_checker_check, answer 3 03000000010000000200000004000000010000000500000001000000; ","only whole letters, in their order")
+    n = check(5,"abc"[..])
+    test_expect(!spelling.guesses(&e,n,["x"[..]][..]) && errors(n,(null as *const ev.Range)[..0]),"no errors")
+    is(&sent,"spell_checker_check, answer 4 00000000; ","is an answer too")
+    told.len = 0
+    wire.put_wide(say("spell_checker_guesses",5),"wrnog"[..]); end()
+    is(&told,"guesses 5 'wrnog'; ","better words")
+    test_expect(!errors(spelled,[at(0,1)][..]) && spelling.guesses(&e,spelled,["wrong"[..],"\xff"[..],""[..],"\xe2\x82\xac"[..]][..]),"are words")
+    is(&sent,"spell_checker_guesses, answer 5 02000000010500000077726f6e670001000000ac20; ","that can be read")
+    told.len = 0
+    wire.put_wide(say("spell_checker_ignore",5),"wrnog"[..]); end()
+    wire.put_wide(say("spell_checker_learn",0xffffffffffffffff),"wrnog"[..]); end()
+    wire.put_wide(say("spell_checker_learn",5),""[..]); end()
+    is(&told,"ignore 5 'wrnog'; learn -1 'wrnog'; ","words that are right from now on")
+    // A document ends, with what was asked about it, and the engine takes one back.
+    n = check(5,"a"[..])
+    let other = check(6,"b"[..])
+    told.len = 0
+    simple("spell_checker_close_document",5)
+    is(&sent,"spell_checker_check, answer 6 00000000; ","no errors")
+    is(&told,"close 5 ''; ","and the window hears of the end")
+    cancel(7)
+    is(&sent,"let-go 7; ","taken back")
+    test_expect(!errors(n,[at(0,1)][..]) && !errors(other,[at(0,1)][..]),"nobody waits for either")
+    for i in 0..spelling.MOST+1 { check(5,"a"[..]) }
+    is(&sent,"spell_checker_check, answer 40 00000000; ","a full table")
+    test_expect(errors(spelled,[at(0,1)][..]),"the last one that had a place")
+    forget()
+    // Too long, and exactly as long as it may be.
+    let long = heap_alloc(spelling.TEXT+1)
+    if long == null { test_expect(false,"memory"); return }
+    mem_set_bytes(long,'a',spelling.TEXT+1)
+    check(5,(long as *const u8)[0..spelling.TEXT+1])
+    is(&sent,"spell_checker_check, answer 41 00000000; ","too long has no errors")
+    test_expect(errors(check(5,(long as *const u8)[0..spelling.TEXT]),[at(spelling.TEXT-1,1)][..]),"the last letter")
+    is(&sent,"spell_checker_check, answer 42 01000000ffff0f0001000000; ","of a long one")
+    heap_free(long)
+    forget()
+    for what in ["spell_checker_suggest","spell_checker_find_text_replacement"] { wire.put_wide(say(what,5),"teh"[..]); if str_equal(what,"spell_checker_suggest") { wire.put(&fake.out,3u32) }; end() }
+    is(&sent,"spell_checker_suggest, answer 43 00; spell_checker_find_text_replacement, answer 44 00; ","what we never offer")
+    is(&told,"","is asked of nobody")
+    // The menu. Only for the last one, and only of this page.
+    spelling.replace(&e,v,"wrong"[..])
+    var guesses: [12][]const u8
+    for &g in guesses { *g = "wrong"[..] }
+    guesses[0] = "w\xe2\x80\xaerong"[..]
+    let r = t.ContextMenuRequest { id:3,misspelled_word:wire.some("wrnog"[..]),spelling_guesses:guesses[..],media:wire.some(t.MediaContextMenu { media_url:wire.some(t.URL { text:"https://a.example/v"[..] }),is_picture_in_picture:true,can_enter_picture_in_picture:true }) }
+    t.write_ContextMenuRequest(say("view_request_context_menu",7),&r); end()
+    is(&told,"menu 'wrnog' 'wrong' 'wrong' 'wrong' 'wrong' 'wrong' 'wrong' 'wrong' 'wrong' 'wrong' 'wrong' 1 1; ","the word, ten others, and the small video")
+    spelling.replace(&e,v,"wrong"[..]); spelling.ignore(&e,v,"wrnog"[..]); spelling.learn(&e,v,"wrnog"[..]); spelling.learn(&e,v,"\xff"[..]); spelling.learn(&e,v,""[..])
+    menu.act(&e,v,menu.Act.SmallVideo)
+    is(&sent,"view_replace_context_menu_misspelling 7 010500000077726f6e67; view_ignore_misspelling 7 010500000077726e6f67; view_learn_misspelling 7 010500000077726e6f67; view_do_context_menu_media_action 7 05; ","what was chosen")
+    goes_on()
+    let before = files()
+    check(5,"a"[..])
+    stop()
+    for &a in e.spelled { test_expect(a.number == 0 && a.room.first == null,"nothing is kept after the end") }
+    test_expect(files() < before,"and the connection is closed")
+}
+
+// ---- Gamepads ----
+fn gamepads() {
+    one()
+    wire.put_bool(plain("gamepad_start"),false); end()
+    wire.put_bool(plain("gamepad_start"),true); end()
+    wire.put_bool(plain("gamepad_set_polling"),true); end()
+    is(&told,"start 1 0 0 0 0; start 0 0 0 0 0; poll 1 0 0 0 0; ","a website looks for them")
+    let axes = [ev.PadPart { number:0,least:-32768,most:32767 }]
+    let buttons = [ev.PadPart { number:-1,most:1 },ev.PadPart { number:16,most:255 }]
+    let pad = ev.Pad { name:"Pad"[..],standard:true,rumbles:true,axes:axes[..],buttons:buttons[..] }
+    let sticks = [-2i16]
+    let pressed = [1i16,255]
+    let now = ev.PadState { axes:sticks[..],buttons:pressed[..] }
+    let n = pads.connect(&e,&pad,&now)
+    is(&sent,"gamepad_connected 12884901889 5061640101000100000001000000000080ff7f02000000000000010001100000000000ff000100000001000000feff020000000100ff00; ","all that it has")
+    for bad in 0..7 {
+        var p = pad
+        var s = now
+        let wrong = [ev.PadPart { number:0,least:1,most:1 }]
+        let far = [ev.PadPart { number:32,most:1 }]
+        if bad == 0 { p.name = "\xff"[..] }
+        if bad == 1 { p.axes = wrong[..] }
+        if bad == 2 { p.axes = far[..] }
+        if bad == 3 { s.axes = pressed[..] }
+        if bad == 4 { s.buttons = sticks[..] }
+        if bad == 5 { p.axes = (&axes[0] as *const ev.PadPart)[..0] }
+        if bad == 6 { var many: [pads.BUTTONS+1]ev.PadPart; var values: [pads.BUTTONS+1]i16; for &m in many { m.most = 1 }; p.buttons = many[..]; s.buttons = values[..]; test_expect(pads.connect(&e,&p,&s) == 0,"too many buttons"); continue }
+        test_expect(pads.connect(&e,&p,&s) == 0,"one that makes no sense")
+    }
+    var moves = [ev.PadState { pad:n,axes:sticks[..],buttons:pressed[..] },ev.PadState { pad:n+9,axes:sticks[..],buttons:pressed[..] },ev.PadState { pad:n,axes:pressed[..],buttons:pressed[..] }]
+    test_expect(pads.moved(&e,moves[..]) && !pads.moved(&e,moves[1..]),"one of them moves")
+    is(&sent,"gamepad_states_changed 4294967297 01000000feff020000000100ff00; ","only the one that is there")
+    for p in [n,n+9] {
+        var w = plain("gamepad_rumble"); wire.put(w,p); wire.put(w,65535u16); wire.put(w,1u16); wire.put(w,0xffffffffu32); end()
+        w = plain("gamepad_rumble_triggers"); wire.put(w,p); wire.put(w,2u16); wire.put(w,3u16); wire.put(w,40u32); end()
+    }
+    is(&told,"rumble 0 1 65535 1 5000; triggers 0 1 2 3 40; ","it rumbles, and not for ever")
+    pads.disconnect(&e,n); pads.disconnect(&e,n)
+    is(&sent,"gamepad_disconnected 01000000; ","gone once")
+    for i in 0..pads.MOST { test_expect(pads.connect(&e,&pad,&now) == n+1+i as u32,"no number comes twice") }
+    test_expect(pads.connect(&e,&pad,&now) == 0,"a full table")
+    goes_on()
+    stop()
+    test_expect(pads.connect(&e,&pad,&now) == 0 && !pads.moved(&e,moves[..]),"nothing without an engine")
+}
+
+// ---- Mouse and screen ----
+fn lock(id: u64, on: bool) { let w = say("view_pointer_lock_change",id); wire.put_bool(w,on); wire.put_text(w,"a.example"[..]); end() }
+fn mouse(v: u64, m: ev.Mouse) { input.mouse(&e,v,&m) }
+fn moved(v: u64, x: f64, y: f64) { mouse(v,ev.Mouse { x:1,y:1,moved_x:x,moved_y:y }) }
+// The way of the last mouse event that was sent, or nothing. It stands behind everything else but one byte.
+fn way(has: bool, x: f32, y: f32, what: *const u8) {
+    pump()
+    var want: [17]u8
+    var n = 1
+    if has {
+        let two = [x,y]
+        for i, c in ((&two[0]) as *const u8)[0..8] { want[i*2] = "0123456789abcdef"[c as i64>>4]; want[i*2+1] = "0123456789abcdef"[c as i64&15] }
+        n = 16
+    }
+    // ... and the last byte, "; " behind it.
+    let at = sent.len-4-n
+    if has { test_expect(at > 2 && mem_cmp_bytes(&sent.data[at],&want[0],n) == 0 && sent.data[at-1] == '1',what) }
+    else { test_expect(sent.len > 6 && mem_cmp_bytes(&sent.data[sent.len-6],"0000; ",6) == 0,what) }
+    sent.len = 0
+}
+fn pointers() {
+    let v = one()
+    view.take_pointer(&e,v); view.free_pointer(&e,v)
+    is(&sent,"","nobody has asked for it")
+    lock(7,true)
+    is(&told,"held 7 1 'a.example'; ","the page wants the pointer")
+    moved(v,3.0,4.0); way(false,0.0,0.0,"no way before it is taken")
+    view.take_pointer(&e,v); view.take_pointer(&e,v)
+    is(&sent,"view_did_capture_pointer 7; ","taken once")
+    moved(v,3.0,4.5); moved(v,-1.0,1.0); moved(v,0.0/0.0,1.0/0.0)
+    way(true,2.0,16384.0,"every way counts, and none is endless")
+    mouse(v,ev.Mouse { press:ev.Press.Down,button:1,moved_x:1.0 }); way(true,1.0,0.0,"also with a button")
+    mouse(v,ev.Mouse { press:ev.Press.Leave,moved_x:1.0 }); way(false,0.0,0.0,"but not at the end")
+    view.free_pointer(&e,v)
+    is(&sent,"view_exit_pointer_lock 7; ","given back")
+    lock(7,false); lock(7,false)
+    is(&told,"held 7 0 ''; ","once")
+    moved(v,3.0,4.0); way(false,0.0,0.0,"and the mouse is as before")
+    lock(9,true); lock(9,false)
+    is(&sent,"view_exit_pointer_lock 9; ","an unknown page never keeps it")
+    lock(7,true); pump()
+    view.take_pointer(&e,v)
+    told.len = 0
+    crash()
+    is(&told,"held 7 0 ''; ","a page that crashes lets go")
+    goes_on()
+    stop()
+}
+fn image(wide: i32, high: i32, x: i32, y: i32, file: bool) {
+    var bytes: [129*129*4]u8
+    for i in 0..4 { bytes[i] = 255 }
+    var c = t.Cursor { which:1,image:t.ImageCursor { hotspot:t.IntPoint { x:x,y:y } } }
+    let f = wire.sealed("pointer",bytes[..wide as i64*high as i64*4],wire.BUFFER_SEALS)
+    if file { c.image.bitmap = wire.some(t.Pixels { file:f,size:t.IntSize { width:wide,height:high },format:t.BitmapFormat.BGRA8888 }) }
+    t.write_Cursor(say("view_cursor_change",7),&c)
+    end()
+    os_close(f)
+}
+fn shape(n: i32) { let c = t.Cursor { standard:n as t.StandardCursor }; t.write_Cursor(say("view_cursor_change",7),&c); end() }
+fn images() {
+    let before = files()
+    one()
+    shape(4)
+    image(16,8,3,4,true)
+    is(&told,"pointer 3; pointer 0; image 16 8 3 4 4294967295; ","the arrow, and then the picture")
+    image(128,128,-1,500,true)
+    is(&told,"image 128 128 0 127 4294967295; ","the dot is inside of it")
+    image(129,1,0,0,true)
+    is(&told,"image 0 0 0 0; ","too large is none")
+    image(1,129,0,0,true); image(8,8,0,0,false)
+    is(&told,"","and nothing new")
+    image(8,8,0,0,true); pump(); told.len = 0
+    shape(2)
+    is(&told,"image 0 0 0 0; ","the arrow again")
+    goes_on()
+    stop()
+    test_expect(files() == before,"no file stays open")
+}
+fn screen(flags: []t.TabIndicator) { let s = t.ViewState { zoom_level:1.0,visible_tab_indicators:flags }; t.write_ViewState(say("view_state_changed",7),&s); end() }
+fn sharing() {
+    let v = one()
+    var on = [t.TabIndicator.PlayingAudio,t.TabIndicator.SharingDisplay]
+    screen(on[..]); screen(on[..])
+    is(&told,"sharing 7 1; ","a website sees the screen")
+    view.stop_sharing(&e,v)
+    is(&sent,"view_stop_sharing_display 7; ","a person ends it")
+    screen(on[..1])
+    is(&told,"sharing 7 0; ","and it has ended")
+    stop()
+}
+// None of this changes a window, so an idle one does not draw itself for it.
+fn silent() {
+    one()
+    engine.only_pictures(&e)
+    wire.put_bool(plain("gamepad_start"),false); end()
+    wire.put_bool(plain("gamepad_set_polling"),true); end()
+    var w = plain("gamepad_rumble"); wire.put(w,5u32); wire.put(w,0u32); wire.put(w,0u32); end()
+    check(5,"a"[..]); check(5,""[..])
+    wire.put_wide(say("spell_checker_learn",5),""[..]); end()
+    simple("spell_checker_close_document",5)
+    pump()
+    test_expect(engine.only_pictures(&e),"spelling and gamepads are silent")
+    date(7,"date","","",""); pump()
+    test_expect(!engine.only_pictures(&e),"a question is not")
+    stop()
+}
+fn main() -> i64 {
+    dates()
+    choices()
+    pins()
+    keys()
+    endings()
+    videos()
+    words()
+    gamepads()
+    pointers()
+    images()
+    sharing()
+    silent()
+    return test_finish()
+}

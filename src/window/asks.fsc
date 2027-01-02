@@ -38,11 +38,13 @@ import window.addons as addons
 import window.background as background
 import window.browser as browser
 import window.capture as capture
+import window.dates as dates
 import window.downloads as downloads
 import window.frame as frame
 import window.join as join
 import window.kinds as kinds
 import window.page as page
+import window.passkeys as passkeys
 import window.popup as popup
 import window.programs as programs
 import window.saving as saving
@@ -78,6 +80,7 @@ struct Shown {
 
 fn on_question(to: *void, q: *const ev.Question) {
     let s = to as *browser.Seat
+    if !finished(q.ask) { let no = ev.Answer { yes:false }; let _ = questions.answer(s.e,q.number,&no); return }
     if q.ask == ev.Ask.Install || q.ask == ev.Ask.Allow { addons.on_question(s,q); return }
     if capture.asked(s,q) { return }
     let b = s.of
@@ -130,7 +133,7 @@ fn current(f: *browser.Frame) -> *waiting.Open {
     return o
 }
 // One hangs below the address and is about the website there.
-fn below_address(f: *browser.Frame) -> bool { let o = current(f); return o != null && waiting.form(o.ask) == waiting.Form.Below }
+fn below_address(f: *browser.Frame) -> bool { let o = current(f); return o != null && waiting.form(o.ask,o.typed) == waiting.Form.Below }
 // After every round: another tab, another question, or none.
 fn follow(f: *browser.Frame) {
     let w = f.w
@@ -146,6 +149,8 @@ fn follow(f: *browser.Frame) {
     if s.number != 0 {
         if s.open { kit.close_panel(w) }
         leave(s)
+        dates.over(f)
+        passkeys.over(f)
         kit.refresh(w)
     }
     // Something that the person opened stays. The question comes after it.
@@ -158,7 +163,8 @@ fn follow(f: *browser.Frame) {
     // Nothing may cover who asks, and a page draws everything in a full screen of its own. In that
     // of the window the address comes out.
     page.end_full(f)
-    match waiting.form(o.ask) {
+    let inside = begin(f,o)
+    match waiting.form(o.ask,o.typed) {
         waiting.Form.Middle => {
             var first = frame.Id.AskYes
             if o.ask == ev.Ask.Text { first = frame.Id.AskName; frame.put(&s.name,cut(o.detail)); let _ = edits.edit_select_all(&s.name.edit) }
@@ -169,9 +175,10 @@ fn follow(f: *browser.Frame) {
             s.colour = o.colour&0xffffff
             // Only from the page, not out of the address that somebody types.
             if o.ask == ev.Ask.Login && !f.editing { kit.focus(w,frame.Id.AskName as i64) }
+            if inside != 0 && !f.editing { kit.focus(w,inside) }
         }
         waiting.Form.Field => {
-            if !o.typed { kit.open_panel(w,frame.Id.AskPanel as i64,frame.Id.AskSpot as i64,frame.Id.AskList as i64) }
+            if !o.typed { kit.open_panel(w,frame.Id.AskPanel as i64,frame.Id.AskSpot as i64,inside) }
         }
         waiting.Form.Files => {}
     }
@@ -276,10 +283,16 @@ fn answer(f: *browser.Frame, yes: bool, always: bool) {
         a.text = frame.field_text(&s.name)
         a.secret = secret.text(&s.secret)
         a.colour = s.colour
+        if !fill(f,o,&a) { return }
     }
     let two = waiting.partner(&f.of.asks.waiting,o)
     if two != null { finish(f.of,two,&a) }
     finish(f.of,o,&a)
+}
+// One of the parts below knows the whole answer, such as the row that was pressed.
+fn give(f: *browser.Frame, a: *const ev.Answer) {
+    let o = current(f)
+    if o != null && waiting.ready(o,kit.now()) { finish(f.of,o,a) }
 }
 fn entered(data: *void, w: *kit.Window) {
     let f = data as *browser.Frame
@@ -379,6 +392,8 @@ fn own_name(site: []const u8) -> *const u8 {
 }
 struct Says { title: *const u8, note: *const u8, no: *const u8, yes: *const u8 }
 fn says(w: *kit.Window, o: *const waiting.Open, two: bool) -> Says {
+    if o.ask == ev.Ask.Date { return dates.says(w,o) }
+    if of_passkeys(o.ask) { return passkeys.says(w,o) }
     let site = site_of(w,o)
     var s = Says { note:"",no:"Do not allow",yes:"Allow this time" }
     match o.ask {
@@ -424,7 +439,7 @@ fn place(f: *browser.Frame) -> bool {
         }
         return false
     }
-    let form = waiting.form(o.ask)
+    let form = waiting.form(o.ask,o.typed)
     if f.asks.open && !kit.panel_open(w,frame.Id.AskPanel as i64) { let _ = kit.after(w,frame.Id.AskTurn as i64,0); return false }
     match form {
         waiting.Form.Middle => { middle(f,o) }
@@ -434,7 +449,7 @@ fn place(f: *browser.Frame) -> bool {
             below(f,o)
             return true
         }
-        waiting.Form.Field => { return choices(f,o) }
+        waiting.Form.Field => { if o.ask == ev.Ask.Choice { return choices(f,o) }; return at_field(f,o) }
         waiting.Form.Files => {}
     }
     return false
@@ -448,6 +463,8 @@ fn below(f: *browser.Frame, o: *waiting.Open) {
     var n = 1
     if o.ask == ev.Ask.Login { list[n] = rows.PanelRow { kind:rows.PanelKind.Room,high:130,under:16 }; n += 1 }
     if o.ask == ev.Ask.Colour { list[n] = rows.PanelRow { kind:rows.PanelKind.Room,high:78,under:16 }; n += 1 }
+    let more = size(f,o).h
+    if more > 0 { list[n] = rows.PanelRow { kind:rows.PanelKind.Room,high:more,under:16 }; n += 1 }
     let always = !w.private && (o.ask == ev.Ask.Camera || o.ask == ev.Ask.Microphone || o.ask == ev.Ask.Place)
     let buttons = n
     list[n] = rows.PanelRow { kind:rows.PanelKind.Room,high:HIGH,under:16 }
@@ -473,12 +490,15 @@ fn below(f: *browser.Frame, o: *waiting.Open) {
     var none: *const u8
     if o.ask == ev.Ask.Login { login(f,rows.tail(w,box,all,1)) }
     if o.ask == ev.Ask.Colour { colours(f,rows.tail(w,box,all,1)) }
+    if more > 0 { draw(f,o,rows.tail(w,box,all,1)) }
     var b = rows.tail(w,box,all,buttons)
+    // Some only wait for something else, and a person can just give up.
+    if s.yes == null { kit.button(w,frame.Id.AskNo as i64,b,PushButton { name:s.no },null); kit.end_panel(w); return }
     let half = (b.w-8)/2
     kit.button(w,frame.Id.AskNo as i64,kit.cut_start(w,&b,half),PushButton { name:s.no },null)
     kit.cut_start(w,&b,8)
     // Nothing stands out, unless the person came here for it.
-    kit.button(w,frame.Id.AskYes as i64,b,PushButton { name:s.yes,primary:o.ask == ev.Ask.Login || o.ask == ev.Ask.Colour },none)
+    kit.button(w,frame.Id.AskYes as i64,b,PushButton { name:s.yes,primary:o.ask == ev.Ask.Login || o.ask == ev.Ask.Colour || of_passkeys(o.ask) },none)
     if always { kit.button(w,frame.Id.AskAlways as i64,rows.tail(w,box,all,buttons+1),PushButton { name:"Always allow for this site",plain:true },null) }
     kit.end_panel(w)
 }
@@ -535,6 +555,46 @@ fn choices(f: *browser.Frame, o: *waiting.Open) -> bool {
     kit.long_list(w,frame.Id.AskList as i64,inset(box,6),&spec,&f.asks.list)
     // Only a list that was placed knows its rows.
     if first { for i, &x in o.items { if x.chosen { pick_only(&f.asks.list.pick,i); let _ = long.long_reveal(&f.asks.list,i); break } } }
+    kit.end_panel(w)
+    return o.typed
+}
+// Questions of other files. The panel and its place are the same for all, and what is in it comes from there.
+fn of_passkeys(a: ev.Ask) -> bool { return a == ev.Ask.Passkey || a == ev.Ask.Key || a == ev.Ask.Pin }
+fn finished(a: ev.Ask) -> bool {
+    if a == ev.Ask.Date { return dates.ready() }
+    return !of_passkeys(a) || passkeys.ready()
+}
+fn begin(f: *browser.Frame, o: *const waiting.Open) -> i64 {
+    if o.ask == ev.Ask.Date { return dates.begin(f,o) }
+    if of_passkeys(o.ask) { return passkeys.begin(f,o) }
+    if o.ask == ev.Ask.Choice { return frame.Id.AskList as i64 }
+    return 0
+}
+fn fill(f: *browser.Frame, o: *const waiting.Open, a: *ev.Answer) -> bool {
+    if o.ask == ev.Ask.Date { return dates.fill(f,o,a) }
+    return !of_passkeys(o.ask) || passkeys.fill(f,o,a)
+}
+fn size(f: *browser.Frame, o: *const waiting.Open) -> Box {
+    if o.ask == ev.Ask.Date { return dates.size(f,o) }
+    if of_passkeys(o.ask) { return passkeys.size(f,o) }
+    return Box { w:0 }
+}
+fn draw(f: *browser.Frame, o: *const waiting.Open, box: Box) { if o.ask == ev.Ask.Date { dates.draw(f,o,box) } else { passkeys.draw(f,o,box) } }
+fn at_field(f: *browser.Frame, o: *waiting.Open) -> bool {
+    let w = f.w
+    var spot = f.page_view
+    if o.ask == ev.Ask.Date { spot = dates.spot(f,o) } else { spot = passkeys.spot(f,o) }
+    let name = says(w,o,false).title
+    let a = kit.Area { name:name,draw:draw_nothing }
+    kit.area(w,frame.Id.AskSpot as i64,intersect_box(spot,f.page_view),&a)
+    let need = size(f,o)
+    let hang = panels.PanelAt { id:frame.Id.AskPanel as i64,name:name,at:frame.Id.AskSpot as i64,width:max_i64(1,need.w),height:max_i64(1,need.h) }
+    var box: Box
+    // A page goes on hearing the keys while something is only offered.
+    if o.typed { if !kit.asking_panel(w,&hang,&box) { return false } }
+    else { if !kit.hanging_panel(w,&hang,&box) { return false }; f.asks.open = true }
+    waiting.show(o,kit.now())
+    draw(f,o,box)
     kit.end_panel(w)
     return o.typed
 }

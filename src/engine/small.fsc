@@ -1,0 +1,94 @@
+// A video in a small window of its own. The engine has made its view already, so it is taken over and never created.
+// Whoever closes the window says so, and only then the engine ends the view: a word that gets lost would keep it for ever.
+import engine.engine as engine
+import engine.events as ev
+import engine.pictures as pictures
+import engine.view as view
+import protocol.from_hub as from_hub
+import protocol.to_hub as to_hub
+import protocol.types as t
+import wire.wire as wire
+
+// ---- Calls. Size, pictures and input go through view.fsc and input.fsc as for every page ----
+// The window is gone. goes_on: the video plays on in its tab. Nothing more comes for this view.
+fn close(e: *engine.Engine, number: u64, goes_on: bool) {
+    let v = one(e,number)
+    if v == null { return }
+    let id = v.id
+    if engine.drop_view(e,v) { to_hub.pip_did_close(&e.h.link.out,id,goes_on) }
+}
+// The size of the window in its own units, not in pixels: the page can ask for it.
+fn resized(e: *engine.Engine, number: u64, width: i32, height: i32) {
+    let v = one(e,number)
+    let size = t.IntSize { width:width,height:height }
+    if v != null && sane(&size) { to_hub.pip_did_resize(&e.h.link.out,v.id,&size) }
+}
+fn one(e: *engine.Engine, number: u64) -> *engine.View {
+    let v = engine.find(e,number)
+    if v == null || v.kind != engine.Kind.Small { return null }
+    return v
+}
+fn sane(s: *const t.IntSize) -> bool { return s.width > 0 && s.height > 0 && s.width <= pictures.SIDE && s.height <= pictures.SIDE }
+
+// ---- Events ----
+fn hear(h: *from_hub.Heard) {
+    h.pip_open = on_open
+    h.pip_set_video_size = on_size
+    h.pip_hide = on_hide
+    h.pip_close = on_close
+    h.view_picture_in_picture_control_activated = on_control
+}
+fn on_open(to: *void, rd: *wire.Reader, m: *const from_hub.PipOpen) {
+    let e = to as *engine.Engine
+    if engine.seen(e,m.view_id) != null { return }
+    let owner = engine.seen(e,m.owner_view_id)
+    var v: *engine.View
+    if owner != null && m.view_id != 0 && sane(&m.video_size) && e.on.small != null && !e.ending { v = engine.new_view(e,m.view_id,engine.Kind.Small) }
+    if v == null { to_hub.pip_did_close(&e.h.link.out,m.view_id,false); return }
+    v.owner = owner.number
+    v.page.private = owner.page.private
+    view.begin(e,v)
+    to_hub.view_enable_picture_in_picture_controls(&e.h.link.out,v.id)
+    tell(e,v,ev.SmallStep.Open,&m.video_size)
+}
+fn tell(e: *engine.Engine, v: *engine.View, step: ev.SmallStep, size: *const t.IntSize) {
+    let s = ev.Small { view:v.number,owner:v.owner,step:step,width:size.width,height:size.height }
+    if !e.ending && e.on.small != null { e.on.small(e.on.to,&s) }
+}
+fn seen(e: *engine.Engine, id: u64) -> *engine.View {
+    let v = engine.seen(e,id)
+    if v == null || v.kind != engine.Kind.Small { return null }
+    return v
+}
+fn say(to: *void, id: u64, step: ev.SmallStep) {
+    let e = to as *engine.Engine
+    let v = seen(e,id)
+    let size = t.IntSize { width:0 }
+    if v != null { tell(e,v,step,&size) }
+}
+fn on_size(to: *void, rd: *wire.Reader, m: *const from_hub.PipSetVideoSize) {
+    let e = to as *engine.Engine
+    let v = seen(e,m.view_id)
+    if v != null && sane(&m.video_size) { tell(e,v,ev.SmallStep.Size,&m.video_size) }
+}
+fn on_hide(to: *void, rd: *wire.Reader, m: *const from_hub.PipHide) { say(to,m.view_id,ev.SmallStep.Hide) }
+// The last word of the engine about it. It waits for us to let the view go, also when we never had it or have it no more.
+fn on_close(to: *void, rd: *wire.Reader, m: *const from_hub.PipClose) {
+    let e = to as *engine.Engine
+    let v = engine.seen(e,m.view_id)
+    if v != null {
+        if v.kind != engine.Kind.Small { return }
+        let size = t.IntSize { width:0 }
+        engine.drop_view(e,v)
+        // Its memory stays until the end of the round.
+        tell(e,v,ev.SmallStep.Close,&size)
+    }
+    to_hub.destroy_view(&e.h.link.out,m.view_id)
+}
+fn on_control(to: *void, rd: *wire.Reader, m: *const from_hub.ViewPictureInPictureControlActivated) {
+    match m.control {
+    t.PictureInPictureControl.BackToTab => { say(to,m.view_id,ev.SmallStep.Back) }
+    t.PictureInPictureControl.Close => { say(to,m.view_id,ev.SmallStep.End) }
+    _ => {}
+    }
+}

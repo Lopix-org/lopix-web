@@ -44,8 +44,10 @@ enum Key {
     VideoOnCard,
     // The same, and no page of ours shows it: data/card_trial.
     PicturesOnCard,
+    // Whether the text in form fields is checked, and in which languages.
+    Spelling, SpellingLanguages,
 }
-const COUNT = 38
+const COUNT = 40
 // Flags are numbers from 0 to 1 here and true or false in the file.
 struct Rule { name: *const u8, kind: json.Kind, number: i64, least: i64, most: i64, text: *const u8 }
 fn rule(k: Key) -> Rule {
@@ -80,6 +82,9 @@ fn rule(k: Key) -> Rule {
         // Off until the user wants it: the video part of a graphics card can hang and take the computer with it.
         Key.VideoOnCard => { return Rule { name:"video_on_card",kind:json.Kind.Flag,most:1,text:"" } }
         Key.PicturesOnCard => { return Rule { name:"pictures_on_card",kind:json.Kind.Text,text:"" } }
+        Key.Spelling => { return Rule { name:"spelling",kind:json.Kind.Flag,number:1,most:1,text:"" } }
+        // As `languages`. Empty is the system.
+        Key.SpellingLanguages => { return Rule { name:"spelling_languages",kind:json.Kind.Text,text:"" } }
         // An empty tab asks about other browsers, until somebody says no.
         Key.ImportOffer => { return Rule { name:"import_offer",kind:json.Kind.Flag,number:1,most:1,text:"" } }
         Key.Camera => { return Rule { name:"camera",kind:json.Kind.Number,most:1,text:"" } }
@@ -181,7 +186,7 @@ fn set_text(s: *Settings, k: Key, v: []const u8) -> bool {
     }
     if k == Key.DnsServer && !dns.usable(v) { return false }
     if k == Key.DnsApart && !dns.all_domains(v) { return false }
-    if k == Key.Languages && !websites.usable(v) { return false }
+    if (k == Key.Languages || k == Key.SpellingLanguages) && !websites.usable(v) { return false }
     let t = &s.texts[k as i64]
     t.len = 0
     room.add(t,v)
