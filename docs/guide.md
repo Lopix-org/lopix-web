@@ -37,6 +37,24 @@ view**. Both tabs stay open.
 If only one page appears, widen the window or hide the sidebar. Blank tabs
 and browser pages such as Settings cannot join a split view.
 
+## Keep a video in sight
+
+Right-click a video and choose **Small window**, or use the button that some
+websites have for it. The video goes on in a small window above all others,
+while you do something else. Drag it where you like and pull its edges to make
+it larger. The button at its top right brings you back to the tab.
+
+## Sign in with a passkey
+
+When a website offers it, Celest asks below the address which passkey to use.
+It can be on this computer, on a security key, or on your phone. For the phone
+you scan a code, and both need Bluetooth.
+
+Passkeys on this computer are kept in your keyring, behind a PIN that you
+choose with the first one. If you forget this PIN, they are lost. Open
+**Settings → Privacy → Passkeys** to see and remove them. Passkeys from other
+browsers are not here: sign in another way, then create one in Celest.
+
 ## Play games on websites
 
 Connect a gamepad and press one of its buttons. Websites see it from then
@@ -101,6 +119,7 @@ Celest keeps the latest reply and shows a warning.
 | Browse history | **Ctrl+H** |
 | Manage bookmarks | **Ctrl+Shift+O** |
 | Find a download | **Ctrl+J** |
+| Save the page as a file | **Ctrl+S** |
 
 Use **Menu → Recently closed** to choose an earlier tab or window.
 To reopen ordinary tabs at startup, go to **Settings → General** and
@@ -125,6 +144,9 @@ open **Settings → Shortcuts**.
 - **Downloads.** The button in the toolbar shows how far a download is, then
   a check mark, or a warning if it failed. Press **Ctrl+J** for the list.
   Clearing it leaves the files on disk. Use your file manager to remove them.
+- **Saved pages.** **Ctrl+S** saves a page with its styles and pictures as one
+  file that opens in every browser, also without a network. Scripts are not in
+  it, nor what stands in password fields. Celest cannot print yet.
 - **Extensions.** Open **Menu → Extensions** to manage add-ons. Check the
   requested permissions before installing. Some add-ons may only work
   partially with the preview engine.

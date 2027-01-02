@@ -1,5 +1,15 @@
 # Celest changes
 
+## Unreleased
+
+**A video can go on in a small window** above all others, while you do something else. Right-click it and choose **Small window**.
+
+**Passkeys.** Sign in with one of this computer, a security key, or your phone. Those of this computer are in your keyring, behind a PIN.
+
+**Ctrl+S saves a page** with its styles and pictures as one file. What stands in password fields stays out.
+
+**You see who sees your screen.** The tab has a sign, and the address bar has a **Stop** button. Camera and microphone have a sign at their tab, too.
+
 ## 1.0.0-alpha.5
 
 **Downloads show what happens.** The file flies into the button in the toolbar when a download begins. A ring shows how far it is, then comes a check mark or a warning. A card below the button opens the file or its folder, or says why the download failed and tries again. The list can pause a download.
