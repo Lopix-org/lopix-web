@@ -19,6 +19,7 @@ import window.frame as frame
 import window.join as join
 import window.lasting as lasting
 import window.sight as sight
+import window.small as small
 
 // Out of sight for so long before a page hears of it, because a workspace may slide away or come back at once.
 // Back in sight it hears it without delay.
@@ -112,12 +113,14 @@ fn follow(b: *browser.Browser) {
         var n: i64
         for f in b.frames[..b.frame_count] {
             if !lives(f) { f.own_signs = Own {}; continue }
-            if f.own_signs.id != f.w.native.id {
-                b.request += 1
-                f.own_signs = Own { id:f.w.native.id,ticket:b.request }
-            }
-            list[n] = Who { id:f.own_signs.id,ticket:f.own_signs.ticket }
+            list[n] = who(b,&f.own_signs,f.w)
             n += 1
+        }
+        // Of the small video only the rate counts.
+        var film = b.small.first
+        while film != null {
+            if small.lives(film) && n < kit.WINDOW_LIMIT { list[n] = who(b,&film.signs,film.window); n += 1 }
+            film = film.next
         }
         mutex_lock(&q.lock)
         var changed = n != q.count
@@ -131,6 +134,10 @@ fn follow(b: *browser.Browser) {
         mutex_unlock(&q.lock)
     }
     let _ = tell(b)
+}
+fn who(b: *browser.Browser, o: *Own, w: *const kit.Window) -> Who {
+    if o.id != w.native.id { b.request += 1; *o = Own { id:w.native.id,ticket:b.request } }
+    return Who { id:o.id,ticket:o.ticket }
 }
 fn apply(o: *Own, answer: *const Own) {
     if o.id != answer.id || o.ticket != answer.ticket { return }
@@ -152,6 +159,8 @@ fn heard(b: *browser.Browser) {
         if overdue { f.own_signs.facts = sight.Facts {}; f.own_signs.rate = 0 }
         else { for &a in q.answer[..q.answered] { apply(&f.own_signs,a) } }
     }
+    var film = b.small.first
+    while film != null { for &a in q.answer[..q.answered] { apply(&film.signs,a) }; film = film.next }
     mutex_unlock(&q.lock)
     if gone { end(b) }
     else {
@@ -471,5 +480,6 @@ fn tell(b: *browser.Browser) -> bool {
         if tell_frame(f) { some = true }
         direct.watch(f)
     }
+    if small.pace(b) { some = true }
     return some
 }

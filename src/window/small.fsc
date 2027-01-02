@@ -1,41 +1,374 @@
 // A video in a small window of its own, above all others. That window has no Frame: it belongs to no tabs, and what it
-// needs is in browser.Browser. Its view of the engine gets a size, pictures and input like every other one.
+// needs is in browser.Browser. The kit has the window, the engine has the video and draws its controls. Its view of the
+// engine gets a size, pictures and input like every other one.
+//
+// The engine waits for one word about each video: small.close, unless it ends the view itself. So whatever closes the
+// window comes through `end`, and a Film is there until both the view and the window are gone.
+import std.math
+import std.mem
+import core.model as model
+import engine.engine as engine
 import engine.events as ev
+import engine.input as input
+import engine.pictures as pictures
 import engine.small as calls
+import engine.view as view
 import lopix.app.kit as kit
+import lopix.app.small as kit_small
+import lopix.app.stage as stages
+import lopix.app.surface as surface
+import lopix.draw.argb
+import lopix.draw.canvas as canvas
+import lopix.ui.paint
 import window.browser as browser
+import window.frame as frame
+import window.grip as grip
+import window.join as join
+import window.mapped as mapped
+import window.page as page
 import window.popup as popup
+import window.signs as signs
+import window.wishes as wishes
 
 // Controls and timers of this file count from here, away from frame.Id.
 const IDS = 5500
-struct Shared { view: u64, seat: *browser.Seat }
+const SHEETS = 2
+// Memory of ours for a picture in the size of the window, until the page has drawn that size. Numbers below zero are
+// never those of the engine. `held`: the kit reads it.
+struct Sheet { number: i64, file: i64, dots: *u8, bytes: i64, wide: i64, high: i64, held: bool }
+struct Film {
+    next: *Film, seat: *browser.Seat, view: u64, page: u64, tab: u64,
+    // `opening`: open_small has not come back yet. `hidden`: the engine has taken it out of sight and will end it.
+    window: *kit.Window, opening: bool, closing: bool, hidden: bool, stage: stages.Stage,
+    // What the engine knows: pixels, scale, and how often the monitor shows a picture.
+    wide: i64, high: i64, percent: i64, rate: u32, signs: signs.Own,
+    // The last picture that the kit got as it was. Its copy is there only while the sizes differ.
+    last: ev.Picture, pictures: mapped.Pictures, sheets: [SHEETS]Sheet, made: i64, late: bool,
+    grip: grip.Grip, fine_until: i64,
+}
+// `place`: where the last one was, in pixels of the root.
+struct Shared { first: *Film, place: Box }
 
-// Until this is finished the engine hears that we have no such window, and no page offers it: join.setup.
-fn ready() -> bool { return false }
-// This view is the small video.
-fn is(s: *const browser.Seat, number: u64) -> bool { let p = &s.of.small; return number != 0 && p.view == number && p.seat == s }
+// From then on the engine hears that we have such a window, and pages offer it: join.setup.
+fn ready() -> bool { return true }
+fn find(s: *const browser.Seat, number: u64) -> *Film {
+    var p = s.of.small.first
+    while p != null && (number == 0 || p.view != number || p.seat != s) { p = p.next }
+    return p
+}
+// This view is a small video.
+fn is(s: *const browser.Seat, number: u64) -> bool { return find(s,number) != null }
+// The video of this page is out there.
+fn holds(of: *const browser.Page) -> bool {
+    var p = of.seat.of.small.first
+    while p != null { if p.view != 0 && !p.hidden && p.page == of.id { return true }; p = p.next }
+    return false
+}
+fn lives(p: *const Film) -> bool { return p.window != null && !p.opening && !p.closing && p.window.native.id != 0 }
 
 // ---- What the engine tells. The seat is `to`, and the number that of the view ----
 
 fn on_small(to: *void, m: *const ev.Small) {
     let s = to as *browser.Seat
-    // Without this word it would keep the video for ever.
-    if !ready() { if m.step == ev.SmallStep.Open { calls.close(s.e,m.view,false) }; return }
+    if m.step == ev.SmallStep.Open { open(s,m); return }
+    let p = find(s,m.view)
+    if p == null { return }
+    match m.step {
+        ev.SmallStep.Size => { if lives(p) { kit.small_shape(p.window,m.width as i64,m.height as i64) } }
+        ev.SmallStep.Hide => { p.hidden = true; view.show(s.e,p.view,false); shut(p) }
+        ev.SmallStep.Close => { p.view = 0; shut(p) }
+        ev.SmallStep.Back => { back(p) }
+        ev.SmallStep.End => { end(p,false) }
+        _ => {}
+    }
+}
+fn open(s: *browser.Seat, m: *const ev.Small) {
+    let b = s.of
+    let of = join.of_view(s,m.owner)
+    var f: *browser.Frame
+    if of != null && !b.ending { f = browser.home(b,model.tab(&b.m,of.tab)) }
+    var p: *Film
+    if f != null { p = heap_alloc_zeroed(sizeof(Film)) as *Film }
+    if p == null { calls.close(s.e,m.view,false); return }
+    // Another engine may have one, too, and there is one place.
+    var old = b.small.first
+    while old != null { let next = old.next; if old.view != 0 && !old.hidden { end(old,false) }; old = next }
+    *p = Film { next:b.small.first,seat:s,view:m.view,page:of.id,tab:of.tab,opening:true,rate:signs.rate_of(f) }
+    b.small.first = p
+    view.rate(s.e,p.view,p.rate)
+    view.show(s.e,p.view,true)
+    let about = stages.StageSpec { name:"Small video",hear:hear,data:p as *void }
+    let spec = kit_small.SmallSpec { name:"Small video",stage:&p.stage,about:&about,wide:m.width as i64,high:m.height as i64,
+        place:place_for(f),asks:true,hear:news,data:p as *void }
+    let w = kit.open_small(f.w,&spec)
+    p.opening = false
+    p.window = w
+    if w == null { end(p,false) }
+    browser.wake(b)
+}
+// Where the last one was, when that is on the monitor of this window. Else the kit chooses.
+fn place_for(f: *browser.Frame) -> Box {
+    let old = f.of.small.place
+    if old.w < 1 { return Box {} }
+    let a = surface.workarea_at(f.w,f.w.native.client)
+    let b = surface.workarea_at(f.w,old)
+    if a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h { return old }
+    return Box {}
 }
 // A change of a view that is no tab.
-fn on_page(s: *browser.Seat, number: u64, what: ev.Change, about: *const ev.Page, text: []const u8) {}
+fn on_page(s: *browser.Seat, number: u64, what: ev.Change, about: *const ev.Page, text: []const u8) {
+    let p = find(s,number)
+    if p == null { return }
+    if what == ev.Change.Crashed && about.crashed { end(p,false); return }
+    if what == ev.Change.Pointer && lives(p) { kit.stage_pointer(&p.stage,page.pointer_name(about.pointer)) }
+}
 // Everything that is not for the small video goes on to the popup and the pages.
-fn on_buffer(to: *void, number: u64, x: *const ev.Buffer) { if !is(to as *browser.Seat,number) { popup.on_buffer(to,number,x) } }
-fn on_buffer_gone(to: *void, number: u64, buffer: u64) { if !is(to as *browser.Seat,number) { popup.on_buffer_gone(to,number,buffer) } }
-fn on_picture(to: *void, number: u64, i: *const ev.Picture) { if !is(to as *browser.Seat,number) { popup.on_picture(to,number,i) } }
+fn on_buffer(to: *void, number: u64, x: *const ev.Buffer) {
+    let p = find(to as *browser.Seat,number)
+    if p == null { popup.on_buffer(to,number,x); return }
+    if x.card || !lives(p) { return }
+    let b = stages.StageBuffer { number:x.number as i64,file:x.file,width:x.width as i64,height:x.height as i64,stride:x.stride as i64 }
+    let _ = kit.stage_buffer(&p.stage,&b)
+    mapped.add(&p.pictures,x)
+}
+fn on_buffer_gone(to: *void, number: u64, buffer: u64) {
+    let p = find(to as *browser.Seat,number)
+    if p == null { popup.on_buffer_gone(to,number,buffer); return }
+    mapped.gone(&p.pictures,buffer)
+    if lives(p) { let _ = kit.stage_drop_buffer(&p.stage,buffer as i64) }
+}
+fn on_picture(to: *void, number: u64, i: *const ev.Picture) {
+    let s = to as *browser.Seat
+    let p = find(s,number)
+    if p == null { popup.on_picture(to,number,i); return }
+    if lives(p) && i.width as i64 == p.wide && i.height as i64 == p.high {
+        let d = i.damage
+        let damage = [Box { x:d.x as i64,y:d.y as i64,w:d.width as i64,h:d.height as i64 }]
+        var list = damage[..]
+        // The one before was our own.
+        if d.width < 1 || d.height < 1 || p.pictures.dots != null { list = damage[..0] }
+        if kit.stage_present(&p.stage,i.number as i64,i.width as i64,i.height as i64,list) {
+            p.last = *i
+            settled(p)
+            return
+        }
+    } else if lives(p) {
+        // Of the size before. It fills the window until that of now comes.
+        let _ = mapped.take(&p.pictures,i,true)
+        stretch(p)
+    }
+    pictures.free(s.e,number,i.number)
+}
 fn on_unused_key(to: *void, number: u64, k: *const ev.Key) { if !is(to as *browser.Seat,number) { popup.on_unused_key(to,number,k) } }
+// The page has dealt with a press.
+fn on_pressed(to: *void, number: u64, press: u64, kept: bool) {
+    let p = find(to as *browser.Seat,number)
+    if p == null { return }
+    let has = grip.answer(&p.grip,press,kept)
+    if has != grip.Has.Nobody && lives(p) { kit.small_press(p.window,has == grip.Has.Page) }
+}
 // No view of this engine lives any more.
-fn engine_ended(s: *browser.Seat) { if s.of.small.seat == s { s.of.small = Shared { view:0 } } }
+fn engine_ended(s: *browser.Seat) {
+    var p = s.of.small.first
+    while p != null { let next = p.next; if p.seat == s { p.view = 0; shut(p) }; p = next }
+}
+
+// ---- Its end ----
+
+// Nobody wants it any more, or the person wants it in its tab again. The engine hears it once.
+fn end(p: *Film, goes_on: bool) {
+    let number = p.view
+    p.view = 0
+    if number != 0 && join.runs(p.seat) { calls.close(p.seat.e,number,goes_on); browser.wake(p.seat.of) }
+    shut(p)
+}
+fn shut(p: *Film) {
+    if p.window != null {
+        if !p.closing { p.closing = true; p.seat.of.small.place = kit.small_place(p.window); kit.close_now(p.window) }
+        return
+    }
+    if p.view == 0 && !p.opening { drop(p) }
+}
+fn drop(p: *Film) {
+    let all = &p.seat.of.small
+    var at = &all.first
+    while *at != null && *at != p { at = &(*at).next }
+    if *at == p { *at = p.next }
+    mapped.end(&p.pictures)
+    for &x in p.sheets { let_go(x) }
+    heap_free(p as *u8)
+}
+fn news(data: *void, w: *kit.Window, e: *const kit_small.SmallEvent) {
+    let p = e.data as *Film
+    if e.news == kit_small.SmallNews.Place { p.seat.of.small.place = e.place }
+    if e.news != kit_small.SmallNews.Close { return }
+    // By the window manager or together with the last window with tabs, when nobody has said it yet.
+    p.window = null
+    p.closing = true
+    if p.hidden { shut(p) } else { end(p,false) }
+}
+// The tab that it is from comes to the front with its window, and the video goes on there.
+fn back(p: *Film) {
+    let b = p.seat.of
+    let tab = p.tab
+    if wishes.bring(b,tab) {
+        let f = browser.home(b,model.tab(&b.m,tab))
+        if f != null { frame.come_forward(f.w) }
+    }
+    end(p,true)
+}
+// A tab that was closed can come back, so its page is still there. Its video must not go on without it.
+fn follow(b: *browser.Browser) {
+    var p = b.small.first
+    while p != null {
+        let next = p.next
+        let t = model.tab(&b.m,p.tab)
+        if p.view != 0 && !p.hidden && (t == null || t.face.node.id != p.page) { end(p,false) }
+        p = next
+    }
+}
+// Its monitor is another one, or has another rate. True when an engine has to hear it.
+fn pace(b: *browser.Browser) -> bool {
+    var some = false
+    var p = b.small.first
+    while p != null {
+        if p.view != 0 && lives(p) && join.runs(p.seat) && p.signs.rate != 0 && p.signs.rate != p.rate {
+            p.rate = p.signs.rate
+            view.rate(p.seat.e,p.view,p.rate)
+            some = true
+        }
+        p = p.next
+    }
+    return some
+}
+
+// ---- What a person does ----
+
+fn hear(data: *void, w: *kit.Window, e: *const stages.StageEvent) -> bool {
+    let p = e.data as *Film
+    if e.kind == stages.StageKind.Released { released(p,e.number); return true }
+    if p.view == 0 || p.hidden || !join.runs(p.seat) { return false }
+    match e.kind {
+        stages.StageKind.Size => { sized(p,e) }
+        stages.StageKind.Move => { mouse(p,w,e,ev.Press.Move) }
+        // Only the left button: there is no menu here.
+        stages.StageKind.Down => { if e.button == 1 { press(p,w,e) } }
+        stages.StageKind.Up => { if e.button == 1 { p.grip.number = 0; mouse(p,w,e,ev.Press.Up) } }
+        stages.StageKind.Leave => { mouse(p,w,e,ev.Press.Leave) }
+        // The window moves now.
+        stages.StageKind.Cancel => { p.grip.number = 0; mouse(p,w,e,ev.Press.Cancel) }
+        stages.StageKind.Wheel => {
+            // It is as large as its window, so nothing is zoomed.
+            if (e.mods&input.CONTROL) != 0 { return true }
+            let m = page.wheel(w,e,&p.fine_until)
+            input.wheel(p.seat.e,p.view,&m)
+        }
+        _ => { return false }
+    }
+    browser.arm(p.seat.of)
+    return true
+}
+fn mouse(p: *Film, w: *kit.Window, e: *const stages.StageEvent, what: ev.Press) {
+    // Of the other buttons it knows nothing.
+    let m = ev.Mouse { press:what,x:e.x as i32,y:e.y as i32,screen_x:w.drag.rx as i32,screen_y:w.drag.ry as i32,button:e.button as i32,
+        clicks:max_i64(1,e.count) as i32,state:e.state&0x1ff }
+    input.mouse(p.seat.e,p.view,&m)
+}
+// The page has the first say.
+fn press(p: *Film, w: *kit.Window, e: *const stages.StageEvent) {
+    mouse(p,w,e,ev.Press.Down)
+    grip.down(&p.grip,p.seat.e.inputs,kit.now())
+    let f = browser.any(p.seat.of)
+    if f != null { let _ = kit.after(f.w,IDS,grip.PATIENCE_MS) }
+}
+
+// ---- Size ----
+
+fn sized(p: *Film, e: *const stages.StageEvent) {
+    // A copy of what shows, before the engine takes its buffers away.
+    if p.pictures.dots == null && p.last.number != 0 { let _ = mapped.take(&p.pictures,&p.last,true) }
+    p.wide = e.width
+    p.high = e.height
+    p.percent = e.percent
+    view.resize(p.seat.e,p.view,page.side(p.wide),page.side(p.high),page.scale(p.percent))
+    calls.resized(p.seat.e,p.view,grip.units(p.wide,p.percent),grip.units(p.high,p.percent))
+    stretch(p)
+}
+// The copy, as large as the window.
+fn stretch(p: *Film) {
+    let from = &p.pictures
+    p.late = false
+    if from.dots == null || p.wide < 1 || p.high < 1 { return }
+    var to: *Sheet
+    for &x in p.sheets { if !x.held && (to == null || (x.wide >= p.wide && x.high >= p.high)) { to = x } }
+    // The kit still reads both. Released comes back here.
+    if to == null { p.late = true; return }
+    if (to.wide < p.wide || to.high < p.high) && !fresh(p,to) { return }
+    let s = cairo_image_surface_create_for_data(to.dots,1,p.wide as i32,p.high as i32,(to.wide*4) as i32)
+    let c = canvas.Canvas { surface:s,cr:cairo_create(s) }
+    paint_dots(&c,Dots { dots:from.dots,wide:from.wide,high:from.high },Box { w:p.wide,h:p.high },1.0)
+    cairo_destroy(c.cr)
+    canvas.cairo_surface_flush(s)
+    canvas.cairo_surface_destroy(s)
+    to.held = kit.stage_present(&p.stage,to.number,p.wide,p.high,(null as *const Box)[0..0])
+}
+// With room to grow, so that not every step of a pull needs a new one.
+fn fresh(p: *Film, x: *Sheet) -> bool {
+    drop_sheet(p,x)
+    let wide = min_i64(pictures.SIDE,p.wide+p.wide/4)
+    let high = min_i64(pictures.SIDE,p.high+p.high/4)
+    if wide < p.wide || high < p.high || wide*high*4 > mapped.MOST_BYTES { return false }
+    let file = @syscall(319,"film",1) // memfd_create, CLOEXEC
+    if file < 0 { return false }
+    let bytes = wide*high*4
+    var at = -1
+    if @syscall(77,file,bytes) == 0 { at = @syscall(9,0,bytes,3,1,file,0) } // ftruncate and mmap, shared
+    if at < 0 && at > -4096 { @syscall(3,file); return false }
+    p.made += 1
+    *x = Sheet { number:-p.made,file:file,dots:at as *u8,bytes:bytes,wide:wide,high:high }
+    let b = stages.StageBuffer { number:x.number,file:file,width:wide,height:high,stride:wide*4 }
+    if kit.stage_buffer(&p.stage,&b) { return true }
+    let_go(x)
+    return false
+}
+fn drop_sheet(p: *Film, x: *Sheet) { if x.dots != null { let _ = kit.stage_drop_buffer(&p.stage,x.number); let_go(x) } }
+fn let_go(x: *Sheet) {
+    if x.dots != null { @syscall(11,x.dots,x.bytes); @syscall(3,x.file) }
+    *x = Sheet { number:0 }
+}
+// The page has drawn the size of now.
+fn settled(p: *Film) {
+    if p.pictures.dots == null { return }
+    p.late = false
+    mapped.forget(&p.pictures)
+    for &x in p.sheets { if !x.held { drop_sheet(p,x) } }
+}
+fn released(p: *Film, number: i64) {
+    if number > 0 {
+        if p.view == 0 || !join.runs(p.seat) { return }
+        pictures.free(p.seat.e,p.view,number as u64)
+        if !engine.flush(p.seat.e) { browser.arm(p.seat.of) }
+        return
+    }
+    for &x in p.sheets {
+        if x.number != number || x.dots == null { continue }
+        x.held = false
+        if p.pictures.dots == null { drop_sheet(p,x) }
+    }
+    if p.late { stretch(p) }
+}
 
 // ---- The windows with tabs ----
 
 fn place(f: *browser.Frame) {}
 // True: it was one of ours.
 fn act(f: *browser.Frame, a: *const kit.Action) -> bool { return false }
-fn timer(f: *browser.Frame, id: i64) -> bool { return false }
+// No answer to a press: the window has it.
+fn timer(f: *browser.Frame, id: i64) -> bool {
+    if id != IDS { return false }
+    var p = f.of.small.first
+    while p != null { if grip.late(&p.grip,kit.now()) && lives(p) { kit.small_press(p.window,false) }; p = p.next }
+    kit.still(f.w)
+    return true
+}
 fn leave(f: *browser.Frame) {}

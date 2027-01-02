@@ -2,6 +2,7 @@
 // the one that it got before there were such parts. A part that is finished has a test of its own, and its lines go from here.
 // Against the played Hub of tests/window/window.fsc.
 import std.io
+import std.math
 import std.mem
 import std.testing
 import link.link as link
@@ -51,13 +52,25 @@ fn pointed(id: u64, pointer: *const u8) {
     end()
     is("","a picture as pointer, and a shared screen")
 }
+// Without a screen there is no window for the small video. The engine waits for that word.
+fn films() {
+    for id in [50u64,51] { let w = say("pip_open",id); wire.put(w,1u64); wire.put(w,64i32); wire.put(w,36i32); end() }
+    play.pump()
+    test_expect(told("pip_did_close 320000000000000000; ") && told("pip_did_close 330000000000000000; "),"the small video is refused at once, and once")
+    test_expect(play.b.small.first == null,"and nothing is left of it")
+    play.say("pip_hide",50); end()
+    play.pump()
+    len = 0
+}
+// Once in what was sent so far.
+fn told(what: *const u8) -> bool {
+    let n = str_len(what)
+    var many: i64
+    for i in 0..max_i64(0,len-n+1) { if mem_cmp_bytes(&log[i],what,n) == 0 { many += 1 } }
+    return many == 1
+}
 // We say that we have none of it, so the real engine never sends this. If it did it would wait for a word of ours.
 fn never_asked() {
-    var w = say("pip_open",50); wire.put(w,1u64); wire.put(w,64i32); wire.put(w,36i32); end()
-    play.pump()
-    test_expect(len > 0,"the small video is refused")
-    len = 0
-    play.say("pip_hide",50); end()
     wire.put_wide(say("spell_checker_check",5),"wrnog"[..]); end()
     wire.put_wide(say("spell_checker_guesses",5),"wrnog"[..]); end()
     is("spell_checker_check, answer 00000000; spell_checker_guesses, answer 00000000; ","no errors, and no better words")
@@ -70,6 +83,7 @@ fn main() -> i64 {
     play.more = heard
     pointed(1,"view_exit_pointer_lock 0100000000000000; ")
     pointed(99,"view_exit_pointer_lock 6300000000000000; ")
+    films()
     never_asked()
     play.more = null
     play.close()

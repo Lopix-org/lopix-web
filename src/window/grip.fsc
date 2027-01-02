@@ -1,0 +1,25 @@
+// Who has a press in the small video, without a window: the page when it says so, else the window, which then moves.
+import std.math
+
+// So long the page may think about it. A busy one cannot hold the window.
+const PATIENCE_MS = 300
+
+// `number`: the press whose answer is awaited, 0: none.
+struct Grip { number: u64, since: i64 }
+enum Has { Nobody, Page, Window }
+
+fn down(g: *Grip, number: u64, now: i64) { *g = Grip { number:number,since:now } }
+// Nobody: this press is over, or it was decided without the page already.
+fn answer(g: *Grip, number: u64, kept: bool) -> Has {
+    if g.number == 0 || g.number != number { return Has.Nobody }
+    g.number = 0
+    if kept { return Has.Page }
+    return Has.Window
+}
+fn late(g: *Grip, now: i64) -> bool {
+    if g.number == 0 || now-g.since < PATIENCE_MS { return false }
+    g.number = 0
+    return true
+}
+// Pixels of the screen in units of the window.
+fn units(dots: i64, percent: i64) -> i32 { return max_i64(1,(dots*100+percent/2)/max_i64(1,percent)) as i32 }

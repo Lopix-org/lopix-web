@@ -1,0 +1,22 @@
+// Who has a press in the small video: the page or the window. Without a window.
+import std.testing
+import window.grip as grip
+
+fn main() -> i64 {
+    var g: grip.Grip
+    test_expect(!grip.late(&g,100000) && grip.answer(&g,0,false) == grip.Has.Nobody,"nothing is pressed")
+    grip.down(&g,7,1000)
+    test_expect(grip.answer(&g,6,false) == grip.Has.Nobody,"the answer to an older press")
+    test_expect(grip.answer(&g,7,false) == grip.Has.Window,"the page does not want it alone")
+    test_expect(grip.answer(&g,7,true) == grip.Has.Nobody && !grip.late(&g,9000),"each press is given away once")
+    grip.down(&g,8,1000)
+    test_expect(grip.answer(&g,8,true) == grip.Has.Page && !grip.late(&g,9000),"the page keeps it, for as long as it takes")
+    grip.down(&g,9,1000)
+    test_expect(!grip.late(&g,1000+grip.PATIENCE_MS-1) && grip.late(&g,1000+grip.PATIENCE_MS),"a busy page cannot hold the window")
+    test_expect(grip.answer(&g,9,true) == grip.Has.Nobody,"and what it says later is too late")
+    grip.down(&g,10,1000)
+    grip.down(&g,11,1200)
+    test_expect(grip.answer(&g,10,true) == grip.Has.Nobody && !grip.late(&g,1400) && grip.late(&g,1500),"only the last press counts")
+    test_expect(grip.units(960,200) == 480 && grip.units(481,125) == 385 && grip.units(1,300) == 1 && grip.units(50,0) > 0,"the size that the page hears")
+    return test_finish()
+}

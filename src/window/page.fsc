@@ -335,12 +335,7 @@ fn hear(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
                 return true
             }
             if p == f.placed { agent.on_page_scroll(f) }
-            var m = ev.Wheel { x:e.x as i32,y:e.y as i32,screen_x:w.drag.rx as i32,screen_y:w.drag.ry as i32,right:e.scroll_x,down:e.scroll_y,state:e.state }
-            // A touchpad gives parts of a step, and now and then a whole one between them.
-            let time = kit.now()
-            if e.scroll_x != e.scroll_x as i64 as f64 || e.scroll_y != e.scroll_y as i64 as f64 { p.fine_until = time+FINE_MS }
-            m.fine = e.last || time < p.fine_until
-            if e.last { m.glide = ev.Glide.Ended; p.fine_until = 0 } else if m.fine { m.glide = ev.Glide.Going }
+            let m = wheel(w,e,&p.fine_until)
             input.wheel(g,p.view,&m)
             browser.arm(b)
             return true
@@ -399,6 +394,15 @@ fn mouse(p: *browser.Page, w: *kit.Window, e: *const stages.StageEvent, press: e
     if aside != f.aside { f.aside = aside; if f.hover.len > 0 { kit.refresh(w) } }
     let m = ev.Mouse { press:press,x:e.x as i32,y:e.y as i32,screen_x:w.drag.rx as i32,screen_y:w.drag.ry as i32,button:e.button as i32,clicks:max_i64(1,e.count) as i32,state:e.state,moved_x:e.move_x,moved_y:e.move_y }
     input.mouse(p.seat.e,p.view,&m)
+}
+fn wheel(w: *kit.Window, e: *const stages.StageEvent, fine_until: *i64) -> ev.Wheel {
+    var m = ev.Wheel { x:e.x as i32,y:e.y as i32,screen_x:w.drag.rx as i32,screen_y:w.drag.ry as i32,right:e.scroll_x,down:e.scroll_y,state:e.state }
+    // A touchpad gives parts of a step, and now and then a whole one between them.
+    let time = kit.now()
+    if e.scroll_x != e.scroll_x as i64 as f64 || e.scroll_y != e.scroll_y as i64 as f64 { *fine_until = time+FINE_MS }
+    m.fine = e.last || time < *fine_until
+    if e.last { m.glide = ev.Glide.Ended; *fine_until = 0 } else if m.fine { m.glide = ev.Glide.Going }
+    return m
 }
 // Before the page: what no website may take away.
 fn first(data: *void, w: *kit.Window, e: *const StageEvent) -> bool {
