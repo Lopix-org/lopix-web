@@ -341,6 +341,44 @@ fn endings() {
 }
 
 // ---- The small video ----
+fn on_pressed(to: *void, view: u64, number: u64, kept: bool) {
+    word(&told,"pressed"); num(&told,who(view)); num(&told,(number == e.inputs) as i64); num(&told,kept as i64); done(&told)
+}
+fn dealt(id: u64, number: u64, how: t.EventResult) {
+    let w = say("view_finish_handling_mouse_event",id)
+    wire.put(w,number)
+    let m = t.MouseEvent { click_count:1 }
+    t.write_MouseEvent(w,&m)
+    wire.put(w,how as i32)
+    end()
+    pump()
+}
+// Who has a press there is the page's to say, and the window hears it.
+fn presses() {
+    let owner = one()
+    e.on.pressed = on_pressed
+    film(8,7,640,360); pump()
+    let v = engine.seen(&e,8).number
+    told.len = 0
+    let down = ev.Mouse { press:ev.Press.Down,button:1,x:5,y:5 }
+    for how in [t.EventResult.Accepted,t.EventResult.Handled,t.EventResult.Dropped] { input.mouse(&e,v,&down); dealt(8,e.inputs,how) }
+    is(&told,"pressed 8 1 0; pressed 8 1 0; pressed 8 1 0; ","the page does not want it alone")
+    input.mouse(&e,v,&down); dealt(8,e.inputs,t.EventResult.Cancelled); dealt(8,e.inputs,t.EventResult.Cancelled)
+    is(&told,"pressed 8 1 1; ","it does, and says so once")
+    for shape in [t.StandardCursor.Hand,t.StandardCursor.Arrow] {
+        let c = t.Cursor { which:0,standard:shape }
+        t.write_Cursor(say("view_cursor_change",8),&c)
+        end(); pump()
+        input.mouse(&e,v,&down); dealt(8,e.inputs,t.EventResult.Handled)
+    }
+    is(&told,"pointer 10; pressed 8 1 1; pointer 0; pressed 8 1 0; ","the engine's own controls have the hand")
+    let move = ev.Mouse { x:9,y:9 }
+    input.mouse(&e,v,&move); dealt(8,e.inputs,t.EventResult.Cancelled)
+    input.mouse(&e,owner,&down); dealt(7,e.inputs,t.EventResult.Cancelled)
+    is(&told,"","no other event, and no page")
+    goes_on()
+    stop()
+}
 fn film(id: u64, owner: u64, wide: i32, high: i32) { let w = say("pip_open",id); wire.put(w,owner); wire.put(w,wide); wire.put(w,high); end() }
 fn videos() {
     let owner = one()
@@ -642,6 +680,7 @@ fn main() -> i64 {
     keys()
     endings()
     videos()
+    presses()
     words()
     gamepads()
     pointers()

@@ -14,7 +14,8 @@ import wire.wire as wire
 // The last inputs, to give back what the page did not use.
 const SENT = 256
 const TEXT = 32
-enum What { Nothing, Key, Wheel }
+// Press: one in the small video, where the window wants to know who has it.
+enum What { Nothing, Key, Wheel, Press }
 struct Sent { id: u64, view: u64, what: What, key: ev.Key, text: [TEXT]u8, wheel: ev.Wheel }
 
 const SHIFT = 1u32
@@ -79,7 +80,9 @@ fn send_mouse(e: *engine.Engine, v: *engine.View, m: *const ev.Mouse) {
     if pressed { w.button = button as u8 as t.MouseButton }
     w.buttons = held as u8 as t.MouseButton
     if v.taken && m.press != ev.Press.Leave && m.press != ev.Press.Cancel { w.locked_pointer_movement = wire.some(t.FloatPoint { x:way(m.moved_x) as f32,y:way(m.moved_y) as f32 }) }
-    let id = next(e,v.number,What.Nothing).id
+    var what = What.Nothing
+    if v.kind == engine.Kind.Small && m.press == ev.Press.Down { what = What.Press }
+    let id = next(e,v.number,what).id
     match m.press {
     ev.Press.Down => { if button == 1 { pace.press(&v.pace,id,m.x,m.y,v.page.zoom,v.page.pointer == ev.Pointer.Text) } }
     ev.Press.Leave,ev.Press.Cancel => { pace.rest(&v.pace) }
@@ -270,7 +273,7 @@ fn take(e: *engine.Engine, id: u64, number: u64) -> *Sent {
     let s = &e.sent[number as i64&(SENT-1)]
     if v == null || s.id != number || s.view != v.number || e.ending { return null }
     s.id = 0
-    if s.what == What.Nothing { pace.judge(&v.pace,number,v.page.pointer == ev.Pointer.Text); view.keep_pace(e,v) }
+    if s.what == What.Nothing || s.what == What.Press { pace.judge(&v.pace,number,v.page.pointer == ev.Pointer.Text); view.keep_pace(e,v) }
     return s
 }
 fn on_key(to: *void, rd: *wire.Reader, m: *const from_hub.ViewFinishHandlingKeyEvent) {
@@ -287,11 +290,21 @@ fn on_mouse(to: *void, rd: *wire.Reader, m: *const from_hub.ViewFinishHandlingMo
     let e = to as *engine.Engine
     let s = take(e,m.view_id,m.input_id)
     if s == null || s.what == What.Key { return }
+    if s.what == What.Press { pressed(e,s,m.input_id,m.result == t.EventResult.Cancelled); return }
     if s.what == What.Nothing || e.on.unused_wheel == null || m.result == t.EventResult.Handled || m.result == t.EventResult.Cancelled { e.steady += 1; return }
     let w = s.wheel
     e.on.unused_wheel(e.on.to,s.view,&w)
 }
 fn on_used(to: *void, rd: *wire.Reader, m: *const from_hub.ViewReleaseInput) {
     let e = to as *engine.Engine
-    if take(e,m.view_id,m.input_id) != null { e.steady += 1 }
+    let s = take(e,m.view_id,m.input_id)
+    if s == null { return }
+    if s.what == What.Press { pressed(e,s,m.input_id,false) } else { e.steady += 1 }
+}
+// A page that has cancelled it wants it alone. The engine's own line of time does not say so: its press counts as handled, like one
+// on the picture. But there the pointer is a hand, as on everything that can be pressed.
+fn pressed(e: *engine.Engine, s: *const Sent, number: u64, kept: bool) {
+    e.steady += 1
+    let v = engine.find(e,s.view)
+    if v != null && e.on.pressed != null { e.on.pressed(e.on.to,v.number,number,kept || v.page.pointer == ev.Pointer.Hand) }
 }
