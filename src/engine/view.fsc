@@ -7,6 +7,7 @@ import engine.address as address
 import engine.engine as engine
 import engine.events as ev
 import engine.hub as hub
+import engine.input as input
 import engine.menu as menu
 import engine.pace as pace
 import engine.pictures as pictures
@@ -195,7 +196,12 @@ fn show(e: *engine.Engine, view: u64, on: bool) {
 fn visible(e: *engine.Engine, view: u64, on: bool) {
     let v = engine.find(e,view)
     if v == null { return }
-    if !on { rest(e,v) }
+    if !on {
+        // The release goes to what stands there next. Without an end the page would go on scrolling when it comes back.
+        let gone = ev.Mouse { press:ev.Press.Cancel }
+        if v.pace.down { input.mouse(e,view,&gone) }
+        rest(e,v)
+    }
     var state = t.VisibilityState.Hidden
     if on { state = t.VisibilityState.Visible }
     to_hub.view_set_system_visibility_state(engine.out(e,v),v.id,state)
