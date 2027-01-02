@@ -1,0 +1,155 @@
+// The card below the button of the downloads: what has just ended, and what can be done with it. It goes by itself,
+// and several that end while it is there share it. What it says is in loads, and the kit has its time and its place.
+import std.math
+import data.filename as filename
+import data.layout as order
+import data.room as room
+import engine.events as ev
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.app.panels as panels
+import lopix.draw.canvas
+import lopix.draw.icons as icons
+import lopix.files.looks as looks
+import lopix.theme.metrics
+import lopix.ui.layout
+import lopix.ui.push_button
+import window.bar as bar
+import window.browser as browser
+import window.downloads as downloads
+import window.frame as frame
+import window.loads as loads
+
+const SHOWN_MS = 6000
+const WIDE = 348
+const EDGE = 14
+const PICTURE = 36
+const SPACE = 12
+const BUTTON = 34
+const BETWEEN = 10
+// Names of several. More have no room.
+const NAMES = 4
+enum Do { Close = 1, Open, Show, Again, All, Folder }
+
+fn show(f: *browser.Frame, d: *loads.Load) {
+    let id = frame.Id.LoadsCard as i64
+    loads.onto_card(&f.of.loads,d,f.window,kit.card_open(f.w,id))
+    kit.open_card(f.w,id,SHOWN_MS)
+}
+fn text(w: *kit.Window, b: *const room.Bytes) -> *const u8 { return kit.text(w,room.all(b)) }
+// As much of a name as there is room for. The ending says what it is, so it is cut before that.
+fn cut(w: *kit.Window, name: []const u8, role: TypeRole, width: i64) -> *const u8 {
+    let all = kit.text(w,name)
+    if layouts.measure(w,all,role,0).w <= width { return all }
+    var tail = filename.ending(name)
+    if tail.len > 12 { tail = ""[..] }
+    let end = layouts.join(w,"…",kit.text(w,tail))
+    var low: i64
+    var high = name.len-tail.len
+    var best = end
+    while low < high {
+        let at = (low+high+1)/2
+        var to = at
+        while to > 0 && (name[to]&0xc0) == 0x80 { to -= 1 }
+        let one = layouts.join(w,kit.text(w,name[..to]),end)
+        if layouts.measure(w,one,role,0).w <= width { best = one; low = at } else { high = at-1 }
+    }
+    return best
+}
+fn names(f: *browser.Frame) -> *const u8 {
+    var b: room.Bytes
+    defer room.drop(&b)
+    var n: i64
+    var d = f.of.loads.first
+    while d != null && n < NAMES {
+        if d.card == f.window { if n > 0 { room.add(&b,", "[..]) }; room.add(&b,downloads.short(d.name)); n += 1 }
+        d = d.next
+    }
+    return text(f.w,&b)
+}
+
+fn place(f: *browser.Frame) {
+    let w = f.w
+    let id = frame.Id.LoadsCard as i64
+    if !kit.card_open(w,id) { return }
+    if downloads.whole(f) { kit.close_card(w); return }
+    let c = loads.card(&f.of.loads,f.window)
+    let d = c.one
+    // What it was about is gone from the list, or runs again.
+    if d == null { kit.close_card(w); return }
+    downloads.look(f.of,d)
+    let several = c.done+c.failed > 1
+    let line = w.theme.text_size+4
+    let high = max_i64(PICTURE,2*line)
+    let room_of_name = WIDE-2*EDGE-PICTURE-2*SPACE-BUTTON
+    var b: room.Bytes
+    defer room.drop(&b)
+    var name: *const u8
+    var note: *const u8
+    var at = panels.PanelAt { id:id,at:bar.anchor(f,order.Own.Downloads),width:WIDE,height:2*EDGE+high+BETWEEN+BUTTON,end:true,guard:true }
+    if several {
+        loads.card_head(&b,&c)
+        name = text(w,&b)
+        note = names(f)
+        at.name = layouts.join(w,layouts.join(w,name,": "),note)
+    } else {
+        loads.card_line(&b,d)
+        note = text(w,&b)
+        name = cut(w,d.name,TypeRole.Emphasis,room_of_name)
+        at.name = layouts.join(w,layouts.join(w,kit.text(w,d.name),", "),note)
+    }
+    var box: Box
+    if !kit.hanging_card(w,&at,&box) { return }
+    var inside = inset(box,EDGE)
+    var top = kit.cut_top(w,&inside,high)
+    let cross = kit.cut_end(w,&top,BUTTON)
+    kit.place_button(w,kit.key(frame.Id.CardDo as i64,Do.Close as i64),Box { x:cross.x,y:cross.y+(high-BUTTON)/2,w:BUTTON,h:BUTTON },PushButton { name:"Close",icon:icons.Icon.Close as i64,plain:true,symbol:true },null)
+    kit.cut_end(w,&top,SPACE)
+    let picture = kit.cut_start(w,&top,PICTURE)
+    kit.drawing(w,Box { x:picture.x,y:picture.y+(high-PICTURE)/2,w:PICTURE,h:PICTURE },draw_look,&d.look as *void)
+    kit.cut_start(w,&top,SPACE)
+    top.y += (high-2*line)/2
+    layouts.mark(w,kit.cut_top(w,&top,line),layouts.Mark { name:name,style:TypeRole.Emphasis })
+    var ink = layouts.Ink.Sub
+    if !several && d.state == ev.Load.Failed { ink = layouts.Ink.Bad }
+    layouts.mark(w,Box { x:top.x,y:top.y,w:top.w,h:line },layouts.Mark { name:note,style:TypeRole.Auxiliary,ink:ink })
+    kit.cut_top(w,&inside,BETWEEN)
+    if several { button(w,&inside,Do.All,"Show all",false); button(w,&inside,Do.Folder,"Open the folder",false) }
+    else if d.state == ev.Load.Failed {
+        if d.can_retry { button(w,&inside,Do.Again,"Try again",false) }
+        button(w,&inside,Do.All,"Show all",false)
+    }
+    else if d.looked && d.look.missing { button(w,&inside,Do.All,"Show all",false) }
+    else {
+        if !loads.risky(d) { button(w,&inside,Do.Open,"Open",true) }
+        button(w,&inside,Do.Show,"Show in folder",false)
+    }
+    kit.end_card(w)
+}
+fn button(w: *kit.Window, b: *Box, what: Do, name: *const u8, first: bool) {
+    let one = PushButton { name:name,primary:first }
+    kit.place_button(w,kit.key(frame.Id.CardDo as i64,what as i64),kit.cut_start(w,b,kit.button_width(w,one)),one,null)
+    kit.cut_start(w,b,8)
+}
+fn draw_look(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) { looks.paint_themed(c,v.data as *const looks.Look,snapped(v.box,v.percent),v.percent,v.theme) }
+
+// Whoever presses something here has seen it.
+fn press(f: *browser.Frame, what: Do) {
+    let c = loads.card(&f.of.loads,f.window)
+    let d = c.one
+    kit.close_card(f.w)
+    downloads.seen(f)
+    match what {
+        Do.Close => { return }
+        Do.All => { downloads.open(f); return }
+        Do.Folder => { downloads.say(f,downloads.open_folder(f,browser.zero_ended(&f.of.downloads[0]))); return }
+        _ => {}
+    }
+    if d == null || c.done+c.failed != 1 { return }
+    match what {
+        Do.Open => { downloads.start(f,d) }
+        Do.Show => { downloads.show(f,d) }
+        Do.Again => { downloads.again(f,d) }
+        _ => {}
+    }
+}

@@ -70,11 +70,10 @@ fn moved(b: *browser.Browser, j: *const worker.Job) {
     if d == null { return }
     d.place = loads.Place.There
     if j.good { loads.put_file(&b.loads,d,room.all(&j.more)); keep.changed(b) }
+    downloads.ended(b,d,j.good)
     let f = downloads.window_for(b,d.private)
-    if f == null { return }
-    var line = " is downloaded"
-    if !j.good { line = " could not be moved to the folder you chose. It is in the folder for downloads." }
-    let _ = kit.notice(f.w,frame.Id.Message as i64,layouts.join(f.w,kit.text(f.w,downloads.short(d.name)),line),null)
+    if f == null || j.good { return }
+    say(f,d," could not be moved to the folder you chose. It is in the folder for downloads.")
 }
 
 // ---- The question ----
@@ -116,7 +115,7 @@ fn chosen(f: *browser.Frame, a: *const kit.Action) {
         // The person has seen this file and said that it may go. One that comes later is safe.
         d.over = fs_exists(a.files[0])
         d.place = loads.Place.Chosen
-        if complete && !move(b,d,path) { say(f,d," is downloaded") }
+        if complete && !move(b,d,path) { downloads.ended(b,d,true) }
         return
     }
     d.place = loads.Place.There

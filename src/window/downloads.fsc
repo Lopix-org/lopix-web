@@ -1,5 +1,5 @@
-// Downloads in the window: the button with its ring, the panel below it, and what can be done
-// with a file. The list itself is in loads. Programs are never started from here.
+// Downloads in the window: the button with its ring and its marks, the panel below it, and what can be done
+// with a file. The list itself is in loads, what comes to the button and hangs below it in flight and load_card. Programs are never started from here.
 import std.fs
 import std.math
 import std.mem
@@ -20,6 +20,7 @@ import lopix.app.panel_rows as rows
 import lopix.app.panels as panels
 import lopix.draw.canvas
 import lopix.draw.icons as icons
+import lopix.draw.paths as paths
 import lopix.files.handlers as handlers
 import lopix.theme.index
 import lopix.theme.roles
@@ -29,14 +30,18 @@ import lopix.ui.push_button
 import lopix.ui.state
 import window.background as background
 import lopix.files.looks as looks
-import lopix.files.pictures as pictures
 import window.bar as bar
 import window.browser as browser
+import window.buttons as buttons
 import window.commands as own_commands
+import window.custom as custom
+import window.flight as flight
 import window.frame as frame
 import window.join as join
 import window.keep as keep
+import window.load_card as load_card
 import window.loads as loads
+import window.own_pages as own_pages
 import window.programs as programs
 import window.open_download as open_download
 import window.saving as saving
@@ -48,6 +53,8 @@ const BUTTON = 34
 const PICTURE = 28
 const RING = 18
 const HALF_TURN = 3.141592653589793
+// The ring runs full and then becomes the mark, each in this time.
+const TURN_MS = 160
 
 // ---- What the engine tells ----
 
@@ -56,17 +63,45 @@ fn on_download(to: *void, d: *const ev.Download) {
     let b = s.of
     let news = loads.note(&b.loads,s.number,d)
     let l = loads.find(&b.loads,s.number,d.number)
-    if l != null && news == loads.News.Began { saving.began(s,l) }
+    if l != null && news == loads.News.Began { saving.began(s,l); flight.begin(window_for(b,l.private),l) }
     let later = l != null && news == loads.News.Done && saving.done(s,l)
     if b.loads.changed { keep.changed(b) }
     for f in b.frames[..b.frame_count] { if f.w != null && !f.closed { kit.refresh(f.w) } }
-    if later || l == null || (news != loads.News.Done && news != loads.News.Failed) { return }
-    let f = window_for(b,l.private)
-    if f == null || kit.panel_open(f.w,frame.Id.LoadsPanel as i64) { return }
-    var line = " is downloaded"
-    if news == loads.News.Failed { line = " could not be downloaded" }
-    let _ = kit.notice(f.w,frame.Id.Message as i64,layouts.join(f.w,kit.text(f.w,short(l.name)),line),null)
+    if !later && l != null && (news == loads.News.Done || news == loads.News.Failed) { ended(b,l,true) }
 }
+// It is where it belongs, or has failed. Without a card somebody else says what happened.
+fn ended(b: *browser.Browser, d: *loads.Load, card: bool) {
+    let f = window_for(b,d.private)
+    // Its picture is still on the way, and the mark comes when that arrives.
+    if f != null && f.flight.on && card { d.waits = true; return }
+    news_of(b,f,d,card)
+}
+fn news_of(b: *browser.Browser, f: *browser.Frame, d: *loads.Load, card: bool) {
+    d.waits = false
+    if f != null && watched(f) { return }
+    loads.unsee(&b.loads,d)
+    if f == null { return }
+    if card && !whole(f) { load_card.show(f,d) }
+    browser.refresh(b)
+}
+// The picture of the flight has arrived.
+fn landed(f: *browser.Frame) {
+    let private = browser.private(f)
+    var d = f.of.loads.first
+    while d != null { if d.waits && d.private == private { news_of(f.of,f,d,true) }; d = d.next }
+}
+fn left(f: *browser.Frame) {
+    let private = browser.private(f)
+    var d = f.of.loads.first
+    while d != null { if d.waits && d.private == private { d.waits = false; loads.unsee(&f.of.loads,d) }; d = d.next }
+}
+// The person has the list before them.
+fn watched(f: *browser.Frame) -> bool {
+    return kit.panel_open(f.w,frame.Id.LoadsPanel as i64) || (own_pages.shown(f) == own_pages.Kind.Downloads && browser.front(f.of) == f)
+}
+fn seen(f: *browser.Frame) { loads.seen(&f.of.loads,browser.private(f)); browser.refresh(f.of) }
+// The window or a page in it fills the screen, and nothing may come over that.
+fn whole(f: *const browser.Frame) -> bool { return f.full_of != 0 || kit.is_full_screen(f.w) }
 // A private download is told only in a private window.
 fn window_for(b: *browser.Browser, private: bool) -> *browser.Frame {
     let front = browser.front(b)
@@ -106,16 +141,76 @@ fn short(name: []const u8) -> []const u8 {
 
 // ---- The button ----
 
-// Drawn over the button of the kit, which knows no ring.
-fn ring(f: *browser.Frame, b: Box) {
-    let g = loads.going(&f.of.loads,browser.private(f))
-    if g.count == 0 { return }
-    let side = Box { x:b.x+(b.w-RING)/2,y:b.y+(b.h-RING)/2,w:RING,h:RING }
-    kit.drawing(f.w,side,draw_ring,(g.percent+1) as *void)
+// What one window shows. `ring`: how far the ring was in the last picture, 0 without one. `grown`: the mark has its
+// size. `away`: in the last picture the button had no room, so the menu at the end of the bar stands for it.
+struct Shown { ring: i64, grown: bool, away: bool }
+struct Face { sign: loads.Sign, part: i64, size: f64 }
+
+// "Downloads, 2 running, 45 percent", behind other words or alone.
+fn name(f: *browser.Frame, before: *const u8) -> *const u8 {
+    var b: room.Bytes
+    defer room.drop(&b)
+    loads.sign_line(&b,&f.of.loads,browser.private(f))
+    if b.len == 0 { return before }
+    return layouts.join(f.w,before,kit.text(f.w,room.all(&b)))
 }
-fn draw_ring(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+// Where the button is, or the one that stands for it. Empty while the bar is not there.
+fn button_box(f: *browser.Frame) -> Box {
+    let l = custom.buttons_of(f.of)
+    for o in [order.Own.Downloads,order.Own.Menu] {
+        let i = order.of_own(l,o)
+        if i >= 0 && f.custom.spots[i].w > 0 { return f.custom.spots[i] }
+    }
+    return Box {}
+}
+// Drawn over the button of the kit, which knows no ring and no mark.
+fn sign(f: *browser.Frame, b: Box) {
+    let w = f.w
+    let s = &f.load_sign
+    let private = browser.private(f)
+    var d = Face { sign:loads.sign(&f.of.loads,private),size:1.0 }
+    if d.sign == loads.Sign.Runs {
+        // The arrow stays until the picture of the first one has come to it.
+        if f.flight.on && s.ring == 0 { return }
+        // Without a size it stays at a quarter.
+        d.part = loads.going(&f.of.loads,private).percent
+        if d.part < 0 { d.part = 25 }
+        d.part = max_i64(2,d.part)
+        s.ring = d.part
+        s.grown = false
+    } else {
+        if d.sign == loads.Sign.Rest { s.ring = 0; s.grown = false; return }
+        if s.ring > 0 {
+            d.part = kit.glide_from(w,frame.Id.LoadRing as i64,s.ring as f64,100.0,TURN_MS) as i64
+            if d.part >= 100 { s.ring = 0 } else { d.sign = loads.Sign.Runs }
+        }
+        if s.ring == 0 {
+            var from = 0.75
+            if s.grown { from = 1.0 }
+            d.size = kit.glide_from(w,frame.Id.LoadMark as i64,from,1.0,TURN_MS)
+            s.grown = d.size >= 1.0
+        }
+    }
+    let own = kit.take[Face](w)
+    if own == null { return }
+    *own = d
+    kit.drawing(w,Box { x:b.x+(b.w-RING)/2,y:b.y+(b.h-RING)/2,w:RING,h:RING },draw_sign,own as *void)
+}
+// At the button that stands for this one: no mark has room there, but a dot has.
+fn dot(f: *browser.Frame, b: Box) {
+    let s = loads.sign(&f.of.loads,browser.private(f))
+    if f.load_sign.away && (s == loads.Sign.Done || s == loads.Sign.Failed) { buttons.corner(f,b,s == loads.Sign.Failed) }
+}
+// After the bar and the foot of the tabs are placed. The menu is placed before them.
+fn follow_place(f: *browser.Frame) {
+    let box = button_box(f)
+    if box.w < 1 { return }
+    let away = bar.anchor(f,order.Own.Downloads) != frame.Id.Downloads as i64
+    if away != f.load_sign.away { f.load_sign.away = away; kit.refresh(f.w) }
+}
+fn draw_sign(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
     let t = v.theme
-    let part = v.data as i64-1
+    let q = v.data as *const Face
     let k = kit.key(frame.Id.Downloads as i64,1)
     var bg = t.base
     if kit.panel_open(w,frame.Id.LoadsPanel as i64) { bg = wash(t,t.base,Wash.Tint) }
@@ -132,23 +227,49 @@ fn draw_ring(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaVi
     let y = (d.y as f64+d.h as f64/2.0)/unit
     cairo_save(c.cr)
     defer cairo_restore(c.cr)
+    if q.sign != loads.Sign.Runs { mark(c,t,q.sign == loads.Sign.Failed,x,y,d.w as f64/unit/2.0*q.size); return }
     cairo_set_line_width(c.cr,pen)
     cairo_new_path(c.cr)
     color(c,wash(t,bg,Wash.Frame))
     cairo_arc(c.cr,x,y,r,0.0,2.0*HALF_TURN)
     cairo_stroke(c.cr)
-    // It begins at the top. Without a size it stays at a quarter.
-    var share = 25
-    if part >= 0 { share = max_i64(2,part) }
+    // It begins at the top.
     cairo_new_path(c.cr)
     color(c,indicator_ink(bg,t.key))
-    cairo_arc(c.cr,x,y,r,-HALF_TURN/2.0,HALF_TURN*(2.0*share as f64/100.0-0.5))
+    cairo_arc(c.cr,x,y,r,-HALF_TURN/2.0,HALF_TURN*(2.0*q.part as f64/100.0-0.5))
+    cairo_stroke(c.cr)
+}
+
+// A tick, or "!" in the colour of errors, on a round ground.
+fn mark(c: *const Canvas, t: *const Theme, failed: bool, x: f64, y: f64, r: f64) {
+    var ground = t.key
+    if failed { ground = t.error }
+    cairo_new_path(c.cr)
+    color(c,ground)
+    cairo_arc(c.cr,x,y,r,0.0,2.0*HALF_TURN)
+    cairo_fill(c.cr)
+    color(c,readable_ink(ground,t.base))
+    paths.cairo_set_line_cap(c.cr,1)
+    paths.cairo_set_line_join(c.cr,1)
+    cairo_set_line_width(c.cr,r*0.22)
+    if failed {
+        cairo_move_to(c.cr,x,y-r*0.5)
+        cairo_line_to(c.cr,x,y+r*0.08)
+        cairo_stroke(c.cr)
+        cairo_arc(c.cr,x,y+r*0.48,r*0.14,0.0,2.0*HALF_TURN)
+        cairo_fill(c.cr)
+        return
+    }
+    cairo_move_to(c.cr,x-r*0.42,y+r*0.03)
+    cairo_line_to(c.cr,x-r*0.12,y+r*0.33)
+    cairo_line_to(c.cr,x+r*0.43,y-r*0.3)
     cairo_stroke(c.cr)
 }
 
 // ---- The panel ----
 
 fn open(f: *browser.Frame) {
+    seen(f)
     look_again(&f.of.loads)
     f.of.turn += 1
     kit.open_panel(f.w,frame.Id.LoadsPanel as i64,bar.anchor(f,order.Own.Downloads),frame.Id.LoadsFolder as i64)
@@ -158,7 +279,8 @@ fn look_again(l: *loads.Loads) { var d = l.first; while d != null { loads.invali
 struct Row { id: i64, ticket: u64, path: []const u8, look: looks.Look }
 fn look(b: *browser.Browser, d: *loads.Load) {
     if d.looked || d.looking != 0 { return }
-    d.look.thing = pictures.Thing.Document
+    // Until the disk was read, the name says what it is.
+    d.look = looks.file_quick(d.file.ptr)
     if b.metadata == null { return }
     let j = background.job[Row](read,came)
     if j == null { return }
@@ -251,6 +373,7 @@ fn press(f: *browser.Frame, a: *const kit.Action) -> bool {
     match a.id {
         frame.Id.Downloads => { open(f); return true }
         frame.Id.LoadsFolder => { say(f,open_folder(f,browser.zero_ended(&f.of.downloads[0]))); kit.close_panel(f.w); return true }
+        frame.Id.CardDo => { load_card.press(f,a.row as load_card.Do); return true }
         _ => {}
     }
     if a.id < frame.Id.Load || a.id > frame.Id.LoadForget { return false }

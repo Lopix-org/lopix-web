@@ -59,10 +59,12 @@ import window.drag as drag
 import window.hosts as hosts
 import window.install as install
 import window.finding as finding
+import window.flight as flight
 import window.icons as pictures
 import window.join as join
 import window.keep as keep
 import window.lasting as lasting
+import window.load_card as load_card
 import window.looks as looks
 import window.marks_bar as marks_bar
 import window.menus as menus
@@ -108,7 +110,9 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Bar, Mark, Find
     Arrange, Home, Zoom, ColourMenu, Colour, Tint, Fade, MoreSpaces, Several, SeveralSpaces, SeveralSpace, SeveralFolders, SeveralFolder, SplitButton, SplitSwap, Lists, Offers, AddSearch,
     // What plays: up to five cards, and their buttons, which stand together: playing.press.
     Playing, PlayingSecond, PlayingThird, PlayingFourth, PlayingFifth, PlayingPause, PlayingNext, PlayingMute, PlayingClose,
-    AgentOverlay, AgentSocket, AgentTick, AgentCursor, AgentWait, Lasting, PasteGo, Engine }
+    AgentOverlay, AgentSocket, AgentTick, AgentCursor, AgentWait, Lasting, PasteGo,
+    // The card of the downloads, its buttons, and what moves at their button.
+    LoadsCard, CardDo, LoadRing, LoadMark, Flight, FlightLayer, Engine }
 const COMMANDS = 1000
 const WIDTH = 1280
 const HEIGHT = 800
@@ -149,6 +153,7 @@ fn view(data: *void, w: *kit.Window) {
     join.follow_look(f.of)
     looks.fade(f)
     bar.begin(f)
+    flight.follow(f)
     if browser.window_of(f) == null { own.place(f,w.area); return }
     keep.geometry(f)
     let t = browser.tab_of(f)
@@ -168,7 +173,9 @@ fn view(data: *void, w: *kit.Window) {
     // Both hang at the top, and a question of the page goes first.
     if f.out { kit.cut_top(w,&room,SHEET+2*kit_side.AWAY) }
     if !asks.place(f) { if f.split.on { top.find_bar(f,f.page_view) } else { top.find_bar(f,room) } }
+    downloads.follow_place(f)
     downloads.place(f)
+    load_card.place(f)
     site.place(f)
     size.panel(f)
     top.name_panel(f)
@@ -177,6 +184,7 @@ fn view(data: *void, w: *kit.Window) {
     popup.place(f)
     install.place(f)
     agent_cursor.place(f)
+    flight.place(f)
     agent_ui.place_float(f,room)
     bar.carried(f)
     page.after_panel(f)

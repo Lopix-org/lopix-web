@@ -12,6 +12,14 @@ import window.loads as loads
 import window.downloads as downloads
 import window.background as background
 import window.browser as browser
+import window.flight as flight
+import window.frame as frame
+import window.load_card as load_card
+import window.window as play
+import data.layout as order
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import lopix.theme.index as theme
 
 var b: browser.Browser
 var queue: background.Queue
@@ -66,9 +74,153 @@ fn action() {
     check.ok(os_write(replacement,"#!/bin/sh",9) == 9 && !open_download.allowed(fd,&before,path),"the old file descriptor cannot approve its replacement")
     check.ok(open_download.open(path) == handlers.Result.Refused,"fresh content beats a safe extension and a previous answer")
 }
+// What has ended and was not seen, without a window.
+fn unseen() {
+    var l: loads.Loads
+    defer loads.empty(&l)
+    let paths = ["/tmp/home/a.pdf","/tmp/home/b.sh","/tmp/home/c.flac","/tmp/home/d.pdf"]
+    for i, path in paths { note(&l,i+1,path,ev.Load.Running,i == 3) }
+    signs(&l,false,loads.Sign.Runs,", 3 running, 50 percent","it runs")
+    note(&l,1,paths[0],ev.Load.Done,false)
+    note(&l,2,paths[1],ev.Load.Done,false)
+    loads.unsee(&l,loads.find(&l,0,1))
+    signs(&l,false,loads.Sign.Runs,", 1 running, 50 percent","what runs comes before what is done")
+    note(&l,3,paths[2],ev.Load.Failed,false)
+    signs(&l,false,loads.Sign.Done,", finished","only what was told counts")
+    loads.unsee(&l,loads.find(&l,0,3))
+    loads.unsee(&l,loads.find(&l,0,3))
+    signs(&l,false,loads.Sign.Failed,", one has failed","one failure among others")
+    signs(&l,true,loads.Sign.Runs,", 1 running, 50 percent","private windows are apart")
+    loads.seen(&l,true)
+    signs(&l,false,loads.Sign.Failed,", one has failed","also when they are seen")
+    note(&l,3,paths[2],ev.Load.Running,false)
+    note(&l,3,paths[2],ev.Load.Cancelled,false)
+    signs(&l,false,loads.Sign.Done,", finished","one that is tried again has not failed any more")
+    loads.seen(&l,false)
+    signs(&l,false,loads.Sign.Rest,"","seen")
+    loads.unsee(&l,loads.find(&l,0,1))
+    loads.forget(&l,loads.find(&l,0,1))
+    signs(&l,false,loads.Sign.Rest,"","nor one that is gone from the list")
+    let b = loads.find(&l,0,2)
+    tells(b,"900 bytes, a program or script","the card of a script")
+    b.name = "b.pdf"[..]
+    tells(b,"900 bytes, downloaded","and of a file")
+}
+fn note(l: *loads.Loads, number: i64, path: *const u8, state: ev.Load, private: bool) {
+    let q = ev.Download { number:number as u64,state:state,file:path[..str_len(path)],done:900,total:1800,time:number,private:private }
+    let _ = loads.note(l,0,&q)
+}
+fn signs(l: *loads.Loads, private: bool, want: loads.Sign, words: *const u8, what: *const u8) {
+    var out: room.Bytes
+    defer room.drop(&out)
+    loads.sign_line(&out,l,private)
+    check.ok(loads.sign(l,private) == want,what)
+    check.same(room.all(&out),words,what)
+}
+fn tells(d: *const loads.Load, want: *const u8, what: *const u8) {
+    var out: room.Bytes
+    defer room.drop(&out)
+    loads.card_line(&out,d)
+    check.same(room.all(&out),want,what)
+}
+
+// ---- In a window ----
+
+fn event(number: u64, path: *const u8, state: ev.Load, private: bool) {
+    let q = ev.Download { number:number,state:state,address:"https://a.example/x"[..],file:path[..str_len(path)],done:900,total:900,time:number as i64,private:private,can_retry:true,error:"Connection reset"[..] }
+    downloads.on_download(&play.b.seats[0] as *void,&q)
+    play.pump()
+}
+fn whole(number: u64, path: *const u8, last: ev.Load) { event(number,path,ev.Load.Running,false); event(number,path,last,false) }
+fn shows(want: loads.Sign, card: bool, what: *const u8) {
+    check.ok(loads.sign(&play.b.loads,false) == want && kit.card_open(play.front().w,frame.Id.LoadsCard as i64) == card,what)
+}
+fn has(what: load_card.Do) -> bool { return trial.spot(play.front().w,frame.Id.CardDo as i64,what as i64).w > 0 }
+fn press(what: load_card.Do) { trial.wait_guard(play.front().w); let _ = trial.click(play.front().w,frame.Id.CardDo as i64,what as i64); play.pump() }
+fn head(want: *const u8) {
+    var out: room.Bytes
+    defer room.drop(&out)
+    let c = loads.card(&play.b.loads,play.front().window)
+    loads.card_head(&out,&c)
+    check.same(room.all(&out),want,want)
+}
+fn window() {
+    play.scale = 100
+    check.ok(theme.resolve(theme.Appearance { scale:100 },&play.style.theme),"a theme")
+    let w = play.open()
+    play.pump()
+    let f = play.front()
+    trial.motion(w,0)
+    whole(1,"/tmp/home/Downloads/a.pdf",ev.Load.Done)
+    shows(loads.Sign.Done,true,"a card and a mark")
+    check.ok(has(load_card.Do.Open) && has(load_card.Do.Show) && !has(load_card.Do.All),"what can be done with a file")
+    let _ = trial.pass(w,5900)
+    shows(loads.Sign.Done,true,"it stays")
+    let _ = trial.pass(w,200)
+    shows(loads.Sign.Done,false,"it goes by itself, which is not seen")
+    whole(2,"/tmp/home/Downloads/b.sh",ev.Load.Done)
+    check.ok(!has(load_card.Do.Open) && has(load_card.Do.Show),"a script is not opened")
+    let _ = trial.pass(w,3000)
+    whole(3,"/tmp/home/Downloads/c.pdf",ev.Load.Failed)
+    shows(loads.Sign.Failed,true,"one of them failed")
+    head("1 file downloaded, 1 failed")
+    check.ok(has(load_card.Do.All) && has(load_card.Do.Folder) && !has(load_card.Do.Again),"several share one card")
+    let _ = trial.pass(w,5000)
+    shows(loads.Sign.Failed,true,"with new time")
+    press(load_card.Do.Close)
+    shows(loads.Sign.Rest,false,"the cross says that it was seen")
+    whole(4,"/tmp/home/Downloads/d.pdf",ev.Load.Failed)
+    check.ok(has(load_card.Do.Again) && has(load_card.Do.All),"a failure alone")
+    press(load_card.Do.All)
+    shows(loads.Sign.Rest,false,"the list is open")
+    check.ok(kit.panel_open(w,frame.Id.LoadsPanel as i64),"the list")
+    whole(5,"/tmp/home/Downloads/e.pdf",ev.Load.Done)
+    shows(loads.Sign.Rest,false,"nothing is told below the open list")
+    kit.close_panel(w); play.pump()
+    event(6,"/tmp/home/Downloads/private.pdf",ev.Load.Running,true)
+    event(6,"/tmp/home/Downloads/private.pdf",ev.Load.Done,true)
+    shows(loads.Sign.Rest,false,"nor anything private")
+    // The button is taken away.
+    let i = order.of_own(&play.b.settings.buttons,order.Own.Downloads)
+    play.b.settings.buttons.items[i].place = order.Place.Unused
+    kit.refresh(w); play.pump()
+    whole(7,"/tmp/home/Downloads/g.pdf",ev.Load.Done)
+    shows(loads.Sign.Done,true,"the card hangs at the menu")
+    check.ok(f.load_sign.away && has(load_card.Do.Open),"which stands for the button")
+    play.b.settings.buttons.items[i].place = order.Place.Right
+    kit.refresh(w); play.pump()
+    check.ok(!f.load_sign.away,"and it is back")
+    press(load_card.Do.Close)
+    // The flight.
+    trial.motion(w,100)
+    var s = flight.State { at:1000 }
+    check.ok(flight.fresh(&s,4000) && !flight.fresh(&s,4001),"a press is fresh for three seconds")
+    event(8,"/tmp/home/Downloads/h.pdf",ev.Load.Running,false)
+    check.ok(!f.flight.on,"no press, no flight")
+    event(8,"/tmp/home/Downloads/h.pdf",ev.Load.Cancelled,false)
+    f.flight.at = kit.now(); f.flight.x = 300; f.flight.y = 400
+    whole(9,"/tmp/home/Downloads/i.pdf",ev.Load.Done)
+    check.ok(f.flight.on,"a press begins one")
+    let _ = trial.pass(w,200)
+    shows(loads.Sign.Rest,false,"the mark waits for it")
+    let _ = trial.pass(w,200)
+    shows(loads.Sign.Done,true,"and comes with the card when it has landed")
+    event(10,"/tmp/home/Downloads/j.pdf",ev.Load.Running,false)
+    check.ok(!f.flight.on,"each press starts one")
+    event(10,"/tmp/home/Downloads/j.pdf",ev.Load.Cancelled,false)
+    f.flight.at = kit.now()
+    flight.press_again(f,false)
+    check.ok(!flight.fresh(&f.flight,kit.now()),"a line of the menu chosen with the keyboard is no press")
+    for k in 0..8 { let _ = trial.pass(w,200) }
+    for q in w.clock.motions.items { check.ok(!q.used || q.ms == 0 || q.key.name < frame.Id.LoadRing || q.key.name > frame.Id.Flight,"nothing moves at the end") }
+    play.posted(play.b.metadata)
+    play.close()
+}
 fn main() -> i64 {
     kept()
     action()
+    unseen()
+    window()
     var l: loads.Loads
     var q = ev.Download { number:1,state:ev.Load.Done,address:"https://a.example/x"[..],file:"/tmp/home/Downloads/old.pdf"[..],done:6800000,total:6800000,time:10 }
     check.ok(loads.note(&l,0,&q) == loads.News.None,"an old one is no news")

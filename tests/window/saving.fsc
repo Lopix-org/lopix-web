@@ -3,6 +3,7 @@ import std.fs
 import std.mem
 import std.os
 import std.testing
+import data.room as room
 import data.settings as settings
 import data.store as store
 import engine.events as ev
@@ -36,7 +37,15 @@ fn there(path: *const u8, what: *const u8) {
     for i in 0..500 { frame.found(play.b); var busy = false; var d = play.b.loads.first; while d != null { if d.place == loads.Place.Moving { busy = true }; d = d.next }; if !busy { break }; os_sleep_ms(1) }
     play.pump()
 }
-fn said(want: *const u8) { let s = trial.message(play.front().w); test_expect(s != null && str_equal(s,want),want); kit.close_notice(play.front().w); play.pump() }
+// The card tells of this file alone, once it is where it belongs.
+fn said(want: *const u8) {
+    let f = play.front()
+    let c = loads.card(&play.b.loads,f.window)
+    test_expect(kit.card_open(f.w,frame.Id.LoadsCard as i64) && c.done == 1 && room.same(c.one.name,want[..str_len(want)]),want)
+    kit.close_card(f.w)
+    play.pump()
+}
+fn silent(what: *const u8) { test_expect(!kit.card_open(play.front().w,frame.Id.LoadsCard as i64),what) }
 fn main() -> i64 {
     sandbox.only()
     play.scale = 100
@@ -46,7 +55,7 @@ fn main() -> i64 {
     // The engine got this one when it started.
     b.seats[0].loads = b.downloads
     begin(1,"/tmp/home/Downloads/a.pdf"); finish(1,"/tmp/home/Downloads/a.pdf")
-    said("a.pdf is downloaded")
+    said("a.pdf")
     test_expect(fs_exists("/tmp/home/Downloads/a.pdf"),"it stays where the engine puts it")
     // Another folder, while the engine runs. A name there is taken.
     file("/tmp/home/Maps/b.pdf","mine")
@@ -54,7 +63,7 @@ fn main() -> i64 {
     saving.changed(b)
     begin(2,"/tmp/home/Downloads/b.pdf"); finish(2,"/tmp/home/Downloads/b.pdf")
     there("/tmp/home/Maps/b (1).pdf","the new folder, and nothing is written over")
-    said("b (1).pdf is downloaded")
+    said("b (1).pdf")
     test_expect(!fs_exists("/tmp/home/Downloads/b.pdf"),"only there")
     play.same(b.loads.first.file,"/tmp/home/Maps/b (1).pdf","the list knows it")
     // The engine says it once more, with the place that it knows.
@@ -66,11 +75,13 @@ fn main() -> i64 {
     let own = ["/tmp/home/Maps/mine.pdf"]
     test_expect(trial.answer_file(w,kit.FileEnd.Picked,own[..]),"the question comes")
     finish(3,"/tmp/home/Downloads/c.pdf")
+    silent("not before it has arrived there")
     there("/tmp/home/Maps/mine.pdf","where the person said")
-    said("mine.pdf is downloaded")
+    said("mine.pdf")
     // Answered after the end, and a second one waits for its turn.
     begin(4,"/tmp/home/Downloads/d.pdf"); begin(5,"/tmp/home/Downloads/e.pdf")
     finish(4,"/tmp/home/Downloads/d.pdf")
+    silent("nor while nobody has said where to")
     let late = ["/tmp/home/Maps/late.pdf"]
     test_expect(trial.answer_file(w,kit.FileEnd.Picked,late[..]),"asked for the first")
     there("/tmp/home/Maps/late.pdf","also later")
@@ -89,6 +100,7 @@ fn main() -> i64 {
     saving.know(b,"/tmp/home/Downloads/g.png"[..])
     begin(7,"/tmp/home/Downloads/g.png"); finish(7,"/tmp/home/Downloads/g.png")
     test_expect(b.saving.asked == 0 && fs_exists("/tmp/home/Downloads/g.png"),"nobody is asked twice")
+    play.posted(b.metadata)
     play.close()
     return test_finish()
 }

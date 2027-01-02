@@ -128,8 +128,9 @@ fn reason(f: *browser.Frame, b: *const ev.Button) -> *const u8 {
 }
 // An extension waits for an answer.
 fn dot(f: *browser.Frame, b: Box) {
-    if addons.waiting(f.of) { kit.drawing(f.w,leading_part(f.w.view,b,SIDE-12,b.y+4,8,8).logical,draw_dot,null) }
+    if addons.waiting(f.of) { corner(f,b,false) }
 }
+fn corner(f: *browser.Frame, b: Box, bad: bool) { kit.drawing(f.w,leading_part(f.w.view,b,SIDE-12,b.y+4,8,8).logical,draw_dot,bad as i64 as *void) }
 fn title(w: *kit.Window, b: *const ev.Button, face: *const ev.Face) -> *const u8 {
     let name = kit.text(w,shelf.name_of(b))
     if face.title.len == 0 || room.same(face.title,b.name) { return name }
@@ -185,7 +186,11 @@ fn draw_picture(c: *const Canvas, v: *const kit.AreaView, i: *const ev.Image, fi
     if alpha < 1.0 { ink = t.disabled_ink }
     drawn.paint_text_centered(c,b,b.x,first,TextStyle { family:t.font,size:max_i64(10,b.h*3/5),weight:600 },drawn.TextOptions { width:b.w,align:drawn.TextAlign.Center },readable_ink(ground,ink))
 }
-fn draw_dot(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) { canvas.fill(c,v.box,4,v.theme.key) }
+fn draw_dot(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    var ink = v.theme.key
+    if v.data != null { ink = v.theme.error }
+    canvas.fill(c,v.box,4,ink)
+}
 struct Pictured { image: ev.Image, first: *const u8 }
 fn draw_pictured(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
     let d = v.data as *const Pictured

@@ -32,11 +32,18 @@ struct Load {
     look: looks.Look, looked: bool, looking: u64,
     // `over`: the person said that the file there may be replaced. `ino` tells the complete file from another one.
     place: Place, target: room.Bytes, over: bool, ino: u64,
+    // It has ended and nobody has seen that yet. `card`: the window whose card tells of it, 0 for none.
+    // `waits`: its news comes when the picture on its way to the button is there: flight.fsc.
+    unseen: bool, card: u64, waits: bool,
 }
+// How many have ended unseen.
+struct Unseen { done: i64, failed: i64 }
 // Changed: the file is older than the list.
 struct Loads {
     first: *Load, count: i64, last: i64, file: store.File, changed: bool,
     pending: i64, progress: [2]Going, known: [2]bool,
+    // The first is for all windows that are not private, the second for the private ones.
+    unseen: [2]Unseen,
 }
 // What a person should hear of.
 enum News { None, Began, Done, Failed }
@@ -74,6 +81,7 @@ fn note(l: *Loads, seat: u64, q: *const ev.Download) -> News {
     if !settles && (fresh || !room.same(d.file,q.file) || !room.same(d.error,q.error) || !room.same(d.address,q.address)) {
         if !strings(d,q.file,q.error,q.address) { if fresh { drop(l,d) }; return News.None }
     }
+    if was != q.state || d.private != q.private { forget_news(l,d) }
     if pending(d) { l.pending -= 1 }
     if was == ev.Load.Running { l.known[d.private as i64] = false }
     d.state = q.state; d.done = max_i64(0,q.done); d.total = q.total; d.speed = q.speed
@@ -136,6 +144,7 @@ fn drop(l: *Loads, d: *Load) {
     if *at == null { return }
     *at = d.next
     l.count -= 1
+    forget_news(l,d)
     if pending(d) { l.pending -= 1 }
     if d.state == ev.Load.Running { l.known[d.private as i64] = false }
     room.drop(&d.text)
@@ -165,6 +174,90 @@ fn runs_private(l: *const Loads) -> bool {
     var d = l.first
     while d != null { if d.private && (d.state == ev.Load.Running || d.state == ev.Load.Paused) { return true }; d = d.next }
     return false
+}
+
+// ---- What nobody has seen yet ----
+
+// It goes on, or is gone from the list, so what was told of its end is over.
+fn forget_news(l: *Loads, d: *Load) { saw(l,d); d.card = 0; d.waits = false }
+fn saw(l: *Loads, d: *Load) {
+    if !d.unseen { return }
+    d.unseen = false
+    let n = &l.unseen[d.private as i64]
+    if d.state == ev.Load.Failed { n.failed -= 1 } else { n.done -= 1 }
+}
+// Done or failed, and nobody was looking.
+fn unsee(l: *Loads, d: *Load) {
+    if d.unseen || (d.state != ev.Load.Done && d.state != ev.Load.Failed) { return }
+    d.unseen = true
+    let n = &l.unseen[d.private as i64]
+    if d.state == ev.Load.Failed { n.failed += 1 } else { n.done += 1 }
+}
+fn seen(l: *Loads, private: bool) {
+    let n = &l.unseen[private as i64]
+    if n.done+n.failed == 0 { return }
+    var d = l.first
+    while d != null { if d.private == private { saw(l,d) }; d = d.next }
+}
+// What the button shows. While one runs that comes first, and a failure comes before what is done.
+enum Sign { Rest, Runs, Done, Failed }
+fn sign(l: *Loads, private: bool) -> Sign {
+    if going(l,private).count > 0 { return Sign.Runs }
+    let n = &l.unseen[private as i64]
+    if n.failed > 0 { return Sign.Failed }
+    if n.done > 0 { return Sign.Done }
+    return Sign.Rest
+}
+// The same in words, behind "Downloads". Nothing at rest.
+fn sign_line(out: *room.Bytes, l: *Loads, private: bool) {
+    match sign(l,private) {
+        Sign.Runs => {
+            let g = going(l,private)
+            say(out,", "); room.add_number(out,g.count); say(out," running")
+            if g.percent >= 0 { say(out,", "); room.add_number(out,g.percent); say(out," percent") }
+        }
+        Sign.Done => { say(out,", finished") }
+        Sign.Failed => {
+            let n = l.unseen[private as i64].failed
+            say(out,", ")
+            if n == 1 { say(out,"one has failed") } else { room.add_number(out,n); say(out," have failed") }
+        }
+        Sign.Rest => {}
+    }
+}
+
+// ---- What a card tells ----
+
+// `one` is the newest of them.
+struct Card { done: i64, failed: i64, one: *Load }
+// `more`: the card of this window is still there, so it tells of both.
+fn onto_card(l: *Loads, d: *Load, window: u64, more: bool) {
+    if !more { var x = l.first; while x != null { if x.card == window { x.card = 0 }; x = x.next } }
+    d.card = window
+}
+fn card(l: *const Loads, window: u64) -> Card {
+    var c: Card
+    var d = l.first
+    while d != null {
+        if d.card == window && window != 0 {
+            if c.one == null { c.one = d }
+            if d.state == ev.Load.Failed { c.failed += 1 } else { c.done += 1 }
+        }
+        d = d.next
+    }
+    return c
+}
+// "3 files downloaded", "2 files downloaded, 1 failed". Only for several.
+fn card_head(out: *room.Bytes, c: *const Card) {
+    if c.done == 0 { some(out,c.failed," file failed"," files failed"); return }
+    some(out,c.done," file downloaded"," files downloaded")
+    if c.failed > 0 { say(out,", "); room.add_number(out,c.failed); say(out," failed") }
+}
+// The line below the name of one.
+fn card_line(out: *room.Bytes, d: *const Load) {
+    if d.state != ev.Load.Done || (d.looked && d.look.missing) || risky(d) { line(out,d); return }
+    size(out,d.done)
+    say(out,", downloaded")
 }
 
 // ---- The file ----

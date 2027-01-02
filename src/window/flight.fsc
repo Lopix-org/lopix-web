@@ -1,0 +1,93 @@
+// A download begins: a picture of its kind of file goes from the press of the person into the button. Each press
+// starts one at most, and without a press there is none: a website that begins by itself, the keyboard, or a
+// download that goes on. The place follows from the clock of the kit, which ticks as the monitor does.
+import std.math
+import lopix.app.clock as clock
+import lopix.app.kit as kit
+import lopix.app.panels as panels
+import lopix.draw.canvas
+import lopix.files.looks as looks
+import lopix.files.pictures as pictures
+import lopix.icons.decode as colours
+import lopix.ui.layout
+import window.browser as browser
+import window.downloads as downloads
+import window.frame as frame
+import window.loads as loads
+import window.split as split
+
+const FLIGHT_MS = 320
+// A download that begins later than this has nothing to do with the press.
+const FRESH_MS = 3000
+const LARGE = 32
+const SMALL = 18
+
+// The place of the last press in units of the window, and when it was, 0 for none. `count` tells flights apart.
+// `plain`: the pictures of the desktop were not read yet when it began, so this flight has one of the kit.
+struct State { x: i64, y: i64, at: i64, on: bool, count: i64, look: looks.Look, drawn: bool, plain: bool }
+
+// ---- The press ----
+
+// In dots of this page, as the engine counts.
+fn press(f: *browser.Frame, p: *const browser.Page, x: i64, y: i64) {
+    let b = split.view_of(f,p)
+    let unit = max_i64(1,f.percent)
+    f.flight.x = b.x+x*100/unit
+    f.flight.y = b.y+y*100/unit
+    f.flight.at = kit.now()
+}
+// A line of the right-click menu is about the place where that was opened.
+fn press_again(f: *browser.Frame, pressed: bool) {
+    if !pressed { f.flight.at = 0 } else if f.flight.at != 0 { f.flight.at = kit.now() }
+}
+fn forget(f: *browser.Frame) { f.flight.at = 0 }
+fn fresh(s: *const State, now: i64) -> bool { return s.at != 0 && now-s.at <= FRESH_MS }
+
+// ---- On its way ----
+
+fn begin(f: *browser.Frame, d: *const loads.Load) {
+    if f == null { return }
+    let s = &f.flight
+    if !fresh(s,kit.now()) || downloads.whole(f) { return }
+    s.at = 0
+    s.on = true
+    s.count += 1
+    s.drawn = false
+    s.look = looks.file_quick(d.file.ptr)
+}
+// Before the rest of a picture, so that the button and the card of this very picture know that it has landed.
+fn follow(f: *browser.Frame) { if f.flight.on && (part(f) >= 1.0 || downloads.whole(f)) { f.flight.on = false; downloads.landed(f) } }
+// Its window closes, and whoever waits for it is told of in another one.
+fn leave(f: *browser.Frame) { if f.flight.on { f.flight.on = false; downloads.left(f) } }
+fn part(f: *browser.Frame) -> f64 { return clock.glide_from(f.w,kit.key(frame.Id.Flight as i64,f.flight.count),0.0,1.0,FLIGHT_MS) }
+// The layer is only as large as the picture, and no press ends at it.
+fn place(f: *browser.Frame) {
+    let s = &f.flight
+    if !s.on { return }
+    let w = f.w
+    let to = downloads.button_box(f)
+    // The window has one such layer, and that of the agent has to stay.
+    if to.w < 1 || panels.on(w,panels.Sheet.Overlay) { return }
+    let t = part(f)
+    let side = LARGE+((SMALL-LARGE) as f64*t) as i64
+    let x = s.x+((to.x+to.w/2-s.x) as f64*t) as i64
+    let y = s.y+((to.y+to.h/2-s.y) as f64*t) as i64
+    let b = Box { x:x-side/2,y:y-side/2,w:side,h:side }
+    if !kit.overlay(w,frame.Id.FlightLayer as i64,b) { return }
+    kit.drawing(w,b,draw,s as *void)
+    kit.end_overlay(w)
+}
+fn draw(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let s = v.data as *State
+    let d = snapped(v.box,v.percent)
+    // Always the picture of the first size: one of each size would have to be read from the disk on the way.
+    let ink = colours.symbolic_colors_from_theme(v.theme)
+    let picture = looks.acquire_cached_surface_colors(&s.look,LARGE,v.percent,ink,true)
+    if !s.drawn { s.drawn = true; s.plain = picture == null }
+    cairo_save(c.cr)
+    defer cairo_restore(c.cr)
+    pictures.cairo_identity_matrix(c.cr)
+    if picture != null && !s.plain { pictures.paint_app_picture(c,picture,false,ink.ink,d.x as f64,d.y as f64,d.w as f64) }
+    else { pictures.paint_thing(c,s.look.thing,d.x,d.y,d.w) }
+    if picture != null { cairo_surface_destroy(picture) }
+}

@@ -9,6 +9,7 @@ import data.room as room
 import extensions.shelf as shelf
 import lopix.access.bridge as at
 import lopix.app.kit as kit
+import lopix.app.layouts as layouts
 import lopix.draw.canvas
 import lopix.draw.icons as icons
 import lopix.draw.text as drawn
@@ -198,7 +199,9 @@ fn one(f: *browser.Frame, t: *const model.Tab, i: i64, b: Box) {
         f.buttons += 1
         buttons.one(f,&buttons.shelf_of(f).list[row-1],row,b)
     } else if !order.is(x,order.Own.Gap) {
-        let l = look(f,t,x.own as order.Own)
+        var l = look(f,t,x.own as order.Own)
+        if order.is(x,order.Own.Downloads) { l.name = downloads.name(f,l.name) }
+        if order.is(x,order.Own.Menu) && f.load_sign.away { let said = downloads.name(f,""); if said[0] != 0 { l.name = layouts.join(w,layouts.join(w,l.name,". Downloads"),said) } }
         var on = false
         if order.is(x,order.Own.Extensions) { on = kit.panel_open(w,addons.Id.ListPanel as i64) || own_pages.shown(f) == own_pages.Kind.Store }
         if order.is(x,order.Own.Downloads) { on = kit.panel_open(w,frame.Id.LoadsPanel as i64) }
@@ -206,7 +209,8 @@ fn one(f: *browser.Frame, t: *const model.Tab, i: i64, b: Box) {
         if order.is(x,order.Own.Split) { on = t != null && t.partner != 0 }
         top.symbol(w,kit.key(l.id,1),Box { x:b.x,y:b.y-1,w:b.w,h:b.h },l.name,l.icon,l.reason,on)
         if order.is(x,order.Own.Extensions) { buttons.dot(f,b) }
-        if order.is(x,order.Own.Downloads) { downloads.ring(f,b) }
+        if order.is(x,order.Own.Downloads) { downloads.sign(f,b) }
+        if order.is(x,order.Own.Menu) { downloads.dot(f,b) }
     }
     if customizing(f) { handle(f,i,b,false) }
 }
