@@ -1,0 +1,77 @@
+// The text of dates and times there and back, and what of a website does not count.
+import std.mem
+import std.testing
+import data.room as room
+import engine.events as ev
+import lopix.i18n.dates
+import lopix.ui.calendar as calendar
+import window.moments as moments
+
+fn bytes(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+fn same(kind: ev.DateKind, s: *const u8) {
+    let v = moments.read(kind,bytes(s))
+    test_expect(v.set,s)
+    let w = moments.write(kind,v.at,&v)
+    test_expect(room.same(w.text[..w.len],bytes(s)),s)
+}
+fn none(kind: ev.DateKind, s: *const u8) {
+    let v = moments.read(kind,bytes(s))
+    test_expect(!v.set && !v.seconds && v.part_len == 0 && v.at.year == 0,s)
+}
+fn there_and_back() {
+    for s in ["2027-06-18","0001-01-01","9999-12-31","2024-02-29","2000-02-29"] { same(ev.DateKind.Date,s) }
+    for s in ["2027-06","0001-01","9999-12"] { same(ev.DateKind.Month,s) }
+    // 2026 has 53 weeks, and the first one of 2025 begins in 2024.
+    for s in ["2026-W01","2026-W53","2025-W01","2025-W52","2020-W53","0001-W01"] { same(ev.DateKind.Week,s) }
+    for s in ["00:00","23:59","16:30:00","16:30:05","16:30:05.2","16:30:05.25","16:30:05.250"] { same(ev.DateKind.Time,s) }
+    for s in ["2027-06-18T16:30","2024-02-29T00:00:59","2027-06-18T16:30:05.125"] { same(ev.DateKind.DateTime,s) }
+}
+fn nonsense() {
+    for s in ["","2023-02-29","1900-02-29","2027-13-01","2027-00-10","2027-04-31","0000-01-01","12027-01-01","2027-6-18","2027-06-18 ","2027/06/18","-027-06-18","2027-06-18T16:30"] { none(ev.DateKind.Date,s) }
+    for s in ["","2027-13","2027-00","0000-05","2027-06-01","2027-6"] { none(ev.DateKind.Month,s) }
+    for s in ["","2025-W53","2027-W00","2027-W54","2027-w05","2027-W5","0000-W10","2027-05"] { none(ev.DateKind.Week,s) }
+    for s in ["","24:00","12:60","12:30:60","1:30","12:3","12:30:","12:30:5","12:30:05.","12:30:05.1234","12:30:05,1","12:30.5","+1:30"] { none(ev.DateKind.Time,s) }
+    for s in ["","2027-06-18","2027-06-18T","2027-02-30T10:00","2027-06-18x10:00","2027-06-18T25:00","T10:00"] { none(ev.DateKind.DateTime,s) }
+}
+fn weeks() {
+    let a = moments.read(ev.DateKind.Week,"2025-W01"[..])
+    test_expect(a.at.year == 2024 && a.at.month == 12 && a.at.day == 30,"a week is its Monday, also in the year before")
+    let b = moments.read(ev.DateKind.Week,"2026-W53"[..])
+    test_expect(b.at.year == 2026 && b.at.month == 12 && b.at.day == 28,"the last week of a long year")
+    let w = moments.write(ev.DateKind.Week,Moment { year:2027,month:1,day:1 },&b)
+    test_expect(room.same(w.text[..w.len],"2026-W53"[..]),"January 1 in a week of the year before")
+}
+fn parts_of_a_second() {
+    let was = moments.read(ev.DateKind.DateTime,"2027-06-18T16:30:05.25"[..])
+    var m = was.at
+    m.day = 19
+    var w = moments.write(ev.DateKind.DateTime,m,&was)
+    test_expect(room.same(w.text[..w.len],"2027-06-19T16:30:05.25"[..]),"another day keeps them")
+    m.minute = 31
+    w = moments.write(ev.DateKind.DateTime,m,&was)
+    test_expect(room.same(w.text[..w.len],"2027-06-19T16:31:05"[..]),"another time does not")
+    let plain = moments.read(ev.DateKind.Time,"16:30"[..])
+    w = moments.write(ev.DateKind.Time,Moment { hour:9,minute:5,second:44 },&plain)
+    test_expect(room.same(w.text[..w.len],"09:05"[..]),"seconds only where the field had some")
+}
+fn fits(kind: ev.DateKind, least: *const u8, most: *const u8, s: *const u8) -> bool {
+    let v = moments.read(kind,bytes(s))
+    let spec = moments.spec(kind,&v,bytes(least),bytes(most),Moment { year:2027,month:6,day:15 })
+    return v.set && calendar.moment_fits(&spec,v.at)
+}
+fn limits() {
+    test_expect(fits(ev.DateKind.Date,"2027-06-10","2027-06-20","2027-06-10") && !fits(ev.DateKind.Date,"2027-06-10","2027-06-20","2027-06-21"),"both ends count")
+    test_expect(fits(ev.DateKind.Date,"2027-02-30","soon","1990-01-01"),"broken limits are none")
+    test_expect(!fits(ev.DateKind.Date,"2027-06-20","2027-06-10","2027-06-15"),"no day is after the least and before the most")
+    test_expect(fits(ev.DateKind.Time,"22:00","06:00","23:30") && !fits(ev.DateKind.Time,"22:00","06:00","12:00"),"a night goes over midnight")
+    test_expect(!fits(ev.DateKind.DateTime,"2027-06-10 08:00","","2027-06-10T07:59"),"a limit with a space")
+    test_expect(fits(ev.DateKind.Week,"2026-W53","2027-W02","2027-W01") && !fits(ev.DateKind.Week,"2026-W53","2027-W02","2027-W03"),"weeks over the turn of a year")
+}
+fn main() -> i64 {
+    there_and_back()
+    nonsense()
+    weeks()
+    parts_of_a_second()
+    limits()
+    return test_finish()
+}

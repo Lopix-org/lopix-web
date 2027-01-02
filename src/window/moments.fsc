@@ -1,0 +1,129 @@
+// The text of a date or a time as websites write it, and the moment that the calendar of the kit knows. No window and
+// no clock in here. The text is that of a website: what does not exist, or has anything beside it, is nothing.
+import engine.events as ev
+import lopix.i18n.dates
+import lopix.ui.calendar as calendar
+
+// `yyyy-MM-ddTHH:mm:ss.zzz` is the longest text that is written here.
+const TEXT = 32
+// Of a month it is the first day, of a week the Monday. The calendar has no parts of a second, so they stay here
+// as they were written, with their dot.
+struct Value { at: Moment, set: bool, seconds: bool, part: [4]u8, part_len: i64 }
+struct Written { text: [TEXT]u8, len: i64 }
+
+// ---- From text ----
+
+// Exactly these digits, or -1.
+fn digits(s: []const u8, from: i64, count: i64) -> i64 {
+    if from+count > s.len { return -1 }
+    var n: i64
+    for c in s[from..from+count] { if c < '0' || c > '9' { return -1 }; n = 10*n+(c-'0') as i64 }
+    return n
+}
+fn day_of(s: []const u8, out: *Moment) -> bool {
+    if s.len != 10 || s[4] != '-' || s[7] != '-' { return false }
+    let m = Moment { year:digits(s,0,4),month:digits(s,5,2),day:digits(s,8,2) }
+    if !date_ok(m.year,m.month,m.day) { return false }
+    *out = m
+    return true
+}
+fn month_of(s: []const u8, out: *Moment) -> bool {
+    if s.len != 7 || s[4] != '-' { return false }
+    let m = Moment { year:digits(s,0,4),month:digits(s,5,2),day:1 }
+    if !date_ok(m.year,m.month,m.day) { return false }
+    *out = m
+    return true
+}
+fn week_of(s: []const u8, out: *Moment) -> bool {
+    if s.len != 8 || s[4] != '-' || s[5] != 'W' { return false }
+    let n = week_monday(digits(s,0,4),digits(s,6,2))
+    if n == 0 { return false }
+    *out = day_moment(n)
+    return true
+}
+// Into a value that may have its day already.
+fn time_of(s: []const u8, v: *Value) -> bool {
+    if s.len < 5 || s[2] != ':' { return false }
+    let hour = digits(s,0,2)
+    let minute = digits(s,3,2)
+    var second: i64
+    if s.len > 5 {
+        if s.len < 8 || s[5] != ':' { return false }
+        second = digits(s,6,2)
+        v.seconds = true
+    }
+    if !time_ok(hour,minute,second) { return false }
+    if s.len > 8 {
+        let n = s.len-8
+        if n < 2 || n > 4 || s[8] != '.' || digits(s,9,n-1) < 0 { return false }
+        for i in 0..n { v.part[i] = s[8+i] }
+        v.part_len = n
+    }
+    v.at.hour = hour
+    v.at.minute = minute
+    v.at.second = second
+    return true
+}
+fn read(kind: ev.DateKind, s: []const u8) -> Value {
+    var v: Value
+    match kind {
+        ev.DateKind.Date => { v.set = day_of(s,&v.at) }
+        ev.DateKind.Month => { v.set = month_of(s,&v.at) }
+        ev.DateKind.Week => { v.set = week_of(s,&v.at) }
+        ev.DateKind.Time => { v.set = time_of(s,&v) }
+        // A page may write a space for the T in its least and most.
+        ev.DateKind.DateTime => { v.set = s.len > 10 && (s[10] == 'T' || s[10] == ' ') && day_of(s[..10],&v.at) && time_of(s[11..],&v) }
+    }
+    if !v.set { return Value { set:false } }
+    return v
+}
+
+// ---- To text ----
+
+fn sign(w: *Written, c: u8) { if w.len < TEXT { w.text[w.len] = c; w.len += 1 } }
+fn number(w: *Written, n: i64, count: i64) {
+    var unit = 1
+    for i in 1..count { unit *= 10 }
+    while unit > 0 { sign(w,'0'+(n/unit%10) as u8); unit /= 10 }
+}
+fn day(w: *Written, m: Moment) { number(w,m.year,4); sign(w,'-'); number(w,m.month,2); sign(w,'-'); number(w,m.day,2) }
+// `was` is what the field had: its seconds are written again, and the part of a second while the time is the same.
+fn time(w: *Written, m: Moment, was: *const Value) {
+    number(w,m.hour,2); sign(w,':'); number(w,m.minute,2)
+    if !was.seconds { return }
+    sign(w,':'); number(w,m.second,2)
+    if was.set && time_seconds(m) == time_seconds(was.at) { for c in was.part[..was.part_len] { sign(w,c) } }
+}
+fn write(kind: ev.DateKind, m: Moment, was: *const Value) -> Written {
+    var w: Written
+    match kind {
+        ev.DateKind.Date => { day(&w,m) }
+        ev.DateKind.Month => { number(&w,m.year,4); sign(&w,'-'); number(&w,m.month,2) }
+        ev.DateKind.Week => {
+            let k = week_of_day(day_number(m.year,m.month,m.day))
+            number(&w,k.year,4); sign(&w,'-'); sign(&w,'W'); number(&w,k.week,2)
+        }
+        ev.DateKind.Time => { time(&w,m,was) }
+        ev.DateKind.DateTime => { day(&w,m); sign(&w,'T'); time(&w,m,was) }
+    }
+    return w
+}
+
+// ---- For the calendar ----
+
+fn kind_of(k: ev.DateKind) -> calendar.DateKind {
+    match k {
+        ev.DateKind.Date => { return calendar.DateKind.Day }
+        ev.DateKind.DateTime => { return calendar.DateKind.DayTime }
+        ev.DateKind.Time => { return calendar.DateKind.Time }
+        ev.DateKind.Month => { return calendar.DateKind.Month }
+        ev.DateKind.Week => { return calendar.DateKind.Week }
+    }
+}
+fn has_time(k: ev.DateKind) -> bool { return k == ev.DateKind.Time || k == ev.DateKind.DateTime }
+// A limit that cannot be read is none.
+fn spec(kind: ev.DateKind, was: *const Value, least: []const u8, most: []const u8, today: Moment) -> calendar.DateSpec {
+    let low = read(kind,least)
+    let high = read(kind,most)
+    return calendar.DateSpec { name:"Calendar",kind:kind_of(kind),has_least:low.set,least:low.at,has_most:high.set,most:high.at,today:today,seconds:was.seconds }
+}
