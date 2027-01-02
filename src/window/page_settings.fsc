@@ -3,6 +3,7 @@
 import std.math
 import std.mem
 import core.commands as commands
+import core.edit as edit
 import data.address as address
 import data.defaults as defaults
 import data.finds as finds
@@ -67,7 +68,7 @@ fn ready(p: Part) -> bool {
     }
 }
 enum Id { Part = 2500, Scroll = 2515, Restore, NewTab, Looks, Signal, Days, History, Sure, Said, More,
-    Seek, Keys, Catch, Back, Take, Leave, All, Unload, Pictures, Video }
+    Seek, Keys, Catch, Back, Take, Leave, All, Unload, Pictures, Video, Passkeys }
 const SIDE = 210
 // Below the field "Find a setting".
 const PARTS_TOP = 62
@@ -294,6 +295,7 @@ fn privacy(f: *browser.Frame, r: *Box) {
     kit.dropdown(w,Id.Days as i64,row(f,r,Id.Days as i64,"Keep history for",null,control(r)),"Keep history for",l[..n])
     title(w,r,"Data on this computer",90)
     button(f,r,Id.History,"History","Pages you visited, by days","Show")
+    button(f,r,Id.Passkeys,"Passkeys","Saved on this computer, in your keyring","Show")
     clearing.rows(f,r)
 }
 const CHOICES = 6
@@ -639,6 +641,8 @@ fn act(f: *browser.Frame, a: *const kit.Action) {
     }
     if a.kind == kit.ActionKind.Press {
         if a.id == Id.History { own_pages.turn(f,own_pages.Kind.History) }
+        // The engine keeps them, and its own page lists them.
+        if a.id == Id.Passkeys { let _ = edit.open_tab(&b.m,edit.Open { window:f.window,address:"about:settings#privacy"[..],beside:true }) }
         if a.id == Id.Looks { own_pages.show(f,own_pages.Kind.Customize) }
         if a.id == Id.More { own_pages.show(f,own_pages.Kind.About) }
         return
