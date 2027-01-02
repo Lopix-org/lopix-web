@@ -1,0 +1,169 @@
+// The words that the person taught the browser: dictionary.txt in the profile, one word in a line. Also a set of words
+// without a file, for what is ignored on a page.
+import std.fs
+import std.os
+import data.letters as letters
+import data.room as room
+import data.store as store
+import spelling.dictionary as dictionary
+import spelling.signs as signs
+
+const MOST = 10000
+const SLOTS = 32768
+const FILE_LIMIT = 8388608
+const NAME = "dictionary.txt"
+
+// `slots` finds a word by its small letters. A word that is taken away leaves no gap, the table is made anew.
+struct Own { words: []room.Bytes, count: i64, slots: []u16, room: room.Room, path: store.Path, state: store.State }
+enum Added { Yes, There, Full, Bad }
+
+fn trim(text: []const u8) -> []const u8 {
+    var from: i64
+    var end = text.len
+    while from < end && (text[from] == ' ' || text[from] == '\t') { from += 1 }
+    while end > from && (text[end-1] == ' ' || text[end-1] == '\t' || text[end-1] == '\r') { end -= 1 }
+    return text[from..end]
+}
+// Something that can stand in a line and be found in a text.
+fn possible(word: []const u8) -> bool {
+    if word.len == 0 || word.len > dictionary.WORD || signs.count(word) >= 100 || !letters.valid(word) { return false }
+    var at: i64
+    var some = false
+    while at < word.len {
+        let c = letters.next(word,&at)
+        if c == 32 || c == 0xA0 || c == letters.DAMAGED || letters.hidden(c) { return false }
+        if signs.letter(c) { some = true }
+    }
+    return some
+}
+fn slot(o: *const Own, small: []const u8) -> i64 { return (dictionary.hash(small) as i64)&(SLOTS-1) }
+// The next word with these small letters from `at` on, or -1.
+fn next(o: *const Own, small: []const u8, at: *i64) -> i64 {
+    while o.slots.len > 0 && o.slots[*at] != 0 {
+        let i = o.slots[*at] as i64-1
+        *at = (*at+1)&(SLOTS-1)
+        var b: [1024]u8
+        if room.same(signs.turn(room.all(&o.words[i]),signs.Form.Small,false,b[..]),small) { return i }
+    }
+    return -1
+}
+fn find(o: *const Own, word: []const u8) -> i64 {
+    if o.count == 0 || word.len > dictionary.WORD { return -1 }
+    var b: [1024]u8
+    let small = signs.turn(word,signs.Form.Small,false,b[..])
+    var at = slot(o,small)
+    loop {
+        let i = next(o,small,&at)
+        if i < 0 || room.same(room.all(&o.words[i]),word) { return i }
+    }
+}
+// "lopix" allows "Lopix" and "LOPIX", "Lopix" allows "LOPIX", and both with "'s".
+fn allows(o: *const Own, word: []const u8) -> bool {
+    if o.count == 0 || word.len > dictionary.WORD { return false }
+    if allows_this(o,word) { return true }
+    if room.ends(word,"'s"[..]) { return allows_this(o,word[..word.len-2]) }
+    return room.ends(word,"\xE2\x80\x99s"[..]) && allows_this(o,word[..word.len-4])
+}
+fn allows_this(o: *const Own, word: []const u8) -> bool {
+    var b: [1024]u8
+    let small = signs.turn(word,signs.Form.Small,false,b[..])
+    let c = signs.case_of(word,false)
+    var at = slot(o,small)
+    loop {
+        let i = next(o,small,&at)
+        if i < 0 { return false }
+        let w = room.all(&o.words[i])
+        if c == signs.Case.All || room.same(w,word) || (c == signs.Case.First && room.same(w,small)) { return true }
+    }
+}
+fn put(o: *Own, i: i64) {
+    var b: [1024]u8
+    var at = slot(o,signs.turn(room.all(&o.words[i]),signs.Form.Small,false,b[..]))
+    while o.slots[at] != 0 { at = (at+1)&(SLOTS-1) }
+    o.slots[at] = (i+1) as u16
+}
+fn add(o: *Own, typed: []const u8) -> Added {
+    let word = trim(typed)
+    if !possible(word) { return Added.Bad }
+    if o.slots.len == 0 {
+        o.slots = room.many[u16](&o.room,SLOTS)
+        o.words = room.many[room.Bytes](&o.room,MOST)
+        if o.room.bad { o.slots = o.slots[..0]; o.room.bad = false; return Added.Full }
+    }
+    if find(o,word) >= 0 { return Added.There }
+    if o.count == MOST { return Added.Full }
+    var b: room.Bytes
+    room.add(&b,word)
+    if b.bad { return Added.Full }
+    o.words[o.count] = b
+    o.count += 1
+    put(o,o.count-1)
+    return Added.Yes
+}
+fn remove(o: *Own, word: []const u8) -> bool {
+    let i = find(o,word)
+    if i < 0 { return false }
+    room.drop(&o.words[i])
+    for k in i+1..o.count { o.words[k-1] = o.words[k] }
+    o.count -= 1
+    o.words[o.count] = room.Bytes { len:0 }
+    for &s in o.slots { *s = 0 }
+    for k in 0..o.count { put(o,k) }
+    return true
+}
+fn clear(o: *Own) {
+    for i in 0..o.count { room.drop(&o.words[i]) }
+    room.empty(&o.room)
+    o.count = 0
+    o.slots = o.slots[..0]
+    o.words = o.words[..0]
+}
+
+// ---- The file ----
+
+fn text(path: *const store.Path, out: *room.Bytes) -> store.State {
+    let fd = os_open(&path.text[0],0xA0800,0) // NOFOLLOW, NONBLOCK, CLOEXEC
+    if fd < 0 {
+        if fd == -2 { return store.State.Missing }
+        return store.State.Failed
+    }
+    defer os_close(fd)
+    var st: FsStat
+    if fs_fstat(fd,&st) != 0 || st.kind != FS_KIND_FILE { return store.State.Failed }
+    if st.size > FILE_LIMIT { return store.State.Damaged }
+    if st.size == 0 { return store.State.Good }
+    if !room.grow(out,st.size) { return store.State.Failed }
+    let n = store.all_of(fd,out.data,st.size)
+    if n < 0 { return store.State.Failed }
+    out.len = n
+    return store.State.Good
+}
+// Usable in any case. A file that is no text is kept under another name, one that cannot be read is left alone.
+fn open(o: *Own, folder: []const u8) {
+    clear(o)
+    o.state = store.State.Failed
+    if !store.join(&o.path,folder,NAME[..]) { return }
+    var b: room.Bytes
+    defer room.drop(&b)
+    o.state = text(&o.path,&b)
+    if o.state == store.State.Missing || o.state == store.State.Failed { return }
+    if o.state == store.State.Good && letters.valid(room.all(&b)) {
+        let all = room.all(&b)
+        var at: i64
+        while at < all.len { let _ = add(o,dictionary.line(all,&at)) }
+        return
+    }
+    o.state = store.State.Failed
+    var aside: store.Path
+    if store.put_aside(&o.path,&aside) { o.state = store.State.Damaged }
+}
+@must_use
+fn save(o: *Own) -> bool {
+    if o.state == store.State.Failed || o.state == store.State.Unread { return false }
+    var b: room.Bytes
+    defer room.drop(&b)
+    for i in 0..o.count { room.add(&b,room.all(&o.words[i])); room.add_byte(&b,'\n') }
+    if b.bad || !store.put(&o.path,room.all(&b)) { return false }
+    o.state = store.State.Good
+    return true
+}

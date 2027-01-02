@@ -1,0 +1,153 @@
+// Which words of a text are marked, and what is offered for them. The dictionaries are small and made here.
+import std.io
+import std.mem
+import std.os
+import data.check as check
+import data.room as room
+import spelling.dictionary as dictionary
+import spelling.guesses as guesses
+import spelling.own as own
+import spelling.words as words
+
+const ENGLISH_RULES = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwzESIANRTOLCDUGMPHBYFVKWZ'\nSFX S Y 1\nSFX S 0 s .\nSFX M Y 1\nSFX M 0 's .\nREP 2\nREP alot a_lot\nREP ie ei\n"
+const ENGLISH = "26\nthe\nten\nhouse/SM\nreceive/S\na\nlot\nis\nGerman\nword/S\nand\nnew\nsentence\nend\nold\ndon't\nschool\nNATO\netc.\nsee\nat\nor\nwell\nknown\ntext/S\nBerlin\nvery\n"
+const GERMAN_RULES = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwäüößáéêàâñESIANRTOLCDUGMPHBYFVKWÄÜÖÉ\nCOMPOUNDBEGIN b\nCOMPOUNDEND e\nONLYINCOMPOUND o\nCHECKSHARPS\n"
+const GERMAN = "13\nStraße\nÄpfel\nschön\nüber\nz.B.\nHaus/b\ntür/eo\nTür\nHaus\nSchul-\nund\nder\n"
+const RUSSIAN = "2\nдом\nи\n"
+
+struct Lab { english: dictionary.Dictionary, german: dictionary.Dictionary, russian: dictionary.Dictionary, s: words.Speller, g: guesses.Guesser, own: own.Own, ignored: own.Own, out: [20000]words.Span }
+fn text(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+fn only(l: *Lab, a: *dictionary.Dictionary, b: *dictionary.Dictionary) {
+    l.s.all[0] = a
+    l.s.count = 1
+    if b != null { l.s.all[1] = b; l.s.count = 2 }
+}
+// The marked words with a blank behind each.
+fn marks(l: *Lab, t: *const u8, want: *const u8) {
+    let all = text(t)
+    var b: room.Bytes
+    defer room.drop(&b)
+    let n = words.check(&l.s,all,l.out[..])
+    for p in l.out[..n] { room.add(&b,all[p.from..p.from+p.len]); room.add_byte(&b,' ') }
+    check.same(room.all(&b),want,t)
+}
+fn offers(l: *Lab, word: *const u8, want: *const u8) {
+    var out: [guesses.MOST][]const u8
+    let n = guesses.guess(&l.g,&l.s,text(word),os_clock_ns()+2000000000,out[..])
+    if want[0] == 0 { check.ok(n == 0,word); return }
+    check.ok(n > 0,word)
+    if n > 0 { check.same(out[0],want,word) }
+    for i in 0..n { for k in 0..i { check.ok(!room.same(out[i],out[k]),"no guess twice") } }
+}
+fn plain(l: *Lab) {
+    only(l,&l.english,null)
+    marks(l,"The house is hte old hause, and teh end.","hte hause teh ")
+    marks(l,"don't don’t house's house’s 'house' “the” (wrod)","wrod ")
+    marks(l,"etc. end. etc wel-known well-known well-knwon","etc wel knwon ")
+    marks(l,"see http://exmaple.org/teh?wrod=1 and www.exmaple.org or exmaple.org/wrod, teh","teh ")
+    marks(l,"mail somone@exmaple.org, /usr/lbi/wrod ~/wrod C:\\wrod\\teh notes.txt","mail ")
+    marks(l,"#wrod @wrod wrod2 2wrod wr_od _wrod 3rd","")
+    marks(l,"FicshScript tHe wRod openTeh WROD HOUSE Nato NATO","tHe WROD Nato ")
+    marks(l,"end.The end.Teh old/new old/nwe","Teh nwe ")
+    marks(l,"дом ελλ 家 wrod","wrod ")
+    marks(l,"","")
+    marks(l,"... --- ''' 12 1,5 %","")
+    marks(l,"wr\xC2\xADod ho\xC2\xADuse","wr\xC2\xADod ")
+}
+fn others(l: *Lab) {
+    only(l,&l.german,null)
+    marks(l,"Äpfel über schön STRASSE Äpfle Haustür Türhaus","Äpfle Türhaus ")
+    marks(l,"z.B. z.B Schul- und Tür, Schul","Schul ")
+    marks(l,"😀Äpfle😀 𝕒 Türr😀","Äpfle Türr ")
+    only(l,&l.english,&l.german)
+    marks(l,"The Haustür is schön, teh Haustüre","teh Haustüre ")
+    marks(l,"дом дмо","")
+    only(l,&l.english,&l.russian)
+    marks(l,"the дом дмо teh","дмо teh ")
+    l.s.count = 0
+    marks(l,"teh wrod","")
+}
+// Letters cut in the middle or that are none, and more than there is room for.
+fn odd(l: *Lab) {
+    only(l,&l.english,null)
+    marks(l,"wrod \xFF\xC3 teh \xED\xA0\x80 \xF0\x9F\x98","wrod teh ")
+    var b: [16384]u8
+    for i in 0..16384 { b[i] = "teh "[i&3] }
+    check.ok(words.check(&l.s,b[..],l.out[..]) == 4096 && l.out[4095].from == 16380 && l.out[4095].len == 3,"16384 letters")
+    check.ok(words.check(&l.s,b[..],l.out[..7]) == 7,"room for seven")
+    for &c in b { *c = 'a' }
+    check.ok(words.check(&l.s,b[..],l.out[..]) == 1 && l.out[0].len == 16384,"one word of 16384 letters")
+    for &c in b { *c = '.' }
+    check.ok(words.check(&l.s,b[..],l.out[..]) == 0,"only dots")
+    for i in 0..16384 { b[i] = "a'"[i&1] }
+    let _ = words.check(&l.s,b[..],l.out[..])
+    // Every half of a text with letters of two, three and four bytes.
+    let t = "Äpfel “hte” 😀 don’t wrod"[..]
+    for i in 0..t.len+1 { for k in i..t.len+1 {
+        let n = words.check(&l.s,t[i..k],l.out[..])
+        for p in l.out[..n] { check.ok(p.from >= 0 && p.len > 0 && p.from+p.len <= k-i,"a mark inside the text") }
+    } }
+}
+fn guessed(l: *Lab) {
+    only(l,&l.english,null)
+    offers(l,"recieve","receive")
+    offers(l,"recieves","receives")
+    offers(l,"teh","the")
+    offers(l,"Teh","The")
+    offers(l,"TEH","THE")
+    offers(l,"alot","a lot")
+    offers(l,"german","German")
+    offers(l,"hous’s","house’s")
+    offers(l,"xqzkvwjpfg","")
+    offers(l,"\xFF\xFE","")
+    only(l,&l.german,null)
+    offers(l,"Strase","Straße")
+    offers(l,"Haustüre","Haustür")
+    only(l,&l.english,&l.german)
+    offers(l,"Berlni","Berlin")
+    offers(l,"Äpfle","Äpfel")
+}
+fn taught(l: *Lab) {
+    only(l,&l.english,null)
+    l.s.own = &l.own
+    l.s.ignored = &l.ignored
+    check.ok(own.add(&l.own," lopix "[..]) == own.Added.Yes && own.add(&l.own,"lopix"[..]) == own.Added.There,"a word is added once")
+    check.ok(own.add(&l.own,"Celest"[..]) == own.Added.Yes && own.add(&l.ignored,"wrod"[..]) == own.Added.Yes,"more words")
+    marks(l,"lopix Lopix LOPIX lopix's Celest CELEST celest wrod teh","celest teh ")
+    check.ok(own.remove(&l.own,"lopix"[..]) && !own.remove(&l.own,"lopix"[..]),"a word is taken away once")
+    marks(l,"lopix Celest","lopix ")
+    for w in [""[..],"two words"[..],"a\nb"[..],"123"[..],"\xFF"[..],"a\xE2\x80\xAEb"[..]] { check.ok(own.add(&l.own,w) == own.Added.Bad,"no word") }
+    var b: [300]u8
+    for &c in b { *c = 'a' }
+    check.ok(own.add(&l.own,b[..]) == own.Added.Bad,"a word that is too long")
+    // All that fit, and one more.
+    var k = l.own.count
+    var i: i64
+    while k < own.MOST {
+        var n = i
+        for d in 0..6 { b[d] = 'a'+(n%26) as u8; n /= 26 }
+        if own.add(&l.own,b[..6]) != own.Added.Yes { check.ok(false,"room for all"); break }
+        i += 1
+        k += 1
+    }
+    check.ok(own.add(&l.own,"onemore"[..]) == own.Added.Full && own.allows(&l.own,"Celest"[..]) && own.allows(&l.own,"baaaaa"[..]),"full")
+    l.s.own = null
+    l.s.ignored = null
+}
+fn main() -> i64 {
+    let l = heap_alloc_zeroed(sizeof(Lab)) as *Lab
+    if l == null { return 1 }
+    defer heap_free(l as *u8)
+    check.ok(dictionary.read(&l.english,ENGLISH_RULES[..],ENGLISH[..]) && dictionary.read(&l.german,GERMAN_RULES[..],GERMAN[..]) && dictionary.read(&l.russian,"SET UTF-8\n"[..],RUSSIAN[..]),"dictionaries")
+    plain(l)
+    others(l)
+    odd(l)
+    guessed(l)
+    taught(l)
+    own.clear(&l.own)
+    own.clear(&l.ignored)
+    dictionary.close(&l.english)
+    dictionary.close(&l.german)
+    dictionary.close(&l.russian)
+    return check.end()
+}

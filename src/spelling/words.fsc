@@ -1,0 +1,255 @@
+// The words of a text and which of them are wrong. What nobody can know is no mistake: addresses, paths, #tags, @names,
+// words with a digit or "_", and words like FicshScript.
+import data.letters as letters
+import data.room as room
+import spelling.dictionary as dictionary
+import spelling.own as own
+import spelling.rules as rules
+import spelling.signs as signs
+
+const LANGUAGES = 8
+// A place in the text, in bytes.
+struct Span { from: i64, len: i64 }
+struct Speller {
+    all: [LANGUAGES]*dictionary.Dictionary, count: i64, search: rules.Search,
+    // Words that are right everywhere, and on this page. May be null.
+    own: *const own.Own, ignored: *const own.Own,
+}
+
+// ---- Signs between words ----
+
+fn blank(c: u32) -> bool { return c <= 32 || c == 0x7F || c == 0x85 || c == 0xA0 || (c >= 0x2000 && c <= 0x200B) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 }
+fn quote(c: u32) -> bool { return c == '"' as u32 || c == '<' as u32 || c == '>' as u32 || c == '`' as u32 || c == 0xAB || c == 0xBB || (c >= 0x201A && c <= 0x201F) || c == 0x2039 || c == 0x203A }
+// Ends an address without a scheme, and lets a new one begin.
+fn edge(c: u32) -> bool {
+    if c < 0x80 { return room.find_byte(",;()[]{}|!?=*&+"[..],c as u8) >= 0 }
+    return !signs.letter(c) && !signs.digit(c) && !inner(c)
+}
+fn apostrophe(c: u32) -> bool { return c == '\'' as u32 || c == 0x2019 }
+fn hyphen(c: u32) -> bool { return c == '-' as u32 || c == 0x2010 || c == 0x2011 }
+// Belongs to a word when letters stand on both sides. A soft hyphen is not seen, the joiners are spelling in Persian.
+fn inner(c: u32) -> bool { return apostrophe(c) || hyphen(c) || c == '.' as u32 || c == 0xAD || c == 0x200C || c == 0x200D || c == 0xB7 }
+fn part(c: u32) -> bool { return signs.letter(c) || signs.digit(c) || c == '_' as u32 }
+fn look(text: []const u8, at: i64) -> u32 {
+    if at >= text.len { return 0 }
+    var i = at
+    return letters.next(text,&i)
+}
+fn before(text: []const u8, at: i64) -> u32 {
+    if at <= 0 { return 0 }
+    var i = at-1
+    while i > 0 && at-i < 4 && (text[i]&0xC0) == 0x80 { i -= 1 }
+    return letters.next(text,&i)
+}
+
+// ---- Addresses and paths ----
+
+// What is known about the letters up to the next blank, so that none is read twice.
+struct Chunk { end: i64, scheme: i64 }
+fn chunk(text: []const u8, from: i64) -> Chunk {
+    var c = Chunk { end:from,scheme:-1 }
+    while c.end < text.len {
+        var next = c.end
+        let x = letters.next(text,&next)
+        if blank(x) || quote(x) { break }
+        if x == ':' as u32 && c.scheme < 0 && room.starts(text[c.end..],"://"[..]) { c.scheme = c.end }
+        c.end = next
+    }
+    return c
+}
+fn plain(b: u8) -> bool { return (b >= '0' && b <= '9') || ((b|32) >= 'a' && (b|32) <= 'z') }
+// Where something ends that is not language, or `from`.
+fn pass(text: []const u8, from: i64, known: *const Chunk) -> i64 {
+    if known.scheme > from {
+        var all = true
+        for b in text[from..known.scheme] { if !plain(b) && b != '+' && b != '-' && b != '.' { all = false; break } }
+        if all { return known.end }
+    }
+    if known.end-from > 4 && (text[from]|32) == 'w' && (text[from+1]|32) == 'w' && (text[from+2]|32) == 'w' && text[from+3] == '.' { return known.end }
+    var end = from
+    var strokes: i64
+    var odd = false
+    var mail = false
+    while end < known.end {
+        var next = end
+        let c = letters.next(text,&next)
+        if edge(c) { break }
+        if c == '/' as u32 { strokes += 1 }
+        if c == '\\' as u32 { strokes += 2 }
+        if c == '@' as u32 && part(look(text,next)) { mail = true }
+        if c == '_' as u32 || signs.digit(c) || (c == '.' as u32 && part(look(text,next))) { odd = true }
+        end = next
+    }
+    if end == from { return from }
+    let first = text[from]
+    if mail || (first == '#' && part(look(text,from+1))) { return end }
+    if strokes > 1 || (strokes > 0 && (odd || first == '/' || first == '~' || first == '.')) { return end }
+    return from
+}
+
+// ---- One word ----
+
+fn writes(d: *const dictionary.Dictionary, scripts: u64) -> bool { return (scripts&~d.scripts) == 0 }
+fn knows(s: *Speller, d: *const dictionary.Dictionary, word: []const u8) -> bool {
+    rules.reset(&s.search,d)
+    s.search.guess = false
+    s.search.whole = false
+    return rules.right(&s.search,word) || s.search.tired
+}
+fn anybody(s: *Speller, word: []const u8, scripts: u64) -> bool {
+    for i in 0..s.count { let d = s.all[i]; if writes(d,scripts) && knows(s,d,word) { return true } }
+    return false
+}
+fn allowed(s: *const Speller, word: []const u8) -> bool {
+    return (s.own != null && own.allows(s.own,word)) || (s.ignored != null && own.allows(s.ignored,word))
+}
+// The scripts of a word, one bit each.
+fn scripts(word: []const u8) -> u64 {
+    var all: u64
+    var at: i64
+    while at < word.len { let c = letters.next(word,&at); if signs.letter(c) { all |= 1u64<<signs.script(c) } }
+    return all&~1u64
+}
+// Replaces one kind of apostrophe and hyphen by the other, and leaves soft hyphens out.
+fn clean(word: []const u8, curly: bool, out: []u8) -> []const u8 {
+    var at: i64
+    var n: i64
+    while at < word.len {
+        let c = letters.next(word,&at)
+        if c == 0xAD { continue }
+        if apostrophe(c) { if curly { signs.put(out,&n,0x2019) } else { signs.put(out,&n,'\'' as u32) } }
+        else if hyphen(c) { signs.put(out,&n,'-' as u32) }
+        else { signs.put(out,&n,c) }
+    }
+    return out[..n]
+}
+fn with(a: []const u8, b: []const u8, c: []const u8, out: []u8) -> []const u8 {
+    var n: i64
+    for x in a { out[n] = x; n += 1 }
+    for x in b { out[n] = x; n += 1 }
+    for x in c { out[n] = x; n += 1 }
+    return out[..n]
+}
+// Is the word at this place wrong? What stands beside it counts: "usw.", "'tis", "Schul- und".
+fn wrong(s: *Speller, text: []const u8, from: i64, to: i64) -> bool {
+    let typed = text[from..to]
+    // Too long for a word of any language, and maybe for the buffers.
+    if typed.len > dictionary.WORD { return true }
+    let who = scripts(typed)
+    var all: u64
+    for i in 0..s.count { all |= s.all[i].scripts }
+    if who == 0 || (who&~all) != 0 { return false }
+    var b: [1024]u8
+    var c: [1024]u8
+    let word = clean(typed,false,b[..])
+    if allowed(s,word) || anybody(s,word,who) { return false }
+    let left = before(text,from)
+    let right = look(text,to)
+    if right == '.' as u32 && anybody(s,with(word,"."[..],""[..],c[..]),who) { return false }
+    if hyphen(right) && anybody(s,with(word,"-"[..],""[..],c[..]),who) { return false }
+    if hyphen(left) && anybody(s,with("-"[..],word,""[..],c[..]),who) { return false }
+    if apostrophe(left) && anybody(s,with("'"[..],word,""[..],c[..]),who) { return false }
+    if apostrophe(right) && anybody(s,with(word,"'"[..],""[..],c[..]),who) { return false }
+    if room.find_byte(word,'\'') >= 0 {
+        let curly = clean(typed,true,c[..])
+        if allowed(s,curly) || anybody(s,curly,who) { return false }
+    }
+    // A letter and its accent as two signs: dictionaries have them as one.
+    var at: i64
+    var small = false
+    var odd = false
+    while at < word.len {
+        let x = letters.next(word,&at)
+        if signs.mark(x) { return false }
+        let is_small = signs.large(x,false) != x
+        if small && !is_small && signs.small(x,false) != x { odd = true }
+        small = is_small
+    }
+    // "tHe" is a slip, "FicshScript" a name.
+    return !odd || anybody(s,signs.turn(word,signs.Form.Small,false,c[..]),who)
+}
+
+// ---- A text ----
+
+struct Out { all: []Span, count: i64 }
+fn tell(o: *Out, from: i64, to: i64) { if o.count < o.all.len { o.all[o.count] = Span { from:from,len:to-from }; o.count += 1 } }
+// What a run of letters and signs inside it is made of.
+struct Run { end: i64, digit: bool, under: bool, dot: i64, hyphen: bool }
+fn run(text: []const u8, from: i64) -> Run {
+    var r = Run { end:from,dot:-1 }
+    while r.end < text.len {
+        var next = r.end
+        let c = letters.next(text,&next)
+        if c == '_' as u32 { r.under = true }
+        else if signs.digit(c) { r.digit = true }
+        else if !signs.letter(c) {
+            if !inner(c) || !part(look(text,next)) { break }
+            if c == '.' as u32 { r.dot = r.end }
+            if hyphen(c) { r.hyphen = true }
+        }
+        r.end = next
+    }
+    return r
+}
+// "example.com" and "notes.txt": ends in small letters or a number.
+fn address(tail: []const u8) -> bool {
+    var digit = false
+    for b in tail { if b >= '0' && b <= '9' { digit = true } else if b < 'a' || b > 'z' { return false } }
+    return digit || tail.len > 1
+}
+// One piece without dots. Its parts between hyphens are marked one by one, so that each gets guesses of its own.
+fn piece(s: *Speller, text: []const u8, from: i64, r: *const Run, o: *Out) {
+    if r.end <= from { return }
+    if !r.digit && !wrong(s,text,from,r.end) { return }
+    if !r.hyphen { if !r.digit { tell(o,from,r.end) }; return }
+    var start = from
+    var at = from
+    while start < r.end {
+        var next = at
+        var c: u32
+        if at < r.end { c = letters.next(text,&next) }
+        if at < r.end && !hyphen(c) { at = next; continue }
+        var digit = false
+        var k = start
+        while k < at { if signs.digit(letters.next(text,&k)) { digit = true } }
+        if at > start && !digit && wrong(s,text,start,at) { tell(o,start,at) }
+        start = next
+        at = next
+        if next >= r.end { break }
+    }
+}
+// The wrong words of the text, in its order. As many as `out` has room for.
+fn check(s: *Speller, text: []const u8, out: []Span) -> i64 {
+    var o = Out { all:out }
+    if s.count == 0 { return 0 }
+    var at: i64
+    var fresh = true
+    var known = Chunk { end:-1,scheme:-1 }
+    while at < text.len && o.count < out.len {
+        let from = at
+        let c = letters.next(text,&at)
+        if blank(c) || quote(c) || edge(c) { fresh = true; continue }
+        if fresh {
+            fresh = false
+            if from >= known.end || (known.scheme >= 0 && known.scheme < from) { known = chunk(text,from) }
+            let end = pass(text,from,&known)
+            if end > from { at = end; continue }
+        }
+        if !part(c) { continue }
+        let r = run(text,from)
+        at = r.end
+        if r.under { continue }
+        if r.dot < 0 { piece(s,text,from,&r,&o); continue }
+        if address(text[r.dot+1..r.end]) || (!r.digit && !wrong(s,text,from,r.end)) { continue }
+        // "Ende.Neuer Satz", and "z.B" with letters that stand for words.
+        var start = from
+        while start < r.end {
+            var end = start
+            while end < r.end && text[end] != '.' { end += 1 }
+            let p = run(text[..end],start)
+            if signs.count(text[start..end]) > 1 { piece(s,text,start,&p,&o) }
+            start = end+1
+        }
+    }
+    return o.count
+}

@@ -1,0 +1,494 @@
+// What was meant by a wrong word, best first. Every guess has a price: how much of the word has to change, where usual
+// slips are cheap. The dictionaries do not say how often a word is used, so a word with many forms wins a tie.
+import std.mem
+import std.os
+import data.letters as letters
+import data.room as room
+import spelling.dictionary as dictionary
+import spelling.rules as rules
+import spelling.signs as signs
+import spelling.words as words
+
+const MOST = 5
+// Letters of a word that gets guesses, and the bytes of one.
+const LONG = 48
+const TEXT = 256
+const FOUND = 48
+const ROOTS = 140
+const ALPHABET = 80
+const BITS = 4096
+// A guess that costs so much more than the best one only makes the list longer.
+const FAR = 130
+
+struct Found { text: [TEXT]u8, len: i64, price: i64 }
+struct Root { entry: u32, score: i64 }
+struct Guesser {
+    s: *rules.Search, d: *const dictionary.Dictionary, until: i64, late: bool, steps: i64,
+    // The word in small letters, as text and as letters, and how it was typed.
+    low: [TEXT]u8, low_len: i64, word: [LONG]u32, count: i64, form: signs.Case, curly: bool,
+    // Added to each price, for the later languages.
+    extra: i64,
+    found: [FOUND]Found, found_count: i64,
+    alphabet: [ALPHABET]u32, alphabet_count: i64,
+    roots: [ROOTS]Root, root_count: i64, pairs: [BITS]bool,
+    rows: [3][LONG+20]i64,
+}
+
+fn low(g: *const Guesser) -> []const u8 { return g.low[..g.low_len] }
+fn late(g: *Guesser) -> bool {
+    if g.late { return true }
+    g.steps += 1
+    if (g.steps&15) == 0 && os_clock_ns() > g.until { g.late = true }
+    return g.late
+}
+// Is this a word, with exactly these letters? Its price for a tie, or -1.
+fn good(g: *Guesser, text: []const u8, whole: bool) -> i64 {
+    let s = g.s
+    rules.reset(s,g.d)
+    s.guess = true
+    s.whole = whole
+    let e = rules.known(s,text)
+    if e == 0 || s.forbidden || rules.owns(s,e,g.d.nosuggest) { return -1 }
+    var tie: i64 = 8
+    let set = g.d.entries[e as i64].flags
+    if set != 0 { tie -= dictionary.flags_at(g.d,set).len }
+    if tie < 0 { tie = 0 }
+    // Nearly anything can be a compound.
+    if s.joined { tie += 60 }
+    if text[text.len-1] == '-' { tie += 40 }
+    return tie
+}
+fn add(g: *Guesser, text: []const u8, price: i64) {
+    var a: [1024]u8
+    var b: [1024]u8
+    var t = text
+    let d = g.d
+    if g.form == signs.Case.All {
+        t = signs.turn(t,signs.Form.Large,d.turkish,a[..])
+        if d.sharps { loop { let at = room.find(t,"\xC3\x9F"[..]); if at < 0 { break }; t = rules.splice(t,at,2,"SS"[..],b[..]); mem_copy_bytes(&a[0],t.ptr,t.len); t = (&a[0] as *const u8)[..t.len] } }
+    } else if g.form == signs.Case.First || g.form == signs.Case.Both { t = signs.turn(t,signs.Form.Title,d.turkish,a[..]) }
+    var c: [1024]u8
+    if d.out_count > 0 { t = rules.convert(d.out[..d.out_count],t,c[..]) }
+    var e: [1024]u8
+    if g.curly { t = words.clean(t,true,e[..]) }
+    if t.len < 1 || t.len > TEXT { return }
+    let all = price+g.extra
+    var at = g.found_count
+    for i in 0..g.found_count {
+        if room.same(g.found[i].text[..g.found[i].len],t) { if g.found[i].price > all { g.found[i].price = all }; return }
+    }
+    if at == FOUND {
+        // The dearest one makes room.
+        at = 0
+        for i in 1..FOUND { if g.found[i].price > g.found[at].price { at = i } }
+        if g.found[at].price <= all { return }
+    } else { g.found_count += 1 }
+    let f = &g.found[at]
+    mem_copy_bytes(&f.text[0],t.ptr,t.len)
+    f.len = t.len
+    f.price = all
+}
+// A word in small letters that may also need a capital, such as a name.
+fn offer(g: *Guesser, text: []const u8, price: i64, whole: bool) -> bool {
+    var tie = good(g,text,whole)
+    if tie >= 0 { add(g,text,price+tie); return true }
+    var b: [1024]u8
+    let title = signs.turn(text,signs.Form.Title,g.d.turkish,b[..])
+    tie = good(g,title,whole)
+    if tie < 0 { return false }
+    if g.form == signs.Case.None || g.form == signs.Case.Mixed { tie += 15 }
+    add(g,title,price+tie)
+    return true
+}
+
+// ---- Prices ----
+
+fn vowel(c: u32) -> bool { return c < 0x80 && room.find_byte("aeiouy"[..],c as u8) >= 0 }
+// A letter without its accent, for the usual ones of Europe.
+fn bare(c: u32) -> u32 {
+    if c < 0xE0 || c > 0x17F { return c }
+    if c < 0x100 { return "aaaaaaaceeeeiiiidnooooo/ouuuuyty"[(c-0xE0) as i64] as u32 }
+    if c >= 0x139 && c <= 0x142 { return 'l' as u32 }
+    for p in ["a\x05","c\x0D","d\x11","e\x1B","g\x23","h\x27","i\x33","j\x35","k\x38","n\x4B","o\x53","r\x59","s\x61","t\x67","u\x73","w\x75","y\x78","z\x7E"] { if c-0x100 <= p[1] as u32 { return p[0] as u32 } }
+    return c
+}
+fn neighbours(g: *const Guesser, a: u32, b: u32) -> bool {
+    var keys = g.d.keys
+    if keys.len == 0 { keys = "qwertyuiop|asdfghjkl|zxcvbnm"[..] }
+    var at: i64
+    var last: u32
+    while at < keys.len {
+        let c = letters.next(keys,&at)
+        if (last == a && c == b) || (last == b && c == a) { return true }
+        last = c
+    }
+    return false
+}
+fn change(g: *const Guesser, a: u32, b: u32) -> i64 {
+    if a == b { return 0 }
+    if bare(a) == bare(b) { return 30 }
+    if vowel(bare(a)) && vowel(bare(b)) { return 72 }
+    if neighbours(g,a,b) { return 90 }
+    return 108
+}
+// What is missing in the word, or too much: cheaper when the letter stands there twice.
+fn gap(c: u32, beside: u32, missing: bool) -> i64 {
+    if c == beside { return 55 }
+    if c == '\'' as u32 || c == '-' as u32 { return 40 }
+    if missing { return 84 }
+    return 92
+}
+// The price of the way from the word to `to`, or `most` when it is more.
+fn price(g: *Guesser, to: []const u32, most: i64) -> i64 {
+    let n = g.count
+    let m = to.len
+    if m > LONG+16 || m-n > 4 || n-m > 4 { return most }
+    var a = 0
+    g.rows[0][0] = 0
+    for j in 1..m+1 { var beside: u32; if j > 1 { beside = to[j-2] }; g.rows[0][j] = g.rows[0][j-1]+gap(to[j-1],beside,true) }
+    for i in 1..n+1 {
+        let row = i%3
+        let up = (i+2)%3
+        let x = g.word[i-1]
+        var before: u32
+        if i > 1 { before = g.word[i-2] }
+        g.rows[row][0] = g.rows[up][0]+gap(x,before,false)
+        var least = g.rows[row][0]
+        for j in 1..m+1 {
+            let y = to[j-1]
+            var left: u32
+            if j > 1 { left = to[j-2] }
+            var best = g.rows[up][j-1]+change(g,x,y)
+            let drop = g.rows[up][j]+gap(x,before,false)
+            let take = g.rows[row][j-1]+gap(y,left,true)
+            if drop < best { best = drop }
+            if take < best { best = take }
+            if i > 1 && j > 1 && x == left && before == y && x != y { let t = g.rows[(i+1)%3][j-2]+66; if t < best { best = t } }
+            g.rows[row][j] = best
+            if best < least { least = best }
+        }
+        if least >= most { return most }
+        a = row
+    }
+    var all = g.rows[a][m]
+    // People rarely miss the first letter, but they swap it.
+    if m > 0 && bare(to[0]) != bare(g.word[0]) && !(m > 1 && n > 1 && to[0] == g.word[1] && to[1] == g.word[0]) { all += 42 }
+    if all > most { return most }
+    return all
+}
+fn spell(text: []const u8, out: []u32) -> i64 {
+    var at: i64
+    var n: i64
+    while at < text.len { if n == out.len { return 0 }; out[n] = letters.next(text,&at); n += 1 }
+    return n
+}
+fn price_of(g: *Guesser, text: []const u8, most: i64) -> i64 {
+    var b: [LONG+16]u32
+    let n = spell(text,b[..])
+    if n == 0 { return most }
+    return price(g,(&b[0] as *const u32)[..n],most)
+}
+
+// ---- Ways to a guess ----
+
+// The same letters with other capitals: "german", "usa".
+fn capitals(g: *Guesser) {
+    var b: [1024]u8
+    if offer(g,low(g),4,false) { return }
+    if g.form == signs.Case.All { return }
+    let all = signs.turn(low(g),signs.Form.Large,g.d.turkish,b[..])
+    if good(g,all,true) >= 0 { let form = g.form; g.form = signs.Case.None; add(g,all,10); g.form = form }
+}
+// What the dictionary knows as usual mistakes.
+fn usual(g: *Guesser) {
+    let d = g.d
+    let word = low(g)
+    var b: [1024]u8
+    for k in 0..d.swap_count {
+        let r = &d.swaps[k]
+        for i in 0..word.len-r.from.len+1 {
+            if !room.starts(word[i..],r.from) || (r.begin && i > 0) || (r.end && i+r.from.len < word.len) { continue }
+            if late(g) { return }
+            let t = rules.splice(word,i,r.from.len,r.to,b[..])
+            var cost = price_of(g,t,50)
+            let all = r.from.len == word.len
+            if all { cost = 12 }
+            let gap_at = room.find_byte(t,' ')
+            if gap_at > 0 {
+                if (d.spaces && offer(g,t,cost,true)) || (good(g,t[..gap_at],true) >= 0 && good(g,t[gap_at+1..],true) >= 0) { add(g,t,cost) }
+                continue
+            }
+            if !offer(g,t,cost,true) { let _ = offer(g,t,cost,false) }
+        }
+    }
+    for k in 0..d.map_count {
+        let parts = d.maps[k].parts
+        for i in 0..word.len {
+            if (word[i]&0xC0) == 0x80 { continue }
+            for p in parts {
+                if !room.starts(word[i..],p) { continue }
+                for q in parts { if late(g) { return }; if !room.same(p,q) { let _ = offer(g,rules.splice(word,i,p.len,q,b[..]),38,false) } }
+            }
+        }
+    }
+}
+fn write(text: []const u32, out: []u8) -> []const u8 {
+    var n: i64
+    for c in text { signs.put(out,&n,c) }
+    return out[..n]
+}
+// One letter too much, too few, another one, or two in the wrong order.
+fn slips(g: *Guesser, whole: bool) {
+    var t: [LONG+4]u32
+    var b: [1024]u8
+    let n = g.count
+    for i in 0..n { t[i] = g.word[i] }
+    for gap_ in 1..3 {
+        for i in 0..n-gap_ {
+            let x = t[i]
+            let y = t[i+gap_]
+            if x == y { continue }
+            if late(g) { return }
+            t[i] = y
+            t[i+gap_] = x
+            let p = price(g,(&t[0] as *const u32)[..n],400)
+            let _ = offer(g,write(t[..n],b[..]),p,whole)
+            t[i] = x
+            t[i+gap_] = y
+        }
+    }
+    if n > 2 {
+        for i in 0..n {
+            if late(g) { return }
+            if i+1 < n && g.word[i] == g.word[i+1] { continue }
+            var k: i64
+            for j in 0..n { if j != i { t[k] = g.word[j]; k += 1 } }
+            let p = price(g,(&t[0] as *const u32)[..n-1],400)
+            let _ = offer(g,write(t[..n-1],b[..]),p,whole)
+        }
+    }
+    for i in 0..n { t[i] = g.word[i] }
+    for i in 0..n {
+        for c in g.alphabet[..g.alphabet_count] {
+            if c == g.word[i] || c < 'a' as u32 { continue }
+            if late(g) { return }
+            t[i] = c
+            let p = price(g,(&t[0] as *const u32)[..n],400)
+            let _ = offer(g,write(t[..n],b[..]),p,whole)
+        }
+        t[i] = g.word[i]
+    }
+    for i in 0..n+1 {
+        for j in 0..n { if j < i { t[j] = g.word[j] } else { t[j+1] = g.word[j] } }
+        for c in g.alphabet[..g.alphabet_count] {
+            if (i > 0 && g.word[i-1] == c) || (c < 'a' as u32 && (i == 0 || i == n)) { continue }
+            if late(g) { return }
+            t[i] = c
+            let p = price(g,(&t[0] as *const u32)[..n+1],400)
+            let _ = offer(g,write(t[..n+1],b[..]),p,whole)
+        }
+    }
+}
+// Two words without a blank between them.
+fn apart(g: *Guesser) {
+    if g.d.no_split { return }
+    let word = low(g)
+    var b: [1024]u8
+    var c: [1024]u8
+    for i in 1..word.len {
+        if (word[i]&0xC0) == 0x80 { continue }
+        if late(g) { return }
+        var left = word[..i]
+        var right = word[i..]
+        var cost: i64 = 112
+        if g.d.begin != 0 || g.d.compound != 0 { cost += 30 }
+        if signs.count(left) == 1 || signs.count(right) == 1 { cost += 60 } else if signs.count(left) == 2 || signs.count(right) == 2 { cost += 40 }
+        var tie = good(g,left,true)
+        if tie < 0 { left = signs.turn(left,signs.Form.Title,g.d.turkish,b[..]); tie = good(g,left,true); cost += 10 }
+        if tie < 0 { continue }
+        cost += tie
+        tie = good(g,right,true)
+        if tie < 0 { right = signs.turn(right,signs.Form.Title,g.d.turkish,c[..]); tie = good(g,right,true); cost += 10 }
+        if tie < 0 { continue }
+        var d: [1024]u8
+        let form = g.form
+        if form == signs.Case.Both { g.form = signs.Case.First }
+        var e: [1024]u8
+        add(g,rules.splice(left,left.len,0,rules.splice(" "[..],1,0,right,d[..]),e[..]),cost+tie)
+        g.form = form
+    }
+}
+
+// ---- Words that look alike ----
+
+@inline(always)
+fn pair(a: u8, b: u8) -> i64 { return ((a|32) as i64*37+(b|32) as i64)&(BITS-1) }
+fn note(g: *Guesser, e: u32, score: i64) {
+    if g.root_count == ROOTS && g.roots[ROOTS-1].score >= score { return }
+    var at = g.root_count
+    if at == ROOTS { at -= 1 } else { g.root_count += 1 }
+    while at > 0 && g.roots[at-1].score < score { g.roots[at] = g.roots[at-1]; at -= 1 }
+    g.roots[at] = Root { entry:e,score:score }
+}
+fn alike(g: *Guesser) {
+    let d = g.d
+    let word = low(g)
+    for &p in g.pairs { *p = false }
+    for i in 1..word.len { g.pairs[pair(word[i-1],word[i])] = true }
+    // Two letters that changed places, or one that is missing, still leave a trace.
+    for i in 2..word.len { g.pairs[pair(word[i-2],word[i])] = true }
+    g.root_count = 0
+    let first = word[0]|32
+    for i in 1..d.count {
+        let x = &d.entries[i]
+        let n = x.len as i64
+        if n > word.len+4 || n < 2 || n+9 < word.len { continue }
+        let t = d.texts.data+x.at as i64
+        var score: i64
+        if (t[0]|32) == first { score = 3 }
+        for k in 1..n { if g.pairs[pair(t[k-1],t[k])] { score += 2 } else { score -= 1 } }
+        if n > word.len { score -= n-word.len }
+        if score > 2 { note(g,i as u32,score) }
+        if (i&1023) == 0 && os_clock_ns() > g.until { g.late = true; return }
+    }
+    let most = limit(g)
+    for i in 0..g.root_count { if late(g) { return }; forms(g,g.roots[i].entry,most) }
+}
+fn limit(g: *const Guesser) -> i64 {
+    if g.count < 4 { return 120 }
+    if g.count < 9 { return g.count*40 }
+    return 340
+}
+fn form(g: *Guesser, text: []const u8, most: i64) {
+    if late(g) { return }
+    var b: [1024]u8
+    let small = signs.turn(text,signs.Form.Small,g.d.turkish,b[..])
+    let p = price_of(g,small,most)
+    if p >= most { return }
+    let tie = good(g,text,true)
+    if tie < 0 { return }
+    var more: i64
+    if g.form == signs.Case.None && !room.same(small,text) { more = 15 }
+    add(g,text,p+tie+more)
+}
+// The word of an entry and everything that its rules make of it, as far as it is near.
+fn forms(g: *Guesser, e: u32, most: i64) {
+    let d = g.d
+    let text = dictionary.text_of(d,e)
+    form(g,text,most)
+    let set = d.entries[e as i64].flags
+    if set == 0 { return }
+    var b: [1024]u8
+    for f in dictionary.flags_at(d,set) {
+        for side in 0..2 {
+            var a = d.sides[side].kin[(f as i64)&(dictionary.KIN-1)] as *const dictionary.Affix
+            while a != null {
+                let x = a
+                a = a.kin
+                if x.flag != f || x.strip.len > text.len || !rules.meets(d,x,text) { continue }
+                let size = text.len-x.strip.len+x.add.len
+                if size > g.low_len+6 || size+6 < g.low_len { continue }
+                if side == 0 {
+                    if !room.starts(text,x.strip) { continue }
+                    // A word with both: only for a beginning that stands there.
+                    if x.cross && room.starts(low(g),x.add) { both(g,set,text,x,most) }
+                    form(g,rules.splice(text,0,x.strip.len,x.add,b[..]),most)
+                } else if room.ends(text,x.strip) { form(g,rules.splice(text,text.len-x.strip.len,x.strip.len,x.add,b[..]),most) }
+            }
+        }
+    }
+}
+fn both(g: *Guesser, set: u32, text: []const u8, p: *const dictionary.Affix, most: i64) {
+    let d = g.d
+    var b: [1024]u8
+    var c: [1024]u8
+    for f in dictionary.flags_at(d,set) {
+        var a = d.sides[1].kin[(f as i64)&(dictionary.KIN-1)] as *const dictionary.Affix
+        while a != null {
+            let x = a
+            a = a.kin
+            if x.flag != f || !x.cross || !room.ends(text,x.strip) || x.strip.len > text.len || !rules.meets(d,x,text) { continue }
+            let t = rules.splice(text,text.len-x.strip.len,x.strip.len,x.add,b[..])
+            form(g,rules.splice(t,0,p.strip.len,p.add,c[..]),most)
+        }
+    }
+}
+
+// ---- All together ----
+
+fn letters_of(g: *Guesser) {
+    let d = g.d
+    var all = d.tries
+    if all.len == 0 { all = "esianrtolcdugmphbyfvkwzxjq"[..] }
+    g.alphabet_count = 0
+    var at: i64
+    while at < all.len && g.alphabet_count < ALPHABET {
+        let c = signs.small(letters.next(all,&at),d.turkish)
+        var there = !signs.letter(c) && c != '\'' as u32
+        for x in g.alphabet[..g.alphabet_count] { if x == c { there = true } }
+        if !there { g.alphabet[g.alphabet_count] = c; g.alphabet_count += 1 }
+    }
+}
+fn guess_in(g: *Guesser, d: *const dictionary.Dictionary, word: []const u8) {
+    g.d = d
+    var b: [1024]u8
+    var t = word
+    if d.into_count > 0 { t = rules.convert(d.into[..d.into_count],t,b[..]) }
+    var c: [1024]u8
+    let small = signs.turn(t,signs.Form.Small,d.turkish,c[..])
+    if small.len > TEXT || small.len < 1 { return }
+    mem_copy_bytes(&g.low[0],small.ptr,small.len)
+    g.low_len = small.len
+    g.count = spell(small,g.word[..])
+    if g.count < 1 { return }
+    g.form = signs.case_of(t,d.turkish)
+    letters_of(g)
+    capitals(g)
+    usual(g)
+    if g.count < 2 { return }
+    slips(g,true)
+    apart(g)
+    alike(g)
+    // Every try is dear now, and mostly needless.
+    if (d.compound != 0 || d.begin != 0) && best(g) > 50 { slips(g,false) }
+}
+fn best(g: *const Guesser) -> i64 {
+    var p: i64 = 100000
+    for i in 0..g.found_count { if g.found[i].price < p { p = g.found[i].price } }
+    return p
+}
+// Words instead of a wrong one, the best first. `until`: when somebody stops waiting, in the time of os_clock_ns.
+// They live in `g`. Returns how many there are in `out`.
+fn guess(g: *Guesser, s: *words.Speller, word: []const u8, until: i64, out: [][]const u8) -> i64 {
+    g.found_count = 0
+    g.s = &s.search
+    g.steps = 0
+    if word.len < 1 || word.len > TEXT || !letters.valid(word) { return 0 }
+    var b: [1024]u8
+    let text = words.clean(word,false,b[..])
+    g.curly = room.find(word,"\xE2\x80\x99"[..]) >= 0
+    let who = words.scripts(text)
+    for i in 0..s.count {
+        let d = s.all[i]
+        if !words.writes(d,who) { continue }
+        // Each of the languages gets its part of the time.
+        let now = os_clock_ns()
+        g.until = now+(until-now)/(s.count-i)
+        g.late = false
+        g.extra = i*6
+        guess_in(g,d,text)
+    }
+    let least = best(g)
+    var n: i64
+    while n < MOST && n < out.len {
+        var at = -1
+        for i in 0..g.found_count { if g.found[i].len > 0 && g.found[i].price <= least+FAR && (at < 0 || g.found[i].price < g.found[at].price) { at = i } }
+        if at < 0 { break }
+        let f = &g.found[at]
+        // Spoils the price, so that it is found only once.
+        f.price = 1000000
+        let t = f.text[..f.len]
+        if !room.same(t,word) { out[n] = t; n += 1 }
+    }
+    return n
+}
