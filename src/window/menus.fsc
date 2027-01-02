@@ -16,6 +16,7 @@ import engine.view as view
 import lopix.app.kit as kit
 import lopix.app.layouts as layouts
 import lopix.draw.icons as icons
+import lopix.ui.edit_menu
 import lopix.ui.menu as items
 import lopix.ui.state
 import window.bar as bar
@@ -151,6 +152,7 @@ fn zoom_lines(f: *browser.Frame, l: *List) {
 fn address_bar(f: *browser.Frame) {
     var l: List
     command(f,&l,commands.Do.CopyAddress,null,icons.Icon.Copy,false)
+    add(&l,paste_and_go(f))
     var add_item: items.MenuItem
     if part_search.menu_item(f,""[..],&add_item) {
         line(&l)
@@ -159,8 +161,13 @@ fn address_bar(f: *browser.Frame) {
     f.of.turn += 1
     kit.menu(f.w,0,l.items[..l.count])
 }
-// Extra item appended to the field's own Edit menu while editing the address bar.
+fn paste_and_go(f: *browser.Frame) -> items.MenuItem {
+    return items.MenuItem { target:kit.key(frame.Id.PasteGo as i64,1),name:"Paste and go",icon:icons.Icon.Enter as i64,reason:kit.paste_reason(f.w) }
+}
+// Extra items in the field's own Edit menu while editing the address bar.
 fn address_field(f: *browser.Frame) {
+    let go = [paste_and_go(f)]
+    kit.extend_menu_after(f.w,EditCommand.Paste,go[..])
     var add_item: items.MenuItem
     if !part_search.menu_item(f,frame.field_text(&f.address),&add_item) { return }
     var extra: [2]items.MenuItem

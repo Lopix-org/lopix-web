@@ -1,0 +1,31 @@
+// What the field of the address keeps out of sight, and where it cannot look like the address at rest.
+import std.mem
+import std.testing
+import data.unseen as unseen
+
+fn is(a: *const u8, before: *const u8, same: bool) {
+    let s = a[..str_len(a)]
+    test_expect(unseen.length(s) == str_len(before),a)
+    test_expect(unseen.same(s) == same,a)
+}
+fn main() -> i64 {
+    is("https://example.com/a?b=c#d","https://",true)
+    is("https://www.example.com:8443/","https://",true)
+    is("http://127.0.0.1:8080/a","http://",true)
+    is("http://[::1]:8080/a","http://",true)
+    is("http://me@example.com/","http://me@",true)
+    is("https://bank.example:x@evil.example/","https://bank.example:x@",true)
+    is("https://@example.com/","https://@",true)
+    // Shown in its own letters, written in those of the network.
+    is("https://xn--mnchen-3ya.example/","https://",false)
+    is("https://example.com/\xc3\xbc","https://",false)
+    // No website: all of it is in sight.
+    is("file:///home/a%20b","",true)
+    is("about:blank","",true)
+    is("view-source:https://example.com/","",true)
+    is("https://","",true)
+    is("","",true)
+    // Left out at rest, and nothing that a field could hide.
+    is("ftp://me@example.com/a","",false)
+    return test_finish()
+}

@@ -14,6 +14,7 @@ import data.history as history
 import data.room as room
 import data.settings as settings
 import data.suggest as suggest
+import data.unseen as out_of_sight
 import engine.desktop as desktop
 import engine.files as files
 import engine.engine as engine
@@ -107,7 +108,7 @@ enum Id { Address = 1, Star, Extensions, Downloads, More, Links, Bar, Mark, Find
     Arrange, Home, Zoom, ColourMenu, Colour, Tint, Fade, MoreSpaces, Several, SeveralSpaces, SeveralSpace, SeveralFolders, SeveralFolder, SplitButton, SplitSwap, Lists, Offers, AddSearch,
     // What plays: up to five cards, and their buttons, which stand together: playing.press.
     Playing, PlayingSecond, PlayingThird, PlayingFourth, PlayingFifth, PlayingPause, PlayingNext, PlayingMute, PlayingClose,
-    AgentOverlay, AgentSocket, AgentTick, AgentCursor, AgentWait, Lasting, Engine }
+    AgentOverlay, AgentSocket, AgentTick, AgentCursor, AgentWait, Lasting, PasteGo, Engine }
 const COMMANDS = 1000
 const WIDTH = 1280
 const HEIGHT = 800
@@ -443,7 +444,8 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
         kit.ActionKind.Paste => {
             if a.id == Id.ClipboardFiles { pasted_files(f,a) }
             if a.id == Id.Clipboard { if a.text.len == 0 && b.paste != 0 && b.paste_item { kit.paste_picture(w,Id.ClipboardPicture as i64) } else { pasted(b,a.text) } }
-            if a.id == Id.AskSecret { secret.pasted(w,a.id,a.text) } }
+            if a.id == Id.AskSecret { secret.pasted(w,a.id,a.text) }
+            if a.id == Id.PasteGo { paste_and_go(f,a.text) } }
         kit.ActionKind.File => { if a.id == Id.AskFile { asks.file_chosen(b,a) }; if a.id == Id.LoadPlace { saving.chosen(f,a) }; if a.id == Id.CertificateSave { certificate.file(f,a) }; if a.id == Id.LoadShow { downloads.say(f,kit.text(w,a.text)) } }
         kit.ActionKind.Answer => { if a.id == Id.LoadsEnd && a.value == 1 { f.sure = true; kit.close(w) } }
         kit.ActionKind.Notified => { notices.act(f,a) }
@@ -644,6 +646,7 @@ fn press(f: *browser.Frame, a: *const kit.Action) {
         Id.AgainBeside,Id.ShutBeside => { split.crashed(f,a.id == Id.AgainBeside) }
         Id.Shut => { own_commands.run(f,commands.Do.CloseTab,0) }
         Id.Again => { if !trouble.press(f) { own_commands.run(f,commands.Do.Reload,0) } }
+        Id.PasteGo => { let t = browser.tab_of(f); f.paste_tab = 0; if t != null { f.paste_tab = t.node.id }; kit.paste(f.w,Id.PasteGo as i64) }
         Id.AddSearch => { part_search.add_from_bar(f) }
         Id.Told => { trouble.told(b) }
         _ => {}
@@ -674,7 +677,9 @@ fn to_address(f: *browser.Frame) {
     f.typed.len = 0
     // The rows for this page, until something is typed.
     if all.len > 0 { f.list.open = true; f.list.chosen = 1 }
-    let _ = edits.edit_select_all(&f.address.edit)
+    // A new value for the field, also when it is the one of the last time: its start goes out of sight again.
+    f.address.mark = 0
+    let _ = kit.select_all(&f.address)
     if f.w != null { kit.focus(f.w,Id.Address as i64); kit.refresh(f.w) }
 }
 // An empty field that looks only through the open tabs. `beside`: for a partner of this one, 0 to go there.
@@ -725,7 +730,23 @@ fn chosen(f: *browser.Frame, row: i64) {
     if suggestions.about_page(f) { s = room.all(&f.shown) }
     if x != null && x.kind == suggest.Kind.Offer { s = x.title }
     else if x != null && x.address.len > 0 && x.address.len <= edits.EDIT_LIMIT && x.kind != suggest.Kind.Search { s = x.address }
-    let _ = kit.complete(&f.address,s,s.len)
+    if !kit.complete(&f.address,s,s.len) { return }
+    // The start of another address is not that of the one before. Who typed one goes on seeing it.
+    if out_of_sight.length(room.all(&f.typed)) > 0 { field_reveal(&f.address) } else { f.address.mark = 0 }
+}
+// What Paste in the field and then Enter do. At rest the text takes the place of the address.
+fn paste_and_go(f: *browser.Frame, text: []const u8) {
+    let t = browser.tab_of(f)
+    var here = 0u64
+    if t != null { here = t.node.id }
+    // The text may come late, and another tab is there by then.
+    if text.len == 0 || here != f.paste_tab { return }
+    if !f.editing { to_address(f) }
+    if !edits.edit_paste(&f.address.edit,text) { return }
+    field_kept(&f.address)
+    f.list = drops.DropState { open:true }
+    typed(f)
+    suggestions.enter(f)
 }
 fn submit(f: *browser.Frame, mods: u32) {
     if f.only_tabs { return }

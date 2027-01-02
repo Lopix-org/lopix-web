@@ -386,6 +386,15 @@ fn selected(f: *browser.Frame, x: *const suggest.Result) -> []const u8 {
     if x.kind == suggest.Kind.Page || x.kind == suggest.Kind.Tab || (x.kind == suggest.Kind.Open && f.ask.answer.completion.len > 0) { return s.words }
     return ""[..]
 }
+// Enter before there was a picture of the list for this text. Only its first rows can be chosen then.
+fn enter(f: *browser.Frame) {
+    let a = &f.ask
+    let at = f.list.chosen
+    if at == 0 { frame.submit(f,0); return }
+    if at == a.lead+1 { a.rows[at-1] = 0 }
+    a.count = at
+    pick(f,at,0)
+}
 // A row was taken with Enter or a click.
 fn pick(f: *browser.Frame, at: i64, mods: u32) {
     if about_page(f) {

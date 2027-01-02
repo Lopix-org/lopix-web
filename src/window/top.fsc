@@ -12,6 +12,7 @@ import data.address as address
 import data.bookmarks as bookmarks
 import data.room as room
 import data.settings as settings
+import data.unseen as unseen
 import engine.events as ev
 import lopix.access.bridge as at
 import lopix.app.input as kit_input
@@ -21,11 +22,13 @@ import lopix.app.links
 import lopix.app.menu as kit_menu
 import lopix.app.panels as panels
 import lopix.draw.canvas
+import lopix.draw.caret
 import lopix.draw.icons as icons
-import lopix.draw.text as drawn
+import lopix.draw.text
 import lopix.theme.index
 import lopix.theme.metrics
 import lopix.theme.roles
+import lopix.ui.commands as strip
 import lopix.ui.fields
 import lopix.ui.layout
 import lopix.ui.menu as items
@@ -95,7 +98,16 @@ fn place(f: *browser.Frame, t: *const model.Tab, box: Box) {
         f.entered = kit.focused(w) == frame.Id.Address
         var hint = "Search or enter an address"
         if f.only_tabs { hint = "Find an open tab" }
-        kit.field_as(w,b,FieldSpec { key:kit.key(frame.Id.Address as i64,1),name:"Address",placeholder:hint,icon:field_icon(f,t),context:true },&f.address)
+        var s = FieldSpec { key:kit.key(frame.Id.Address as i64,1),name:"Address",placeholder:hint,icon:icons.Icon.Search as i64,
+            context:true,first_all:true,unseen:unseen.length(frame.field_text(&f.address)) }
+        var mark: Mark
+        if suggestions.about_page(f) { mark = mark_of(f,t); s.icon = mark.icon; s.ltr = true }
+        kit.field_as(w,b,s,&f.address)
+        // The field has only one colour for its symbol.
+        if mark.bad {
+            let m = native_metrics(&w.theme,0,false)
+            kit.drawing(w,leading_part(w.view,b,m.search_pad,b.y+(b.h-m.toolbar_icon)/2,m.toolbar_icon,m.toolbar_icon).logical,draw_bad,mark.icon as *void)
+        }
         suggestions.place(f)
     } else { at_rest(f,t,b) }
 }
@@ -109,33 +121,46 @@ fn draw_off(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaVie
     device_fill(c,snapped(v.box,v.percent),v.percent,t.base)
     icons.paint_icon(c,v.data as i64,icons.measure_icon(v.box.x,v.box.y,SYMBOL,v.percent),tint(t.base,t.ink,OFF),w.view.rtl)
 }
+// The symbol of a page that is not safe, in the field.
+fn draw_bad(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaView) {
+    let t = v.theme
+    device_fill(c,snapped(v.box,v.percent),v.percent,t.deep)
+    icons.paint_icon(c,v.data as i64,icons.measure_icon(v.box.x,v.box.y,v.box.w,v.percent),readable_ink(t.deep,t.error),w.view.rtl)
+}
 
 // ---- The address while nobody types ----
 
-struct Rest { before: *const u8, site: *const u8, after: *const u8, icon: i64, bad: bool, hot: bool, tail: i64 }
-fn field_icon(f: *browser.Frame, t: *const model.Tab) -> i64 {
-    if t == null || !suggestions.about_page(f) { return icons.Icon.Search as i64 }
-    if room.starts(words.read(&t.face.address),"https://"[..]) { return icons.Icon.Lock as i64 }
-    return icons.Icon.File as i64
+// `text` is before, site and after in one piece. `same`: the field that takes its place has the same letters there.
+struct Rest { before: *const u8, site: *const u8, after: *const u8, text: *const u8, mark: Mark, same: bool, tail: i64 }
+// The symbol in front. It stays the same in the field until something is typed.
+struct Mark { icon: i64, bad: bool }
+fn mark_of(f: *browser.Frame, t: *const model.Tab) -> Mark {
+    let own = own_pages.of_tab(t)
+    if own != own_pages.Kind.None { return Mark { icon:own_pages.of(own).icon as i64 } }
+    if t == null || t.face.address.len == 0 { return Mark { icon:icons.Icon.Search as i64 } }
+    let p = f.placed
+    if p != null && (p.about.safety == ev.Safety.Broken || p.about.safety == ev.Safety.Doubted) { return Mark { icon:icons.Icon.Warning as i64,bad:true } }
+    if join.is_source(t) { return Mark { icon:icons.Icon.Code as i64 } }
+    let s = address.split(words.read(&t.face.address))
+    if !s.web || !s.site { return Mark { icon:icons.Icon.File as i64 } }
+    if address.like(s.scheme,"https"[..]) { return Mark { icon:icons.Icon.Lock as i64 } }
+    return Mark { icon:icons.Icon.Info as i64 }
 }
 fn at_rest(f: *browser.Frame, t: *const model.Tab, b: Box) {
     let w = f.w
     let d = kit.take[Rest](w)
     if d == null { return }
-    *d = Rest { before:"",site:"",after:"Search or enter an address",icon:icons.Icon.Search as i64 }
+    *d = Rest { before:"",site:"",after:"Search or enter an address",mark:mark_of(f,t),same:true }
     var value = ""
     let own = own_pages.of_tab(t)
-    if own != own_pages.Kind.None { d.icon = own_pages.of(own).icon as i64; d.site = own_pages.of(own).title; d.after = ""; value = d.site }
+    if own != own_pages.Kind.None { d.site = own_pages.of(own).title; d.after = ""; d.same = false; value = d.site }
     else if t != null && t.face.address.len > 0 {
         var r: room.Room
-        let s = address.show(&r,words.read(&t.face.address))
+        let all = words.read(&t.face.address)
+        let s = address.show(&r,all)
         d.before = kit.text(w,s.before); d.site = kit.text(w,s.site); d.after = kit.text(w,s.after)
         value = kit.text(w,s.text)
-        d.icon = icons.Icon.File as i64
-        if s.web { d.icon = icons.Icon.Lock as i64; if !s.secure { d.icon = icons.Icon.Info as i64 } }
-        if join.is_source(t) { d.icon = icons.Icon.Code as i64 }
-        let p = f.placed
-        if p != null && (p.about.safety == ev.Safety.Broken || p.about.safety == ev.Safety.Doubted) { d.icon = icons.Icon.Warning as i64; d.bad = true }
+        d.same = unseen.same(all)
         room.empty(&r)
     }
     let store = addons.of_page(f)
@@ -150,12 +175,14 @@ fn at_rest(f: *browser.Frame, t: *const model.Tab, b: Box) {
     if own == own_pages.Kind.None {
         let m = native_metrics(&w.theme,0,false)
         let h = hosts.fit(w,d.before,d.site,TypeRole.Body,b.w-m.search_pad-m.toolbar_icon-m.search_gap-40-d.tail)
+        if !str_equal(h.before,d.before) || !str_equal(h.site,d.site) { d.same = false }
         d.before = h.before; d.site = h.site
     }
+    d.text = layouts.join(w,layouts.join(w,d.before,d.site),d.after)
     let a = kit.Area { name:"Address",draw:draw_rest,input:enter,keys:kit.Keys.Some,role:at.NativeRole.Entry,value:value,data:d as *void }
     kit.area(w,frame.Id.Address as i64,b,&a)
     if !web { return }
-    site.lock(f,b,d.icon,d.bad)
+    site.lock(f,b,d.mark.icon,d.mark.bad)
     // Later than the area, so it is above it.
     let known = bookmarks.has(&f.of.bookmarks,words.read(&t.face.address)) != null
     var name = own_commands.with_keys(f,"Add a bookmark",commands.Do.Bookmark)
@@ -207,29 +234,57 @@ fn draw_rest(data: *void, w: *kit.Window, c: *const Canvas, v: *const kit.AreaVi
     let b = v.box
     var color_of = readable_ink(ink.bg,t.sub)
     let mark = leading_part(w.view,b,m.search_pad,b.y+(b.h-m.toolbar_icon)/2,m.toolbar_icon,m.toolbar_icon).logical
-    if d.bad { color_of = readable_ink(ink.bg,t.error) }
-    icons.paint_icon(c,d.icon,icons.measure_icon(mark.x,mark.y,m.toolbar_icon,v.percent),color_of,w.view.rtl)
-    // An address runs from left to right in every language.
-    var x = b.x+m.search_pad+m.toolbar_icon+m.search_gap
-    let end = b.x+b.w-40-d.tail
-    if w.view.rtl { x = b.x+40+d.tail }
-    let style = text_style(t,TypeRole.Body)
-    let parts = [d.before,d.site,d.after]
-    for i, s in parts {
-        if s[0] == 0 || end-x < 8 { continue }
-        var rgb = readable_ink(ink.bg,t.sub)
-        if i == 1 { rgb = ink.fg }
-        let room_left = Box { x:x,y:b.y,w:end-x,h:b.h }
-        let q = drawn.paint_text_centered(c,room_left,x,s,style,drawn.TextOptions { width:end-x },rgb)
-        x += q.logical.w
-    }
+    if d.mark.bad { color_of = readable_ink(ink.bg,t.error) }
+    icons.paint_icon(c,d.mark.icon,icons.measure_icon(mark.x,mark.y,m.toolbar_icon,v.percent),color_of,w.view.rtl)
+    draw_line(w.view.rtl,d,c,v,leading_part(w.view,b,m.search_pad+m.toolbar_icon+m.search_gap,b.y,b.w-m.search_pad-m.toolbar_icon-m.search_gap-40-d.tail,b.h).logical,ink)
+}
+// One line in the very place that it has in the field, or the letters would move when that comes. An address runs from
+// left to right in every language.
+fn draw_line(rtl: bool, d: *const Rest, c: *const Canvas, v: *const kit.AreaView, room_of: Box, ink: FieldInk) {
+    let n = str_len(d.text)
+    if room_of.w < 8 || n == 0 || v.theme.font == null { return }
+    var line = FieldFrame { view:Viewport { clip:room_of,percent:v.percent },layout:caret_layout(c,text_style(v.theme,TypeRole.Body),false,d.text[..n]) }
+    defer g_object_unref(line.layout)
+    pango_layout_set_ellipsize(line.layout,3) // at its end
+    pango_layout_set_width(line.layout,(room_of.w*1024) as i32)
+    var logical: PangoRect
+    var dots: PangoRect
+    pango_layout_get_pixel_extents(line.layout,&dots,&logical)
+    let above = min_i64(0,dots.y as i64)
+    let g = &line.geo
+    g.top = room_of.y+(room_of.h-max_i64(logical.h as i64,dots.y as i64+dots.h as i64)+above)/2-above
+    g.height = logical.h as i64
+    let port = snapped(room_of,v.percent)
+    g.origin = port.x
+    // Beside the symbol, which is on the other side then.
+    if rtl { g.origin += max_i64(0,port.w-max_i64(1,snap_edge(1,v.percent))-snap_edge(logical.w as i64,v.percent)) }
+    device_clip(c,port,v.percent)
+    defer restore(c)
+    let site_from = str_len(d.before)
+    let site_to = site_from+str_len(d.site)
+    let quiet = readable_ink(ink.bg,v.theme.sub)
+    part_of_line(c,&line,0,site_from,quiet)
+    part_of_line(c,&line,site_from,site_to,ink.fg)
+    part_of_line(c,&line,site_to,n,quiet)
+}
+fn part_of_line(c: *const Canvas, line: *const FieldFrame, from: i64, to: i64, rgb: u32) {
+    if from == to { return }
+    field_range_clip(c,line,from,to,false)
+    field_glyphs(c,line,rgb)
+    restore(c)
 }
 fn enter(data: *void, w: *kit.Window, e: *const kit.AreaEvent) -> bool {
     let f = w.data as *browser.Frame
     match e.kind {
         kit.AreaKind.Move => { kit.still(w); return true }
         kit.AreaKind.Down => {
-            if e.button == 1 { frame.to_address(f) }
+            if e.button == 1 {
+                // The field gets this press, if it has the same letters below the pointer. Otherwise everything stays selected,
+                // and the press ends here: the field has the key of this area and would take its moves for a drag.
+                let same = (e.data as *const Rest).same && (e.mods&strip.COMMAND_SHIFT) == 0
+                frame.to_address(f)
+                if same { let _ = kit.hand_press(w,frame.Id.Address as i64,e) } else { cancel_input(&w.state) }
+            }
             else if e.button == 3 { menus.address_bar(f) }
             return true
         }

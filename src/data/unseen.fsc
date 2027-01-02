@@ -1,0 +1,21 @@
+// The address at rest begins with the name of the website. The field that takes its place has the whole address, so it
+// keeps what comes before the name out of sight, and no letter moves below the pointer.
+import data.address as address
+import data.room as room
+
+// So many bytes stand before the name: "https://", "http://", and a user with its password. 0 for what is no website.
+fn length(a: []const u8) -> i64 {
+    let p = address.split(a)
+    if !p.web || !p.site { return 0 }
+    // The name is a piece of the address itself.
+    return p.host.ptr as i64-a.ptr as i64
+}
+// Whether the field has the same letters in the same places as address.show. It may have one "/" more at its end.
+// Not so for a name in other letters, which the field has in the form of the network.
+fn same(a: []const u8) -> bool {
+    var r: room.Room
+    defer room.empty(&r)
+    let shown = address.show(&r,a).text
+    let all = a[length(a)..]
+    return room.starts(all,shown) && (all.len == shown.len || (all.len == shown.len+1 && all[shown.len] == '/'))
+}

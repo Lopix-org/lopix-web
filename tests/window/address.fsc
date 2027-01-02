@@ -1,0 +1,239 @@
+// The address turns into a field below the pointer: no letter moves, the press counts, and what comes before the name
+// stays out of sight. Against the played Hub of tests/window/window.fsc.
+import std.mem
+import std.testing
+import data.room as room
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import lopix.app.menu as menu
+import lopix.app.parts as parts
+import lopix.app.trial as trial
+import lopix.draw.canvas
+import lopix.theme.index
+import lopix.theme.metrics
+import lopix.ui.fields
+import lopix.ui.state
+import sandbox
+import window.browser as browser
+import window.frame as frame
+import window.secret as secret
+import window.top as top
+import window.window as play
+import wire.wire as wire
+
+extern "libcairo.so.2" fn cairo_image_surface_get_data(s: *void) -> *const u32
+extern "libcairo.so.2" fn cairo_image_surface_get_stride(s: *void) -> i32
+
+const PAGE = "https://huts.example/trails/upper-path"
+const CTRL = 4u32
+const ESCAPE = 0xff1bu32
+const WIDE = 120
+const HIGH = 20
+// Later than any double click before it.
+var now: u32 = 1000
+fn later() -> u32 { now += 1000; return now }
+
+fn is(want: *const u8, what: *const u8) {
+    let s = &play.front().address.edit.line
+    let all = frame.field_text(&play.front().address)
+    play.same(all[min(s.anchor,s.caret)..max(s.anchor,s.caret)],want,what)
+}
+fn min(a: i64, b: i64) -> i64 { if a < b { return a }; return b }
+fn max(a: i64, b: i64) -> i64 { if a > b { return a }; return b }
+fn show(at: *const u8) { frame.leave_address(play.front()); play.state(1,at,"Huts",false,false); play.pump() }
+fn box() -> Box { return parts.of(play.front().w,kit.key(frame.Id.Address as i64,1)).box.logical }
+// The place behind so many letters of the address at rest, in pixels.
+fn spot(letters: i64) -> i64 {
+    let w = play.front().w
+    let m = native_metrics(&w.theme,0,false)
+    let all = "huts.example/trails/upper-path"
+    return (box().x+m.search_pad+m.toolbar_icon+m.search_gap+layouts.measure(w,kit.text(w,all[..letters]),TypeRole.Body,0).w)*play.scale/100
+}
+fn point(kind: i64, letters: i64, time: u32) {
+    let b = box()
+    test_expect(trial.point(play.front().w,kind,spot(letters),(b.y+b.h/2)*play.scale/100,0,time),"the pointer")
+}
+fn press(letters: i64, time: u32) { point(InputKind.Move,letters,time); point(InputKind.Down,letters,time); point(InputKind.Up,letters,time+20) }
+// The name of the website as it is on the screen.
+fn look(to: []u32) -> i64 {
+    let w = play.front().w
+    let c = &w.native.backing.canvas
+    let b = box()
+    let line = cairo_image_surface_get_stride(c.surface) as i64/4
+    let dots = cairo_image_surface_get_data(c.surface)
+    let m = native_metrics(&w.theme,0,false)
+    var x0 = b.x+m.search_pad+m.toolbar_icon+m.search_gap
+    if w.view.rtl { x0 = b.x+b.w-m.search_pad-m.toolbar_icon-m.search_gap-1-layouts.measure(w,"huts.example/trails/upper-path",TypeRole.Body,0).w }
+    // Not the "/" behind the name, which is brighter in the field.
+    let wide = layouts.measure(w,"huts.example",TypeRole.Body,0).w-4
+    var n: i64
+    var ink: i64
+    for y in (b.y+7)*play.scale/100..(b.y+7+HIGH)*play.scale/100 {
+        for x in x0*play.scale/100..(x0+wide)*play.scale/100 {
+            if n < to.len { to[n] = dots[y*line+x]&0xffffff; if to[n] != (w.theme.deep&0xffffff) { ink += 1 }; n += 1 }
+        }
+    }
+    return ink
+}
+// The address that the engine was told to load last.
+var gone: room.Bytes
+fn heard(name: *const u8, rd: *wire.Reader) -> bool {
+    if !str_equal(name,"view_load") { return false }
+    let _ = wire.get[u64](rd)
+    gone.len = 0
+    room.add(&gone,wire.get_text(rd))
+    return true
+}
+var before: [WIDE*HIGH*4+1000]u32
+var after: [WIDE*HIGH*4+1000]u32
+fn stands(scale: i64, rtl: bool) {
+    play.scale = scale
+    play.style.rtl = rtl
+    test_expect(resolve(Appearance { scale:scale,reduced_motion:true },&play.style.theme),"a theme")
+    let w = play.open()
+    frame.go(play.front(),PAGE[..str_len(PAGE)],0)
+    show(PAGE)
+    let b = box()
+    let ink = look(before[..])
+    // Behind the name, because the cursor comes there.
+    var x = (b.x+150)*scale/100
+    if rtl { x = (b.x+b.w-50)*scale/100 }
+    let y = (b.y+b.h/2)*scale/100
+    test_expect(trial.point(w,InputKind.Down,x,y,0,later()) && play.front().editing,"the field is there")
+    let _ = look(after[..])
+    var moved: i64
+    for i in 0..before[..].len { if before[i] != after[i] { moved += 1 } }
+    test_expect(ink > 100 && moved == 0,"no letter of the name moves below the pointer")
+    test_expect(trial.point(w,InputKind.Up,x,y,0,now+20),"and up")
+    is(PAGE,"and everything is selected")
+    play.close()
+}
+fn presses(f: *browser.Frame) {
+    show(PAGE)
+    press(15,later())
+    test_expect(f.editing && f.address.tucked == 8 && f.address.scroll == 0,"the beginning is out of sight")
+    is(PAGE,"a click selects everything")
+    press(15,later())
+    is("","a second click sets the cursor")
+    test_expect(f.address.edit.line.caret == 8+15,"where it was pressed")
+    show(PAGE)
+    let t = later()
+    point(InputKind.Down,20,t); point(InputKind.Move,13,t+50); point(InputKind.Up,13,t+60)
+    is("trails/","a drag to the left from the letter that was pressed")
+    show(PAGE)
+    let u = later()
+    point(InputKind.Down,13,u); point(InputKind.Move,20,u+50); point(InputKind.Up,20,u+60)
+    is("trails/","and to the right")
+    show(PAGE)
+    let v = later()
+    press(22,v); press(22,v+80)
+    is("upper","a double click selects the word")
+    press(22,v+160)
+    is(PAGE,"the third everything")
+    show(PAGE)
+    trial.key(f.w,'l',CTRL)
+    is(PAGE,"as the shortcut does")
+    test_expect(f.address.tucked == 8 && f.address.scroll == 0,"with the start in view")
+    trial.key(f.w,0xff50,0)
+    test_expect(f.address.tucked == 0,"the cursor brings the beginning into sight")
+    trial.key(f.w,ESCAPE,0)
+    test_expect(!f.editing,"Escape leaves it")
+}
+// Where the field cannot look like the address at rest.
+fn others(f: *browser.Frame) {
+    // Too narrow for the second one.
+    let _ = trial.resize(f.w,640,700)
+    for a in ["https://xn--mnchen-3ya.example/trails/upper","https://huts.example.a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q.r.s.t.u.v.w.x.y.z.huts.example.a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.evil.example/"] {
+        show(a)
+        let t = later()
+        point(InputKind.Down,10,t); point(InputKind.Move,20,t+50); point(InputKind.Up,20,t+60)
+        is(a,"the press selects everything, also when the pointer moves")
+    }
+    let _ = trial.resize(f.w,1280,700)
+    show("http://me:word@huts.example/trails/")
+    press(10,later())
+    test_expect(f.address.tucked == 15,"no name of a user")
+    is("http://me:word@huts.example/trails/","but it is copied")
+    // Nobody hides what was typed.
+    trial.type_text(f.w,"https://hut"[..])
+    frame.chosen(f,0)
+    play.pump()
+    test_expect(f.address.tucked == 0,"what was typed stays in sight")
+}
+fn pastes(f: *browser.Frame) {
+    show(PAGE)
+    gone.len = 0
+    play.more = heard
+    play.act(kit.ActionKind.Context,frame.Id.Address,0)
+    play.pump()
+    test_expect(menu.shown(f.w) && f.w.app.menu.popup.views[0].count == 2,"the menu of the address")
+    let row = f.w.app.menu.popup.views[0].rows[1].item
+    test_expect(str_equal(row.name,"Paste and go") && str_equal(row.reason,"Clipboard empty"),"says why there is nothing to paste")
+    trial.key(f.w,ESCAPE,0)
+    let here = browser.tab_of(f)
+    f.paste_tab = here.node.id+1
+    paste("https://late.example/")
+    test_expect(!f.editing && gone.len == 0,"another tab gets nothing")
+    f.paste_tab = here.node.id
+    paste("weather.example/today")
+    test_expect(!f.editing,"it goes at once")
+    play.same(room.all(&gone),"https://weather.example/today","from the address at rest")
+    show(PAGE)
+    let t = later()
+    press(22,t); press(22,t+80)
+    paste("lower")
+    play.same(room.all(&gone),"https://huts.example/trails/lower-path","in the field it takes the place of what is selected")
+    show(PAGE)
+    gone.len = 0
+    press(10,later())
+    trial.submit(f.w,false)
+    play.pump()
+    play.same(room.all(&gone),PAGE,"Enter without a change loads the whole address")
+    show(PAGE)
+    f.paste_tab = here.node.id
+    paste("")
+    test_expect(!f.editing,"without a text nothing happens")
+    play.more = null
+    room.drop(&gone)
+}
+fn paste(s: *const u8) {
+    let f = play.front()
+    let a = kit.Action { kind:kit.ActionKind.Paste,id:frame.Id.PasteGo as i64,text:s[..str_len(s)] }
+    frame.act(f as *void,f.w,&a)
+    play.pump()
+}
+
+// ---- The password ----
+
+var hidden: secret.Secret
+fn entered(data: *void, w: *kit.Window) {}
+fn view(data: *void, w: *kit.Window) { secret.place(w,1,Box { x:20,y:20,w:200,h:34 },&hidden,entered) }
+fn act(data: *void, w: *kit.Window, a: *const kit.Action) {}
+fn password() {
+    var app: kit.App
+    let p = kit.Program { id:"org.lopix.Trial",name:"Trial",width:300,height:100,view:view,act:act,style:&play.style }
+    let w = trial.open(&app,&p,null,300,100)
+    test_expect(trial.click(w,1,1) && trial.key(w,'a',0) && trial.key(w,'b',0),"two letters")
+    let s = &hidden.stars.edit.line
+    test_expect(secret.text(&hidden).len == 2 && s.anchor == s.caret,"nothing is selected")
+    for i in 0..2u32 { test_expect(trial.point(w,InputKind.Down,100,37,0,9000+i*80) && trial.point(w,InputKind.Up,100,37,0,9020+i*80),"a click") }
+    test_expect(s.anchor == 0 && s.caret == s.text.len && s.caret > 0,"a double click selects the password")
+    trial.close(w)
+}
+fn main() -> i64 {
+    sandbox.only()
+    for scale in [100,125,200] { stands(scale,false) }
+    stands(100,true)
+    play.scale = 100
+    play.style.rtl = false
+    test_expect(resolve(Appearance { scale:100,reduced_motion:true },&play.style.theme),"a theme")
+    let _ = play.open()
+    let f = play.front()
+    frame.go(f,PAGE[..str_len(PAGE)],0)
+    presses(f)
+    others(f)
+    pastes(f)
+    play.close()
+    password()
+    return test_finish()
+}
