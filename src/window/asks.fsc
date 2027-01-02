@@ -38,6 +38,7 @@ import window.addons as addons
 import window.background as background
 import window.browser as browser
 import window.capture as capture
+import window.downloads as downloads
 import window.frame as frame
 import window.join as join
 import window.kinds as kinds
@@ -237,9 +238,12 @@ fn next_file(b: *browser.Browser) {
     k.file = o.number
     k.file_seat = o.seat
 }
-fn file_chosen(b: *browser.Browser, a: *const kit.Action) {
+fn file_chosen(f: *browser.Frame, a: *const kit.Action) {
+    let b = f.of
     let k = &b.asks
     k.choosing = false
+    // It did not open, or there were too many. The page only hears that nobody chose.
+    if a.value == kit.FileEnd.Missing || a.value == kit.FileEnd.TooMany { downloads.say(f,kit.text(f.w,a.text)) }
     // The page may be gone by now.
     let o = waiting.find(&k.waiting,k.file_seat,k.file)
     if o == null { return }
