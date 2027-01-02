@@ -1,0 +1,89 @@
+// A date or time field of a page: what the engine hears when the calendar closes by Enter, Escape or a press beside it.
+// Against the played Hub of tests/window/window.fsc.
+import std.io
+import std.mem
+import std.testing
+import lopix.app.trial as trial
+import lopix.ui.state
+import sandbox
+import window.frame as frame
+import window.window as play
+import wire.wire as wire
+
+const ENTER = 0xff0d
+const ESCAPE = 0xff1b
+const UP = 0xff52
+const RIGHT = 0xff53
+var log: [512]u8
+var len: i64
+fn put(s: []const u8) { if s.len > 0 && s.len < 512-len { mem_copy_bytes(&log[len],s.ptr,s.len); len += s.len } }
+fn heard(name: *const u8, rd: *wire.Reader) -> bool {
+    if !str_equal(name,"view_request_date_picker, answer") { return false }
+    if wire.get_bool(rd) { put("yes "[..]); put(wire.get_wide(rd)) } else { put("no"[..]) }
+    put("; "[..])
+    return true
+}
+fn is(want: *const u8, what: *const u8) {
+    play.pump()
+    let ok = len == str_len(want) && mem_cmp_bytes(&log[0],want,len) == 0
+    if !ok { io_print("  got: "); let _ = io_write_all(1,&log[0],len); io_println("") }
+    test_expect(ok,what)
+    len = 0
+}
+fn ask(id: u64, kind: *const u8, value: *const u8, least: *const u8, most: *const u8) {
+    let w = play.say("view_request_date_picker",id)
+    for s in [kind,value,least,most] { wire.put_wide(w,s[..str_len(s)]) }
+    test_expect(wire.end(&play.fake.out),"a message of the Hub")
+    play.pump()
+}
+fn opened() -> bool { return play.front().w.panel.id == frame.Id.AskPanel }
+// No timer runs by itself here, and the one that looks for a panel that has gone is asked for with the next picture.
+fn after() { play.pump(); let _ = trial.ring(play.front().w,frame.Id.AskTurn as i64); play.pump() }
+fn key(sym: u32) { let _ = trial.key(play.front().w,sym,0); after() }
+fn beside() {
+    let w = play.front().w
+    for kind in [InputKind.Down,InputKind.Up] { let _ = trial.point(w,kind as i64,w.area.w-20,w.area.h-20,0,9) }
+    after()
+}
+fn main() -> i64 {
+    sandbox.only()
+    play.scale = 100
+    play.open()
+    play.pump()
+    play.more = heard
+    ask(99,"date","2026-12-31","","")
+    is("no; ","a page that is gone")
+    ask(1,"date","2026-12-31","","")
+    test_expect(opened(),"the calendar is open")
+    key(RIGHT)
+    is("","the arrows only move")
+    key(ENTER)
+    is("yes 2027-01-01; ","a day goes at once")
+    test_expect(!opened(),"and closes the calendar")
+    ask(1,"date","2026-12-31","","")
+    key(ENTER)
+    is("no; ","the day that was there is no change")
+    ask(1,"time","16:30","","")
+    key(UP)
+    is("","a time waits")
+    beside()
+    is("yes 17:30; ","a press beside it takes the time")
+    ask(1,"time","16:30","","")
+    beside()
+    is("no; ","but only a new one")
+    ask(1,"time","16:30","","")
+    key(UP)
+    key(ESCAPE)
+    is("no; ","Escape changes nothing")
+    ask(1,"time","16:30:05.25","","")
+    key(UP)
+    key(ENTER)
+    is("yes 17:30:05; ","Enter takes the time")
+    ask(1,"week","2026-W53","nonsense","")
+    key(0xff54)
+    key(ENTER)
+    is("yes 2027-W01; ","a week over the turn of the year")
+    play.more = null
+    play.close()
+    return test_finish()
+}
