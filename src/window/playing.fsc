@@ -64,7 +64,7 @@ struct Told { tab: u64, now: Now, title: [LONG]u8, artist: [LONG]u8 }
 // again. `next`: it can go to the next one. The picture stays when the engine goes on to another tab, as long as the title does: `art_title`.
 struct Mine { now: Now, title: [LONG]u8, artist: [LONG]u8, since: u64, away: bool, again: bool, next: bool, art: *u32, picture: u64, art_title: u64 }
 // `poll`: the question of the helper that waits for the next one.
-enum OrderKind { Play, Pause, Search, AgentSnap, AgentPick, AgentScroll, AgentClick, AgentType }
+enum OrderKind { Play, Pause, Search, Save, AgentSnap, AgentPick, AgentScroll, AgentClick, AgentType }
 struct Order {
     view: u64,
     kind: OrderKind,
@@ -248,6 +248,8 @@ fn order(p: *browser.Page, pause: bool) {
     enqueue(p,kind)
 }
 fn order_search(p: *browser.Page) { let _ = enqueue_args(p,OrderKind.Search,0,0) }
+// The name is that of the file.
+fn order_save(p: *browser.Page, name: []const u8) -> bool { return enqueue_full(p,OrderKind.Save,0,0,""[..],name) }
 fn order_agent_snap(p: *browser.Page, budget: i64) { let _ = enqueue_args(p,OrderKind.AgentSnap,budget,0) }
 fn order_agent_pick(p: *browser.Page, x: i64, y: i64) { let _ = enqueue_args(p,OrderKind.AgentPick,x,y) }
 fn order_agent_scroll(p: *browser.Page, dy: i64, budget: i64) -> i64 {
@@ -324,6 +326,7 @@ fn give(s: *browser.Seat) {
         OrderKind.Pause => { room.add(&line,"pause "[..]); room.add_number(&line,ord.view as i64) }
         OrderKind.Play => { room.add(&line,"play "[..]); room.add_number(&line,ord.view as i64) }
         OrderKind.Search => { room.add(&line,"search "[..]); room.add_number(&line,ord.view as i64) }
+        OrderKind.Save => { room.add(&line,"save "[..]); room.add_number(&line,ord.view as i64); room.add_byte(&line,' '); pct_encode(&line,ord.text[..ord.text_len]) }
         OrderKind.AgentSnap => { room.add(&line,"agent_snap "[..]); room.add_number(&line,ord.view as i64); room.add_byte(&line,' '); room.add_number(&line,ord.a) }
         OrderKind.AgentPick => { room.add(&line,"agent_pick "[..]); room.add_number(&line,ord.view as i64); room.add_byte(&line,' '); room.add_number(&line,ord.a); room.add_byte(&line,' '); room.add_number(&line,ord.b) }
         OrderKind.AgentScroll => {

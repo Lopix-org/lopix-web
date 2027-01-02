@@ -345,8 +345,11 @@ fn found(f: *browser.Frame, text: []const u8, out: []DropRow, from: i64) -> i64 
         for i in 0..commands.COMMAND_COUNT {
             let c = commands.command(i as commands.Do)
             let same = is_name(&c,typed)
-            if n == from+COMMANDS || n >= out.len || same != whole || (!same && (typed.len < 3 || !fits(c.title[..str_len(c.title)],typed))) || !own_commands.possible(f,c.act,0) { continue }
-            out[n] = DropRow { icon:icons.Icon.Run as i64,name:c.title,note:"Command",end:own_commands.keys_of(f.of,c.act),strong:kit.matches(f.w,c.title,typed) }
+            if n == from+COMMANDS || n >= out.len || same != whole || (!same && (typed.len < 3 || !fits(c.title[..str_len(c.title)],typed))) || !(c.act == commands.Do.Print || own_commands.possible(f,c.act,0)) { continue }
+            // Who looks for it is told why not. Choosing it says what can be done instead.
+            var note = own_commands.missing(c.act)
+            if note == null { note = "Command" }
+            out[n] = DropRow { icon:icons.Icon.Run as i64,name:c.title,note:note,end:own_commands.keys_of(f.of,c.act),strong:kit.matches(f.w,c.title,typed) }
             f.ask.rows[n] = COMMAND-i
             n += 1
         }

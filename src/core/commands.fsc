@@ -12,10 +12,10 @@ enum Do: u8 {
     NextSpace, PreviousSpace, RemoveSpace, FolderToggle, FolderRemove, FolderDissolve, ZoomIn, ZoomOut, ZoomNormal,
     // From here on the window does it, often because it has to ask for something first.
     ToSpace, ToFolder, NewSpace, RenameSpace, SpaceIcon, NewFolder, RenameFolder,
-    Split, Address, FindTab, Unload, CopyAddress, Back, Forward, Reload, ReloadAll, Find, Print, Source, Picture, PictureAll, Bookmark, Sidebar, BookmarksBar, FullScreen,
+    Split, Address, FindTab, Unload, CopyAddress, Back, Forward, Reload, ReloadAll, Find, Print, Save, Source, Picture, PictureAll, Bookmark, Sidebar, BookmarksBar, FullScreen,
     History, Bookmarks, Downloads, Extensions, Settings, About, Customize, Agent,
 }
-const COMMAND_COUNT = 73
+const COMMAND_COUNT = 74
 // `name` never changes, because settings store it. `keys` is the default and may be empty.
 struct Command { act: Do, name: *const u8, title: *const u8, keys: *const u8 }
 // All of them: for i in 0..COMMAND_COUNT { let c = command(i as Do) ... }
@@ -80,6 +80,7 @@ fn command(act: Do) -> Command {
         Do.ReloadAll => { return Command { act:act,name:"page.reload_all",title:"Reload without cache",keys:"Ctrl+Shift+R" } }
         Do.Find => { return Command { act:act,name:"page.find",title:"Find in page",keys:"Ctrl+F" } }
         Do.Print => { return Command { act:act,name:"page.print",title:"Print",keys:"Ctrl+P" } }
+        Do.Save => { return Command { act:act,name:"page.save",title:"Save page as…",keys:"Ctrl+S" } }
         Do.Source => { return Command { act:act,name:"page.source",title:"Source of the page",keys:"Ctrl+U" } }
         Do.Picture => { return Command { act:act,name:"page.picture",title:"Picture of the visible part",keys:"" } }
         Do.PictureAll => { return Command { act:act,name:"page.picture_all",title:"Picture of the whole page",keys:"" } }
@@ -129,7 +130,7 @@ fn possible(m: *Model, act: Do, window_id: u64, target: u64) -> bool {
         Do.NewWindow, Do.NewPrivate => { return m.windows.count < WINDOWS }
         Do.CloseWindow => { return m.windows.count > 1 }
         Do.CloseTab => { return t != null && (!pinned(t) || !at_home(t)) }
-        Do.RemoveTab, Do.Duplicate, Do.Mute, Do.Find, Do.Print, Do.Bookmark, Do.CopyAddress, Do.Reload, Do.ReloadAll, Do.Source, Do.Picture, Do.PictureAll => { return t != null }
+        Do.RemoveTab, Do.Duplicate, Do.Mute, Do.Find, Do.Print, Do.Save, Do.Bookmark, Do.CopyAddress, Do.Reload, Do.ReloadAll, Do.Source, Do.Picture, Do.PictureAll => { return t != null }
         Do.Unload => { return t != null && t.face.node.id != 0 && !a.space.private && !in_front(m,t) }
         Do.Reopen => { return last_closing(m,window_id) != null }
         Do.Undo => { return undoable(m,a.window) != null }

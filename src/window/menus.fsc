@@ -33,6 +33,7 @@ import window.marks_bar as marks_bar
 import window.own_pages as own_pages
 import window.page_new as page_new
 import window.part_search as part_search
+import window.save_page as save_page
 import window.sharing as sharing
 import window.size as size
 import window.split as split
@@ -293,7 +294,7 @@ fn colours(f: *browser.Frame, s: *const model.Space) {
 // ---- The page ----
 
 enum Do { OpenLink = 1, OpenBeside, OpenWindow, OpenPrivate, CopyLink, SaveLink, OpenPicture, CopyPicture, SavePicture, Undo, Redo, Cut, Copy, Paste, PastePlain, All, Search,
-    Play, Mute, Loop, Controls, FullScreen, SmallVideo, SaveMedia, AskAgent, Inspect }
+    Play, Mute, Loop, Controls, FullScreen, SmallVideo, SaveMedia, AskAgent }
 // What stays until the menu is closed: the selected words.
 struct Extras { room: room.Room, words: []const u8 }
 // A name of a menu item shows this much of the selected words.
@@ -357,19 +358,24 @@ fn on_menu(to: *void, m: *const ev.Menu) {
         command(f,&l,commands.Do.Forward,null,icons.Icon.Forward,false)
         command(f,&l,commands.Do.Reload,null,icons.Icon.Restart,false)
         line(&l)
-        command(f,&l,commands.Do.Bookmark,null,icons.Icon.Star,false)
-        command(f,&l,commands.Do.CopyAddress,null,icons.Icon.Copy,false)
-        of_page(&l,Do.All,"Select all",icons.Icon.SelectArea)
+        let t = browser.tab_of(f)
+        var star = "Bookmark this page"
+        if t != null && t.face.address.len > 0 && bookmarks.has(&f.of.bookmarks,words.read(&t.face.address)) != null { star = "Remove the bookmark" }
+        command(f,&l,commands.Do.Bookmark,star,icons.Icon.Star,false)
+        command(f,&l,commands.Do.CopyAddress,null,icons.Icon.Link,false)
+        command(f,&l,commands.Do.Save,save_page.verb(save_page.kind_of(f,p)),icons.Icon.Download,false)
+        // The engine hears this key itself.
+        add(&l,items.MenuItem { target:kit.key(frame.Id.PageMenu as i64,Do.All as i64),name:"Select all",shortcut:"Ctrl+A",icon:icons.Icon.TypeSize as i64 })
+        // A picture or another file has none.
+        if save_page.kind_of(f,p) == save_page.Kind.Page { line(&l); command(f,&l,commands.Do.Source,null,icons.Icon.Code,false) }
     }
     let _ = buttons.of_page_menu(f,&l,m)
-    line(&l)
     if f.of.agent.cfg.enabled {
+        line(&l)
         var ask_label = "Ask Agent about this page"
         if f.extras.words.len > 0 { ask_label = "Ask Agent about selection" }
         of_page(&l,Do.AskAgent,ask_label,icons.Icon.Effects)
     }
-    // The engine has no tools for it that work without its own window.
-    add(&l,items.MenuItem { target:kit.key(frame.Id.PageMenu as i64,Do.Inspect as i64),name:"Inspect",icon:icons.Icon.Code as i64,reason:"This comes later" })
     f.of.turn += 1
     kit.menu(f.w,0,l.items[..l.count])
     buttons.submenus(f)
@@ -437,7 +443,6 @@ fn act(f: *browser.Frame, what: Do) {
                 agent.open_with_prompt(f,"Explain what this page is about and highlight the key details."[..])
             }
         }
-        Do.Inspect => {}
         Do.OpenPicture => { page_menu.act(e,v,page_menu.Act.OpenPicture) }
         Do.CopyPicture => { page_menu.act(e,v,page_menu.Act.CopyPicture) }
         Do.Undo => { view.act(e,v,view.Act.Undo) }

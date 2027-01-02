@@ -88,6 +88,7 @@ import window.passkeys as passkeys
 import window.playing as playing
 import window.pointer as pointer
 import window.popup as popup
+import window.save_page as save_page
 import window.several as several
 import window.side as side
 import window.signs as signs
@@ -483,7 +484,7 @@ fn act(data: *void, w: *kit.Window, a: *const kit.Action) {
             keep.retry(b)
             return
         }
-        kit.ActionKind.Undo => { if a.id == Id.Captured { capture.show(f) } else { own_commands.undo(f) } }
+        kit.ActionKind.Undo => { if a.id == Id.Captured { capture.show(f) } else if !save_page.pressed(f,a.id) { own_commands.undo(f) } }
         _ => {}
     }
     browser.settle(b)
@@ -566,7 +567,7 @@ fn timer(f: *browser.Frame, id: i64) {
         Id.AgentTick => { agent.round(b) }
         Id.AgentCursor => { agent_cursor.tick(f) }
         Id.AgentWait => { agent.snap_timeout(f) }
-        _ => { let _ = dates.timer(f,id) || passkeys.timer(f,id) || small.timer(f,id) || spelling.timer(f,id) || pads.timer(f,id) || pointer.timer(f,id) }
+        _ => { let _ = dates.timer(f,id) || passkeys.timer(f,id) || small.timer(f,id) || spelling.timer(f,id) || pads.timer(f,id) || pointer.timer(f,id) || save_page.timer(f,id) }
     }
 }
 fn found(b: *browser.Browser) {

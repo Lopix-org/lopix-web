@@ -21,6 +21,7 @@ import lopix.app.trial as trial
 import lopix.service.file_types as file_types
 import lopix.draw.canvas
 import lopix.ui.layout
+import lopix.ui.menu as items
 import lopix.ui.state
 import protocol.from_hub as from_hub
 import protocol.types as t
@@ -41,6 +42,7 @@ import window.menus as menus
 import window.page as page
 import window.part_search as part_search
 import window.playing as playing
+import window.save_page as save_page
 import window.secret as secret
 import window.size as size
 import window.site as site
@@ -255,7 +257,7 @@ fn late_escape() {
     let m = ev.Menu { view:f.placed.view }
     menus.on_menu(f.placed.seat as *void,&m)
     late(before)
-    test_expect(has_item(menus.Do.Inspect),"nor a menu")
+    test_expect(has_item(menus.Do.All),"nor a menu")
     trial.key(w(),ESCAPE,0)
     played.pump()
     played.log_len = 0
@@ -404,7 +406,50 @@ fn has_item(what: menus.Do) -> bool {
     for i in 0..v.count { if same_key(v.rows[i].item.target,kit.key(frame.Id.PageMenu as i64,what as i64)) { return true } }
     return false
 }
+// The row of this command, or null.
+fn row_of(act: commands.Do) -> *items.MenuItem {
+    let v = &w().app.menu.popup.views[0]
+    for i in 0..v.count { if same_key(v.rows[i].item.target,kit.key(frame.id_of(act),menus.SHOWN)) { return &v.rows[i].item } }
+    return null
+}
+fn empty_place(what: *const u8) {
+    let f = played.front()
+    let m = ev.Menu { view:f.placed.view }
+    menus.on_menu(f.placed.seat as *void,&m)
+    trial.settle(w())
+    test_expect(has_item(menus.Do.All),what)
+}
+// An empty place of a page, and the message of Ctrl+P.
+fn empty_menus() {
+    let f = played.front()
+    empty_place("the menu of a page")
+    let save = row_of(commands.Do.Save)
+    test_expect(save != null && save.reason == null && str_equal(save.name,"Save page as…") && str_equal(save.shortcut,"Ctrl+S") && row_of(commands.Do.Source) != null,"it can be saved, and has a source")
+    trial.key(w(),ESCAPE,0)
+    f.placed.saving.kind = save_page.Kind.Picture
+    empty_place("the menu of a picture")
+    test_expect(row_of(commands.Do.Save) != null && str_equal(row_of(commands.Do.Save).name,"Save picture as…") && row_of(commands.Do.Source) == null,"a picture is saved as one and has no source")
+    trial.key(w(),ESCAPE,0)
+    f.placed.saving.kind = save_page.Kind.None
+    test_expect(str_equal(own_commands.why(f,commands.Do.Print,0),save_page.NO_PRINT),"printing has its true reason")
+    // Without the helper nothing is waited for. With it a second press is none.
+    let seat = f.placed.seat
+    own_commands.run(f,commands.Do.Save,0)
+    test_expect(f.placed.saving.since == 0 && seat.orders.count == 0,"not before the helper is there")
+    seat.orders.connected = true
+    own_commands.run(f,commands.Do.Print,0)
+    played.pump()
+    test_expect(f.placed.saving.since == 0 && trial.undo(w()),"Ctrl+P offers to save instead")
+    played.pump()
+    test_expect(f.placed.saving.since != 0 && seat.orders.count == 1,"and the button does it")
+    own_commands.run(f,commands.Do.Save,0)
+    test_expect(seat.orders.count == 1,"pressed twice it is one")
+    save_page.arrived(f.placed)
+    seat.orders = playing.Orders { poll:0 }
+    played.log_len = 0
+}
 fn page_menus() {
+    empty_menus()
     let f = played.front()
     let seat = f.placed.seat
     let link = ev.Menu { view:f.placed.view,link:"https://northridge.example/trails"[..],picture:"https://northridge.example/a.png"[..],can_copy_picture:true }

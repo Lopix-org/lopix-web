@@ -1,6 +1,6 @@
 // Celest's built-in helper with the real engine and local pages for the add-on store and YouTube comments.
 // played.fsc answers store requests. Pictures go to /output. make window-helper
-//   in_page install | others | comments
+//   in_page install | others | comments | save
 //   in_page ADDRESS              only looks at this page, with network: make helper-try
 import std.env
 import std.fs
@@ -11,6 +11,8 @@ import std.process
 import std.testing
 import sandbox
 import extensions.store_button as store_button
+import lopix.board as board
+import lopix.listen as listen
 import protocol.stamp as stamp
 import store.secure as secure
 import window.browser as browser
@@ -162,6 +164,66 @@ fn installs() {
     title(ADD,"or not")
     end(p)
 }
+// ---- Saving a page ----
+
+const SAVED = "/tmp/home/saved.html"
+const SPOTS = 8
+var b: board.Board
+var file: [1<<20]u8
+var size: i64
+fn has(what: *const u8) -> bool {
+    let n = str_len(what)
+    for i in 0..size-n+1 { if mem_cmp_bytes(&file[i],what,n) == 0 { return true } }
+    return false
+}
+// The boxes of packed.html, each of another colour and from another kind of style or picture.
+fn colours(out: []i64) { for i in 0..SPOTS { out[i] = desk.dot(left+307+i*60,top+130) } }
+// Plays the window for files until the saved one is there.
+fn arrives(what: *const u8) {
+    size = 0
+    for i in 0..800 {
+        board.serve(&b)
+        let f = os_open(SAVED,OS_O_RDONLY,0)
+        if f >= 0 {
+            size = 0
+            loop { let n = os_read(f,&file[size],(1<<20)-size); if n <= 0 { break }; size += n }
+            os_close(f)
+            if has("</html>") { break }
+        }
+        os_sleep_ms(10)
+    }
+    check(size > 0,what)
+}
+fn saves() {
+    let _ = env_set("DBUS_SESSION_BUS_ADDRESS",listen.ADDRESS)
+    let daemon = listen.start_bus()
+    check(daemon != null && board.open(&b),"a desktop with a window for files")
+    b.file = "file:///tmp/home/saved.html"
+    let p = start()
+    go("https://www.northridge.example/packed.html")
+    title("Packed <now>","a page with everything"); os_sleep_ms(900)
+    desk.click(left+367,top+215,1); os_sleep_ms(100); desk.write("typedsecret"); os_sleep_ms(200)
+    desk.shot("save-page")
+    var before: [SPOTS]i64
+    colours(before[..])
+    desk.with(desk.CTRL,'s')
+    arrives("Ctrl+S saves it where the person wants")
+    title("Packed <now>","and the page has seen nothing of it")
+    check(listen.has(&b.l,"Packed _now_.html"),"with its title as the name")
+    for no in ["typedsecret","HiddenSecret","CodeSecret","FrameSecret","<script","ScriptText","NoScriptText","onclick","onload","ran()","<base","refresh","object-src","gone.html","moz-extension"] { check(!has(no),no) }
+    for yes in ["<!DOCTYPE html>\n<!-- Saved with Celest from https://www.northridge.example/packed.html on ","<meta charset=\"utf-8\">","value=\"kept &quot;word&quot;\"","kept &lt;area&gt;",
+        "href=\"https://www.northridge.example/a.html?x=1&amp;y=2\"","href=\"#here\"","shadowrootmode=\"open\"","in the shadow"] { check(has(yes),yes) }
+    go("file:///tmp/home/saved.html")
+    title("Packed <now>","the file opens"); os_sleep_ms(900)
+    desk.shot("save-file")
+    var after: [SPOTS]i64
+    colours(after[..])
+    for i, what in ["a style sheet with a picture","an import","a rule of a script","a picture of another website","a canvas","a shadow root","a frame","a picture in an attribute"] {
+        check(before[i] >= 0 && before[i] != 0xFFFFFF && before[i] == after[i],what)
+    }
+    end(p)
+    proc_kill(daemon); proc_close(daemon)
+}
 fn main(argc: i64, argv: **u8) -> i64 {
     sandbox.only()
     @syscall(83,"/tmp/home/played",0x1C0)
@@ -179,6 +241,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     if !secure.make() || !secure.serve(8441,"store") || !desk.open() { io_eprintln("no website or no desktop"); return 1 }
     if argc > 1 && str_equal(argv[1],"install") { installs() }
     else if argc > 1 && str_equal(argv[1],"comments") { comments() }
+    else if argc > 1 && str_equal(argv[1],"save") { saves() }
     else { others() }
     desk.close()
     return test_finish()

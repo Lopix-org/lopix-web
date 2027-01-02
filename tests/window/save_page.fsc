@@ -1,0 +1,48 @@
+// "Save page as…" without a window: the name of the file, what the helper says, and what fills a tab.
+import std.mem
+import data.check as check
+import data.room as room
+import window.save_page as save_page
+
+fn all(s: *const u8) -> []const u8 { return s[..str_len(s)] }
+fn named(title: *const u8, want: *const u8) {
+    var b: room.Bytes
+    defer room.drop(&b)
+    save_page.name(&b,all(title),"northridge.example"[..])
+    check.ok(!b.bad && room.same(room.all(&b),all(want)),want)
+}
+fn long(letter: *const u8, want: i64, what: *const u8) {
+    var title: room.Bytes
+    defer room.drop(&title)
+    for i in 0..300 { room.add(&title,all(letter)) }
+    var b: room.Bytes
+    defer room.drop(&b)
+    save_page.name(&b,room.all(&title),""[..])
+    let n = room.all(&b).len-5
+    check.ok(n == want && room.same(room.all(&b)[n..],".html"[..]) && n%str_len(letter) == 0,what)
+}
+fn end(path: *const u8) -> bool { var t: save_page.Told; return save_page.read_end(all(path),&t) }
+fn main() -> i64 {
+    named("Upper path","Upper path.html")
+    named("Trails / Huts: \"new\" <b>?","Trails - Huts_ _new_ _b__.html")
+    named("50% off","50_ off.html")
+    named("  ..\xe2\x80\xaehidden\x01 ","hidden.html")
+    named("","northridge.example.html")
+    named(" ... ","northridge.example.html")
+    named("Nul","_Nul.html")
+    named("com7.txt","_com7.txt.html")
+    named("Version 2.0","Version 2.0.html")
+    long("a",120,"at most 120 letters")
+    long("\xc3\xa9",194,"and only whole ones, as long as a name may be")
+
+    var t: save_page.Told
+    check.ok(save_page.read_end("12/done/3/1"[..],&t) && t.tab == 12 && t.end == save_page.End.Done && t.pictures == 3 && t.others == 1,"how it ended")
+    check.ok(!end("12/done/3") && !end("12/done/3/1/4") && !end("0/done/3/1") && !end("12/other/3/1") && !end("x/done/3/1") && !end("12/done/-3/1") && !end("99999999999999999999/done/3/1") && !end(""),"nothing else is understood")
+    var tab: u64
+    var k: save_page.Kind
+    check.ok(save_page.read_kind("7/file"[..],&tab,&k) && tab == 7 && k == save_page.Kind.File && !save_page.read_kind("7/folder"[..],&tab,&k) && !save_page.read_kind("7"[..],&tab,&k),"what fills a tab")
+    let none = save_page.Kind.None
+    check.ok(save_page.guess(none,"https://a.example/paper.PDF?x=1#2"[..]) == save_page.Kind.File && save_page.guess(none,"https://a.example/?x=a.pdf"[..]) == save_page.Kind.Page,"a PDF by its address")
+    check.ok(save_page.guess(save_page.Kind.Page,"https://a.example/paper.pdf"[..]) == save_page.Kind.Page,"unless the page has told")
+    return check.end()
+}

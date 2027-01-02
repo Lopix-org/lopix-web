@@ -27,6 +27,7 @@ import window.keep as keep
 import window.own_pages as own_pages
 import window.page as page
 import window.page_settings as page_settings
+import window.save_page as save_page
 import window.size as size
 import window.sleep as sleep
 import window.split as split
@@ -85,12 +86,11 @@ fn ours(f: *const browser.Frame, k: shortcuts.Keys) -> bool {
     return shortcuts.holder(&f.of.settings.keys,k) >= 0 || (k.sym < 0xff00 && (k.mods&~shortcuts.SHIFT) == 0)
 }
 
-// What is not there yet, and which task brings it. Menus show it grey.
-fn missing(act: commands.Do) -> bool {
-    match act {
-        commands.Do.Print => { return true }
-        _ => { return own_pages.by_command(act) != own_pages.Kind.None && !own_pages.ready(act) }
-    }
+// Why nobody can do this here, or null. Menus show it grey.
+fn missing(act: commands.Do) -> *const u8 {
+    if act == commands.Do.Print { return save_page.NO_PRINT }
+    if own_pages.by_command(act) != own_pages.Kind.None && !own_pages.ready(act) { return "This comes later" }
+    return null
 }
 // Our own pages have no zoom of the engine and no bookmark, and each is there once.
 fn website_only(act: commands.Do) -> bool {
@@ -100,7 +100,7 @@ fn website_only(act: commands.Do) -> bool {
     }
 }
 // Only for what the engine shows now.
-fn of_website(act: commands.Do) -> bool { return act == commands.Do.ReloadAll || act == commands.Do.Source || act == commands.Do.Picture || act == commands.Do.PictureAll }
+fn of_website(act: commands.Do) -> bool { return act == commands.Do.ReloadAll || act == commands.Do.Source || act == commands.Do.Save || act == commands.Do.Picture || act == commands.Do.PictureAll }
 fn about_own(f: *browser.Frame, target: u64) -> bool {
     var t = browser.tab_of(f)
     if target != 0 { t = model.tab(&f.of.m,target) }
@@ -108,14 +108,16 @@ fn about_own(f: *browser.Frame, target: u64) -> bool {
 }
 // Why the window cannot do it now, or null. Core has reasons of its own.
 fn refusal(f: *browser.Frame, act: commands.Do, target: u64) -> *const u8 {
-    if missing(act) { return "This comes later" }
+    let never = missing(act)
+    if never != null { return never }
     if website_only(act) && about_own(f,target) { return "Only for websites" }
     var t = browser.tab_of(f)
     if target != 0 { t = model.tab(&f.of.m,target) }
-    if join.is_source(t) && (act == commands.Do.Source || act == commands.Do.Duplicate || act == commands.Do.Bookmark) { return "Not for the source of a page" }
+    if join.is_source(t) && (act == commands.Do.Source || act == commands.Do.Save || act == commands.Do.Duplicate || act == commands.Do.Bookmark) { return "Not for the source of a page" }
     if act == commands.Do.Unload { return sleep.why(f.of,t) }
     if act == commands.Do.Split { return split.why(t) }
     if !of_website(act) { return null }
+    if act == commands.Do.Save { let s = save_page.refusal(t,browser.private(f)); if s != null { return s } }
     let p = of(f,target)
     if p == null || p.blank || !join.runs(p.seat) { return "There is no page yet" }
     if p.about.crashed && act != commands.Do.ReloadAll { return "This page stopped working" }
@@ -140,6 +142,7 @@ fn possible(f: *browser.Frame, act: commands.Do, target: u64) -> bool { return w
 fn run(f: *browser.Frame, act: commands.Do, target: u64) {
     let b = f.of
     let m = &b.m
+    if act == commands.Do.Print { save_page.no_print(f); return }
     if refusal(f,act,target) != null { return }
     browser.begin(b)
     // The engine counts the zoom, for each website, and tells it to core.
@@ -198,6 +201,7 @@ fn outside(f: *browser.Frame, act: commands.Do, target: u64) {
         commands.Do.Reload => { reload(f,t,p) }
         commands.Do.ReloadAll => { again(f,t,p,view.Act.ReloadAll) }
         commands.Do.Source => { join.act(p,view.Act.Source) }
+        commands.Do.Save => { save_page.begin(f,p) }
         commands.Do.Picture => { capture.take(f,p,false) }
         commands.Do.PictureAll => { capture.take(f,p,true) }
         commands.Do.FullScreen => { page.toggle_full(f) }

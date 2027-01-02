@@ -1,0 +1,222 @@
+// "Save page as…". The helper packs the page in its tab into one file and hands it to the downloads: helper/save.js.
+// Here is what the window says to that, the name of the file, and what fills a tab that is no page.
+import std.mem
+import core.commands as commands
+import core.model as model
+import core.text as words
+import data.address as address
+import data.filename as filename
+import data.letters as letters
+import data.room as room
+import engine.engine as engine
+import lopix.app.kit as kit
+import lopix.app.layouts as layouts
+import window.browser as browser
+import window.commands as own
+import window.downloads as downloads
+import window.frame as frame
+import window.join as join
+import window.playing as playing
+import window.top as top
+
+// Controls and timers of this file count from here, away from frame.Id.
+const IDS = 5900
+const LATE = IDS
+const INSTEAD = IDS+1
+const LATE_MS = 1000
+// Longer than the helper ever packs. Then it may be asked again.
+const LOST_MS = 120000
+const LETTERS = 120
+const NO_PRINT = "The web engine cannot print yet"
+
+// What fills the tab. None: nobody has said anything.
+enum Kind { None, Picture, Video, Sound, File, Page }
+// Of each page. `since`: it is being packed, 0 when not.
+struct Mine { kind: Kind, since: i64, told: bool }
+enum End { Asks, Done, Cancelled, Large, Failed }
+struct Told { tab: u64, end: End, pictures: i64, others: i64 }
+
+// ---- Without a window ----
+
+// The title as the name of a file, else the website. Without hidden letters and what a file must not have.
+fn name(out: *room.Bytes, title: []const u8, site: []const u8) {
+    var line: room.Bytes
+    defer room.drop(&line)
+    for text in [title,site] {
+        line.len = 0
+        var from: room.Bytes
+        defer room.drop(&from)
+        letters.clean(&from,text,4096)
+        var letters_of: i64
+        var any = false
+        for c in room.all(&from) {
+            // A letter of more bytes counts at its first one.
+            if (c&0xc0) != 0x80 { letters_of += 1 }
+            if letters_of > LETTERS { break }
+            if c == '/' || c == '\\' { room.add_byte(&line,'-'); continue }
+            if c == '%' { room.add_byte(&line,'_'); continue }
+            if c > ' ' && c != '.' { any = true }
+            room.add_byte(&line,c)
+        }
+        if any { break }
+    }
+    var clean: room.Bytes
+    defer room.drop(&clean)
+    while line.len > 0 && (line.data[line.len-1] == ' ' || line.data[line.len-1] == '.') { line.len -= 1 }
+    // With the ending, so that a dot in the title is none.
+    room.add(&line,".html"[..])
+    filename.clean(&clean,room.all(&line))
+    if device(room.all(&clean)) { room.add_byte(out,'_') }
+    room.add(out,room.all(&clean))
+}
+// Other systems take these names for a device, and the engine refuses them.
+fn device(name: []const u8) -> bool {
+    var n: i64
+    while n < name.len && name[n] != '.' { n += 1 }
+    for s in ["con","prn","aux","nul"] { if address.like(name[..n],s[..3]) { return true } }
+    return n == 4 && name[3] >= '1' && name[3] <= '9' && (address.like(name[..3],"com"[..]) || address.like(name[..3],"lpt"[..]))
+}
+// The helper does not get into the viewer for PDF files and says nothing about it.
+fn guess(k: Kind, a: []const u8) -> Kind {
+    if k != Kind.None { return k }
+    var end: i64
+    while end < a.len && a[end] != '?' && a[end] != '#' { end += 1 }
+    if end > 4 && address.like(a[end-4..end],".pdf"[..]) { return Kind.File }
+    return Kind.Page
+}
+fn kind_of(f: *browser.Frame, p: *const browser.Page) -> Kind {
+    let t = model.tab(&f.of.m,p.tab)
+    if t == null { return Kind.Page }
+    return guess(p.saving.kind,words.read(&t.face.address))
+}
+fn verb(k: Kind) -> *const u8 {
+    match k {
+        Kind.None,Kind.Page => { return "Save page as…" }
+        Kind.Picture => { return "Save picture as…" }
+        Kind.Video => { return "Save video as…" }
+        Kind.Sound => { return "Save sound as…" }
+        Kind.File => { return "Save file as…" }
+    }
+}
+// The parts of "12/done/3/1".
+fn parts(path: []const u8, out: [][]const u8) -> i64 {
+    var n: i64
+    var from: i64
+    for i in 0..path.len+1 {
+        if i < path.len && path[i] != '/' { continue }
+        if n == out.len { return 0 }
+        out[n] = path[from..i]
+        n += 1
+        from = i+1
+    }
+    return n
+}
+fn number(s: []const u8) -> i64 {
+    if s.len < 1 || s.len > 18 { return -1 }
+    var n: i64
+    for c in s { if c < '0' || c > '9' { return -1 }; n = n*10+(c-'0') as i64 }
+    return n
+}
+fn read_end(path: []const u8, t: *Told) -> bool {
+    var p: [4][]const u8
+    if parts(path,p[..]) != 4 { return false }
+    let tab = number(p[0])
+    *t = Told { tab:tab as u64,pictures:number(p[2]),others:number(p[3]) }
+    if tab < 1 || t.pictures < 0 || t.others < 0 { return false }
+    for i, w in ["asks","done","cancelled","large","failed"] { if room.same(p[1],w[..str_len(w)]) { t.end = i as End; return true } }
+    return false
+}
+fn read_kind(path: []const u8, tab: *u64, k: *Kind) -> bool {
+    var p: [2][]const u8
+    if parts(path,p[..]) != 2 { return false }
+    let n = number(p[0])
+    if n < 1 { return false }
+    *tab = n as u64
+    for i, w in ["picture","video","sound","file","page"] { if room.same(p[1],w[..str_len(w)]) { *k = (i+1) as Kind; return true } }
+    return false
+}
+
+// ---- The command ----
+
+// Why this page cannot be saved, or null. What is the same for other commands says own.refusal.
+fn refusal(t: *const model.Tab, private: bool) -> *const u8 {
+    if private { return "Not in private windows" }
+    if t != null && room.starts(words.read(&t.face.address),"file:"[..]) { return "This is a file on your computer already" }
+    return null
+}
+fn begin(f: *browser.Frame, p: *browser.Page) {
+    if p == null || (p.saving.since != 0 && kit.now()-p.saving.since < LOST_MS) { return }
+    let t = model.tab(&f.of.m,p.tab)
+    if t == null { return }
+    var called: room.Bytes
+    defer room.drop(&called)
+    name(&called,words.read(&t.face.title),address.split(words.read(&t.face.address)).host)
+    // The helper comes a moment after the window.
+    if called.bad || !playing.helper_connected(p) || !playing.order_save(p,room.all(&called)) { downloads.say(f,"This cannot be saved yet. Try again in a moment"); return }
+    p.saving.since = kit.now()
+    p.saving.told = false
+    let _ = kit.after(f.w,LATE,LATE_MS)
+    browser.wake(f.of)
+}
+// Ctrl+P. A file can be printed by another program.
+fn no_print(f: *browser.Frame) {
+    var label = "Save page as…"
+    if own.possible(f,commands.Do.Save,0) { let p = browser.page_of(f); if p != null { label = verb(kind_of(f,p)) } } else { label = null }
+    let _ = kit.notice(f.w,INSTEAD,NO_PRINT,label)
+}
+// The button of that message. True when it was ours.
+fn pressed(f: *browser.Frame, id: i64) -> bool {
+    if id != INSTEAD { return false }
+    own.run(f,commands.Do.Save,0)
+    return true
+}
+fn timer(f: *browser.Frame, id: i64) -> bool {
+    if id != LATE { return false }
+    var p = f.of.pages
+    var rest: i64
+    while p != null {
+        let m = &p.saving
+        if p.frame == f && m.since != 0 && !m.told {
+            let left = m.since+LATE_MS-kit.now()
+            if left <= 0 { m.told = true; downloads.say(f,"Saving…") } else if rest == 0 || left < rest { rest = left }
+        }
+        p = p.next
+    }
+    // Two pages beside each other share the timer.
+    if rest > 0 { let _ = kit.after(f.w,LATE,rest) }
+    return true
+}
+
+// ---- What the helper tells ----
+
+fn page_of(s: *browser.Seat, tab: u64) -> *browser.Page {
+    let v = engine.seen(s.e,tab)
+    if v == null { return null }
+    return join.of_view(s,v.number)
+}
+fn on_kind(s: *browser.Seat, path: []const u8) {
+    var tab: u64
+    var k: Kind
+    if !read_kind(path,&tab,&k) { return }
+    let p = page_of(s,tab)
+    if p != null { p.saving.kind = k }
+}
+fn on_end(s: *browser.Seat, path: []const u8) {
+    var t: Told
+    if !read_end(path,&t) { return }
+    let p = page_of(s,t.tab)
+    if p != null { p.saving.since = 0 }
+    if t.end == End.Asks || t.end == End.Cancelled || (t.end == End.Done && t.pictures+t.others == 0) { return }
+    // The tab may be gone by now. Its file is there.
+    var f = browser.front(s.of)
+    if p != null && p.frame != null && p.frame.w != null && !p.frame.closed { f = p.frame }
+    if f != null && f.w != null { downloads.say(f,sentence(f.w,&t)) }
+}
+fn sentence(w: *kit.Window, t: *const Told) -> *const u8 {
+    if t.end == End.Large { return "This page is too large to be saved" }
+    if t.end != End.Done { return "This page could not be saved" }
+    if t.pictures == 0 { return layouts.join(w,"Saved without ",frame.number(w,t.others," of its fonts and styles")) }
+    return layouts.join(w,"Saved without ",frame.number(w,t.pictures," of its pictures"))
+}
+// Another page is in this view.
+fn arrived(p: *browser.Page) { p.saving = Mine { since:0 } }

@@ -286,9 +286,9 @@ window-extensions: $(BUILD)/tests/engine/extended $(BUILD)/tests/store/played $(
 window-popup: $(BUILD)/tests/engine/small $(BUILD)/lopix-celest
 	mkdir -p build/popup
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) --bind $(abspath build/popup) /output /usr/bin/timeout -k 3 60 /suite/tests/engine/small
-# The helper on local copies of the store and a YouTube comment field, without network.
+# The helper on local copies of the store and a YouTube comment field, and a page that it saves, without network.
 # The store is played. Pictures are in build/helper.
-window-helper: in-page/install in-page/others in-page/comments
+window-helper: in-page/install in-page/others in-page/comments in-page/save
 in-page/%: $(BUILD)/tests/window/in_page $(BUILD)/tests/store/played $(BUILD)/lopix-celest $(EXTENSIONS)/.ready $(BUILD)/%.pem
 	mkdir -p build/helper
 	$(ISOLATE) $(WITH_ENGINE) $(DESK) $(OWN_ROOTS) --ro-bind $(abspath $(EXTENSIONS)) /extensions --ro-bind $(abspath tests) /tests \
