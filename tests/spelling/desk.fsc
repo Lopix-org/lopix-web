@@ -68,10 +68,8 @@ fn list(folders: []const []const u8) {
     check.ok(us >= 0 && room.same(installed.code(&l.all[us]),"en-US"[..]),"another country")
     let de = installed.pick(l,"de"[..])
     check.ok(de >= 0 && room.same(installed.code(&l.all[de]),"de-DE"[..]) && installed.pick(l,"fr-FR"[..]) < 0 && installed.pick(l,""[..]) < 0,"no other language")
-    var b: [installed.CODE]u8
-    check.same(installed.system("de_DE.UTF-8"[..],b[..]),"de-DE","the language of the system")
-    check.same(installed.system("sr_RS@latin"[..],b[..]),"sr-RS","one with a script")
-    check.ok(installed.system("C.UTF-8"[..],b[..]).len == 0 && installed.system(""[..],b[..]).len == 0 && installed.system("../../x"[..],b[..]).len == 0,"no language")
+    check.ok(installed.maker("NAME=x\nID=cachyos\nID_LIKE=arch\n"[..]) == installed.Maker.Arch && installed.maker("ID=ubuntu\nID_LIKE=debian"[..]) == installed.Maker.Debian && installed.maker("ID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\n"[..]) == installed.Maker.Fedora && installed.maker("ID=archive\nVERSION_ID=arch\n"[..]) == installed.Maker.Other,"who made the system")
+    check.ok(installed.package(installed.Maker.Arch,"en-US"[..]) != null && installed.package(installed.Maker.Arch,"th-TH"[..]) == null,"only names that are known")
 }
 fn main() -> i64 {
     sandbox.only()
@@ -88,6 +86,8 @@ fn main() -> i64 {
     put(A[..],"en_GB-large.aff",RULES[..])
     put(A[..],"en_GB-large.dic","1\nlarge\n"[..])
     put(A[..],"fr_FR.dic","1\nmot\n"[..])
+    put(A[..],"ru_RU.aff","# words\nSET ISO8859-5\n"[..])
+    put(A[..],"ru_RU.dic","1\nx\n"[..])
     put(A[..],"hyph_it_IT.dic","1\nx\n"[..])
     put(B[..],"de_DE.aff","SET ISO8859-1\n"[..])
     put(B[..],"de_DE.dic","1\nsch\xF6n\n"[..])
@@ -99,12 +99,11 @@ fn main() -> i64 {
     check.ok(!d.runs,"nothing runs before the first question")
 
     wrong(d,b,1,"teh hosue"[..],0,"no language, no mistake")
-    says(d,b,desk.What.Choose,0,"en-US\nfr-FR\n"[..],"")
+    says(d,b,desk.What.Choose,0,"en_US\nfr_FR\n"[..],"")
     wrong(d,b,1,"the teh color colour schön"[..],3,"one language")
     says(d,b,desk.What.Guesses,1,"teh"[..],"the\n")
-    says(d,b,desk.What.Choose,0,"en-US\nen-GB\nde-DE\n"[..],"")
+    says(d,b,desk.What.Choose,0,"en_US\nen_GB\nde_DE\n"[..],"")
     wrong(d,b,1,"the teh color colour schön"[..],1,"three languages")
-    says(d,b,desk.What.Look,0,""[..],"de-DE\nen-GB\nen-US\n")
 
     // Ignored on one page only, until it is gone.
     says(d,b,desk.What.Ignore,1,"teh"[..],"")
@@ -124,10 +123,8 @@ fn main() -> i64 {
 
     // A dictionary that came while the browser runs.
     put(A[..],"fr_FR.aff",RULES[..])
-    says(d,b,desk.What.Choose,0,"fr-FR\n"[..],"")
-    wrong(d,b,1,"mot teh"[..],0,"not seen yet")
-    says(d,b,desk.What.Look,0,""[..],"de-DE\nen-GB\nen-US\nfr-FR\n")
-    wrong(d,b,1,"mot teh"[..],1,"seen now")
+    says(d,b,desk.What.Choose,0,"fr_FR\n"[..],"")
+    wrong(d,b,1,"mot teh"[..],1,"a new one")
 
     // Many at once: each has its answer, and the thread ends with work left.
     for i in 0..100 { check.ok(desk.put(d,desk.What.Check,d as *void,i%3+1,i as u64,"mot teh"[..]),"a question of many") }

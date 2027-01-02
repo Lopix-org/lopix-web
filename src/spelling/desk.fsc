@@ -17,21 +17,21 @@ const PAGES = 64
 // Of the 60 ms that a menu waits.
 const PATIENCE = 50000000
 
-// Check and Guesses are questions. Choose says which languages, Ignore is for one page, which Close ends.
-// Learn, Forget and Words answer with the own words, Look with the dictionaries that are installed.
-enum What { Check, Guesses, Choose, Ignore, Close, Learn, Forget, Words, Look }
-// The window's own marks come back untouched. Lists are lines: codes of languages, guesses, own words.
+// Check and Guesses are questions. Choose names the dictionaries, Ignore is for one page, which Close ends.
+// Learn, Forget and Words answer with the own words.
+enum What { Check, Guesses, Choose, Ignore, Close, Learn, Forget, Words }
+// The window's own marks come back untouched. Lists are lines: names of dictionaries, guesses, own words.
 struct Job {
     next: *Job, what: What, seat: *void, page: i64, number: u64, text: room.Bytes,
     answer: room.Bytes, count: i64, good: bool,
 }
+struct Name { text: [installed.NAME]u8, len: i64 }
 struct Page { seat: *void, page: i64, words: own.Own }
 // What only the thread uses.
 struct Tools {
     speller: words.Speller, guesser: guesses.Guesser, own: own.Own, own_read: bool,
     pages: [PAGES]*Page, oldest: i64,
-    list: installed.List, looked: bool, wanted: room.Bytes, fresh: bool,
-    books: [words.LANGUAGES]dictionary.Dictionary, names: [words.LANGUAGES]installed.One,
+    wanted: room.Bytes, fresh: bool, books: [words.LANGUAGES]dictionary.Dictionary, names: [words.LANGUAGES]Name,
 }
 struct Desk {
     profile: store.Path, folders: [installed.FOLDERS][]const u8, wake: fn(*void), to: *void,
@@ -160,15 +160,6 @@ fn work(d: *Desk, t: *Tools, j: *Job) {
         }
         What.Ignore => { let p = page(t,j,true); if p != null { j.good = own.add(&p.words,room.all(&j.text)) == own.Added.Yes } }
         What.Close => { leave(t,j) }
-        What.Look => {
-            installed.scan(&t.list,d.folders[..])
-            t.looked = true
-            // Something new may be one of those that were wanted.
-            t.fresh = false
-            for i in 0..t.list.count { room.add(&j.answer,installed.code(&t.list.all[i])); room.add_byte(&j.answer,'\n') }
-            j.count = t.list.count
-            j.good = !j.answer.bad
-        }
         _ => { own_words(d,t,j) }
     }
 }
@@ -220,15 +211,12 @@ fn prepare(d: *Desk, t: *Tools, j: *const Job) {
     if p != null { s.ignored = &p.words }
     if t.fresh { return }
     t.fresh = true
-    if !t.looked { installed.scan(&t.list,d.folders[..]); t.looked = true }
     var keep: [words.LANGUAGES]bool
     s.count = 0
     let all = room.all(&t.wanted)
     var at: i64
     while at < all.len && s.count < words.LANGUAGES {
-        let k = installed.find(&t.list,dictionary.line(all,&at))
-        if k < 0 { continue }
-        let slot = book(d,t,&t.list.all[k],keep[..])
+        let slot = book(d,t,dictionary.line(all,&at),keep[..])
         if slot < 0 { continue }
         keep[slot] = true
         let b = &t.books[slot]
@@ -237,15 +225,17 @@ fn prepare(d: *Desk, t: *Tools, j: *const Job) {
     }
     for i in 0..words.LANGUAGES { if !keep[i] { dictionary.close(&t.books[i]) } }
 }
-fn book(d: *Desk, t: *Tools, o: *const installed.One, keep: []const bool) -> i64 {
-    for i in 0..words.LANGUAGES { if t.books[i].good && room.same(installed.name(&t.names[i]),installed.name(o)) { if keep[i] { return -1 }; return i } }
+fn book(d: *Desk, t: *Tools, name: []const u8, keep: []const bool) -> i64 {
+    if name.len == 0 || name.len > installed.NAME { return -1 }
+    for i in 0..words.LANGUAGES { if t.books[i].good && room.same(t.names[i].text[..t.names[i].len],name) { if keep[i] { return -1 }; return i } }
     for i in 0..words.LANGUAGES {
         if keep[i] { continue }
         // An open one that is not wanted may still be wanted later in the list, so empty places go first.
         if t.books[i].good && any_empty(t,keep) { continue }
         dictionary.close(&t.books[i])
-        if !dictionary.open(&t.books[i],d.folders[..],installed.name(o)) { return -1 }
-        t.names[i] = *o
+        if !dictionary.open(&t.books[i],d.folders[..],name) { return -1 }
+        mem_copy_bytes(&t.names[i].text[0],name.ptr,name.len)
+        t.names[i].len = name.len
         return i
     }
     return -1

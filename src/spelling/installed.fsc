@@ -1,10 +1,12 @@
 // Which dictionaries this computer has, and which of them somebody wants who chose none.
 import std.fs
 import std.mem
+import std.os
 import data.room as room
 import data.store as store
 import data.websites as websites
 import spelling.dictionary as dictionary
+import spelling.encoding as encoding
 
 const MOST = 200
 const CODE = 12
@@ -57,6 +59,23 @@ fn after(a: []const u8, b: []const u8) -> bool {
     for i in 0..a.len { if i >= b.len { return true }; if a[i] != b[i] { return a[i] > b[i] } }
     return false
 }
+// One whose letters nobody here can read is not offered. They are named near the beginning.
+fn readable(rules: *const store.Path) -> bool {
+    let fd = os_open(&rules.text[0],0x80800,0) // NONBLOCK, CLOEXEC
+    if fd < 0 { return false }
+    defer os_close(fd)
+    var b: [8192]u8
+    let n = os_read(fd,&b[0],b[..].len)
+    if n < 1 { return false }
+    let text = (&b[0] as *const u8)[..n]
+    var at: i64
+    while at < n {
+        let l = dictionary.line(text,&at)
+        var k: i64
+        if room.same(dictionary.field(l,&k),"SET"[..]) { return encoding.named(dictionary.field(l,&k)) != encoding.Encoding.Unknown }
+    }
+    return true
+}
 fn scan(l: *List, folders: []const []const u8) {
     l.count = 0
     for f in folders {
@@ -70,7 +89,7 @@ fn scan(l: *List, folders: []const []const u8) {
             let n = (&e.name[0] as *const u8)[..e.name_len as i64]
             if !room.ends(n,".dic"[..]) || room.starts(n,"hyph_"[..]) { continue }
             var rules: store.Path
-            if dictionary.path(&rules,f,n[..n.len-4],".aff"[..]) && fs_exists(&rules.text[0]) { add(l,n[..n.len-4]) }
+            if dictionary.path(&rules,f,n[..n.len-4],".aff"[..]) && readable(&rules) { add(l,n[..n.len-4]) }
         }
     }
 }
@@ -91,9 +110,48 @@ fn pick(l: *const List, wanted: []const u8) -> i64 {
     for i in 0..l.count { if room.same(language(code(&l.all[i])),mine) { return i } }
     return -1
 }
-// "en_US.UTF-8" is "en-US". Nothing for "C".
-fn system(lang: []const u8, out: []u8) -> []const u8 {
-    var end: i64
-    while end < lang.len && lang[end] != '.' && lang[end] != '@' { end += 1 }
-    return websites.code(lang[..end],out)
+
+// ---- What to install ----
+
+enum Maker { Other, Arch, Debian, Fedora }
+// Of the text of /etc/os-release. ID_LIKE names the system that another one is made from.
+fn maker(text: []const u8) -> Maker {
+    var found = Maker.Other
+    var at: i64
+    while at < text.len {
+        let l = dictionary.line(text,&at)
+        var from: i64
+        if room.starts(l,"ID="[..]) { from = 3 } else if room.starts(l,"ID_LIKE="[..]) { from = 8 } else { continue }
+        for i in from..l.len { if l[i] == '"' || l[i] == '\'' { continue }
+            if i > from && l[i-1] != ' ' && l[i-1] != '"' && l[i-1] != '\'' { continue }
+            let rest = l[i..]
+            if word(rest,"arch"[..]) { found = Maker.Arch }
+            if word(rest,"debian"[..]) || word(rest,"ubuntu"[..]) { found = Maker.Debian }
+            if word(rest,"fedora"[..]) || word(rest,"rhel"[..]) { found = Maker.Fedora }
+        }
+    }
+    return found
+}
+fn word(text: []const u8, w: []const u8) -> bool { return room.starts(text,w) && (text.len == w.len || room.find_byte(" \"'"[..],text[w.len]) >= 0) }
+fn system_maker() -> Maker {
+    let fd = os_open("/etc/os-release",0x80800,0) // NONBLOCK, CLOEXEC
+    if fd < 0 { return Maker.Other }
+    defer os_close(fd)
+    var b: [4096]u8
+    let n = os_read(fd,&b[0],b[..].len)
+    if n < 1 { return Maker.Other }
+    return maker((&b[0] as *const u8)[..n])
+}
+// The package with this language, or null when nobody here knows its name.
+fn package(m: Maker, wanted: []const u8) -> *const u8 {
+    let british = room.same(wanted,"en-GB"[..])
+    let english = room.same(language(wanted),"en"[..])
+    let german = room.same(language(wanted),"de"[..])
+    match m {
+        Maker.Arch => { if british { return "hunspell-en_gb" }; if english { return "hunspell-en_us" }; if german { return "hunspell-de" } }
+        Maker.Debian => { if british { return "hunspell-en-gb" }; if english { return "hunspell-en-us" }; if german { return "hunspell-de-de" } }
+        Maker.Fedora => { if british { return "hunspell-en-GB" }; if english { return "hunspell-en-US" }; if german { return "hunspell-de" } }
+        _ => {}
+    }
+    return null
 }
