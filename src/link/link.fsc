@@ -16,6 +16,10 @@ const FILES = 512
 const ROUND = 32
 const STALL_NS = 8000000000
 const NESTED = 8
+// So many messages in a row that cannot be read mean that this is another engine than we think.
+const UNREADABLE = 256
+// More numbers than either side has. All beyond share one place.
+const NUMBERS = 1024
 
 struct Link {
     // Write readiness for a loop that watches only readable files.
@@ -28,15 +32,17 @@ struct Link {
     heard: from_hub.Heard, to: *void,
     // A peer implementing the other end of the transport reads both endpoints.
     peer: fn(*void, u32, i32, *wire.Reader),
-    // Hears every answer that no `ask` waits for.
     cancelled: fn(*void, u64) -> bool,
-    late: fn(*void, i32, *wire.Reader),
+    // Hears every answer that no `ask` waits for. False when it could not be read. Its question is at its end all the same.
+    late: fn(*void, i32, *wire.Reader) -> bool,
     // Why the connection ended, for the log. Null while it is there.
     broken: *const u8,
     // What `ask` waits for, the oldest question first.
     asked: [NESTED]Question, asking: i64,
     // `messages`: all that came whole, also unknown ones. Not those that engine/messages.tsv ignores: they never reach us.
     trace: bool, messages: u64, unheard: i64, damaged: i64,
+    // Unreadable ones since the last that was not, and those that the log has named: answers, then messages.
+    in_a_row: i64, named: [2*NUMBERS]bool,
 }
 // A function that hears a message may ask too, so one question can wait inside another.
 struct Question { request_id: u64, number: i32, read: fn(*void, *wire.Reader) -> bool, to: *void, done: bool, good: bool }
@@ -54,6 +60,7 @@ fn open(l: *Link, theirs: *i64) -> bool {
     l.into = wire.grab(BUFFER)
     l.trace = env_has("LOPIX_CELEST_TRACE")
     l.broken = null
+    l.in_a_row = 0
     if l.into == null { os_close(l.socket); os_close(*theirs); l.socket = 0; return false }
     return true
 }
@@ -254,10 +261,10 @@ fn hand_over(l: *Link, data: []const u8, files: []i64, room: *wire.Room) {
             if number != q.number { fail(l,"wrong reply type"); return }
             q.done = true
             q.good = q.read(q.to,&rd)
-            if !q.good { fail(l,"an answer of the engine is not what we expect") }
+            read_or_not(l,q.good,side,number)
             return
         }
-        if l.late != null { l.late(l.to,number,&rd) }
+        if l.late != null { let good = l.late(l.to,number,&rd); read_or_not(l,good,side,number) }
         return
     }
     if side != from_hub.SIDE { fail(l,"a message of somebody else"); return }
@@ -274,14 +281,27 @@ fn hand_over(l: *Link, data: []const u8, files: []i64, room: *wire.Room) {
         wire.control(&l.out,side,wire.ABANDONED,rd.request_id)
     }
     if end == from_hub.Outcome.Ignored { l.messages -= 1 }
-    if end == from_hub.Outcome.Damaged || end == from_hub.Outcome.Unknown {
-        l.damaged += 1
-        note("NOT UNDERSTOOD",from_hub.name_of(number),data.len)
-    }
+    // An ignored one was not read, so it says nothing about the others.
+    if end != from_hub.Outcome.Ignored { read_or_not(l,end != from_hub.Outcome.Damaged && end != from_hub.Outcome.Unknown,side,number) }
     if end == from_hub.Outcome.Unheard {
         l.unheard += 1
         if l.trace { note("nobody heard",from_hub.name_of(number),data.len) }
     }
+}
+// The frame was whole, so the next message begins where it should: an unreadable one costs only itself.
+fn read_or_not(l: *Link, good: bool, side: u32, number: i32) {
+    if good { l.in_a_row = 0; return }
+    l.damaged += 1
+    l.in_a_row += 1
+    if l.in_a_row == UNREADABLE { fail(l,"nothing of the engine can be read") }
+    var place = 0
+    if number > 0 && number < NUMBERS { place = number as i64 }
+    var name = to_hub.name_of(number)
+    if side == from_hub.SIDE { place += NUMBERS; name = from_hub.name_of(number) }
+    // Once: some come with every movement of the mouse.
+    if l.named[place] { return }
+    l.named[place] = true
+    note("NOT UNDERSTOOD",name,0)
 }
 fn note(what: *const u8, name: *const u8, size: i64) {
     io_eprint("engine: "); io_eprint(what); io_eprint(" "); io_eprint(name)

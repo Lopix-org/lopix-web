@@ -154,8 +154,27 @@ fn damaged_messages() {
     test_expect(ours.broken == null,"a damaged message does not end the connection")
     test_eq_i64(ours.damaged,TITLE_SIZE-wire.HEADER+4,"every damaged message is counted")
     test_expect(seen.titles == 1 && seen.plain && seen.stores == 0,"the message after them arrives")
+    // Each of the three is written down once, and one that can be read starts the count of those in a row again.
+    test_expect(ours.in_a_row == 0 && ours.named[link.NUMBERS] && ours.named[link.NUMBERS+number_of("view_request_alert") as i64],"and is named")
+    test_eq_i64(named(),3,"once each")
     link.close(&engine)
     ends("the engine ends",before)
+}
+fn named() -> i64 { var n: i64; for x in ours.named { if x { n += 1 } }; return n }
+// An engine of which nothing can be read is another one than we think. One good message among them is enough.
+fn unreadable() {
+    let before = open_files()
+    start()
+    var b: [54]u8
+    renewed(TITLE[..],"view_request_alert",&b[0])
+    for i in 0..2*link.UNREADABLE-2 {
+        frame(0,(TITLE_SIZE-1) as u32,0,b[..TITLE_SIZE-1],0)
+        if i == link.UNREADABLE-2 { title() }
+        hear()
+    }
+    test_expect(ours.broken == null && seen.titles == 1,"many, but not in a row")
+    frame(0,(TITLE_SIZE-1) as u32,0,b[..TITLE_SIZE-1],0)
+    ends("too many in a row",before)
 }
 fn whole_messages() {
     let before = open_files()
@@ -333,6 +352,7 @@ fn read_id(to: *void, rd: *wire.Reader) -> bool {
     *(to as *u64) = wire.get[u64](rd)
     return !rd.bad
 }
+fn read_never(to: *void, rd: *wire.Reader) -> bool { return false }
 fn ask_more(to: *void, rd: *wire.Reader, v: *const from_hub.ViewRequestAlert) {
     let _ = wire.next_id(&ours.out)
     test_expect(link.ask(&ours,to_hub.CREATE_VIEW_ANSWER,read_id,(&seen.inner) as *void,1000),"the inner question is answered")
@@ -358,6 +378,13 @@ fn asking() {
     var outer: u64
     test_expect(link.ask(&ours,to_hub.CREATE_VIEW_ANSWER,read_id,(&outer) as *void,1000),"the outer question is answered")
     test_expect(outer == 7 && seen.inner == 8,"each question gets its own answer")
+    // One that cannot be read is no answer, and the next question gets its own.
+    let _ = wire.next_id(&ours.out)
+    answer(3,7)
+    test_expect(!link.ask(&ours,to_hub.CREATE_VIEW_ANSWER,read_never,null,1000) && ours.broken == null && ours.damaged == 1,"an unreadable answer costs its question")
+    let _ = wire.next_id(&ours.out)
+    answer(4,9)
+    test_expect(link.ask(&ours,to_hub.CREATE_VIEW_ANSWER,read_id,(&outer) as *void,1000) && outer == 9,"the next one is answered")
     test_expect(!link.ask(&ours,to_hub.CREATE_VIEW_ANSWER,read_id,(&outer) as *void,20),"no answer")
     ends("an engine that does not answer",before)
 }
@@ -366,6 +393,7 @@ fn main() -> i64 {
     whole_messages()
     many_messages()
     damaged_messages()
+    unreadable()
     damaged_frames()
     sending()
     asking()

@@ -294,33 +294,19 @@ fn wait_for(e: *Engine, number: i32, v: u64) {
 }
 // For a question about a view that was just written. While the view waits, so does this.
 fn ask(e: *Engine, v: *View, number: i32) { if v.early == null { wait_for(e,number,v.number) } }
-fn answer(to: *void, number: i32, rd: *wire.Reader) {
+// False when it cannot be read. Then its question ends as if the engine had given it up.
+fn answer(to: *void, number: i32, rd: *wire.Reader) -> bool {
     let e = to as *Engine
     let l = &e.h.link
     var i: i64
     while i < e.count && e.waiting[i].request_id != rd.request_id { i += 1 }
-    if i == e.count { link.fail(l,"an answer without a question"); return }
+    if i == e.count { link.fail(l,"an answer without a question"); return true }
     let w = e.waiting[i]
     e.count -= 1
     e.waiting[i] = e.waiting[e.count]
-    if number != w.number && number != wire.ABANDONED { link.fail(l,"wrong reply type"); return }
-    if w.cancelled { return }
-    if number == wire.ABANDONED {
-        // A page may disappear while an asynchronous request is in flight.
-        // Complete just that request, leaving the other views connected.
-        if w.number == to_hub.FETCH_SEARCH_SUGGESTIONS_ANSWER { search.offer(e,w.view,""[..]); return }
-        let v = find(e,w.view)
-        if w.number == to_hub.VIEW_REQUEST_SELECTED_TEXT_ANSWER {
-            if v != null && e.on.selected != null { e.on.selected(e.on.to,v.number,""[..]) }
-            return
-        }
-        if w.number == to_hub.VIEW_REQUEST_CLOSE_PREFLIGHT_ANSWER {
-            if v != null && v.close == w.request_id { v.close = 0; tell(e,v,ev.Change.Stays,""[..]) }
-            return
-        }
-        link.fail(l,"the engine abandoned a request")
-        return
-    }
+    if number != w.number && number != wire.ABANDONED { link.fail(l,"wrong reply type"); return true }
+    if w.cancelled { return true }
+    if number == wire.ABANDONED { unanswered(e,&w); return true }
     var good = true
     match number {
     to_hub.FETCH_SEARCH_SUGGESTIONS_ANSWER => { good = search.finished(e,rd,w.view) }
@@ -329,7 +315,22 @@ fn answer(to: *void, number: i32, rd: *wire.Reader) {
     to_hub.EXTENSION_BUTTON_MENU_ITEMS_ANSWER => { good = extensions.button_menu(e,rd,w.view) }
     _ => { good = view.answer(e,rd,&w) }
     }
-    if !good { link.fail(l,"an answer of the engine is not what we expect") }
+    if !good { unanswered(e,&w) }
+    return good
+}
+// A page may disappear while a question is on its way, and an answer may be unreadable. Only this question ends,
+// with the answer that stands for nothing. The other views stay connected.
+fn unanswered(e: *Engine, w: *const Waiting) {
+    let v = find(e,w.view)
+    match w.number {
+    to_hub.FETCH_SEARCH_SUGGESTIONS_ANSWER => { search.offer(e,w.view,""[..]) }
+    // Nothing works without the first, and without the second nobody knows the number of the page.
+    to_hub.INITIALIZE_ANSWER, to_hub.CREATE_VIEW_ANSWER => { link.fail(&e.h.link,"the engine did not say what we need to go on") }
+    to_hub.VIEW_REQUEST_CLOSE_PREFLIGHT_ANSWER => {
+        if v != null && v.close == w.request_id { v.close = 0; tell(e,v,ev.Change.Stays,""[..]) }
+    }
+    _ => { if v != null { view.unanswered(e,v,w.number) } }
+    }
 }
 fn started(e: *Engine, rd: *wire.Reader) -> bool {
     var a: to_hub.InitializeAnswer

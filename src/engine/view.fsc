@@ -330,6 +330,17 @@ fn answer(e: *engine.Engine, rd: *wire.Reader, w: *const engine.Waiting) -> bool
     return true
 }
 
+// The same questions when nothing came back.
+fn unanswered(e: *engine.Engine, v: *engine.View, number: i32) {
+    match number {
+    to_hub.VIEW_REQUEST_SELECTED_TEXT_ANSWER => { if e.on.selected != null { e.on.selected(e.on.to,v.number,""[..]) } }
+    to_hub.VIEW_SESSION_HISTORY_TRAVERSAL_ITEMS_ANSWER => { var none: []const ev.Entry; if e.on.entries != null { e.on.entries(e.on.to,v.number,none) } }
+    to_hub.VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER => { if e.on.history != null { e.on.history(e.on.to,v.number,""[..]) } }
+    to_hub.VIEW_UNLOAD_BY_USER_CHECK_ANSWER, to_hub.VIEW_KEEP_STATE_FOR_DISCARDING_ANSWER => { engine.tell(e,v,ev.Change.Kept,""[..]) }
+    _ => {}
+    }
+}
+
 // ---- Events ----
 fn hear(h: *from_hub.Heard) {
     h.view_state_changed = on_state

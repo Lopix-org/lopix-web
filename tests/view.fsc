@@ -320,6 +320,27 @@ fn delayed() {
     test_expect(e.count == 0 && engine.fd(&e) >= 0,"abandonment after close leaves the other page connected")
     stop()
 }
+// Answers with one byte too many, and a good one after them.
+fn unreadable() {
+    let a = one()
+    told.len = 0
+    e.on.selected = on_selected
+    let before = e.h.link.damaged
+    view.act(&e,a,view.Act.Selection)
+    view.act(&e,a,view.Act.AskClose)
+    view.entries(&e,a,-1)
+    view.save(&e,a)
+    view.unload(&e,a)
+    for n in [to_hub.VIEW_REQUEST_SELECTED_TEXT_ANSWER,to_hub.VIEW_REQUEST_CLOSE_PREFLIGHT_ANSWER,to_hub.VIEW_SESSION_HISTORY_TRAVERSAL_ITEMS_ANSWER,
+        to_hub.VIEW_SESSION_HISTORY_SNAPSHOT_ANSWER,to_hub.VIEW_UNLOAD_BY_USER_CHECK_ANSWER] { let w = reply(n); for i in 0..9 { wire.put(w,255u8) }; end() }
+    view.act(&e,a,view.Act.Selection)
+    pump()
+    wire.put_text(reply(to_hub.VIEW_REQUEST_SELECTED_TEXT_ANSWER),"A"[..]); end()
+    pump()
+    is(&told,"selection 1 ; stays 1; entries 1 0; history 0; kept 1; selection 1 A; ","each unreadable answer ends its own question")
+    test_expect(e.count == 0 && engine.fd(&e) >= 0 && e.h.link.damaged-before == 5,"and nothing else")
+    stop()
+}
 // State becomes changes, and pages cannot fake the address.
 fn states() {
     one()
@@ -888,6 +909,7 @@ fn main() -> i64 {
     looks()
     closed()
     delayed()
+    unreadable()
     states(); certificates()
     ownership()
     card()
