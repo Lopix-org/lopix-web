@@ -55,6 +55,18 @@ choose with the first one. If you forget this PIN, they are lost. Open
 **Settings → Privacy → Passkeys** to see and remove them. Passkeys from other
 browsers are not here: sign in another way, then create one in Celest.
 
+## Check your spelling
+
+Wrong words in the fields of websites get a red line. Right-click one to
+choose a better word, to add it to your own dictionary, or to ignore it on
+this page. Celest checks this on your computer and sends nothing anywhere.
+
+It uses the Hunspell dictionaries of your system. If the right-click menu says
+**Spelling: No dictionary**, open **Settings → Websites → Spelling**, which
+names the package to install. There you can also add more languages and see
+the words that you added. With several languages, a word is wrong only when
+none of them knows it.
+
 ## Play games on websites
 
 Connect a gamepad and press one of its buttons. Websites see it from then

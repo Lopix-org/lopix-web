@@ -1,6 +1,8 @@
 # Celest changes
 
-## Unreleased
+## 1.0.0-alpha.6
+
+**Wrong words are marked while you write** on websites. Right-click one for better words, or to add it to your own dictionary. Celest can check several languages at once, and nothing you write leaves your computer for it. It uses the Hunspell dictionaries of your system. The English one comes with the package, except on Arch Linux: install `hunspell-en_us` there.
 
 **A video can go on in a small window** above all others, while you do something else. Right-click it and choose **Small window**.
 
