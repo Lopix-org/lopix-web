@@ -1,0 +1,51 @@
+// "Allow this time" lasts while the website is open. The engine ends it five minutes after the page is out of sight,
+// also in the middle of a call. So it is given again before that, with one timer for all pages, which runs only while
+// there is such a permission. When no page shows the website any more the engine ends it at once, and that stays.
+import std.math
+import engine.events as ev
+import engine.sites as sites
+import lopix.app.kit as kit
+import window.browser as browser
+import window.frame as frame
+import window.join as join
+
+const EVERY_MS = 240000
+// `last`: when all of them began anew, by the clock on the wall, as the engine counts.
+struct Lasting { runs: bool, last: i64 }
+
+fn allowed(a: *const ev.Page) -> bool {
+    for g in a.grants { if g == ev.Grant.Once { return true } }
+    return false
+}
+// Timers stand still while the computer sleeps, this clock goes on. One that was set back says nothing.
+fn due(last: i64, now: i64) -> bool { return now-last >= EVERY_MS || now < last }
+
+// After every change of a permission, and after a page has ended.
+fn follow(b: *browser.Browser) {
+    var some = false
+    var p = b.pages
+    while p != null && !some { some = join.runs(p.seat) && allowed(&p.about); p = p.next }
+    let l = &b.lasting
+    if some == l.runs { return }
+    *l = Lasting { runs:some,last:browser.now() }
+    if some { arm(b); return }
+    for f in b.frames[..b.frame_count] { if f.w != null { kit.cancel(f.w,frame.Id.Lasting as i64) } }
+}
+// Also when the window that had the timer is gone.
+fn arm(b: *browser.Browser) {
+    let f = browser.any(b)
+    if b.lasting.runs && f != null { let _ = kit.after(f.w,frame.Id.Lasting as i64,max_i64(1,min_i64(EVERY_MS,b.lasting.last+EVERY_MS-browser.now()))) }
+}
+fn tick(b: *browser.Browser) {
+    if !b.lasting.runs { return }
+    renew(b)
+    arm(b)
+    browser.arm(b)
+}
+// Before a page is shown or hidden: then the engine looks at its clock, and after a sleep all time would be over.
+fn first(b: *browser.Browser) { if b.lasting.runs && due(b.lasting.last,browser.now()) { renew(b) } }
+fn renew(b: *browser.Browser) {
+    b.lasting.last = browser.now()
+    var p = b.pages
+    while p != null { if join.runs(p.seat) { sites.renew(p.seat.e,p.view) }; p = p.next }
+}

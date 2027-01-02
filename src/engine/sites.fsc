@@ -16,7 +16,9 @@ struct Site { has: bool, scheme: [16]u8, scheme_len: i64, name: [256]u8, name_le
 // True when something is allowed or forbidden now that was not before.
 fn learn(v: *engine.View, s: *const t.ViewState) -> bool {
     let old = v.page.grants
+    let before = v.origin
     keep(&v.origin,s)
+    if !same(&before,&v.origin) { for &d in v.decided { *d = ev.Grant.None } }
     for &g in v.page.grants { *g = ev.Grant.None }
     // A page without a website of its own has no rights that could be changed.
     if v.origin.has {
@@ -33,8 +35,17 @@ fn learn(v: *engine.View, s: *const t.ViewState) -> bool {
             }
         }
     }
+    for i in 0..RIGHTS { if heard(v.decided[i],v.page.grants[i]) { v.decided[i] = ev.Grant.None } }
     for i in 0..RIGHTS { if old[i] != v.page.grants[i] { return true } }
     return false
+}
+// The engine knows what a person decided. Always may also be the first half of a renewal from before that.
+fn heard(decided: ev.Grant, now: ev.Grant) -> bool { return now != ev.Grant.Once && (now != ev.Grant.Always || decided == ev.Grant.Always) }
+fn same(a: *const Site, b: *const Site) -> bool {
+    return a.has == b.has && a.which == b.which && a.four == b.four && a.has_port == b.has_port && a.port == b.port &&
+        text.same((&a.scheme[0] as *const u8)[..a.scheme_len],(&b.scheme[0] as *const u8)[..b.scheme_len]) &&
+        text.same((&a.name[0] as *const u8)[..a.name_len],(&b.name[0] as *const u8)[..b.name_len]) &&
+        text.same((&a.six[0] as *const u8)[..a.six_len],(&b.six[0] as *const u8)[..b.six_len])
 }
 fn keep(o: *Site, s: *const t.ViewState) {
     *o = Site { has:false }
@@ -58,6 +69,22 @@ fn allow(e: *engine.Engine, view: u64, right: ev.Right, how: ev.Grant) {
     let v = engine.find(e,view)
     if v == null || v.id == 0 || !v.origin.has { return }
     say(e,v,&v.origin,right,how)
+    decide(e,v,&v.origin,right,how)
+}
+// Until the engine has answered, its pages of this website still say what was allowed before. Nobody may renew that.
+fn decide(e: *engine.Engine, by: *const engine.View, o: *const Site, right: ev.Right, how: ev.Grant) {
+    for v in e.views { if v != null && !v.gone && v.page.private == by.page.private && same(&v.origin,o) { v.decided[right as i64] = how } }
+}
+// What is allowed for now begins anew. The engine ends it some minutes after the page is out of sight, also in full
+// use, and the same decision again changes nothing there. So it is allowed and then allowed for now, in one go.
+fn renew(e: *engine.Engine, view: u64) {
+    let v = engine.find(e,view)
+    if v == null || v.id == 0 || !v.origin.has { return }
+    for i in 0..RIGHTS {
+        if v.page.grants[i] != ev.Grant.Once || v.decided[i] != ev.Grant.None { continue }
+        say(e,v,&v.origin,i as ev.Right,ev.Grant.Always)
+        say(e,v,&v.origin,i as ev.Right,ev.Grant.Once)
+    }
 }
 fn say(e: *engine.Engine, v: *const engine.View, o: *const Site, right: ev.Right, how: ev.Grant) {
     var q = t.Origin { which:0 }
@@ -72,6 +99,7 @@ fn say(e: *engine.Engine, v: *const engine.View, o: *const Site, right: ev.Right
     let name = right as u8 as t.PermissionName
     match how {
         ev.Grant.Always => { let _ = to_hub.view_set_site_permission(&e.h.link.out,v.id,&q,name,wire.some(t.PermissionDecision.Allow)) }
+        ev.Grant.Once => { let _ = to_hub.view_set_site_permission(&e.h.link.out,v.id,&q,name,wire.some(t.PermissionDecision.AllowOnce)) }
         ev.Grant.Never => { let _ = to_hub.view_set_site_permission(&e.h.link.out,v.id,&q,name,wire.some(t.PermissionDecision.Block)) }
         ev.Grant.Ask => { var none: wire.Optional[t.PermissionDecision]; let _ = to_hub.view_set_site_permission(&e.h.link.out,v.id,&q,name,none) }
         _ => {}
@@ -84,6 +112,7 @@ fn forget(e: *engine.Engine, view: u64, site: []const u8, right: ev.Right) -> bo
     var o: Site
     if v == null || v.id == 0 || !read(&o,site) { return false }
     say(e,v,&o,right,ev.Grant.Ask)
+    decide(e,v,&o,right,ev.Grant.Ask)
     return true
 }
 fn read(o: *Site, site: []const u8) -> bool {

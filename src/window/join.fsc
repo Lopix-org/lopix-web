@@ -33,6 +33,7 @@ import window.downloads as downloads
 import window.frame as frame
 import window.icons as icons
 import window.keep as keep
+import window.lasting as lasting
 import window.loads as loads
 import window.menus as menus
 import window.notices as notices
@@ -328,6 +329,7 @@ fn leave_engine(b: *browser.Browser, number: u64) {
 // Its window may be out of sight or on another monitor, see signs.fsc.
 fn show(p: *browser.Page, on: bool) {
     if p == null || !runs(p.seat) { return }
+    lasting.first(p.seat.of)
     p.drawn = on && signs.in_sight(p)
     if on { let _ = signs.pace(p) }
     view.visible(p.seat.e,p.view,p.drawn)
@@ -426,6 +428,7 @@ fn drop(p: *browser.Page) {
     playing.drop(p)
     part_search.drop(p)
     heap_free(p as *u8)
+    lasting.follow(b)
 }
 // What a person typed or chose, in the tab that is shown. `address` comes from data/address.
 fn load(p: *browser.Page, typed: []const u8, from_bar: bool) -> bool {
@@ -462,6 +465,7 @@ fn on_page(to: *void, number: u64, what: ev.Change, about: *const ev.Page, s: []
     if p == null { return }
     let old = p.about
     p.about = *about
+    if what == ev.Change.Grants { lasting.follow(b) }
     // Core knows neither, and both stand in the window: the lock and the panel below it.
     if (old.safety != about.safety || old.blocked != about.blocked) && p.frame != null && p.frame.w != null { kit.refresh(p.frame.w) }
     // Also of a page that is refused.

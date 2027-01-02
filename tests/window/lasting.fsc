@@ -1,0 +1,160 @@
+// "Allow this time" while the website is open: who is renewed and when, in the window of tests/window/window.fsc
+// against the same played Hub, which writes down every permission and whether a page can be seen.
+import std.mem
+import std.testing
+import core.commands as commands
+import engine.events as ev
+import engine.sites as sites
+import lopix.app.kit as kit
+import lopix.app.trial as trial
+import protocol.types as t
+import wire.wire as wire
+import window.browser as browser
+import window.commands as own_commands
+import window.frame as frame
+import window.lasting as lasting
+import window.sleep as sleep
+import window.window as played
+
+const PAGE = "https://chat.harbour.example/call"
+const SITE = "chat.harbour.example"
+const ONCE = t.PermissionDecision.AllowOnce
+// Of the microphone, as the Hub hears it: allowed, and then for this time.
+const RENEWED = "right 1 2 0; right 1 2 1; "
+
+fn heard(name: *const u8, rd: *wire.Reader) -> bool {
+    if str_equal(name,"view_set_site_permission") {
+        var o: t.Origin
+        played.word("right "); played.num(wire.get[u64](rd))
+        t.read_Origin(rd,&o)
+        played.word(" "); played.num(wire.get[u8](rd) as u64)
+        if wire.get_bool(rd) { played.word(" "); played.num(wire.get[u8](rd) as u64) }
+        played.word("; ")
+        return true
+    }
+    if str_equal(name,"view_set_system_visibility_state") { played.word("seen "); played.num(wire.get[u64](rd)); played.word("; "); return true }
+    return false
+}
+// What the engine says of a page: this right, or all four, for this website.
+fn says(view: u64, site: *const u8, right: i64, how: wire.Optional[t.PermissionDecision]) {
+    var rows: [4]t.SitePermissionRow
+    for i, &r in rows { r.name = i as u8 as t.PermissionName; if right < 0 || i == right { r.requested_by_page = true; r.decision = how } }
+    let s = t.ViewState { url:t.URL { text:PAGE[..str_len(PAGE)] },displayed_url:t.URL { text:PAGE[..str_len(PAGE)] },title:"Harbour Chat"[..],zoom_level:1.0,
+        permission_origin:wire.some(t.Origin { which:0,tuple:t.Tuple { scheme:wire.some("https"[..]),host:t.Host { which:2,name:site[..str_len(site)] } } }),site_permission_rows:rows[..] }
+    t.write_ViewState(played.say("view_state_changed",view),&s)
+    let _ = wire.end(&played.fake.out)
+    played.pump()
+}
+fn once(view: u64) { says(view,SITE,ev.Right.Microphone as i64,wire.some(ONCE)) }
+fn asks(view: u64) { var none: wire.Optional[t.PermissionDecision]; says(view,SITE,ev.Right.Microphone as i64,none) }
+// The time is over. False when no timer runs.
+fn ring() -> bool { return trial.ring(played.front().w,frame.Id.Lasting as i64) }
+// The page of the first tab. Pages stand in the list with the newest first.
+fn first() -> *browser.Page { var p = played.b.pages; while p.next != null { p = p.next }; return p }
+
+fn times() {
+    test_expect(!lasting.due(1000,1000) && !lasting.due(1000,1000+lasting.EVERY_MS-1) && lasting.due(1000,1000+lasting.EVERY_MS),"after four minutes")
+    test_expect(lasting.due(1000,999),"a clock that was set back says nothing, so it is time")
+    test_expect(lasting.EVERY_MS < 300000,"before the engine ends it")
+}
+fn renewed() {
+    test_expect(!ring(),"no timer without such a permission")
+    says(1,SITE,ev.Right.Microphone as i64,wire.some(t.PermissionDecision.Allow))
+    test_expect(!ring(),"nor for one that lasts for ever")
+    once(1)
+    played.told("","at first nothing has to be said")
+    test_expect(ring(),"then a timer runs")
+    played.told(RENEWED,"and it begins anew")
+    test_expect(ring(),"again and again")
+    played.told(RENEWED,"as long as it is there")
+    test_expect(sleep.why(played.b,browser.tab_of(played.front())) != null,"the tab stays")
+    says(1,SITE,-1,wire.some(ONCE))
+    test_expect(ring(),"all rights")
+    played.told("right 1 0 0; right 1 0 1; right 1 1 0; right 1 1 1; right 1 2 0; right 1 2 1; right 1 3 0; right 1 3 1; ","have one timer")
+    asks(1)
+    test_expect(!ring(),"and it ends with the last one")
+}
+fn taken_back() {
+    once(1); once(2)
+    played.log_len = 0
+    sites.allow(first().seat.e,first().view,ev.Right.Microphone,ev.Grant.Ask)
+    played.told("right 1 2; ","a person takes it back")
+    let _ = ring()
+    played.told("","before the engine has answered nobody gives it again, also not through another tab of the website")
+    once(1); once(2)
+    let _ = ring()
+    played.told("","nor when it still says what was before")
+    asks(1); asks(2)
+    test_expect(!ring(),"then it knows")
+    once(1)
+    test_expect(ring(),"allowed anew by a person")
+    played.told(RENEWED,"it lasts again")
+    // The first half of a renewal is no answer to what came after it.
+    sites.allow(first().seat.e,first().view,ev.Right.Microphone,ev.Grant.Never)
+    played.told("right 1 2 2; ","and it is blocked")
+    says(1,SITE,ev.Right.Microphone as i64,wire.some(t.PermissionDecision.Allow))
+    once(1)
+    let _ = ring()
+    played.told("","an old renewal does not count as the answer")
+    asks(1)
+}
+fn moved_on() {
+    once(1)
+    sites.allow(first().seat.e,first().view,ev.Right.Microphone,ev.Grant.Ask)
+    says(1,"tiles.example",ev.Right.Microphone as i64,wire.some(ONCE))
+    played.log_len = 0
+    let _ = ring()
+    played.told(RENEWED,"what was decided about one website says nothing about the next")
+    var none: wire.Optional[t.PermissionDecision]
+    says(1,"tiles.example",-1,none)
+    test_expect(!ring(),"a website that may do nothing gets nothing")
+}
+fn slept() {
+    let b = played.b
+    let f = played.front()
+    once(1)
+    own_commands.run(f,commands.Do.NextTab,0)
+    played.pump()
+    own_commands.run(f,commands.Do.NextTab,0)
+    played.pump()
+    test_expect(!contains("right"),"a change of tabs alone renews nothing")
+    played.log_len = 0
+    b.lasting.last -= lasting.EVERY_MS
+    own_commands.run(f,commands.Do.NextTab,0)
+    played.pump()
+    test_expect(starts(RENEWED) && contains("seen"),"after a sleep it is renewed before a page is shown or hidden")
+    played.log_len = 0
+}
+fn all() -> []const u8 { return (&played.log[0] as *const u8)[..played.log_len] }
+fn starts(what: *const u8) -> bool { let n = str_len(what); return all().len >= n && mem_cmp_bytes(all().ptr,what,n) == 0 }
+fn contains(what: *const u8) -> bool {
+    let n = str_len(what)
+    for i in 0..max_len(n) { if mem_cmp_bytes(&all()[i],what,n) == 0 { return true } }
+    return false
+}
+fn max_len(n: i64) -> i64 { if all().len < n { return 0 }; return all().len-n+1 }
+fn main(argc: i64, argv: **u8) -> i64 {
+    times()
+    played.look_of(argc,argv)
+    played.open()
+    played.pump()
+    let w = played.front().w
+    trial.type_text(w,"chat.harbour.example/call"[..])
+    let _ = trial.submit(w,false)
+    played.state(1,PAGE,"Harbour Chat",false,false)
+    played.pump()
+    own_commands.run(played.front(),commands.Do.NewTab,0)
+    played.pump()
+    trial.type_text(w,"chat.harbour.example/two"[..])
+    let _ = trial.submit(w,false)
+    played.state(2,PAGE,"Harbour Chat",false,false)
+    played.pump()
+    played.more = heard
+    played.log_len = 0
+    renewed()
+    taken_back()
+    moved_on()
+    slept()
+    played.close()
+    return test_finish()
+}
