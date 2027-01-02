@@ -148,6 +148,23 @@ store-try: $(BUILD)/tests/store/try $(BUILD)/fetch/lopix-celest-fetch
 two: $(BUILD)/tests/engine/two
 	$(ISOLATE) $(WITH_ENGINE) /usr/bin/timeout 120 /suite/tests/engine/two /opt/ladybird $(TWO)
 
+# The kernel file of the gamepads, in a small machine without disk, screen and network: its own kernel makes the devices there.
+# Nothing of this computer's devices is seen or made. The log is in build/pads.
+PADS_KERNEL = /usr/lib/modules/$(shell uname -r)
+.PHONY: pads-guest
+pads-guest: $(BUILD)/tests/pads/guest
+	rm -rf build/pads
+	mkdir -p $(addprefix build/pads/root/,dev proc sys)
+	cp $< build/pads/root/init
+	touch build/pads/root/lopix-pads-guest
+	zstd -qdc $(PADS_KERNEL)/kernel/drivers/input/misc/uinput.ko.zst >build/pads/root/uinput.ko
+	cd build/pads/root && find . -print0 | cpio --quiet -0oH newc --owner=0:0 >../initramfs
+	bwrap --unshare-all --die-with-parent --new-session --clearenv --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+		--dev /dev --dev-bind /dev/kvm /dev/kvm --proc /proc --tmpfs /tmp --ro-bind $(PADS_KERNEL)/vmlinuz /kernel --ro-bind $(abspath build/pads/initramfs) /initramfs \
+		/usr/bin/timeout -k 2 40 /usr/bin/qemu-system-x86_64 -no-user-config -nodefaults -cpu host -accel kvm -m 256M -no-reboot -display none -nic none -monitor none \
+		-serial stdio -kernel /kernel -initrd /initramfs -append 'console=ttyS0 panic=-1 loglevel=4' >build/pads/log 2>&1; sed -n '/^ok\|^FAIL\|PADS/p' build/pads/log
+	grep -q '^LOPIX_PADS_PASS' build/pads/log
+
 # The libraries of the commit in dependencies.lock, never of a working copy.
 $(LIBS)/.ready: dependencies.lock
 	mkdir -p $(LIBS)

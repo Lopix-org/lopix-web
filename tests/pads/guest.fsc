@@ -1,0 +1,261 @@
+// The first program of a small machine without disk, screen and network: make pads-guest. It makes an Xbox pad and a DualSense
+// of its own kernel, and src/pads/kernel.fsc has to find, read and shake them. Never on a computer that somebody uses: there
+// every program would see these devices.
+import std.fs
+import std.io
+import std.mem
+import std.os
+import pads.kernel as kernel
+import pads.rules as rules
+
+const MARK = "/lopix-pads-guest"
+struct Setup { bus: u16, vendor: u16, product: u16, version: u16, name: [80]u8, effects: u32 }
+struct Axis { code: u16, value: i32, least: i32, most: i32, fuzz: i32, flat: i32, resolution: i32 }
+struct Upload { request: u32, result: i32, effect: kernel.Effect, old: kernel.Effect }
+struct Erase { request: u32, result: i32, effect: u32 }
+struct Made { fd: i64, uploads: i64, plays: i64, stops: i64, last: kernel.Effect, first_id: i16, same_id: bool }
+
+var k: kernel.Kernel
+var ear: rules.Ear
+var faults: i64 = 0
+fn ok(good: bool, what: *const u8) -> bool {
+    if good { io_print("ok   ") } else { io_print("FAIL "); faults += 1 }
+    io_println(what)
+    return good
+}
+fn control(fd: i64, request: i64, value: i64) -> bool { return @syscall(16,fd,request,value) >= 0 }
+
+fn make(m: *Made, name: *const u8, vendor: u16, product: u16, keys: []const i64, axes: []const Axis, rumbles: bool, tilts: bool) -> bool {
+    *m = Made { same_id:true }
+    m.fd = os_open("/dev/uinput",0x80802,0)
+    if m.fd < 0 { return false }
+    var s = Setup { bus:3,vendor:vendor,product:product,version:1 }
+    mem_copy_bytes(&s.name[0],name,str_len(name))
+    var good = control(m.fd,0x40045564,1) && control(m.fd,0x40045564,3)
+    for key in keys { good = good && control(m.fd,0x40045565,key) }
+    for a in axes {
+        var axis = a
+        good = good && control(m.fd,0x40045567,a.code as i64) && @syscall(16,m.fd,0x401c5504,&axis) == 0
+    }
+    if rumbles { s.effects = 16; good = good && control(m.fd,0x40045564,0x15) && control(m.fd,0x4004556b,0x50) }
+    if tilts { good = good && control(m.fd,0x4004556e,6) }
+    return good && @syscall(16,m.fd,0x405c5503,&s) == 0 && control(m.fd,0x5501,0)
+}
+fn gone(m: *Made) { control(m.fd,0x5502,0); os_close(m.fd); m.fd = -1 }
+fn send(m: *const Made, items: []const i64) -> bool {
+    var e: [16]rules.Event
+    let n = items.len/3
+    for i in 0..n { e[i] = rules.Event { kind:items[i*3] as u16,code:items[i*3+1] as u16,value:items[i*3+2] as i32 } }
+    return os_write(m.fd,&e[0] as *u8,(n+1)*24) == (n+1)*24
+}
+// The part of the driver: takes the effect that is sent and hears when it starts and stops. The browser waits meanwhile, so
+// this runs as a program of its own and tells through a page that both share.
+fn serve(m: *Made) {
+    loop {
+        var wait = [m.fd as u32 as u64|(1u64 << 32)]
+        @syscall(7,&wait[0],1,-1)
+        var e: rules.Event
+        if os_read(m.fd,&e as *u8,24) != 24 { continue }
+        if e.kind == 0x0101 && e.code == 1 {
+            var u = Upload { request:e.value as u32 }
+            if @syscall(16,m.fd,0xc06855c8,&u) != 0 { continue } // UI_BEGIN_FF_UPLOAD
+            if m.uploads == 0 { m.first_id = u.effect.id } else if m.first_id != u.effect.id { m.same_id = false }
+            m.last = u.effect
+            u.result = 0
+            @syscall(16,m.fd,0x406855c9,&u)
+            @atomic_fetch_add(&m.uploads,1,seq_cst)
+        } else if e.kind == 0x0101 && e.code == 2 {
+            var u = Erase { request:e.value as u32 }
+            if @syscall(16,m.fd,0xc00c55ca,&u) != 0 { continue }
+            u.result = 0
+            @syscall(16,m.fd,0x400c55cb,&u)
+        } else if e.kind == 0x15 && e.code < 16 {
+            if e.value != 0 { @atomic_fetch_add(&m.plays,1,seq_cst) } else { @atomic_fetch_add(&m.stops,1,seq_cst) }
+        }
+    }
+}
+// The loop of the window: waits until the descriptor has something, at most two seconds in all.
+fn ready(ms: i64) -> bool {
+    var wait = [k.all as u32 as u64|(1u64 << 32)]
+    return @syscall(7,&wait[0],1,ms) == 1
+}
+fn coming() -> *const rules.Pad {
+    let end = os_clock_ns()+2000000000
+    while os_clock_ns() < end {
+        let p = rules.came(&k.set,&ear)
+        if p != null { return p }
+        if ready(100) { kernel.turn(&k) }
+    }
+    return null
+}
+fn going() -> u32 {
+    let end = os_clock_ns()+2000000000
+    while os_clock_ns() < end {
+        let handle = rules.went(&k.set,&ear)
+        if handle != 0 { return handle }
+        if ready(100) { kernel.turn(&k) }
+    }
+    return 0
+}
+fn hear(p: *const rules.Pad, button: i64, want: i16) -> bool {
+    let end = os_clock_ns()+2000000000
+    while os_clock_ns() < end {
+        if p.values.buttons[button] == want { return true }
+        if ready(100) { kernel.turn(&k) }
+    }
+    return false
+}
+// Waits for a number that the driver's program counts up.
+fn counted(n: *i64, want: i64) -> bool {
+    for i in 0..200 { if @atomic_load(n,seq_cst) >= want { return @atomic_load(n,seq_cst) == want }; os_sleep_ms(10) }
+    return false
+}
+// Was this device opened, and no other?
+fn only(opened: i64, event: i64) -> bool {
+    var buffer: [512]u64
+    let b = &buffer[0] as *u8
+    let n = os_read(opened,b,4096)
+    var at: i64
+    var seen = false
+    while at+16 <= n {
+        let size = ((b+at) as *const u32)[3] as i64
+        if size > 0 { // without a name it is the folder
+            if kernel.event_of(b+at+16) != event { return false }
+            seen = true
+        }
+        at += 16+size
+    }
+    return seen
+}
+fn open_files() -> i64 {
+    let d = fs_dir_open("/proc/self/fd")
+    if d == null { return -1 }
+    defer fs_dir_close(d)
+    var e: fs.FsDirEntry
+    var n: i64
+    while fs_dir_next(d,&e) { n += 1 }
+    return n
+}
+fn axis(code: u16, least: i32, most: i32) -> Axis { return Axis { code:code,least:least,most:most } }
+
+fn try_all() {
+    let module = os_open("/uinput.ko",0x80000,0)
+    if !ok(module >= 0 && @syscall(313,module,"",0) == 0,"uinput") { return }
+    os_close(module)
+    for i in 0..100 { if fs_exists("/dev/uinput") { break }; os_sleep_ms(20) }
+    let page = @syscall(9,0,4096,3,0x21,-1,0) // shared with the program below
+    if !ok(page > 0,"a shared page") { return }
+    let xbox = page as *Made
+
+    let plain: [11]i64 = [0x130,0x131,0x133,0x134,0x136,0x137,0x13a,0x13b,0x13c,0x13d,0x13e]
+    let xbox_axes = [axis(0,-32768,32767),axis(1,-32768,32767),axis(3,-32768,32767),axis(4,-32768,32767),axis(2,0,255),axis(5,0,255),axis(16,-1,1),axis(17,-1,1)]
+    let sony_keys: [13]i64 = [0x130,0x131,0x133,0x134,0x136,0x137,0x138,0x139,0x13a,0x13b,0x13c,0x13d,0x13e]
+    let sony_axes = [axis(0,0,255),axis(1,0,255),axis(3,0,255),axis(4,0,255),axis(2,0,255),axis(5,0,255),axis(16,-1,1),axis(17,-1,1)]
+    var board: Made
+    var sensors: Made
+    var both: Made
+    var sony: Made
+
+    // What stays closed: a keyboard, a keyboard that says it is a gamepad, and the sensors of a pad.
+    ok(make(&board,"Guest keyboard",1,1,[16,28,30,50][..],xbox_axes[..1],false,false) &&
+        make(&both,"Guest keyboard with pad",1,2,[16,30,0x130,0x131][..],xbox_axes[..],false,false) &&
+        make(&sensors,"Guest sensors",0x054c,0x0ce6,[0x130][..],xbox_axes[..],false,true),"devices that are none")
+    // This one is there before anybody asks. The one that comes later plays the other way.
+    ok(make(xbox,"Guest X-Box 360 pad",0x045e,0x028e,plain[..],xbox_axes[..],true,false),"an Xbox pad")
+    ok(send(xbox,[1,0x131,1][..]),"a button that is down before")
+    // The program that plays its driver.
+    let child = @syscall(57)
+    if child == 0 { serve(xbox); os_exit(0) }
+
+    // The kernel writes down who is opened, even for a moment.
+    let opened = @syscall(294,0x80800)
+    ok(opened >= 0 && @syscall(254,opened,"/dev/input",0x20) >= 0,"somebody watches")
+    let before = open_files()
+    ok(kernel.start(&k),"start")
+    let p = coming()
+    if !ok(p != null,"the Xbox pad is found") { return }
+    ok(mem_cmp_bytes(&p.able.name[0],"Guest X-Box 360 pad",19) == 0 && p.standard && p.button_count == 17 && p.able.rumbles,"its description")
+    ok(p.values.buttons[1] == 1,"the button that was down")
+    ok(rules.came(&k.set,&ear) == null && open_files() == before+3 && only(opened,k.files[0].event),"nothing else was opened, not even for a moment")
+    ok(!ready(50),"nothing wakes up when nothing moves")
+
+    ok(send(xbox,[1,0x131,0,1,0x133,1,3,2,255,3,0,-32768][..]) && hear(p,2,1),"a press")
+    ok(p.values.buttons[1] == 0 && p.values.buttons[6] == 32767 && p.values.axes[0] == -32768,"and the rest of that report")
+    // More than the kernel keeps, so it throws events away.
+    var fine = true
+    for i in 0..400 { fine = fine && send(xbox,[3,0,i,3,1,-i,1,0x130,1-i%2][..]) }
+    ok(fine && send(xbox,[1,0x136,1,1,0x133,0][..]) && hear(p,4,1),"a flood of events")
+    while ready(0) { kernel.turn(&k) }
+    ok(p.values.axes[0] == 399 && p.values.axes[1] == -399 && p.values.buttons[0] == 0 && p.values.buttons[2] == 0,"ends at the state of the device")
+
+    let handle = p.handle
+    kernel.rumble(&k,handle,0x4000,0xc000,300)
+    ok(counted(&xbox.uploads,1) && counted(&xbox.plays,1) && xbox.last.strong == 0x4000 && xbox.last.weak == 0xc000 && xbox.last.length == 300,"rumble")
+    kernel.rumble(&k,handle,1,2,4000000000)
+    ok(counted(&xbox.uploads,2) && counted(&xbox.plays,2) && xbox.last.length == 6000 && xbox.same_id,"changed, not made anew, and never long")
+    kernel.rumble(&k,handle,0,0,1000)
+    ok(counted(&xbox.stops,1) && xbox.uploads == 2,"stopped")
+    kernel.rumble(&k,handle,5,5,1000)
+    kernel.rest(&k)
+    ok(counted(&xbox.stops,2),"and stopped by a rest")
+    kernel.rumble(&k,handle,5,5,1000)
+    ok(xbox.uploads == 3,"no rumble while it rests")
+
+    // While it rests a pad moves and another one comes.
+    ok(send(xbox,[1,0x136,0,1,0x137,1][..]),"a press that nobody hears")
+    ok(make(&sony,"DualSense Wireless Controller",0x054c,0x0ce6,sony_keys[..],sony_axes[..],false,false) && send(&sony,[1,0x133,1,3,0,128,3,5,255][..]),"a DualSense")
+    kernel.turn(&k)
+    ok(p.values.buttons[4] == 1 && rules.came(&k.set,&ear) == null,"nothing is read")
+    kernel.wake(&k)
+    ok(p.values.buttons[4] == 0 && p.values.buttons[5] == 1,"read again after the rest")
+    let d = coming()
+    if !ok(d != null && d.standard && !d.able.rumbles,"the DualSense is found") { return }
+    ok(hear(d,3,1) && d.values.buttons[7] == 32767 && d.values.axes[0] == 128,"its top button is the top one")
+
+    // Away while it is watched, and another one in its place.
+    let second = d.handle
+    gone(&sony)
+    ok(going() == second,"the DualSense is pulled")
+    ok(make(&sony,"DualSense Wireless Controller",0x054c,0x0ce6,sony_keys[..],sony_axes[..],false,false),"and put in again")
+    let n = coming()
+    ok(n != null && n.handle > second,"with a new number")
+    kernel.rest(&k)
+    gone(&sony)
+    kernel.wake(&k)
+    ok(rules.went(&k.set,&ear) > second && open_files() == before+3,"pulled during a rest")
+
+    // The right to read comes later than the node, and here only that one: then there is no rumble. Without the rights of root
+    // for a moment, because they read everything.
+    ok(make(&sony,"DualSense Wireless Controller",0x054c,0x0ce6,sony_keys[..],sony_axes[..],true,false),"one without rights")
+    @syscall(122,1000) // setfsuid
+    while ready(200) { kernel.turn(&k) }
+    ok(rules.came(&k.set,&ear) == null,"is not opened")
+    @syscall(122,0)
+    var node: kernel.Path
+    for i in 0..32 {
+        var at: kernel.Path
+        kernel.add(&at,"/dev/input/event"); kernel.add_event(&at,i)
+        if fs_exists(&at.text[0]) { node = at }
+    }
+    ok(@syscall(90,&node.text[0],0x124) == 0,"rights to read") // chmod 0444
+    @syscall(122,1000)
+    let late = coming()
+    @syscall(122,0)
+    ok(late != null && late.standard && !late.able.rumbles,"found as soon as it may be read")
+    kernel.stop(&k)
+    gone(&sony)
+    ok(open_files() == before,"everything is closed")
+    @syscall(62,child,9)
+}
+fn main() -> i64 {
+    if @syscall(39) != 1 || !fs_exists(MARK) { return 2 }
+    @syscall(165,"devtmpfs","/dev","devtmpfs",0,null)
+    let console = os_open("/dev/console",2,0)
+    for i in 0..3 { @syscall(33,console,i) }
+    @syscall(165,"proc","/proc","proc",0,null)
+    @syscall(165,"sysfs","/sys","sysfs",0,null)
+    try_all()
+    if faults == 0 { io_println("LOPIX_PADS_PASS") } else { io_println("LOPIX_PADS_FAIL") }
+    @syscall(169,0xfee1deadu32,0x28121969,0x4321fedc,null) // power off, only this machine
+    return 1
+}
